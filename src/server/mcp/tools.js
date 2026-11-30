@@ -48,7 +48,7 @@ function webUrl(args, key = 'url') {
 }
 function isInside(child, parent) {
   const rel = path.relative(parent, child);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
 }
 function realDir(p) { try { const r = fs.realpathSync(p); return fs.statSync(r).isDirectory() ? r : null; } catch { return null; } }
 
@@ -87,6 +87,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
  */
 function createTools({ hooks, terms, startShell, ui }) {
   const shots = [];
+  // Shells opened through these tools: termId -> the folder they started in (real path). Only
+  // these are reachable by terminal_run / terminal_read, never a shell the user opened in the
+  // terminal pane themselves (it may be at a sudo prompt or logged in somewhere else).
+  const mcpShells = new Map();
 
   function browser() {
     const h = hooks() || {};
@@ -100,21 +104,40 @@ function createTools({ hooks, terms, startShell, ui }) {
     if (!ui.count()) throw new ToolError(`No Prompter window is open to show ${what}.`);
   }
 
-  // A shell in the terminal pane: one this caller opened, or any live terminal-pane shell by id.
-  // Never the agent CLI's own terminal or a sign-in terminal.
+  // The session folder a grant is confined to (real path), or null for the launch token.
+  function grantBase(grant) {
+    if (!grant.cwd) return null;
+    const base = realDir(grant.cwd);
+    if (!base) throw new ToolError(`the session folder no longer exists: ${grant.cwd}`);
+    return base;
+  }
+  // Whether a shell opened through these tools may be used by this caller: the launch token may
+  // use any of them, a session only those that started in its folder (or below it).
+  function reachable(termId, grant) {
+    if (!mcpShells.has(termId)) return false;
+    if (grant.launch) return true;
+    const base = grantBase(grant);
+    return !!base && isInside(mcpShells.get(termId), base);
+  }
+  // A terminal-pane shell opened through these tools: by id, else the last one this process
+  // opened, else the newest one in the session's folder (chat turns are one process each).
+  // Never the agent CLI's own terminal, a sign-in terminal or a shell the user opened.
   function shellTerm(id, grant) {
+    for (const [k] of mcpShells) { const t = terms.get(k); if (!t || t.done) mcpShells.delete(k); }
     if (id != null) {
       if (!UUID_RE.test(id)) throw new ToolError('id is not a valid terminal id');
       const t = terms.get(id);
-      if (!t || t.kind !== 'shell') throw new ToolError(`no terminal-pane shell with id ${id}`);
+      if (!t || t.kind !== 'shell' || !reachable(id, grant)) throw new ToolError(`no terminal with id ${id} that this session can use (open one with terminal_open)`);
       if (t.done) throw new ToolError(`terminal ${id} has exited; open a new one with terminal_open`);
       return t;
     }
     const mine = [...(grant.terms || [])].map(x => terms.get(x)).filter(t => t && !t.done);
-    return mine.length ? mine[mine.length - 1] : null;
+    if (mine.length) return mine[mine.length - 1];
+    const ours = [...mcpShells.keys()].filter(k => reachable(k, grant)).map(k => terms.get(k)).filter(t => t && !t.done);
+    return ours.length ? ours[ours.length - 1] : null;
   }
   function allowedCwd(raw, grant) {
-    const base = grant.cwd ? realDir(grant.cwd) : null;
+    const base = grantBase(grant);
     if (raw == null) return base || os.homedir();
     if (!path.isAbsolute(raw)) {
       if (!base) throw new ToolError('cwd must be an absolute path');
@@ -127,6 +150,7 @@ function createTools({ hooks, terms, startShell, ui }) {
   }
   function openShell(cwd, grant) {
     const r = startShell(cwd);
+    mcpShells.set(r.termId, realDir(cwd) || cwd);
     if (grant.terms) grant.terms.add(r.termId);
     ui.emit({ type: 'terminal', termId: r.termId, cwd: r.cwd, shell: r.shell });
     return r;

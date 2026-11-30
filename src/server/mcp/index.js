@@ -122,7 +122,9 @@ function createMcp({ matchesLaunchToken, hooks, terms, startShell, app }) {
     if (Array.isArray(msg)) {
       // JSON-RPC batches (protocol 2025-03-26); later versions send one message per request.
       if (!msg.length || msg.length > 50) return send(res, 400, rpcError(null, ERR.INVALID_REQUEST, 'batch must hold 1 to 50 messages'));
-      const out = (await Promise.all(msg.map(m => protocol.handleMessage(m, ctx)))).filter(Boolean);
+      // One at a time: a batch must not open 50 tabs or shells at once.
+      const out = [];
+      for (const m of msg) { const r = await protocol.handleMessage(m, ctx); if (r) out.push(r); }
       return out.length ? send(res, 200, out) : send(res, 202, null);
     }
     const out = await protocol.handleMessage(msg, ctx);

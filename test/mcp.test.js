@@ -197,6 +197,42 @@ test('terminal_open stays inside the session folder', async () => {
   } finally { es.destroy(); await s.close(); fs.rmSync(root, { recursive: true, force: true }); }
 });
 
+test('terminal_run and terminal_read only reach shells opened through MCP in the session folder', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-mcp-'));
+  const other = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-mcp-other-'));
+  const live = new Map();
+  let n = 0;
+  const mk = (cwd, kind = 'shell') => { const id = `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`; live.set(id, { id, kind, cwd, done: false, label: 'sh', typed: [] }); return id; };
+  const userShell = mk(root); // opened by the user in the terminal pane, not through MCP
+  let s = null;
+  const terms = { get: id => live.get(id) || null, output: () => ({ buf: Buffer.alloc(0), end: 0 }), input(t, d) { t.typed.push(d); } };
+  const { createMcp: create } = require('../src/server/mcp');
+  s = create({ matchesLaunchToken: () => false, hooks: () => ({}), terms, startShell: cwd => ({ termId: mk(cwd), cwd, shell: 'sh' }), app: { name: 'P', version: 't' } });
+  s.ui.count = () => 1; s.ui.emit = () => 1;
+  const proto = s.protocol;
+  const as = (grant, name, args) => proto.handleMessage(rpc('tools/call', { name, arguments: args }), { grant });
+  try {
+    const a = { cwd: root, terms: new Set() }, b = { cwd: other, terms: new Set() };
+    let r = await as(a, 'terminal_run', { command: 'echo hi', id: userShell, waitMs: 0 });
+    assert.strictEqual(r.result.isError, true, "the user's own shell is out of reach");
+    assert.deepStrictEqual(live.get(userShell).typed, []);
+    r = await as(a, 'terminal_read', { id: userShell });
+    assert.strictEqual(r.result.isError, true);
+    r = await as(a, 'terminal_open', {});
+    const mine = JSON.parse(r.result.content[0].text).id;
+    r = await as(b, 'terminal_run', { command: 'echo hi', id: mine, waitMs: 0 });
+    assert.strictEqual(r.result.isError, true, "another folder's session can't use it");
+    // A later chat turn (a new process, new grant) in the same folder finds it without an id.
+    r = await as({ cwd: root, terms: new Set() }, 'terminal_run', { command: 'echo hi', waitMs: 0 });
+    assert.ok(!r.result.isError, r.result.content[0].text);
+    assert.deepStrictEqual(live.get(mine).typed, ['echo hi\r']);
+    // A session whose folder is gone gets no folder-free fallback.
+    r = await as({ cwd: path.join(root, 'gone'), terms: new Set() }, 'terminal_open', { cwd: '/' });
+    assert.strictEqual(r.result.isError, true);
+    assert.match(r.result.content[0].text, /no longer exists/);
+  } finally { s.close(); fs.rmSync(root, { recursive: true, force: true }); fs.rmSync(other, { recursive: true, force: true }); }
+});
+
 test('notify fails clearly when no Prompter window is listening', async () => {
   const s = await serve();
   try {

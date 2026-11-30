@@ -21,7 +21,7 @@ Everything happens in the user's visible UI: the browser pane opens and brings t
 
 **Web mode.** Browser tools need the desktop app (the pane is a native Electron view); in web mode they are still listed, marked "Desktop app only" in their description, and return an error saying so. Terminal tools and `notify` work in both modes, but need an open Prompter window to show the result in (they return an error otherwise).
 
-Terminal tools only reach plain terminal-pane shells, never the agent's own Terminal view or a sign-in terminal.
+Terminal tools only reach shells opened through `terminal_open` / `terminal_run` in the session's folder (or below it): never a shell the user opened in the terminal pane, the agent's own Terminal view or a sign-in terminal. Each chat turn is a new process, so `terminal_run` without `id` reuses the newest such shell in the session folder.
 
 ## How it is injected
 
@@ -43,7 +43,7 @@ Settings > Prompter > **Built-in tools**. When off, new chat turns and Terminal 
 Implemented directly in [`src/server/mcp/`](../src/server/mcp/) (`protocol.js`: JSON-RPC 2.0 with `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`; `index.js`: HTTP transport, grants, UI events; `tools.js`: the tools) rather than with `@modelcontextprotocol/sdk`. Prompter needs only the tools subset over a single POST endpoint, which is about 150 lines, and the project avoids runtime dependencies.
 
 - Protocol versions `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05`: a client asking for one of them gets it, any other request gets `2025-11-25`. A `MCP-Protocol-Version` header with an unknown version is refused with 400.
-- JSON-RPC batches (2025-03-26) are accepted, up to 50 messages.
+- JSON-RPC batches (2025-03-26) are accepted, up to 50 messages, handled one after another.
 - Unknown methods answer `-32601`, unknown tools and malformed `params` `-32602`, bad JSON `-32700`. Invalid tool *arguments* and failures come back as a tool result with `isError: true`, so the model can read the message and correct itself.
 
 The desktop side of the browser tools is [`electron/mcp-bridge.js`](../electron/mcp-bridge.js), passed to the server as `platformHooks.browser(op, args)`: a direct function call in the Electron main process, not a network hop. Terminal tabs and notifications reach the UI over an SSE stream, `GET /api/mcp/events`, which the UI (`src/web/panes.js`) listens to.
@@ -54,7 +54,7 @@ The desktop side of the browser tools is [`electron/mcp-bridge.js`](../electron/
 - **Token per process.** Each CLI process gets its own random 32-byte token, sent as `X-Prompter-Token` (or `Authorization: Bearer`). It only opens `/mcp`, not the rest of the API, and is revoked when the process exits. Tokens are looked up by SHA-256 hash. The launch token also works on `/mcp` (scripts, `npm run smoke`); the UI's cookie does not. Requests without a valid token get 401.
 - **The token stays out of reach of pages and the process list.** It's in a 0600 temp file, not on the command line, and nothing from Prompter is ever passed to page content: pages are only read and captured.
 - **Validated input.** Every argument is type- and range-checked. URLs must be `http:` or `https:` without credentials (`file:`, `javascript:`, `data:` and the like are refused), and Prompter's own address is refused by the pane. Commands are one line without control characters. Tab and terminal ids must be UUIDs of existing tabs.
-- **Folder limits.** `terminal_open` resolves symlinks and only accepts the session's folder or folders inside it.
+- **Folder limits.** `terminal_open` resolves symlinks and only accepts the session's folder or folders inside it; if the session folder no longer exists, it refuses. `terminal_run` and `terminal_read` only reach shells opened through these tools that started in the session's folder (the launch token reaches all of those, never the user's own shells).
 - **Browser isolation unchanged.** The pane keeps its own sandboxed profile (`persist:prompter-browser`) with no preload; `browser_read` runs in an isolated world.
 - **Rate limit.** Screenshots: one per second, 20 per minute.
 - **Visible.** Tools act on the panes the user sees and bring them forward; nothing runs hidden.

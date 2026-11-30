@@ -85,10 +85,12 @@ function createMcpBridge({ getPane }) {
         const meta = await settle(p, id);
         const wc = p.tabContents(id);
         // An isolated world: the page's own scripts can't hook what we call, and we expose nothing.
-        const r = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: '(() => { const e = document.body || document.documentElement; return { text: e ? String(e.innerText || "") : "", title: document.title }; })()' }]);
-        const text = String((r && r.text) || '');
-        const max = Number.isInteger(a.maxChars) ? a.maxChars : 20000;
-        return { ...meta, title: (r && r.title) || meta.title, text: text.slice(0, max), length: text.length, truncated: text.length > max };
+        const max = Number.isInteger(a.maxChars) && a.maxChars > 0 && a.maxChars <= 200000 ? a.maxChars : 20000;
+        // Truncated inside the page, so a huge page doesn't cross into this process whole.
+        const r = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: `(() => { const e = document.body || document.documentElement; const t = e ? String(e.innerText || "") : ""; return { text: t.slice(0, ${max}), length: t.length, title: String(document.title || "").slice(0, 1000) }; })()` }]);
+        const text = String((r && r.text) || '').slice(0, max);
+        const length = r && Number.isInteger(r.length) ? r.length : text.length;
+        return { ...meta, title: (r && r.title) || meta.title, text, length, truncated: length > max };
       }
       case 'screenshot': {
         const id = resolveTab(p, a.tabId);
