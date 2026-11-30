@@ -17,7 +17,7 @@ These apply to every change, and to providers in particular:
 
 ## Development setup
 
-Requirements: Node.js 22.12+ (Electron 44 and its build tools need it; web mode alone runs on 18.17+), npm, a native build toolchain for `node-pty` (Xcode command line tools on macOS, `build-essential` and Python on Linux, Visual Studio Build Tools on Windows), and the agent CLI you're working on, installed and signed in.
+Requirements: Node.js 22.12+ (Electron 44 and its build tools need it; web mode alone runs on 18.17+), npm, on Linux a native build toolchain for `node-pty` (`build-essential` and Python; macOS and Windows use its prebuilt binaries), and the agent CLI you're working on, installed and signed in.
 
 ```bash
 git clone https://github.com/roe69/prompter.git

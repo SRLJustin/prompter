@@ -29,11 +29,19 @@ Shortcuts: Enter send, Shift+Enter newline, Esc stop, Ctrl+K new session, Ctrl+B
 ## Requirements
 
 - The [Claude Code CLI](https://docs.claude.com/en/docs/claude-code) installed and signed in (`claude` works in your terminal).
-- Running from source: Node.js 22.12 or newer and npm (Electron 44 and its build tools need it; headless web mode alone, installed with `npm install --omit=dev`, runs on Node.js 18.17+). Building `node-pty` needs the usual native toolchain (Xcode command line tools on macOS, `build-essential` and Python on Linux, Visual Studio Build Tools on Windows).
+- Running from source: Node.js 22.12 or newer and npm (Electron 44 and its build tools need it; headless web mode alone, installed with `npm install --omit=dev`, runs on Node.js 18.17+). On Linux, `node-pty` is compiled during install, which needs `build-essential` and Python. macOS and Windows use node-pty's prebuilt binaries, so no compiler is needed there.
 
 ## Install
 
-Download the installer for your platform (Windows, macOS, Linux) from the [Releases](https://github.com/roe69/prompter/releases) page and run it. How the installers are built and code-signed is described in [docs/SIGNING.md](docs/SIGNING.md).
+Download the installer for your platform from the [Releases](https://github.com/roe69/prompter/releases) page and run it:
+
+| Platform | File |
+| --- | --- |
+| Windows (x64, arm64) | `Prompter-<version>-win-<arch>-setup.exe` |
+| macOS (Intel, Apple silicon) | `Prompter-<version>-mac-<arch>.dmg` (or `.zip`) |
+| Linux (x64, arm64) | `Prompter-<version>-linux-<arch>.AppImage`, `.deb` or `.rpm` |
+
+Each release has a `SHA256SUMS.txt` to check the downloads against. How the installers are built and code-signed is described in [docs/SIGNING.md](docs/SIGNING.md).
 
 Prompter finds the `claude` CLI on its own (see [Platforms](#platforms)). If it doesn't, set `CLAUDE_BIN` to the CLI's full path.
 
@@ -61,7 +69,14 @@ npm test         # unit tests (node --test)
 npm run rebuild  # rebuild node-pty for Electron (e.g. after switching Node or Electron versions)
 ```
 
-Packaging and code signing: see [docs/SIGNING.md](docs/SIGNING.md).
+Packaging (unsigned unless signing is configured; details in [docs/SIGNING.md](docs/SIGNING.md)):
+
+```bash
+npm run make:win:x64       # on Windows: Squirrel setup.exe in out/make/
+npm run make:mac:arm64     # on macOS: .dmg and .zip in out/make/
+npm run build:linux:x64    # on Linux: AppImage, deb and rpm in dist/ (rpm needs rpmbuild)
+npm run package:linux:x64  # on Linux: unpacked app only, in dist/linux-unpacked/
+```
 
 ### Environment variables
 
