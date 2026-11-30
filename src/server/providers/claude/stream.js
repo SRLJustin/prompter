@@ -28,7 +28,7 @@ function createTurnParser() {
       out.rateLimit = snapshot(fromRateLimitEvent(ev.rate_limit_info), 'rate_limit_event');
     } else if (ev.type === 'assistant' || ev.type === 'user') {
       if (ev.parent_tool_use_id) return out;
-      out.events.push({ type: ev.type, message: ev.message });
+      out.events.push({ type: ev.type, message: ev.message, uuid: ev.uuid || null });
     } else if (ev.type === 'result') {
       out.events.push({ type: 'result', isError: ev.is_error, result: ev.result, cost: ev.total_cost_usd, durationMs: ev.duration_ms, subtype: ev.subtype, usage: ev.usage, modelUsage: ev.modelUsage });
     }

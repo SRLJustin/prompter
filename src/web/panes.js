@@ -57,7 +57,7 @@
   }
 
   function renderDockTabs() {
-    $('#dockTabs').innerHTML = D.tabs.map(t => `<div class="ptab ${t === D.active ? 'on' : ''} ${t.done ? 'dead' : ''}" data-id="${t.key}" title="${esc(t.cwd || '')}"><span class="pt">${esc(t.title)}</span><span class="px" data-x="1" title="Close (ends the shell)">✕</span></div>`).join('');
+    $('#dockTabs').innerHTML = D.tabs.map(t => `<div class="ptab ${t === D.active ? 'on' : ''} ${t.done ? 'dead' : ''}" data-id="${t.key}" tabindex="${t === D.active ? 0 : -1}" title="${esc(t.cwd || '')}"><span class="pt">${esc(t.customTitle || t.title)}</span><span class="px" data-x="1" title="Close (ends the shell)">✕</span></div>`).join('');
     $('#dockToggle').classList.toggle('on', document.body.classList.contains('dockopen'));
   }
 
@@ -74,13 +74,14 @@
     const el = document.createElement('div');
     el.className = 'dterm';
     dockHost.appendChild(el);
-    const xterm = new Terminal({ fontFamily: '"JetBrains Mono", ui-monospace, Menlo, Consolas, monospace', fontSize: 13, cursorBlink: true, scrollback: 5000, theme: xtermTheme() });
+    const xterm = new Terminal({ fontFamily: '"JetBrains Mono", ui-monospace, Menlo, Consolas, monospace', fontSize: 13, cursorBlink: true, scrollback: 5000, rightClickSelectsWord: /Mac/.test(navigator.platform), theme: xtermTheme() });
     const fit = new FitAddon.FitAddon();
     xterm.loadAddon(fit);
     xterm.open(el);
     // Pane shortcuts must not also reach the shell (Ctrl+J is a newline: it would run the line).
-    xterm.attachCustomKeyEventHandler(ev => !isPaneShortcut(ev));
-    const t = { key: 'd' + (++D.seq), termId, el, xterm, fit, cwd, done: false, title: `${shell || 'shell'}${cwd ? ' · ' + base(cwd) : ''}` };
+    const t = { key: 'd' + (++D.seq), termId, el, xterm, fit, cwd, shell: shell || 'shell', done: false, lastOutputAt: 0, title: `${shell || 'shell'}${cwd ? ' · ' + base(cwd) : ''}` };
+    // Ctrl+Shift+C / V copy and paste (handled by the context-menu module, loaded later).
+    xterm.attachCustomKeyEventHandler(ev => !isPaneShortcut(ev) && !(window.CMTermKey && window.CMTermKey(ev, t)));
     // Keystrokes are posted in order; anything typed while a post is in flight is batched.
     let chain = Promise.resolve(), pending = '';
     xterm.onData(data => {
@@ -95,7 +96,7 @@
       if (m.d) {
         const bin = atob(m.d), bytes = new Uint8Array(bin.length);
         for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-        xterm.write(bytes);
+        xterm.write(bytes); t.lastOutputAt = Date.now();
       }
       if (m.exit !== undefined) {
         t.done = true; es.close();
@@ -114,13 +115,15 @@
     if (D.active) requestAnimationFrame(() => { fitTab(D.active); D.active.xterm.focus(); });
   }
 
-  async function newShell() {
+  async function newShell(cwdOverride) {
     openDock(false);
-    const cwd = dockCwd();
+    const cwd = typeof cwdOverride === 'string' ? cwdOverride : dockCwd();
     let data;
     try { data = await postJSON('/api/term', { kind: 'shell', cwd, cols: 100, rows: 24 }); }
-    catch (e) { toast(e.message || 'Could not start a terminal'); return; }
-    selectDockTab(makeTab(data.termId, { cwd: data.cwd, shell: data.shell }));
+    catch (e) { toast(e.message || 'Could not start a terminal'); return null; }
+    const t = makeTab(data.termId, { cwd: data.cwd, shell: data.shell });
+    selectDockTab(t);
+    return t;
   }
 
   function closeDockTab(t) {
@@ -160,6 +163,43 @@
     if (el && e.button === 1) { const t = D.tabs.find(x => x.key === el.dataset.id); if (t) closeDockTab(t); }
   });
   $('#dockNew').onclick = () => newShell();
+
+  // Used by the context menus (src/web/contextmenu/panes.js).
+  /** Paste text into the active live shell, starting one in `cwd` when there is none. */
+  async function sendText(text, { enter = false, cwd = null } = {}) {
+    let t = D.active && !D.active.done ? D.active : null;
+    if (!t) t = await newShell(cwd || undefined);
+    if (!t) throw new Error('Could not start a terminal');
+    openDock(false); selectDockTab(t);
+    // xterm's paste uses bracketed paste when the shell asked for it, so lines don't run early.
+    t.xterm.paste(String(text));
+    // Enter goes through xterm's own input path so it is posted after the pasted text.
+    if (enter) { if (typeof t.xterm.input === 'function') t.xterm.input('\r', true); else setTimeout(() => postJSON(`/api/term/${t.termId}/input`, { data: '\r' }).catch(() => {}), 150); }
+  }
+  function moveDockTab(t, dir) {
+    const i = D.tabs.indexOf(t), j = i + dir;
+    if (i < 0 || j < 0 || j >= D.tabs.length) return;
+    D.tabs.splice(i, 1); D.tabs.splice(j, 0, t);
+    renderDockTabs();
+  }
+  function renameDockTab(t) {
+    const el = $(`#dockTabs .ptab[data-id="${t.key}"] .pt`); if (!el) return;
+    const inp = document.createElement('input');
+    inp.className = 'ptrename'; inp.value = t.customTitle || t.title; inp.setAttribute('aria-label', 'Tab name');
+    el.replaceWith(inp); inp.focus(); inp.select();
+    const done = save => { if (save) t.customTitle = inp.value.trim() || null; renderDockTabs(); };
+    inp.onkeydown = e => { e.stopPropagation(); if (e.key === 'Enter') done(true); if (e.key === 'Escape') done(false); };
+    inp.onblur = () => done(true);
+    inp.onclick = e => e.stopPropagation();
+  }
+  async function restartShell(t) {
+    const cwd = (await termInfo(t).catch(() => null))?.cwd || t.cwd;
+    const i = D.tabs.indexOf(t);
+    closeDockTab(t);
+    const nt = await newShell(cwd);
+    if (nt && i >= 0) { D.tabs.splice(D.tabs.indexOf(nt), 1); D.tabs.splice(Math.min(i, D.tabs.length), 0, nt); nt.customTitle = t.customTitle; renderDockTabs(); }
+  }
+  const termInfo = t => getJSON(`/api/term/${t.termId}/info`);
   $('#dockClose').onclick = closeDock;
   $('#dockToggle').onclick = toggleDock;
   new ResizeObserver(() => requestAnimationFrame(() => fitTab(D.active))).observe(dockHost);
@@ -296,6 +336,18 @@
       if (store.get('prompter.browserOpen', false)) showBrowser(); else renderBrowser();
     }).catch(() => {});
   }
+
+  window.Panes = {
+    dock: {
+      tabs: () => D.tabs.slice(), active: () => D.active, byKey: k => D.tabs.find(x => x.key === k) || null,
+      newShell, close: closeDockTab, select: selectDockTab, open: openDock, hide: closeDock, isOpen: () => document.body.classList.contains('dockopen'),
+      sendText, move: moveDockTab, rename: renameDockTab, restart: restartShell, info: termInfo, cwd: dockCwd,
+    },
+    browser: {
+      tabs: () => B.tabs.slice(), active: activeBrowserTab, byId: id => B.tabs.find(x => x.id === id) || null,
+      show: showBrowser, hide: hideBrowser, isOpen: browserOpen, normalizeUrl,
+    },
+  };
 
   // ========================================================== shortcuts + menu commands
   const commands = {

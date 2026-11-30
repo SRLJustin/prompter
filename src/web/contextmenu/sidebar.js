@@ -1,0 +1,295 @@
+// Context menus for the sidebar: sessions (single and bulk), group headers, "show more", the
+// empty list and brand row, the Chat/Terminal toggle, plan usage and the account row.
+// Also the session list's keyboard model (roving focus, Enter/F2/Delete and the menu shortcuts).
+'use strict';
+
+(() => {
+  const sess = id => S.sessions.find(z => z.id === id);
+  const chatRun = s => !!(s && s.running && !String(s.running).startsWith('term:'));
+  const realFolder = c => !!c && !isScratch(c);
+  const trashPath = () => (APP ? APP.paths.trash : 'trash');
+  const caps = () => PROV().capabilities || {};
+
+  // ---------------------------------------------------------------- session actions (with Undo)
+  async function setPin(ids, on) {
+    await postJSON('/api/sessions/bulk', { action: on ? 'pin' : 'unpin', ids });
+    for (const id of ids) { const s = sess(id); if (s) s.pinned = on; }
+    renderList();
+  }
+  async function setArchived(ids, on, { undo = true } = {}) {
+    const pinned = ids.filter(id => sess(id)?.pinned);
+    await postJSON('/api/sessions/bulk', { action: on ? 'archive' : 'unarchive', ids });
+    for (const id of ids) { const s = sess(id); if (s) { s.archived = on; if (on) s.pinned = false; } }
+    renderList();
+    const what = ids.length > 1 ? `${ids.length} sessions` : '';
+    toast(on ? `Archived ${what}`.trim() : `Unarchived ${what}`.trim(), undo ? {
+      undo: async () => { await setArchived(ids, !on, { undo: false }); if (on && pinned.length) await setPin(pinned, true); },
+    } : {});
+  }
+  async function trash(ids) {
+    const r = await postJSON('/api/sessions/bulk', { action: 'trash', ids });
+    const done = r.results.filter(x => x.ok).map(x => x.id);
+    const failed = r.results.filter(x => x.error);
+    S.sessions = S.sessions.filter(z => !done.includes(z.id));
+    if (done.includes(S.current)) newSession();
+    renderList();
+    if (failed.length && !done.length) throw new Error(failed[0].error);
+    toast(done.length > 1 ? `Moved ${done.length} sessions to trash` : 'Moved to trash', caps().restore ? {
+      undo: async () => { await postJSON('/api/sessions/bulk', { action: 'restore', ids: done }); await loadSessions(); },
+    } : {});
+  }
+  function trashConfirm(ids) {
+    const one = ids.length === 1 ? sess(ids[0]) : null;
+    return {
+      title: one ? `Delete “${CMA.short(one.title, 60)}”?` : `Delete ${ids.length} sessions?`,
+      body: `The transcript${ids.length > 1 ? 's move' : ' moves'} to Prompter’s trash folder (${trashPath()}), so ${ids.length > 1 ? 'they disappear' : 'it disappears'} from ${PROV().displayName} and other apps. Undo right after, or move the file back later.`,
+      ok: 'Delete', danger: true,
+    };
+  }
+  function toggleUnread(s) {
+    if (isUnread(s)) markSeen(s.id); else { CFG.unread = [...CFG.unread.filter(x => x !== s.id), s.id]; saveCfg(); }
+    renderList();
+  }
+  async function revealTranscript(id) {
+    const { path } = await getJSON(`/api/session/${id}/file`);
+    await window.prompter.shell.showItemInFolder(path);
+  }
+
+  // ---------------------------------------------------------------- S1 session item
+  function sessionItems(s) {
+    const isCur = s.id === S.current, running = chatRun(s), unread = isUnread(s);
+    const termBusyHint = running ? 'Replying in chat' : '';
+    return [
+      { type: 'header', label: CMA.short(s.title, 40), sub: s.cwd ? tilde(s.cwd) : '' },
+      { id: 'open', label: 'Open', icon: 'open', accel: 'Enter', visible: !isCur, run: () => openSession(s.id) },
+      { id: 'terminal', label: 'Open in terminal', icon: 'terminal', visible: caps().terminal !== false, enabled: !running, hint: termBusyHint, run: async () => { await openSession(s.id); openTerminal(); } },
+      { id: 'stop', label: 'Stop reply', icon: 'dot', visible: running, run: () => { fetch('/api/stop/' + s.running, { method: 'POST' }); toast('Stopping…'); } },
+      CM.sep(),
+      { id: 'pin', label: s.pinned ? 'Unpin' : 'Pin', icon: 'pin', accel: 'Mod+Shift+P', visible: !s.archived, run: () => setPin([s.id], !s.pinned) },
+      { id: 'rename', label: 'Rename…', icon: 'rename', accel: 'F2', visible: caps().rename !== false, run: () => { S.renaming = s.id; renderList(); } },
+      { id: 'unread', label: unread ? 'Mark as read' : 'Mark as unread', icon: 'dot', accel: 'Mod+Shift+U', visible: !isCur, run: () => toggleUnread(s) },
+      { id: 'archive', label: s.archived ? 'Unarchive' : 'Archive', icon: 'archive', accel: 'Mod+Shift+A', run: () => setArchived([s.id], !s.archived) },
+      CM.sep(),
+      { id: 'fork', label: 'Fork session', icon: 'plus', visible: !!caps().fork, enabled: !s.running, hint: 'Session is busy', run: () => CMA.fork(s.id, null) },
+      { id: 'newhere', label: 'New session in this folder', icon: 'plus', visible: realFolder(s.cwd), run: () => newSession(s.cwd) },
+      { id: 'openfolder', label: 'Open folder', icon: 'folder', visible: realFolder(s.cwd), run: () => postJSON(`/api/session/${s.id}/open-folder`) },
+      { id: 'export', label: 'Export transcript', icon: 'file', visible: !!caps().export, submenu: [
+        { id: 'md', label: 'Markdown (.md)…', run: () => CMA.exportSession(s.id, 'md') },
+        { id: 'jsonl', label: 'JSON lines (.jsonl, raw)…', run: () => CMA.exportSession(s.id, 'jsonl') },
+      ] },
+      { id: 'copy', label: 'Copy', icon: 'copy', submenu: [
+        { id: 'title', label: 'Copy title', run: () => copyText(s.title, 'title') },
+        { id: 'id', label: 'Copy session ID', run: () => copyText(s.id, 'session ID') },
+        { id: 'resume', label: 'Copy resume command', run: () => copyText(resumeCommand(s.cwd, s.id), 'resume command') },
+        { id: 'path', label: 'Copy folder path', visible: !!s.cwd, run: () => copyText(s.cwd, 'path') },
+        { id: 'tpath', label: 'Copy transcript path', electronOnly: true, run: async () => copyText((await getJSON(`/api/session/${s.id}/file`)).path, 'path') },
+      ] },
+      CM.sep(),
+      { id: 'showfile', label: 'Show transcript file', icon: 'folder', electronOnly: true, run: () => revealTranscript(s.id) },
+      { id: 'trash', label: 'Delete…', icon: 'trash', accel: 'Delete', danger: true, visible: caps().trash !== false, enabled: !s.running, hint: 'Session is busy', confirm: trashConfirm([s.id]), run: () => trash([s.id]) },
+    ];
+  }
+  function bulkItems(ids) {
+    const list = ids.map(sess).filter(Boolean);
+    const any = f => list.some(f);
+    return [
+      { type: 'header', label: `${list.length} sessions` },
+      { id: 'pin', label: 'Pin', icon: 'pin', visible: any(s => !s.pinned && !s.archived), run: () => setPin(ids, true) },
+      { id: 'unpin', label: 'Unpin', icon: 'pin', visible: any(s => s.pinned), run: () => setPin(ids, false) },
+      { id: 'read', label: 'Mark as read', icon: 'dot', visible: any(isUnread), run: () => { ids.forEach(markSeen); renderList(); } },
+      { id: 'unread', label: 'Mark as unread', icon: 'dot', run: () => { CFG.unread = [...new Set([...CFG.unread, ...ids.filter(i => i !== S.current)])]; saveCfg(); renderList(); } },
+      { id: 'archive', label: 'Archive', icon: 'archive', visible: any(s => !s.archived), run: () => setArchived(ids, true) },
+      { id: 'unarchive', label: 'Unarchive', icon: 'archive', visible: any(s => s.archived), run: () => setArchived(ids, false) },
+      CM.sep(),
+      { id: 'clear', label: 'Clear selection', run: () => clearBulk() },
+      { id: 'trash', label: `Delete ${list.length}…`, icon: 'trash', danger: true, enabled: !any(s => s.running), hint: 'A session is busy', confirm: trashConfirm(ids), run: async () => { await trash(ids); clearBulk(); } },
+    ];
+  }
+  CM.register('session', {
+    priority: 60,
+    match: t => t.closest('#list .item[data-id]'),
+    label: el => 'Session actions: ' + (sess(el.dataset.id)?.title || ''),
+    build: ctx => {
+      const id = ctx.el.dataset.id, s = sess(id);
+      if (!s) return [];
+      if (S.bulk && S.bulk.size > 1 && S.bulk.has(id)) return bulkItems([...S.bulk]);
+      return sessionItems(s);
+    },
+  });
+
+  // ---------------------------------------------------------------- S2-S4 group headers, S5 show more
+  const groupSessions = key => $$(`#list .group[data-key="${CSS.escape(key)}"] .item`).map(x => sess(x.dataset.id)).filter(Boolean);
+  const allGroupSessions = key => {
+    if (key === '__pinned') return S.sessions.filter(s => s.pinned && !s.archived);
+    if (key === '__archived') return S.sessions.filter(s => s.archived);
+    return S.sessions.filter(s => !s.pinned && !s.archived && (s.cwd && !isScratch(s.cwd) ? s.cwd : isOwnScratch(s.cwd) ? '__nofolder' : (s.cwd ? '__scratch' : '__none')) === key);
+  };
+  const tokenOf = g => (g.dataset.defclosed ? 'open:' + g.dataset.key : g.dataset.key);
+  function toggleGroup(g) { g.querySelector('.ghead').click(); }
+  function setAllGroups(open) {
+    const toks = $$('#list .group').map(g => ({ g, tok: tokenOf(g), def: !!g.dataset.defclosed }));
+    // Archived (closed by default) stays as it is unless explicitly opened.
+    CFG.closedGroups = open ? CFG.closedGroups.filter(t => t.startsWith('open:')) : [...new Set([...CFG.closedGroups.filter(t => t.startsWith('open:')), ...toks.filter(x => !x.def).map(x => x.tok)])];
+    saveCfg(); renderList();
+  }
+  const anyOpen = () => $$('#list .group').some(g => !g.classList.contains('closed'));
+  const anyClosed = () => $$('#list .group').some(g => g.classList.contains('closed') && !g.dataset.defclosed);
+  const collapseItems = () => [
+    { id: 'collapseall', label: 'Collapse all groups', visible: anyOpen(), run: () => setAllGroups(false) },
+    { id: 'expandall', label: 'Expand all groups', visible: anyClosed(), run: () => setAllGroups(true) },
+  ];
+  function groupItems(g) {
+    const key = g.dataset.key, closed = g.classList.contains('closed');
+    const all = allGroupSessions(key), shown = groupSessions(key);
+    const real = !key.startsWith('__');
+    const head = [{ type: 'header', label: real ? base(key) : g.querySelector('.name').textContent, sub: real ? tilde(key) : '' },
+      { id: 'toggle', label: closed ? 'Expand' : 'Collapse', icon: 'chev', run: () => toggleGroup(g) }, ...collapseItems()];
+    const unread = all.filter(isUnread);
+    const markRead = { id: 'read', label: 'Mark all as read', icon: 'dot', visible: unread.length > 0, run: () => { unread.forEach(s => markSeen(s.id)); renderList(); } };
+    if (key === '__pinned') return [...head, CM.sep(), markRead,
+      { id: 'unpinall', label: 'Unpin all', icon: 'pin', visible: all.length > 0, run: async () => { const ids = all.map(s => s.id); await setPin(ids, false); toast('Unpinned all', { undo: () => setPin(ids, true) }); } },
+      CM.sep(), { id: 'expiry', label: 'Pin expiry settings…', icon: 'gear', run: async () => { await openSettings(); $('#unpinHours')?.focus(); } }];
+    if (key === '__archived') return [...head, CM.sep(),
+      { id: 'unarchiveall', label: 'Unarchive all', icon: 'archive', visible: all.length > 0, run: () => setArchived(all.map(s => s.id), false) },
+      { id: 'trashall', label: 'Delete all archived…', icon: 'trash', danger: true, visible: all.length > 0, enabled: !all.some(s => s.running), hint: 'A session is busy', confirm: () => trashConfirm(all.map(s => s.id)), run: () => trash(all.map(s => s.id)) },
+      CM.sep(), { id: 'showtrash', label: 'Show trash folder', icon: 'folder', electronOnly: true, run: () => CMA.openSpecial('trash') }];
+    const more = all.length > shown.length || S.showAllGroups.has(key);
+    return [...head,
+      { id: 'showall', label: S.showAllGroups.has(key) ? 'Show fewer' : `Show all ${all.length}`, visible: more, run: () => { if (S.showAllGroups.has(key)) S.showAllGroups.delete(key); else S.showAllGroups.add(key); renderList(); } },
+      CM.sep(),
+      { id: 'new', label: 'New session in this folder', icon: 'plus', visible: real, run: () => newSession(key) },
+      { id: 'shell', label: 'Open terminal here', icon: 'terminal', visible: real && !!window.Panes, run: () => Panes.dock.newShell(key) },
+      { id: 'claude', label: `Open ${PROV().cliName} in terminal here`, icon: 'terminal', visible: real && caps().terminal !== false, run: () => { newSession(key); openTerminal(); } },
+      { id: 'folder', label: 'Open folder', icon: 'folder', visible: real, run: () => CMA.openPath(key, 'default') },
+      { id: 'copy', label: 'Copy folder path', icon: 'copy', visible: real, run: () => copyText(key, 'path') },
+      CM.sep(), markRead,
+      { id: 'archiveall', label: 'Archive all in this folder…', icon: 'archive', visible: all.length > 0,
+        confirm: all.length >= 2 ? { title: `Archive ${all.length} sessions?`, body: `Every session in ${real ? tilde(key) : 'this group'} moves to Archived. You can undo this.`, ok: 'Archive' } : null,
+        run: () => setArchived(all.map(s => s.id), true) },
+    ];
+  }
+  CM.register('group', { priority: 55, match: t => t.closest('#list .ghead'), label: el => 'Folder: ' + el.textContent.trim(), build: ctx => groupItems(ctx.el.parentElement) });
+  CM.register('showmore', {
+    priority: 55, match: t => t.closest('#list .showmore[data-showall]'),
+    build: ctx => {
+      const key = ctx.el.dataset.showall, g = ctx.el.closest('.group');
+      return [
+        { id: 'showall', label: ctx.el.textContent.replace(/more$/, 'more').trim(), run: () => { S.showAllGroups.add(key); renderList(); } },
+        { id: 'collapse', label: 'Collapse group', run: () => toggleGroup(g) },
+      ];
+    },
+  });
+
+  // ---------------------------------------------------------------- S6 sidebar blank space / brand
+  function recentFolders(n = 10) {
+    const seen = new Set(), out = [];
+    for (const s of [...S.sessions].sort((a, b) => b.mtime - a.mtime)) if (realFolder(s.cwd) && !seen.has(s.cwd)) { seen.add(s.cwd); out.push(s.cwd); if (out.length >= n) break; }
+    return out;
+  }
+  async function chooseFolder() {
+    const [dir] = await window.prompter.dialog.openFolder({ defaultPath: S.cwd || CFG.newCwd || undefined });
+    if (dir) newSession(dir);
+  }
+  const newInFolderMenu = () => [...recentFolders().map(c => ({ id: c, label: base(c), sub: tilde(c), icon: 'folder', run: () => newSession(c) })),
+    CM.sep(), { id: 'choose', label: 'Choose folder…', icon: 'folder', electronOnly: true, run: chooseFolder }];
+  const archivedOpen = () => CFG.closedGroups.includes('open:__archived');
+  CM.register('sidebar', {
+    priority: 5, ancestor: false,
+    match: t => t.closest('#side') && !t.closest('#sidefoot, .search, #newBtn') ? t.closest('#side') : null,
+    label: 'Sidebar',
+    build: () => [
+      { id: 'new', label: 'New session', icon: 'plus', accel: 'Mod+K', run: () => newSession() },
+      { id: 'newin', label: 'New session in folder', icon: 'folder', submenu: newInFolderMenu },
+      CM.sep(),
+      { id: 'refresh', label: 'Refresh', icon: 'refresh', run: () => loadSessions() },
+      ...collapseItems(),
+      { id: 'archived', type: 'checkbox', label: 'Show archived', checked: archivedOpen(), visible: S.sessions.some(s => s.archived), run: () => { CFG.closedGroups = archivedOpen() ? CFG.closedGroups.filter(x => x !== 'open:__archived') : [...CFG.closedGroups, 'open:__archived']; saveCfg(); renderList(); } },
+      CM.sep(),
+      { id: 'hide', label: 'Hide sidebar', accel: 'Mod+B', run: () => setCollapsed(true) },
+      { id: 'trash', label: 'Show trash folder', icon: 'folder', electronOnly: true, run: () => CMA.openSpecial('trash') },
+    ],
+  });
+
+  // ---------------------------------------------------------------- S8 view toggle
+  CM.register('viewseg', {
+    priority: 50, match: t => t.closest('#viewSeg'), label: 'View',
+    build: () => [
+      { id: 'chat', type: 'radio', label: 'Chat', checked: S.view === 'chat', accel: 'Mod+`', run: () => $('#viewSeg [data-v="chat"]').click() },
+      { id: 'term', type: 'radio', label: 'Terminal', checked: S.view === 'term', accel: 'Mod+`', run: () => $('#viewSeg [data-v="term"]').click() },
+      CM.sep(),
+      { id: 'restart', label: 'Restart terminal', icon: 'refresh', visible: !!S.term, run: () => $('#termRestart').click() },
+      { id: 'end', label: 'End terminal process…', icon: 'trash', visible: !!(S.term && !S.term.done), confirm: () => endConfirm(), run: () => killTerm() },
+    ],
+  });
+  // Ending the session terminal mid-reply loses that output; ask only when it is likely busy.
+  function endConfirm() {
+    if (!S.term || S.term.kind !== 'claude' || !(Date.now() - (S.term.lastOutputAt || 0) < 2000)) return null;
+    return { title: `End ${PROV().cliName}?`, body: `${PROV().cliName} is still writing output. Ending it now stops that reply.`, ok: 'End process', danger: true };
+  }
+  window.CMEndConfirm = endConfirm;
+
+  // ---------------------------------------------------------------- S9 plan usage, S10 account
+  function usageSummary() {
+    const ws = S.plan?.limits?.length ? S.plan.limits : (S.limits?.windows || []);
+    return ws.map(w => `${w.label}: ${Math.round(w.percent || 0)}%${w.resetsAt ? ', ' + until(w.resetsAt) : ''}`).join('\n');
+  }
+  CM.register('limits', {
+    priority: 50, match: t => t.closest('#limits'), label: 'Plan usage',
+    build: () => [
+      { id: 'refresh', label: 'Refresh now', icon: 'refresh', run: () => { loadLimits(); loadPlan(true); if (S.current && !S.runId) loadContext(S.current, true); } },
+      { id: 'copy', label: 'Copy usage summary', icon: 'copy', enabled: !!usageSummary(), hint: 'No usage yet', run: () => copyText(usageSummary(), 'usage') },
+      CM.sep(),
+      { id: 'page', label: 'Open usage page', icon: 'globe', visible: PROV().id === 'claude', run: () => CMA.openUrl('https://claude.ai/settings/usage') },
+      { id: 'term', label: 'Show /usage in terminal', icon: 'terminal', visible: caps().terminal !== false, run: () => openTerminal({ then: '/usage' }) },
+      CM.sep(),
+      { id: 'hide', type: 'checkbox', label: 'Show plan usage', checked: CFG.showLimits !== false, run: () => { CFG.showLimits = CFG.showLimits === false; saveCfg(); renderLimits(); } },
+    ],
+  });
+  const signOutConfirm = () => ({ title: `Sign out of ${PROV().displayName}?`, body: `Signs ${PROV().cliName} out on this computer (runs its own logout in a terminal).`, ok: 'Sign out', danger: true });
+  window.CMSignOutConfirm = signOutConfirm;
+  CM.register('account', {
+    priority: 50, match: t => t.closest('#account'), label: 'Account',
+    build: () => {
+      const email = S.auth?.json?.email;
+      return [
+        { id: 'settings', label: 'Settings…', icon: 'gear', run: () => openSettings() },
+        { id: 'email', label: 'Copy email', icon: 'copy', visible: !!email, run: () => copyText(email, 'email') },
+        { id: 'refresh', label: 'Refresh account status', icon: 'refresh', run: () => { loadAuth(); loadCatalog(true); } },
+        CM.sep(),
+        { id: 'login', label: 'Sign in / switch account…', icon: 'login', visible: !!caps().auth, run: () => openTerminal({ kind: 'login', label: `${PROV().cliName} auth login` }) },
+        { id: 'logout', label: 'Sign out…', icon: 'logout', visible: !!caps().auth && !!email, confirm: signOutConfirm(), run: () => openTerminal({ kind: 'logout', label: `${PROV().cliName} auth logout` }) },
+        CM.sep(),
+        { id: 'web', label: 'Open claude.ai', icon: 'globe', visible: PROV().id === 'claude', run: () => CMA.openUrl('https://claude.ai') },
+      ];
+    },
+  });
+
+  // ---------------------------------------------------------------- keyboard model for the list
+  const items = () => $$('#list .item');
+  function focusItem(el) {
+    if (!el) return;
+    items().forEach(x => x.setAttribute('tabindex', x === el ? '0' : '-1'));
+    el.focus(); el.scrollIntoView({ block: 'nearest' });
+  }
+  $('#list').addEventListener('keydown', async e => {
+    if (e.target.closest('input')) return; // rename field
+    const it = e.target.closest('.item');
+    const gh = e.target.closest('.ghead');
+    if (gh && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); gh.click(); return; }
+    if (!it) return;
+    const s = sess(it.dataset.id); if (!s) return;
+    const mod = e.ctrlKey || e.metaKey, k = e.key;
+    const list = items(), i = list.indexOf(it);
+    const run = async fn => { e.preventDefault(); try { await fn(); } catch (err) { toast(err.message); } const again = $(`#list .item[data-id="${s.id}"]`); if (again) focusItem(again); };
+    if (k === 'ArrowDown') { e.preventDefault(); focusItem(list[Math.min(i + 1, list.length - 1)]); }
+    else if (k === 'ArrowUp') { e.preventDefault(); focusItem(list[Math.max(i - 1, 0)]); }
+    else if (k === 'Home') { e.preventDefault(); focusItem(list[0]); }
+    else if (k === 'End') { e.preventDefault(); focusItem(list[list.length - 1]); }
+    else if (k === 'Enter' && !mod) { e.preventDefault(); openSession(s.id); }
+    else if (k === 'F2') { e.preventDefault(); S.renaming = s.id; renderList(); }
+    else if (k === 'Delete' && !s.running) { e.preventDefault(); if (await confirmDialog(trashConfirm([s.id]))) run(() => trash([s.id])); }
+    else if (mod && e.shiftKey && k.toLowerCase() === 'p' && !s.archived) run(() => setPin([s.id], !s.pinned));
+    else if (mod && e.shiftKey && k.toLowerCase() === 'u' && s.id !== S.current) run(() => toggleUnread(s));
+    else if (mod && e.shiftKey && k.toLowerCase() === 'a') run(() => setArchived([s.id], !s.archived));
+  });
+})();

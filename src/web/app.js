@@ -19,8 +19,64 @@ try {
     localStorage.removeItem(k);
   }
 } catch {}
-function toast(t) { const el = $('#toast'); el.textContent = t; el.classList.add('on'); clearTimeout(el._t); el._t = setTimeout(() => el.classList.remove('on'), 1800); }
-async function copyText(t, what) { try { await navigator.clipboard.writeText(t); toast(what ? `Copied ${what}` : 'Copied'); } catch { prompt('Copy:', t); } }
+// toast(text) or toast(text, { undo: async () => {...} }): reversible actions get an Undo button
+// and stay up for 5s instead of 1.8s.
+function toast(t, o = {}) {
+  const el = $('#toast');
+  el.innerHTML = `<span>${esc(t)}</span>` + (o.undo ? '<button class="tundo" type="button">Undo</button>' : '');
+  el.classList.toggle('hasundo', !!o.undo);
+  el.classList.add('on'); clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.remove('on'), o.undo ? 5000 : 1800);
+  if (o.undo) el.querySelector('.tundo').onclick = async () => {
+    el.classList.remove('on');
+    try { await o.undo(); toast('Undone'); } catch (e) { toast(e.message || String(e)); }
+  };
+}
+// Desktop: the main process clipboard (works unfocused, no permission prompt). Web: the async API.
+const BRIDGE = window.prompter || null;
+async function writeClipboard(t) { if (BRIDGE?.clipboard) return BRIDGE.clipboard.writeText(t); return navigator.clipboard.writeText(t); }
+async function copyText(t, what) { try { await writeClipboard(String(t ?? '')); toast(what ? `Copied ${what}` : 'Copied'); } catch { prompt('Copy:', t); } }
+/** Plain text plus HTML (pastes formatted into rich editors, as Markdown into plain ones). */
+async function copyRich({ text, html }, what) {
+  try {
+    if (BRIDGE?.clipboard) await BRIDGE.clipboard.write({ text, html });
+    else await navigator.clipboard.write([new ClipboardItem({ 'text/plain': new Blob([text], { type: 'text/plain' }), 'text/html': new Blob([html], { type: 'text/html' }) })]);
+    toast(what ? `Copied ${what}` : 'Copied');
+  } catch { copyText(text, what); }
+}
+async function readClipboard() { if (BRIDGE?.clipboard) return BRIDGE.clipboard.readText(); return navigator.clipboard.readText(); }
+/** Save text: desktop save dialog, web download. */
+async function saveTextFile(name, content, mime = 'text/plain') {
+  if (BRIDGE?.dialog) {
+    const ext = (name.match(/\.([\w]+)$/) || [])[1];
+    const p = await BRIDGE.dialog.saveText({ defaultPath: name, content, filters: ext ? [{ name: ext.toUpperCase(), extensions: [ext] }, { name: 'All files', extensions: ['*'] }] : undefined });
+    if (p) toast('Saved');
+    return;
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([content], { type: mime }));
+  a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+// In-app confirmation (a .modal, so the browser pane's native view hides while it shows).
+// c: { title, body, ok, danger, code, cancel } -> Promise<boolean>
+function confirmDialog(c) {
+  return new Promise(resolve => {
+    const m = $('#confirmModal');
+    $('#confirmTitle').textContent = c.title || 'Are you sure?';
+    $('#confirmBody').innerHTML = (c.body ? `<p>${esc(c.body).replace(/\n/g, '<br>')}</p>` : '') + (c.code ? `<pre class="ccode">${esc(c.code)}</pre>` : '');
+    const ok = $('#confirmOk'), cancel = $('#confirmCancel');
+    ok.textContent = c.ok || 'OK'; cancel.textContent = c.cancel || 'Cancel';
+    ok.classList.toggle('danger', !!c.danger);
+    const prev = document.activeElement;
+    const done = v => { m.classList.remove('on'); ok.onclick = cancel.onclick = m.onkeydown = m.onclick = null; if (prev && prev.focus) prev.focus({ preventScroll: true }); resolve(v); };
+    ok.onclick = () => done(true); cancel.onclick = () => done(false);
+    m.onclick = e => { if (e.target === m) done(false); };
+    m.onkeydown = e => { if (e.key === 'Escape') { e.stopPropagation(); done(false); } };
+    m.classList.add('on');
+    (c.danger ? cancel : ok).focus();
+  });
+}
 const fmtK = n => n == null ? '?' : n >= 1e6 ? (n / 1e6).toFixed(n % 1e6 ? 1 : 0) + 'M' : n >= 1000 ? Math.round(n / 1000) + 'k' : String(n);
 const money = n => n == null ? '' : '$' + (n < 1 ? n.toFixed(3) : n.toFixed(2));
 function ago(ms) { const s = (Date.now() - ms) / 1000; if (s < 60) return 'now'; if (s < 3600) return Math.floor(s / 60) + 'm'; if (s < 86400) return Math.floor(s / 3600) + 'h'; if (s < 604800) return Math.floor(s / 86400) + 'd'; return Math.floor(s / 604800) + 'w'; }
@@ -87,7 +143,7 @@ const S = {
 };
 
 // ============================================================ data loading
-async function loadSessions() { try { S.sessions = await getJSON('/api/sessions'); } catch { return; } if (!S.renaming && !$('#cmenu').classList.contains('on')) renderList(); if (!S.current && !$('#setup')?.matches(':hover')) renderSetup(); }
+async function loadSessions() { try { S.sessions = await getJSON('/api/sessions'); } catch { return; } if (!S.renaming && !(window.CM && CM.isOpen())) renderList(); if (!S.current && !$('#setup')?.matches(':hover')) renderSetup(); }
 async function loadCatalog(refresh) { try { S.catalog = await getJSON('/api/catalog' + (refresh ? '?refresh' : '')); store.set('prompter.catalogCache', { ...S.catalog, commands: [] }); } catch {} syncPills(); renderAccount(); }
 async function loadPrompts() { if (!S.prompts) { try { S.prompts = await getJSON('/api/prompts'); } catch { S.prompts = []; } } return S.prompts; }
 async function loadPrintCmds() { try { S.printCmds = await getJSON('/api/commands'); } catch {} }
@@ -120,14 +176,15 @@ function markSeen(id) {
 function itemHtml(s) {
   const unread = isUnread(s);
   const title = S.renaming === s.id ? `<input value="${esc(s.title)}" data-rename="${s.id}">` : esc(s.title);
-  return `<div class="item ${s.id === S.current ? 'active' : ''} ${unread ? 'unread' : ''}" data-id="${s.id}" title="${esc(s.title)}${s.cwd ? '\n' + esc(tilde(s.cwd)) : ''}">
-    ${s.running ? '<span class="spin"></span>' : unread ? '<span class="udot"></span>' : ''}<span class="t">${title}</span><span class="ago">${ago(s.mtime)}</span><button class="more" data-more="${s.id}" title="More">${icon('more')}</button></div>`;
+  // Rows are a roving-tabindex list: only the current session is in the tab order (see sidebar provider).
+  return `<div class="item ${s.id === S.current ? 'active' : ''} ${unread ? 'unread' : ''} ${S.bulk?.has(s.id) ? 'sel' : ''}" data-id="${s.id}" tabindex="${s.id === S.current ? 0 : -1}" role="option" aria-selected="${s.id === S.current}" title="${esc(s.title)}${s.cwd ? '\n' + esc(tilde(s.cwd)) : ''}">
+    ${s.running ? '<span class="spin"></span>' : unread ? '<span class="udot"></span>' : ''}<span class="t">${title}</span><span class="ago">${ago(s.mtime)}</span><button class="more" data-more="${s.id}" title="More actions" aria-haspopup="menu" aria-expanded="false" tabindex="-1">${icon('more')}</button></div>`;
 }
 function groupHtml(key, name, items, opts = {}) {
   const q = $('#search').value.trim();
   const closed = !q && (opts.defaultClosed ? !CFG.closedGroups.includes('open:' + key) : CFG.closedGroups.includes(key));
   const limit = S.showAllGroups.has(key) || q ? 1000 : (opts.limit || 8);
-  let html = `<div class="group ${closed ? 'closed' : ''}" data-key="${esc(key)}" data-defclosed="${opts.defaultClosed ? 1 : ''}"><div class="ghead" title="${esc(opts.title || name)}">${icon('chev', 'i chev')}${opts.icon ? icon(opts.icon, 'i') : ''}<span class="name">${esc(name)}</span><span class="count">${items.length}</span></div><div class="gitems">`;
+  let html = `<div class="group ${closed ? 'closed' : ''}" data-key="${esc(key)}" data-defclosed="${opts.defaultClosed ? 1 : ''}"><div class="ghead" tabindex="0" role="button" aria-expanded="${!closed}" title="${esc(opts.title || name)}">${icon('chev', 'i chev')}${opts.icon ? icon(opts.icon, 'i') : ''}<span class="name">${esc(name)}</span><span class="count">${items.length}</span></div><div class="gitems">`;
   html += items.slice(0, limit).map(itemHtml).join('');
   if (items.length > limit) html += `<div class="showmore" data-showall="${esc(key)}">Show ${items.length - limit} more</div>`;
   return html + '</div></div>';
@@ -153,28 +210,38 @@ function renderList() {
   }
   if (archived.length) html += groupHtml('__archived', 'Archived', archived, { icon: 'archive', defaultClosed: true, limit: 30 });
   $('#list').innerHTML = html || '<div class="showmore">No sessions</div>';
+  if (!$('#list .item[tabindex="0"]')) $('#list .item')?.setAttribute('tabindex', '0');
   const inp = $('#list input[data-rename]');
   if (inp) { inp.focus(); inp.select(); }
 }
 $('#list').addEventListener('click', e => {
   if (e.target.closest('input')) return;
   const more = e.target.closest('[data-more]');
-  if (more) { e.stopPropagation(); const r = more.getBoundingClientRect(); openSessionMenu(more.dataset.more, r.right, r.bottom); return; }
+  if (more) { e.stopPropagation(); CM.openFor(more.closest('.item'), more); return; }
   const it = e.target.closest('.item');
-  if (it) { openSession(it.dataset.id); document.body.classList.remove('sideopen'); return; }
+  if (it && (e.ctrlKey || e.metaKey || e.shiftKey)) { toggleBulk(it.dataset.id, e.shiftKey); return; }
+  if (it) { clearBulk(); openSession(it.dataset.id); document.body.classList.remove('sideopen'); return; }
   const sm = e.target.closest('[data-showall]');
   if (sm) { S.showAllGroups.add(sm.dataset.showall); renderList(); return; }
   const gh = e.target.closest('.ghead');
   if (gh) {
     const g = gh.parentElement, key = g.dataset.key, tok = g.dataset.defclosed ? 'open:' + key : key;
     CFG.closedGroups = CFG.closedGroups.includes(tok) ? CFG.closedGroups.filter(x => x !== tok) : [...CFG.closedGroups, tok];
-    saveCfg(); g.classList.toggle('closed');
+    saveCfg(); g.classList.toggle('closed'); gh.setAttribute('aria-expanded', String(!g.classList.contains('closed')));
   }
 });
-$('#list').addEventListener('contextmenu', e => {
-  const it = e.target.closest('.item'); if (!it) return;
-  e.preventDefault(); openSessionMenu(it.dataset.id, e.clientX, e.clientY);
-});
+// Multi-selection for bulk menu actions: Ctrl/Cmd+click toggles, Shift+click extends.
+function toggleBulk(id, range) {
+  S.bulk = S.bulk || new Set();
+  if (range && S.bulkAnchor) {
+    const ids = $$('#list .item').map(x => x.dataset.id), a = ids.indexOf(S.bulkAnchor), b = ids.indexOf(id);
+    if (a >= 0 && b >= 0) for (const x of ids.slice(Math.min(a, b), Math.max(a, b) + 1)) S.bulk.add(x);
+  } else if (S.bulk.has(id)) S.bulk.delete(id); else S.bulk.add(id);
+  S.bulkAnchor = id;
+  if (S.current && !S.bulk.size) S.bulkAnchor = null;
+  renderList();
+}
+function clearBulk() { if (S.bulk && S.bulk.size) { S.bulk.clear(); renderList(); } }
 $('#list').addEventListener('keydown', e => {
   const inp = e.target.closest('input[data-rename]'); if (!inp) return;
   if (e.key === 'Enter') { e.preventDefault(); finishRename(inp.dataset.rename, inp.value); }
@@ -183,69 +250,6 @@ $('#list').addEventListener('keydown', e => {
 $('#list').addEventListener('focusout', e => { const inp = e.target.closest('input[data-rename]'); if (inp && S.renaming) finishRename(inp.dataset.rename, inp.value); });
 $('#search').oninput = renderList;
 
-// ---------- session context menu (right click / ⋯) ----------
-function openSessionMenu(id, x, y) {
-  const s = S.sessions.find(z => z.id === id); if (!s) return;
-  const unread = isUnread(s);
-  const m = $('#cmenu');
-  const row = (act, ic, label, extra = '') => `<button class="mi ${extra}" data-act="${act}">${icon(ic)}<span class="mt"><b>${label}</b></span></button>`;
-  m.innerHTML = [
-    row('open', 'open', 'Open'),
-    row('terminal', 'terminal', 'Open in terminal'),
-    '<div class="msep"></div>',
-    row('pin', 'pin', s.pinned ? 'Unpin' : 'Pin'),
-    row('rename', 'rename', 'Rename…'),
-    row('unread', 'dot', unread ? 'Mark as read' : 'Mark as unread'),
-    row('archive', 'archive', s.archived ? 'Unarchive' : 'Archive'),
-    '<div class="msep"></div>',
-    row('copyresume', 'terminal', 'Copy resume command'),
-    row('copyid', 'id', 'Copy session ID'),
-    s.cwd ? row('copypath', 'copy', 'Copy folder path') : '',
-    s.cwd ? row('openfolder', 'folder', 'Open folder') : '',
-    row('newhere', 'plus', 'New session in this folder'),
-    '<div class="msep"></div>',
-    row('trash', 'trash', 'Delete…', 'danger'),
-  ].join('');
-  m.dataset.id = id;
-  m.classList.add('on');
-  const r = m.getBoundingClientRect();
-  m.style.left = Math.min(x, innerWidth - r.width - 8) + 'px';
-  m.style.top = Math.min(y, innerHeight - r.height - 8) + 'px';
-  $$('.item.menuopen').forEach(el => el.classList.remove('menuopen'));
-  $(`.item[data-id="${id}"]`)?.classList.add('menuopen');
-}
-function closeSessionMenu() { $('#cmenu').classList.remove('on'); $$('.item.menuopen').forEach(el => el.classList.remove('menuopen')); }
-$('#cmenu').addEventListener('click', async e => {
-  const b = e.target.closest('[data-act]'); if (!b) return;
-  const id = $('#cmenu').dataset.id, s = S.sessions.find(z => z.id === id);
-  closeSessionMenu();
-  if (!s) return;
-  try {
-    switch (b.dataset.act) {
-      case 'open': openSession(id); break;
-      case 'terminal': await openSession(id); openTerminal(); break;
-      case 'pin': await postJSON(`/api/session/${id}/pin`, { on: !s.pinned }); s.pinned = !s.pinned; renderList(); break;
-      case 'rename': S.renaming = id; renderList(); break;
-      case 'unread':
-        if (isUnread(s)) markSeen(id); else { CFG.unread = [...CFG.unread.filter(x => x !== id), id]; saveCfg(); }
-        renderList(); break;
-      case 'archive':
-        await postJSON(`/api/session/${id}/archive`, { on: !s.archived }); s.archived = !s.archived; if (s.archived) s.pinned = false;
-        renderList(); toast(s.archived ? 'Archived' : 'Unarchived'); break;
-      case 'copyresume': copyText(resumeCommand(s.cwd, id), 'resume command'); break;
-      case 'copyid': copyText(id, 'session ID'); break;
-      case 'copypath': copyText(s.cwd, 'path'); break;
-      case 'openfolder': await postJSON(`/api/session/${id}/open-folder`); break;
-      case 'newhere': newSession(s.cwd && !isScratch(s.cwd) ? s.cwd : null); break;
-      case 'trash':
-        if (!confirm(`Delete “${s.title}”?\n\nThe transcript moves to Prompter’s trash folder (${APP ? APP.paths.trash : 'trash'}), so it disappears from Claude Code and the desktop app. Move the file back to restore it.`)) return;
-        await postJSON(`/api/session/${id}/trash`);
-        S.sessions = S.sessions.filter(z => z.id !== id);
-        if (S.current === id) newSession();
-        renderList(); toast('Moved to Prompter trash'); break;
-    }
-  } catch (err) { toast(err.message); }
-});
 async function finishRename(id, value) {
   S.renaming = null;
   const s = S.sessions.find(z => z.id === id);
@@ -275,6 +279,7 @@ function renderLimits() {
   if (!ws.length) html += `<div class="note">Appears after your next reply.</div>`;
   for (const w of ws) html += limitRow(w, plan ? (w.usdPerPercent ? `≈${money(w.usdPerPercent)} of API-priced use per 1%` : 'Calibrating: needs a few percent of use in this window') : '');
   $('#limits').innerHTML = html;
+  $('#limits').hidden = CFG.showLimits === false;
 }
 function renderAccount() {
   const a = S.auth?.json;
@@ -290,12 +295,16 @@ function setCollapsed(c) {
 $('#collapseBtn').onclick = () => setCollapsed(true);
 $('#expandBtn').onclick = () => setCollapsed(innerWidth <= 760 ? false : !document.body.classList.contains('collapsed'));
 if (CFG.collapsed && innerWidth > 760) document.body.classList.add('collapsed');
+document.body.classList.toggle('hidethinking', CFG.showThinking === false);
 
 // ============================================================ thread rendering
 marked.setOptions({ gfm: true, breaks: false });
 // Code blocks: highlighted (language given or detected), line numbers, wrap toggle, copy,
 // and long blocks folded behind "Show all N lines".
 const FOLD_LINES = 24;
+// Data the context menus need that the rendered DOM loses: Markdown source of .md blocks, code
+// block source/language, tool input/output, and per-message ids (uuid, message id, usage).
+const MDSRC = new WeakMap(), CODE = new WeakMap(), TOOL = new WeakMap(), META = new WeakMap();
 function enhanceCode(code) {
   const pre = code.parentElement;
   const src = code.textContent.replace(/\n$/, '');
@@ -305,7 +314,9 @@ function enhanceCode(code) {
     else if (src.length < 6000) { const r = hljs.highlightAuto(src); if (r.relevance > 4) { code.innerHTML = r.value; lang = lang || r.language || ''; } }
   } catch {}
   const n = src.split('\n').length;
+  CODE.set(pre, { src, lang });
   pre.classList.add('codeblock');
+  pre.tabIndex = 0;
   const bar = document.createElement('div'); bar.className = 'bar';
   bar.innerHTML = `<span class="lang">${esc(lang || 'text')}</span><span class="lines">${n} line${n > 1 ? 's' : ''}</span><span class="sp"></span>`
     + `<button class="copy" data-wrap title="Wrap long lines">Wrap</button><button class="copy" data-copy>${icon('copy')}<span>Copy</span></button>`;
@@ -334,6 +345,7 @@ function enhanceCode(code) {
 }
 function md(src) {
   const t = document.createElement('div'); t.className = 'md';
+  MDSRC.set(t, String(src || ''));
   t.innerHTML = DOMPurify.sanitize(marked.parse(String(src || '')));
   t.querySelectorAll('a').forEach(a => { a.target = '_blank'; a.rel = 'noopener'; });
   t.querySelectorAll('pre > code').forEach(enhanceCode);
@@ -407,7 +419,8 @@ function makeTool(b) {
   const el = document.createElement('div');
   el.className = 'tool' + (body.open ? ' open' : '');
   el.dataset.name = b.name;
-  el.innerHTML = `<div class="head">${icon(info.ic, 'i ico')}<span class="verb">${esc(info.verb)}</span><span class="arg">${esc(String(info.arg || '').split('\n')[0])}</span><span class="stat">${body.stat || ''}<span class="pending"><span class="spin"></span></span></span>${icon('chev', 'i chev')}</div><div class="body">${body.html}</div>`;
+  TOOL.set(el, { id: b.id, name: b.name, input: b.input || {}, output: null, isError: false });
+  el.innerHTML = `<div class="head" tabindex="0">${icon(info.ic, 'i ico')}<span class="verb">${esc(info.verb)}</span><span class="arg">${esc(String(info.arg || '').split('\n')[0])}</span><span class="stat">${body.stat || ''}<span class="pending"><span class="spin"></span></span></span>${icon('chev', 'i chev')}</div><div class="body">${body.html}</div>`;
   el.querySelector('.head').onclick = () => el.classList.toggle('open');
   if (!S.runId || S.replaying) el.querySelector('.pending').remove();
   return el;
@@ -441,8 +454,10 @@ function applyResult(b) {
   el.querySelector('.pending')?.remove();
   if (b.is_error) el.classList.add('err');
   const name = el.dataset.name;
-  if (['Edit', 'MultiEdit', 'Write', 'TodoWrite'].includes(name) && !b.is_error) return;
-  let txt = resultText(b.content); if (txt.length > 30000) txt = txt.slice(0, 30000) + '\n… (truncated)';
+  if (['Edit', 'MultiEdit', 'Write', 'TodoWrite'].includes(name) && !b.is_error) { const td = TOOL.get(el); if (td) td.output = resultText(b.content); return; }
+  let txt = resultText(b.content);
+  const td = TOOL.get(el); if (td) { td.output = txt; td.isError = !!b.is_error; }
+  if (txt.length > 30000) txt = txt.slice(0, 30000) + '\n… (truncated)';
   const body = el.querySelector('.body');
   if (name === 'Bash') { const pre = body.querySelector('.term'); pre.insertAdjacentHTML('beforeend', `<span class="out">${esc(txt || '(no output)')}</span>`); if (b.is_error) pre.classList.add('err'); }
   else body.insertAdjacentHTML('beforeend', `<pre class="term ${b.is_error ? 'err' : ''}">${esc(txt)}</pre>`);
@@ -462,12 +477,21 @@ function sysNotice(text) {
   d.innerHTML = `<span class="dot ${status === 'completed' ? 'ok' : status ? 'bad' : ''}"></span><span class="st">Background task ${esc(status || 'update')}</span><span class="sm" title="${esc(summary)}">${esc(summary.slice(0, 160))}</span>`;
   return d;
 }
-function userBubble(text) {
-  const n = sysNotice(text); if (n) return n; const d = document.createElement('div'); d.className = 'msg user'; d.innerHTML = `<div class="bubble">${esc(text)}</div>`; return d; }
+function userBubble(text, rec) {
+  const n = sysNotice(text); if (n) return n;
+  const d = document.createElement('div'); d.className = 'msg user';
+  d.tabIndex = -1; d.setAttribute('role', 'article'); d.setAttribute('aria-label', 'Your message');
+  d.innerHTML = `<div class="bubble">${esc(text)}</div>`;
+  META.set(d, { text, uuid: rec?.uuid || null, parentUuid: rec?.parentUuid || null, ts: rec?.ts || null });
+  return d;
+}
 function lastAssistant() {
   const last = thread().lastElementChild;
   if (last && last.classList.contains('assistant') && !last.dataset.closed) return last;
-  const d = document.createElement('div'); d.className = 'msg assistant'; thread().appendChild(d); return d;
+  const d = document.createElement('div'); d.className = 'msg assistant';
+  d.tabIndex = -1; d.setAttribute('role', 'article'); d.setAttribute('aria-label', `${PROV().assistantName}'s reply`);
+  META.set(d, { records: [], uuids: [] });
+  thread().appendChild(d); return d;
 }
 function thinkPreview(text) { return String(text || '').replace(/\s+/g, ' ').trim().slice(0, 140); }
 function addThinking(c, text, live) {
@@ -527,15 +551,25 @@ function addMessage(rec) {
   }
   if (rec.type === 'divider') { closeAssistant(); thread().insertAdjacentHTML('beforeend', `<div class="divider">${esc(rec.text)}</div>`); return; }
   if (rec.type === 'user') {
-    if (typeof content === 'string') { if (!isNoise(content)) { flushTurnCost(); closeAssistant(); thread().appendChild(userBubble(content)); } return; }
+    if (typeof content === 'string') { if (!isNoise(content)) { flushTurnCost(); closeAssistant(); thread().appendChild(userBubble(content, rec)); } return; }
+    let isText = false;
     for (const b of content || []) {
       if (b.type === 'tool_result') { if (!seen('r:' + b.tool_use_id)) applyResult(b); }
-      else if (b.type === 'text' && !isNoise(b.text)) { flushTurnCost(); closeAssistant(); thread().appendChild(userBubble(b.text)); }
+      else if (b.type === 'text' && !isNoise(b.text)) { isText = true; flushTurnCost(); closeAssistant(); thread().appendChild(userBubble(b.text, rec)); }
     }
+    // Tool results belong to the reply in progress: its last uuid is where "Fork from here" cuts.
+    const la = thread().lastElementChild;
+    if (!isText && rec.uuid && la && la.classList.contains('assistant')) META.get(la)?.uuids.push(rec.uuid);
     return;
   }
   if (rec.type === 'assistant') {
     const mid = rec.message?.id || '';
+    const ma = META.get(lastAssistant());
+    if (ma) {
+      if (rec.uuid) ma.uuids.push(rec.uuid);
+      if (mid && !ma.records.some(r => r.id === mid)) ma.records.push({ id: mid, model: rec.message?.model, usage: rec.message?.usage, stop: rec.message?.stop_reason, ts: rec.ts || null, requestId: rec.requestId || null });
+      else if (mid) { const r = ma.records.find(x => x.id === mid); if (rec.message?.usage) r.usage = rec.message.usage; if (rec.message?.stop_reason) r.stop = rec.message.stop_reason; }
+    }
     for (const b of content || []) {
       const key = b.type === 'tool_use' ? 'u:' + b.id : b.type === 'text' ? 't:' + mid + ':' + b.text.length + ':' + b.text.slice(0, 40) : 'h:' + mid + ':' + (b.thinking || '').length;
       if (seen(key)) continue;
@@ -563,7 +597,7 @@ function onDelta(ev) {
 function flushLive() {
   rafPending = false; if (!S.live) return;
   const stick = nearBottom();
-  if (S.live.textEl) S.live.textEl.innerHTML = md(S.live.text).innerHTML;
+  if (S.live.textEl) { S.live.textEl.innerHTML = md(S.live.text).innerHTML; MDSRC.set(S.live.textEl, S.live.text); }
   if (S.live.thinkEl) setThinking(S.live.thinkEl, S.live.thinking);
   if (stick) scrollDown(true);
 }
@@ -627,7 +661,7 @@ function menuOpen(id) { return $('#' + id).classList.contains('on'); }
 function closeMenus(except) {
   for (const id of MENUS) if (id !== except) { $('#' + id).classList.remove('on'); $('#' + id).previousElementSibling?.classList.remove('open'); }
   $('#slash').classList.remove('on');
-  closeSessionMenu();
+  if (window.CM) CM.close({ refocus: false });
 }
 function toggleMenu(id, force) {
   const m = $('#' + id), open = force ?? !m.classList.contains('on');
@@ -768,7 +802,16 @@ RENDER.permMenu = () => {
   $('#permMenu').innerHTML = `<div class="mh">Permission mode</div>` + PERMS.map(([v, t, s]) =>
     `<button class="mi ${CFG.perm === v ? 'cur' : ''}" data-perm="${v}">${icon('check', 'i check')}<span class="mt"><b>${t}${!v && d ? ` <small>(${PERM_SHORT[d] || d})</small>` : ''}</b><small>${s}</small></span></button>`).join('');
 };
-$('#permMenu').addEventListener('click', e => { const b = e.target.closest('[data-perm]'); if (!b) return; CFG.perm = b.dataset.perm; saveCfg(); syncPills(); closeMenus(); });
+$('#permMenu').addEventListener('click', async e => { const b = e.target.closest('[data-perm]'); if (!b) return; closeMenus(); await setPerm(b.dataset.perm); });
+// Bypass runs every tool unasked: confirm once per session (and once for a new session).
+async function setPerm(v) {
+  if (v === 'bypassPermissions' && CFG.perm !== v && !(S.bypassOk || new Set()).has(S.current || '__new')) {
+    const ok = await confirmDialog({ title: 'Switch to Bypass?', body: 'Bypass runs every tool without asking, including shell commands and file deletion.', ok: 'Use Bypass', danger: true });
+    if (!ok) return false;
+    (S.bypassOk = S.bypassOk || new Set()).add(S.current || '__new');
+  }
+  CFG.perm = v; saveCfg(); syncPills(); return true;
+}
 
 // ---------- model ----------
 // S.models = { models: [{ id, label, aliases, catalog, pricing, has1m, sessions, usedAt, status, checking }], settingsModel, defaultModel }
@@ -1148,7 +1191,7 @@ function renderSettings() {
       </div>
       ${j.model ? `<div class="note ${S.models?.settingsModelOffered === false ? 'warn' : ''}" style="margin-top:8px">Your settings pick <code>${esc(j.model)}</code> as the default model${S.models?.settingsModelOffered === false ? ', which your account doesn’t offer. The CLI lists it only because of this setting' : ''}. Choose “CLI default” or a model your account has.</div>` : ''}
     </section>
-    <section><h4>settings.json <span>full file; a backup of the previous version is kept next to it as settings.json.prompter-backup</span></h4><textarea class="fi mono" id="setText" rows="16" spellcheck="false">${esc(st.text)}</textarea>
+    <section><h4>settings.json <span>full file; a backup of the previous version is kept next to it as settings.json.prompter-backup</span></h4><textarea class="fi mono" id="setText" data-ctx-field="settingsText" rows="16" spellcheck="false">${esc(st.text)}</textarea>
       <div style="display:flex;gap:8px;margin-top:8px;align-items:center"><span class="note" id="setMsg"></span><span class="sp"></span><button class="linkbtn" id="setRevert">Revert</button><button class="pill" id="setSave">Save file</button></div></section>
     <section><h4>Prompter</h4>
       <div class="sgrid" style="margin-bottom:10px"><label>Appearance</label><div class="seg" id="themeSeg" style="max-width:280px">${[['system', 'System'], ['dark', 'Dark'], ['light', 'Light']].map(([v, t]) => `<button data-theme="${v}" class="${themePref() === v ? 'on' : ''}">${t}</button>`).join('')}</div>
@@ -1194,7 +1237,7 @@ $('#setModal').addEventListener('click', async e => {
     return;
   }
   const acct = e.target.closest('[data-acct]');
-  if (acct) { $('#setModal').classList.remove('on'); if (acct.dataset.acct === 'login') openTerminal({ kind: 'login', label: 'claude auth login' }); else if (confirm('Sign out of Claude Code on this computer?')) openTerminal({ kind: 'logout', label: 'claude auth logout' }); return; }
+  if (acct) { $('#setModal').classList.remove('on'); if (acct.dataset.acct === 'login') openTerminal({ kind: 'login', label: 'claude auth login' }); else confirmDialog(CMSignOutConfirm()).then(ok => { if (ok) openTerminal({ kind: 'logout', label: `${PROV().cliName} auth logout` }); }); return; }
   if (e.target.closest('#setRevert')) { $('#setText').value = S.settings.text; $('#setMsg').textContent = 'Reverted'; return; }
   if (e.target.closest('#setRecheck')) { loadModels({ recheck: true }); toast('Checking models in the background'); return; }
   if (e.target.closest('#setSave')) {
@@ -1306,9 +1349,11 @@ function cacheState() {
   const cost = per ? { cold: m.contextTokens * per.write / 1e6, warm: m.contextTokens * per.read / 1e6 } : null;
   return { ttl, age, left: ttl - age, cold: age >= ttl || !!switching || instrChange, switching, instrChange, tokens: m.contextTokens, ratio: ttl >= 3600e3 ? 20 : 12.5, cost };
 }
+// "Dismiss for this session" hides the bar until the reason changes (e.g. idle -> model switch).
+const cacheReason = c => !c.cold ? 'warm' : c.switching ? 'switch:' + c.switching.to : c.instrChange && c.age < c.ttl ? 'instr' : 'idle';
 function updateCache() {
   const bar = $('#cacheBar'), c = cacheState();
-  if (!c || document.body.classList.contains('busy') || warnMode() === 'off') { bar.className = ''; bar.innerHTML = ''; return; }
+  if (!c || document.body.classList.contains('busy') || warnMode() === 'off' || (CFG.cacheDismissed || {})[S.current] === cacheReason(c)) { bar.className = ''; bar.innerHTML = ''; return; }
   if (!c.cold) {
     bar.className = 'warm' + (c.left < 10 * 60e3 ? ' soon' : '');
     bar.innerHTML = `<span class="dot"></span>Conversation cached for ${dur(c.left)} more`;
@@ -1397,7 +1442,7 @@ function updateSlash(reset) {
   el.classList.add('on');
   el.querySelector('.sel')?.scrollIntoView({ block: 'nearest' });
 }
-function pickSlash(i) { const it = S.slash.items[i]; if (!it) return; $('#input').value = '/' + it.name + ' '; $('#slash').classList.remove('on'); $('#input').focus(); autosize(); validateSend(); }
+function pickSlash(i) { const it = S.slash.items[i]; if (!it) return; CFG.slashUse = CFG.slashUse || {}; CFG.slashUse[it.name] = (CFG.slashUse[it.name] || 0) + 1; saveCfg(); $('#input').value = '/' + it.name + ' '; $('#slash').classList.remove('on'); $('#input').focus(); autosize(); validateSend(); }
 $('#slash').addEventListener('click', e => { const o = e.target.closest('[data-i]'); if (o) pickSlash(+o.dataset.i); });
 function slashKey(e) {
   if (!$('#slash').classList.contains('on')) return false;
@@ -1535,9 +1580,10 @@ function xtermTheme() {
 window.addEventListener('prompter-theme', () => { if (S.xterm) S.xterm.options.theme = xtermTheme(); });
 function ensureXterm() {
   if (S.xterm) return S.xterm;
-  const t = new Terminal({ fontFamily: '"JetBrains Mono", ui-monospace, Menlo, Consolas, monospace', fontSize: 13, cursorBlink: true, scrollback: 5000,
+  const t = new Terminal({ fontFamily: '"JetBrains Mono", ui-monospace, Menlo, Consolas, monospace', fontSize: 13, cursorBlink: true, scrollback: 5000, rightClickSelectsWord: /Mac/.test(navigator.platform),
     theme: xtermTheme() });
   const fit = new FitAddon.FitAddon(); t.loadAddon(fit); t.open($('#termHost'));
+  t.attachCustomKeyEventHandler(ev => !(window.CMTermKey && window.CMTermKey(ev, null))); // Ctrl+Shift+C/V
   let chain = Promise.resolve(), pending = '';
   t.onData(data => {
     if (!S.term || S.term.done) return;
@@ -1579,7 +1625,7 @@ async function openTerminal({ kind = 'claude', label, then } = {}) {
     if (m.d) {
       const bin = atob(m.d), bytes = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      t.write(bytes);
+      t.write(bytes); term.lastOutputAt = Date.now();
       if (!term.gotOutput) { term.gotOutput = true; if (term.queued) { const cmd = term.queued; term.queued = null; setTimeout(() => sendToTerm(cmd), 1800); } }
     }
     if (m.exit !== undefined) {
@@ -1598,7 +1644,7 @@ function sendToTerm(text) {
 }
 async function killTerm() { if (!S.term || S.term.done) return; await postJSON(`/api/term/${S.term.id}/kill`).catch(() => {}); S.term.done = true; S.term.es?.close(); }
 $('#termRestart').onclick = async () => { const k = S.term?.kind || 'claude'; await killTerm(); S.term = null; openTerminal({ kind: k }); };
-$('#termKill').onclick = () => killTerm();
+$('#termKill').onclick = async () => { const c = window.CMEndConfirm && CMEndConfirm(); if (c && !(await confirmDialog(c))) return; killTerm(); };
 
 // Provider-specific labels, so the UI doesn't hardcode one agent.
 function applyProvider() {
