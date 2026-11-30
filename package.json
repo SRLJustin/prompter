@@ -13,6 +13,7 @@
     "url": "https://github.com/roe69/prompter.git"
   },
   "main": "electron/main.js",
+  "desktopName": "prompter.desktop",
   "engines": {
     "node": ">=18.17"
   },
@@ -23,7 +24,28 @@
     "check": "node scripts/check.js",
     "test": "node --test",
     "rebuild": "node scripts/rebuild-native.js",
-    "postinstall": "node scripts/rebuild-native.js"
+    "postinstall": "node scripts/rebuild-native.js",
+    "icons": "node scripts/make-icons.js",
+    "package": "electron-forge package",
+    "make": "electron-forge make",
+    "make:win": "electron-forge make --platform=win32",
+    "make:win:x64": "electron-forge make --platform=win32 --arch=x64",
+    "make:win:arm64": "electron-forge make --platform=win32 --arch=arm64",
+    "make:mac": "electron-forge make --platform=darwin",
+    "make:mac:x64": "electron-forge make --platform=darwin --arch=x64",
+    "make:mac:arm64": "electron-forge make --platform=darwin --arch=arm64",
+    "package:win:x64": "electron-forge package --platform=win32 --arch=x64",
+    "package:win:arm64": "electron-forge package --platform=win32 --arch=arm64",
+    "package:mac:x64": "electron-forge package --platform=darwin --arch=x64",
+    "package:mac:arm64": "electron-forge package --platform=darwin --arch=arm64",
+    "package:linux": "electron-builder --linux --dir --publish never",
+    "package:linux:x64": "electron-builder --linux --x64 --dir --publish never",
+    "package:linux:arm64": "electron-builder --linux --arm64 --dir --publish never",
+    "build:appimage": "electron-builder --linux AppImage --publish never",
+    "build:linux": "electron-builder --linux AppImage deb rpm --publish never",
+    "build:linux:x64": "electron-builder --linux AppImage deb rpm --x64 --publish never",
+    "build:linux:arm64": "electron-builder --linux AppImage deb rpm --arm64 --publish never",
+    "verify:package": "node scripts/verify-package.js"
   },
   "dependencies": {
     "@fontsource/inter": "^5.3.0",
@@ -37,7 +59,74 @@
     "node-pty": "^1.1.0"
   },
   "devDependencies": {
+    "@electron-forge/cli": "^7.11.2",
+    "@electron-forge/maker-dmg": "^7.11.2",
+    "@electron-forge/maker-squirrel": "^7.11.2",
+    "@electron-forge/maker-zip": "^7.11.2",
+    "@electron/asar": "^4.3.4",
     "@electron/rebuild": "^4.2.1",
-    "electron": "44.11.6"
+    "@resvg/resvg-js": "^2.6.2",
+    "electron": "44.11.6",
+    "electron-builder": "^26.18.0"
+  },
+  "config": {
+    "forge": "./forge.config.js"
+  },
+  "build": {
+    "appId": "com.roe69.prompter",
+    "productName": "Prompter",
+    "executableName": "prompter",
+    "copyright": "Copyright © 2026 roe69. Not affiliated with Anthropic.",
+    "asar": true,
+    "asarUnpack": [
+      "**/node_modules/node-pty/**"
+    ],
+    "afterPack": "./scripts/electron-builder-afterpack.js",
+    "publish": null,
+    "directories": {
+      "output": "dist",
+      "buildResources": "build/resources"
+    },
+    "files": [
+      "package.json",
+      "electron/**/*",
+      "src/**/*",
+      "build/icon.png",
+      "!**/*.{md,map,log}",
+      "!node_modules/node-pty/prebuilds{,/**/*}",
+      "!node_modules/node-pty/third_party{,/**/*}",
+      "!node_modules/node-pty/{src,deps,typings,scripts}{,/**/*}",
+      "!node_modules/node-pty/binding.gyp",
+      "!node_modules/node-pty/build/Release/{obj.target,.deps}{,/**/*}"
+    ],
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb",
+        "rpm"
+      ],
+      "icon": "build/icons/png",
+      "category": "Development",
+      "maintainer": "roe69",
+      "description": "Desktop front end for coding-agent CLIs (Claude Code today; more providers welcome). Not affiliated with Anthropic.",
+      "synopsis": "Desktop front end for coding-agent CLIs"
+    },
+    "appImage": {
+      "artifactName": "Prompter-${version}-linux-${arch}.AppImage"
+    },
+    "deb": {
+      "artifactName": "Prompter-${version}-linux-${arch}.deb",
+      "fpm": [
+        "--deb-compression-level",
+        "1"
+      ]
+    },
+    "rpm": {
+      "artifactName": "Prompter-${version}-linux-${arch}.rpm",
+      "fpm": [
+        "--rpm-compression-level",
+        "1"
+      ]
+    }
   }
 }

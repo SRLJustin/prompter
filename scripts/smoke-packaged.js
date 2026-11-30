@@ -1,0 +1,42 @@
+#!/usr/bin/env node
+'use strict';
+// Launches a packaged Prompter with --smoke and checks its report: the UI loaded with its
+// libraries, a terminal tab opened and printed output (so node-pty loads from app.asar.unpacked),
+// and the browser pane opened a page. Used by CI on every platform after packaging.
+//
+// Usage: node scripts/smoke-packaged.js <path to the app executable>
+// On Linux CI run it under xvfb-run. Uses a throwaway profile (the app's smoke mode does that).
+
+const { spawn } = require('child_process');
+
+const exe = process.argv[2];
+if (!exe) { console.error('usage: smoke-packaged.js <app executable>'); process.exit(2); }
+const TIMEOUT_MS = Number(process.env.PROMPTER_SMOKE_TIMEOUT_MS || 120000);
+
+const child = spawn(exe, ['--smoke'], { env: { ...process.env, PROMPTER_SMOKE: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
+let out = '';
+child.stdout.on('data', d => { out += d; process.stdout.write(d); });
+child.stderr.on('data', d => process.stderr.write(d));
+const timer = setTimeout(() => { console.error(`[smoke] timed out after ${TIMEOUT_MS}ms`); child.kill(); process.exit(1); }, TIMEOUT_MS);
+
+child.on('error', e => { console.error(`[smoke] could not start ${exe}: ${e.message}`); process.exit(1); });
+child.on('close', code => {
+  clearTimeout(timer);
+  const line = out.split(/\r?\n/).find(l => l.startsWith('PROMPTER_SMOKE '));
+  if (!line) { console.error(`[smoke] no PROMPTER_SMOKE report (exit ${code})`); process.exit(1); }
+  const r = JSON.parse(line.slice('PROMPTER_SMOKE '.length));
+  const ui = r.ui || {};
+  const checks = {
+    'UI loaded': ui.title === 'Prompter',
+    'desktop bridge': ui.bridge === true,
+    'UI libraries': !!ui.libs && Object.values(ui.libs).every(t => t !== 'undefined'),
+    'pty backend is node-pty': !!ui.app && ui.app.backend === 'node-pty',
+    'terminal printed output': !!ui.terminal && ui.terminal.text === true,
+    'browser pane opened': !!ui.browser && ui.browser.open === true && ui.browser.tabs.length > 0,
+    'no page errors': Array.isArray(r.errors) && r.errors.length === 0,
+  };
+  let failed = 0;
+  for (const [name, ok] of Object.entries(checks)) { console.log(`[smoke] ${ok ? 'ok  ' : 'FAIL'} ${name}`); if (!ok) failed++; }
+  if (r.errors && r.errors.length) console.log(`[smoke] errors: ${JSON.stringify(r.errors)}`);
+  process.exit(failed ? 1 : 0);
+});
