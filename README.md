@@ -1,41 +1,94 @@
-# Claude Deck
+# Prompter
 
-Local web UI over the real `claude` CLI. Every turn runs `claude -p --resume <id> --output-format stream-json`, so sessions use the CLI's own system prompt, settings (`~/.claude/settings.json`), CLAUDE.md, plugins, hooks and login. No dependencies beyond Node 18+.
+A desktop front end for coding-agent CLIs. Prompter runs **your own installed agent CLI** with **your own login** and gives it a chat UI, a real terminal view, session history, model and cost information, and settings editors.
+
+Today Prompter supports one provider: **Claude Code** (the `claude` CLI). The code is built around a provider interface so other agents (Codex CLI, Gemini CLI, Aider, OpenCode, …) can be added. **If you use another agent, please contribute a provider** — see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+> Prompter is an independent project. It is **not affiliated with, endorsed by, or sponsored by Anthropic**. "Claude" and "Claude Code" are trademarks of Anthropic and are used here only to name the CLI Prompter can drive.
+
+## How it works
+
+- Chat turns run `claude -p --output-format stream-json --resume <id>` and stream the reply to the UI. Sessions use the CLI's own system prompt, settings (`~/.claude/settings.json`), CLAUDE.md, plugins, hooks and login.
+- The Terminal view runs the interactive CLI in a pseudo-terminal, so every slash command (`/login`, `/model`, `/config`…) works.
+- Session lists and transcripts are read from the CLI's own files (`~/.claude/projects`).
+
+### What Prompter never does
+
+- It never reads, copies, stores, proxies or transmits your Claude credentials or OAuth tokens. Sign-in and sign-out run the CLI's own `claude auth login` / `logout`.
+- It only launches the unmodified `claude` binary you installed. It doesn't bundle or patch it.
+- It serves only you, on this machine: the local server binds to `127.0.0.1`, checks the Host and Origin of every request, and requires a random per-launch token. It never routes requests for other users.
 
 ## Run
 
+Requirements: Node 18.17+ and the [Claude Code CLI](https://docs.claude.com/en/docs/claude-code) installed and signed in.
+
+Headless web mode (development):
+
 ```bash
-node server.js
+npm install      # optional: installs node-pty for the terminal view
+npm run web
 ```
 
-Open http://127.0.0.1:4747
+Open the printed link (`http://127.0.0.1:4747/?token=…`). It signs that browser in with an HttpOnly cookie; the token changes every launch.
 
-- Inside the Claude desktop app: open that URL in the built-in browser pane.
-- As its own app window: in Chrome/Edge open the URL, then menu → "Install Claude Deck" (or Cast, save and share → Install page as app).
+The desktop app (Electron) is the main way to use Prompter; packaging is set up separately.
+
+Environment variables:
+
+| Variable | Meaning |
+| --- | --- |
+| `PORT` | Port for web mode (default 4747, falls back to a free port). |
+| `PROMPTER_DATA_DIR` | Where Prompter keeps its state (default `~/.prompter`). |
+| `PROMPTER_TOKEN` | Fixed launch token instead of a random one (scripts, testing). |
+| `CLAUDE_BIN` | Path or name of the `claude` executable. |
+| `CLAUDE_ARGS` | Extra flags passed to every chat turn. |
+
+API clients other than the browser can send the token in an `X-Prompter-Token` header.
+
+### Platforms
+
+- **Windows**: finds `claude.exe` (native installer) or the npm `claude.cmd` shim. The terminal view needs `node-pty` (bundled in the desktop app).
+- **macOS / Linux**: the terminal view uses `node-pty` when available, else a small Python bridge (`python3`) in web mode.
+
+## Data
+
+Prompter's own state lives in its data dir (`~/.prompter` in web mode, the OS app-data folder in the desktop app):
+
+- `state.json`: pins, archive, preferences, model checks, plan usage.
+- `scratch/`: folders for "No folder" sessions.
+- `trash/`: transcripts you delete (move a file back to restore it).
+- `backups/`: the previous `settings.json` / `.claude.json` before Prompter edits them.
+
+Run options (model, effort, advanced flags…) are kept in the UI's local storage.
+
+## Features
+
+- **Sidebar**: pinned sessions (new sessions pin themselves), folders, archived. Right-click a session: open, open in terminal, pin, rename (same record as the CLI's `/rename`), mark unread, archive, copy resume command / ID / path, open folder, new session here, delete.
+- **Sidebar footer**: Chat / Terminal switch (Ctrl+`), plan usage bars, account with sign in / switch and sign out.
+- **Chat**: live token streaming, tool rows with diffs, todo checklists, highlighted code.
+- **New session**: pick a folder (or **No folder**) and an instruction set before the first message.
+- **Message bar**: folder, instructions (CLI default, captured prompts, custom, extra instructions), context usage ring, API-equivalent cost, permission mode, model picker (account models, favourites, effort, fast mode, 1M context), advanced options (fallback order, agent, output style, spend cap, env vars, tool lists, MCP, every other CLI flag, live command preview).
+- **Settings**: account, Claude Code defaults written to `~/.claude/settings.json`, a full editor for that file, Prompter preferences.
+- **Cache warning** when the prompt cache expired or a switch will re-send the whole context.
 
 Shortcuts: Enter send, Shift+Enter newline, Esc stop, Ctrl+K new session, Ctrl+B toggle sidebar, `/` command suggestions.
 
-Env vars: `PORT`, `HOST` (default `127.0.0.1`), `CLAUDE_BIN` (default `claude`), `CLAUDE_ARGS` (extra flags passed to every turn, e.g. `--append-system-prompt "..."`).
+## Layout
 
-## What it does
-
-- **Sidebar**: Pinned sessions first (sessions started in Deck pin themselves), then folders, then Archived. Right-click (or ⋯) a session: Open, Open in terminal, Pin, Rename (writes the same record as the CLI's `/rename`), Mark as unread/read, Archive, Copy resume command / session ID / folder path, Open folder, New session in this folder, Delete (moves the transcript to `~/.claude/deck-trash`).
-- **Sidebar footer**: Chat / Terminal switch (Ctrl+`), plan usage bars (5-hour / weekly, reported by the CLI after each reply), account with sign in / switch (`claude auth login`) and sign out.
-- **Chat**: full-width, live token streaming, tool rows with diffs, todo checklists, highlighted code.
-- **Terminal**: the real interactive CLI in a pseudo-terminal, so every slash command works (`/login`, `/model`, `/config`…). Interactive-only commands typed in chat open there.
-- **New session**: pick a folder (or **No folder**, a fresh scratch folder in `~/.claude-deck/scratch`) and an instruction set before the first message.
-- **Settings** (gear, bottom left): account, Claude Code defaults written to `~/.claude/settings.json`, and a full editor for that file (backup kept as `settings.json.deck-backup`).
-- **Message bar** (all dropups):
-  - Folder: `RoeLite (/mnt/e/GitHub/RoeLite)` with copy path, open folder, resume in terminal, copy resume command; for new sessions, pick or type a folder.
-  - Instructions: Session/CLI default, Claude Code CLI, Claude desktop app, or Custom, with an eye button to read each one, plus optional extra instructions. Works for new and existing sessions (existing ones use `--system-prompt-snapshot off`).
-  - Context ring: exact `/context` breakdown and session cost.
-  - Model: the models the CLI reports for the signed-in account, priced from the CLI's own price data, grouped Favourites (star any model) / Latest (newest per family) / Other, with that model's effort, fast mode and 1M options below. Optional access check per account.
-  - Advanced options: draggable fallback order, agent, output style, spend cap, custom model ID, env vars, tool allow/block lists, extra folders, MCP, setting sources and every other CLI flag, with a live command preview.
-- **Cache warning**: above the input when the prompt cache expired or a model/instructions switch will re-send the whole context; replies over 50k tokens need a second Send.
+```
+bin/web.js                      headless web mode
+src/server/index.js             start({ host, port, dataDir, token, platformHooks })
+src/server/routes.js            HTTP API
+src/server/security.js          Host/Origin checks, launch token
+src/server/runs.js              chat turns (SSE)
+src/server/terminals.js, pty.js interactive terminals (node-pty or python bridge)
+src/server/providers/           provider registry + interface
+src/server/providers/claude/    everything specific to the Claude Code CLI
+src/web/                        the UI
+```
 
 ## Notes
 
 - Chat turns use print mode (`claude -p`), whose built-in prompt is the Agent SDK flavour. For the interactive CLI's exact prompt, pick "CLI (interactive)" under Instructions, or use the Terminal view.
-- Deck strips `CLAUDE*` variables inherited from whatever launched it (e.g. the desktop app), so runs behave like a plain terminal.
-- Resumed sessions may keep the model they last used; the turn footer shows the model that actually ran.
-- Personal use only: keep it bound to 127.0.0.1 and don't share access. See Anthropic's Claude Code legal and compliance page.
+- Prompter strips `CLAUDE*` variables inherited from whatever launched it, so runs behave like a plain terminal.
+- Use of Claude Code through Prompter is subject to Anthropic's terms for your account. Keep Prompter for your own use; don't share access to it.
