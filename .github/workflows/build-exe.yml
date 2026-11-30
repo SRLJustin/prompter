@@ -1,25 +1,92 @@
 name: Build Windows EXE
 
-# One platform only, for testing a build without spending every runner. Publishes nothing;
-# the installers are attached to the run as artifacts. build-all.yml makes releases.
+# One platform only, mirroring installer-src's build-exe.yml: builds both Windows installers
+# UNSIGNED and attaches them (with sha256sums.txt) to the run. Publishes nothing; build-all.yml
+# makes signed releases. PROMPTER_HOSTED_RUNNERS=1 swaps the self-hosted labels for GitHub's.
 
 on:
   workflow_dispatch:
 
-concurrency:
-  group: build-exe-${{ github.ref }}
-  cancel-in-progress: true
-
-permissions: {}
+permissions:
+  contents: read
 
 jobs:
-  build:
-    uses: ./.github/workflows/build.yml
+  build-windows:
+    runs-on: ${{ fromJSON(matrix.runner) }}
+    strategy:
+      matrix:
+        include:
+          - arch: x64
+            runner: ${{ vars.PROMPTER_HOSTED_RUNNERS == '1' && '"windows-latest"' || '["self-hosted","win-build"]' }}
+            artifact_name: PrompterInstaller.exe
+          - arch: arm64
+            runner: '"windows-11-arm"'
+            artifact_name: PrompterInstaller-arm64.exe
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      # node-pty uses its N-API prebuilds on Windows; nothing is compiled.
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build Windows EXE (${{ matrix.arch }})
+        run: npm run make:win:${{ matrix.arch }}
+
+      - name: Verify package contents
+        run: node scripts/verify-package.js out --platform win32 --arch ${{ matrix.arch }}
+
+      - name: Stage artifact
+        shell: bash
+        run: |
+          mkdir -p staging
+          cp "out/make/squirrel.windows/${{ matrix.arch }}/${{ matrix.artifact_name }}" staging/
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-${{ matrix.artifact_name }}
+          path: staging/*
+          if-no-files-found: error
+          retention-days: 1
+
+  package:
+    needs: build-windows
+    runs-on: ${{ fromJSON(vars.PROMPTER_HOSTED_RUNNERS == '1' && '"ubuntu-24.04"' || '["self-hosted","linux-build"]') }}
     permissions:
-      contents: read
-      id-token: write
-    secrets: inherit
-    with:
-      windows: true
-      macos: false
-      linux: false
+      actions: write
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v7
+        with:
+          pattern: build-*
+          path: installers
+
+      - name: Collect all EXEs
+        run: |
+          mkdir -p bundle
+          find installers -type f -name '*.exe' -exec cp {} bundle/ \;
+          echo "=== Bundle contents ==="
+          ls -lh bundle/
+          cd bundle && sha256sum * > sha256sums.txt && cd ..
+          echo "=== Checksums ==="
+          cat bundle/sha256sums.txt
+
+      - name: Upload bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: Windows-Installers
+          path: bundle/*
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Delete intermediate artifacts
+        uses: geekyeggo/delete-artifact@v6
+        with:
+          name: build-*

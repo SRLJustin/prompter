@@ -42,6 +42,8 @@
     "package:linux:x64": "electron-builder --linux --x64 --dir --publish never",
     "package:linux:arm64": "electron-builder --linux --arm64 --dir --publish never",
     "build:appimage": "electron-builder --linux AppImage --publish never",
+    "build:appimage:x64": "electron-builder --linux AppImage --x64 --publish never",
+    "build:appimage:arm64": "electron-builder --linux AppImage --arm64 --publish never",
     "build:linux": "electron-builder --linux AppImage deb rpm --publish never",
     "build:linux:x64": "electron-builder --linux AppImage deb rpm --x64 --publish never",
     "build:linux:arm64": "electron-builder --linux AppImage deb rpm --arm64 --publish never",
@@ -84,6 +86,9 @@
     ],
     "afterPack": "./scripts/electron-builder-afterpack.js",
     "publish": null,
+    "toolsets": {
+      "appimage": "1.0.2"
+    },
     "directories": {
       "output": "dist",
       "buildResources": "build/resources"
@@ -113,17 +118,17 @@
       "synopsis": "Desktop front end for coding-agent CLIs"
     },
     "appImage": {
-      "artifactName": "Prompter-${version}-linux-${arch}.AppImage"
+      "artifactName": "PrompterInstaller-${arch}.AppImage"
     },
     "deb": {
-      "artifactName": "Prompter-${version}-linux-${arch}.deb",
+      "artifactName": "PrompterInstaller-${arch}.deb",
       "fpm": [
         "--deb-compression-level",
         "1"
       ]
     },
     "rpm": {
-      "artifactName": "Prompter-${version}-linux-${arch}.rpm",
+      "artifactName": "PrompterInstaller-${arch}.rpm",
       "fpm": [
         "--rpm-compression-level",
         "1"

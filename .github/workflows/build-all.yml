@@ -1,101 +1,687 @@
 name: Build All Installers
 
-# Builds Windows (x64, arm64), macOS (x64, arm64) and Linux (x64, arm64) installers, then
-# publishes them with SHA256SUMS.txt to a GitHub Release:
-#   - pushing a tag vX.Y.Z publishes release vX.Y.Z (a pre-release when the tag has a "-"),
-#   - a manual run publishes nothing unless "draft_release" is ticked, which creates or refreshes
-#     a DRAFT release for the package.json version.
-# Signing follows the repository's configuration (docs/SIGNING.md); unsigned when absent.
-
-on:
-  push:
-    tags: ['v*']
-  workflow_dispatch:
-    inputs:
-      draft_release:
-        description: 'Create/refresh a draft GitHub Release for the package.json version'
-        type: boolean
-        default: false
-
-# Two runs for the same ref would race on the same release: serialize, never cancel a sync
-# half-way through.
+# Mirrors RoeLite's installer-src build-all.yml: lint + preflight, then Windows (x64, arm64),
+# macOS (x64, arm64) and Linux (x64, arm64) built side by side, then one package job that
+# checksums the full set of ten installers and publishes it. Dropped from the RoeLite original
+# because Prompter has no equivalent: the code-only/hot-payload path (bundle fingerprint,
+# pack-hot-payload, signed app manifest, signed checksums), obfuscation/asarmor, and the
+# jxa-helper jobs. docs/BUILDING.md describes the setup this needs.
+#
+# Signing: Windows is EV-signed exactly as RoeLite's installer is (Cloud KMS key RoeLite-27 via
+# jsign + kmsp11, see docs/SIGNING.md). macOS is intentionally neither signed nor notarized.
+#
+# Runners: the same labels as installer-src. They belong to the RoeLite69 organization and only
+# serve this repository once registered to it; set the repository variable
+# PROMPTER_HOSTED_RUNNERS=1 to run every job on GitHub-hosted runners instead.
+#
+# Serialize rather than cancel: a half-finished draft sync is exactly the state that must not be
+# abandoned.
 concurrency:
   group: build-all-${{ github.ref }}
   cancel-in-progress: false
 
-permissions: {}
+on:
+  workflow_dispatch:
+    inputs:
+      # A PRE-release, not a draft: it is public, ordinary users are not offered it, and the
+      # /releases/latest/download/<asset> links never return one. Release it to everyone by
+      # unticking "Set as a pre-release" on GitHub.
+      prerelease:
+        description: 'Publish a pre-release (into PROMPTER_RELEASE_REPO, default this repository)'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  # Where releases go. Same mechanism as installer-src (which publishes into another repository
+  # with a token): set the PROMPTER_RELEASE_REPO variable and the PROMPTER_RELEASE_TOKEN secret to
+  # publish elsewhere; unset, this repository and its own GITHUB_TOKEN are used.
+  RELEASE_REPO: ${{ vars.PROMPTER_RELEASE_REPO || github.repository }}
 
 jobs:
-  build:
-    uses: ./.github/workflows/build.yml
-    # The ceiling for every job in build.yml; only its Windows job actually requests id-token.
+  # Fail fast on syntax/test problems before spending runner time on six platform builds.
+  # --ignore-scripts skips the node-pty rebuild for Electron, which the tests do not need.
+  lint:
+    runs-on: ${{ fromJSON(vars.PROMPTER_HOSTED_RUNNERS == '1' && '"ubuntu-24.04"' || '["self-hosted","linux-build"]') }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      # Keys use the lockfile hash WITHOUT the app version (scripts/lock-hash.js), so a version
+      # bump does not miss every node_modules cache. Its own key: this tree is installed with
+      # --ignore-scripts and must never be restored into a build job.
+      - name: Hash the dependency tree
+        id: lockhash
+        run: node scripts/lock-hash.js
+      - name: Cache node_modules
+        id: cache-nm
+        uses: actions/cache@v5
+        with:
+          path: node_modules
+          key: nm-lint-${{ runner.os }}-${{ steps.lockhash.outputs.hash }}
+      - name: Install dependencies
+        if: steps.cache-nm.outputs.cache-hit != 'true'
+        run: npm ci --ignore-scripts
+      - name: Syntax check
+        run: npm run check
+      - name: Unit tests
+        run: npm test
+
+  preflight:
+    runs-on: ${{ fromJSON(vars.PROMPTER_HOSTED_RUNNERS == '1' && '"ubuntu-24.04"' || '["self-hosted","linux-build"]') }}
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+
+      - name: Resolve release tag
+        id: tag
+        run: echo "tag=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Refuse to overwrite an existing published release
+        if: ${{ inputs.prerelease }}
+        env:
+          GH_TOKEN: ${{ secrets.PROMPTER_RELEASE_TOKEN || github.token }}
+          REPO: ${{ env.RELEASE_REPO }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          # Match this version regardless of a leading "v" on the tag. Fail fast - before any
+          # installer is built - if it's already released to everyone. A draft or a pre-release
+          # of this version is ours to refresh.
+          published=$(gh api "repos/$REPO/releases" --paginate \
+            --jq "[.[] | select((.tag_name | ltrimstr(\"v\")) == env.TAG and .draft == false and .prerelease == false)] | length")
+          if [ "$published" -gt 0 ]; then
+            echo "::error::A published release for $TAG already exists in $REPO - refusing to overwrite."
+            exit 1
+          fi
+          echo "No published release for $TAG - proceeding with builds."
+
+  build-windows:
+    needs: [lint, preflight]
+    runs-on: ${{ fromJSON(matrix.runner) }}
+    # id-token: the OIDC token Google's workload identity pool trades for KMS sign rights. The
+    # provider's attribute condition must accept roe69/prompter on the ref this runs from.
     permissions:
       contents: read
       id-token: write
-    secrets: inherit
+    strategy:
+      matrix:
+        include:
+          # x64 on RoeLite's win-build VM, as installer-src does.
+          - arch: x64
+            runner: ${{ vars.PROMPTER_HOSTED_RUNNERS == '1' && '"windows-latest"' || '["self-hosted","win-build"]' }}
+            artifact_name: PrompterInstaller.exe
+            selfhosted: ${{ vars.PROMPTER_HOSTED_RUNNERS != '1' }}
+          # Pinned to the VS2026 arm64 image, like installer-src. node-pty uses its N-API
+          # prebuilds on Windows, so no C++ toolchain is needed here either.
+          - arch: arm64
+            runner: '"windows-11-vs2026-arm"'
+            artifact_name: PrompterInstaller-arm64.exe
+            selfhosted: false
+    env:
+      # Signed by default, as in installer-src. PROMPTER_CODESIGN=0 (repository variable) builds
+      # unsigned until the Google Cloud side accepts this repository.
+      PROMPTER_CODESIGN: ${{ vars.PROMPTER_CODESIGN == '0' && '0' || '1' }}
+      # Add/Remove Programs icon URL baked into the installer; empty keeps forge.config.js's default.
+      PROMPTER_ICON_URL: ${{ vars.PROMPTER_ICON_URL }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          # win-build's workspace persists, so node_modules is kept there and reused through the
+          # lockfile marker below instead of a cache transfer. The default `git clean -ffdx`
+          # would delete it; build output is swept explicitly before and after instead.
+          clean: ${{ !matrix.selfhosted }}
 
-  release:
-    needs: build
-    if: ${{ github.event_name == 'push' || inputs.draft_release }}
-    runs-on: ubuntu-24.04
+      # Before the build too: an always() sweep does not run if the runner process dies, and a
+      # stale out/ or staging/ would be shipped, as would a leftover auth credentials file.
+      - name: Clear anything a previous run left (self-hosted only)
+        if: ${{ matrix.selfhosted }}
+        shell: pwsh
+        run: Remove-Item -Recurse -Force -ErrorAction SilentlyContinue out, staging, gha-creds-*.json
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+
+      - name: Hash the dependency tree
+        id: lockhash
+        run: node scripts/lock-hash.js
+
+      - name: Cache node_modules
+        if: ${{ !matrix.selfhosted }}
+        id: cache-nm
+        uses: actions/cache@v5
+        with:
+          path: node_modules
+          key: nm-${{ runner.os }}-${{ matrix.arch }}-${{ steps.lockhash.outputs.hash }}
+
+      # node-pty ships N-API prebuilds for win32-x64 and win32-arm64; scripts/rebuild-native.js
+      # skips compiling on Windows and forge's afterPrune drops the other arch's binaries.
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          if ('${{ steps.cache-nm.outputs.cache-hit }}' -eq 'true') { 'node_modules restored from cache - skipping npm ci'; exit 0 }
+          # Self-hosted: no cache step, the workspace persists. Compare the lockfile rather than
+          # trusting "node_modules exists".
+          $want = '${{ steps.lockhash.outputs.hash }}'
+          $marker = 'node_modules/.prompter-lock-hash'
+          $have = if (Test-Path $marker) { (Get-Content $marker -Raw).Trim() } else { 'none' }
+          if ((Test-Path node_modules) -and $want -eq $have) { 'node_modules already matches package-lock.json - skipping npm ci'; exit 0 }
+          npm ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Set-Content -NoNewline -Encoding ascii $marker $want
+
+      # EV code signing (Cloud KMS key RoeLite-27 via jsign + kmsp11). See the action.
+      - name: Set up code signing
+        if: ${{ env.PROMPTER_CODESIGN == '1' }}
+        uses: ./.github/actions/codesign-setup
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+
+      - name: Build Windows EXE (${{ matrix.arch }})
+        run: npm run make:win:${{ matrix.arch }}
+
+      - name: Verify package contents
+        run: node scripts/verify-package.js out --platform win32 --arch ${{ matrix.arch }}
+
+      - name: Verify Authenticode signatures
+        if: ${{ env.PROMPTER_CODESIGN == '1' }}
+        shell: pwsh
+        run: |
+          $files = @(Get-Item "out/make/squirrel.windows/${{ matrix.arch }}/${{ matrix.artifact_name }}") +
+                   @(Get-ChildItem "out/Prompter-win32-${{ matrix.arch }}" -Recurse -Include *.exe,*.dll,*.node)
+          $bad = 0
+          foreach ($f in $files) {
+            $s = Get-AuthenticodeSignature $f.FullName
+            "{0,-10} {1} | {2}" -f $s.Status, $f.Name, $s.SignerCertificate.Subject
+            if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch 'Roelof Solutions Pty Ltd' -or -not $s.TimeStamperCertificate) { $bad++ }
+          }
+          if ($bad) { throw "$bad file(s) not validly signed and timestamped" }
+
+      - name: Smoke-test the packaged app
+        continue-on-error: ${{ vars.PROMPTER_SMOKE_OPTIONAL == '1' }}
+        run: node scripts/smoke-packaged.js "out/Prompter-win32-${{ matrix.arch }}/Prompter.exe"
+
+      - name: Stage artifact
+        shell: bash
+        run: |
+          mkdir -p staging
+          cp "out/make/squirrel.windows/${{ matrix.arch }}/${{ matrix.artifact_name }}" staging/
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-${{ matrix.artifact_name }}
+          path: staging/*
+          # Already-compressed installers: the default level-6 zip pass spends time to save nothing.
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+      # node_modules is kept (that is the point); the build output is not.
+      - name: Free the build output (self-hosted only)
+        if: ${{ always() && matrix.selfhosted }}
+        shell: pwsh
+        run: Remove-Item -Recurse -Force -ErrorAction SilentlyContinue out, staging, gha-creds-*.json
+
+  build-macos:
+    needs: [lint, preflight]
+    runs-on: ${{ fromJSON(matrix.runner) }}
+    # Bounds a wedged BUILD, not queue time: an offline runner leaves the job queued.
     timeout-minutes: 30
+    strategy:
+      matrix:
+        include:
+          # installer-src builds x64 on RoeLite's Intel Mac mini, an org runner that cannot serve
+          # this personal-account repository. So x64 defaults to GitHub's Intel image; set
+          # PROMPTER_MAC_X64_SELFHOSTED=1 once a Mac mini runner is registered to this repository.
+          # arm64 is on GitHub's Apple silicon (node-pty's darwin prebuilds are per arch, so each
+          # is built natively).
+          - arch: x64
+            runner: ${{ vars.PROMPTER_MAC_X64_SELFHOSTED == '1' && vars.PROMPTER_HOSTED_RUNNERS != '1' && '["self-hosted", "macOS", "X64"]' || '"macos-15-intel"' }}
+            selfhosted: ${{ vars.PROMPTER_MAC_X64_SELFHOSTED == '1' && vars.PROMPTER_HOSTED_RUNNERS != '1' }}
+          - arch: arm64
+            runner: '"macos-15"'
+            selfhosted: false
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          clean: ${{ !matrix.selfhosted }}
+
+      - name: Clear anything a previous run left (self-hosted only)
+        if: ${{ matrix.selfhosted }}
+        run: rm -rf out dist staging
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+
+      # No cache action on macOS (installer-src measured restores costing more than npm ci), so
+      # on the self-hosted Mac the decision comes from the lockfile.
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
+          want=$(node scripts/lock-hash.js | tail -1)
+          have=$(cat node_modules/.prompter-lock-hash 2>/dev/null || echo none)
+          if [ -d node_modules ] && [ "$want" = "$have" ]; then
+            echo "node_modules already matches package-lock.json - skipping npm ci"
+          else
+            npm ci
+            echo "$want" > node_modules/.prompter-lock-hash
+          fi
+
+      # Unsigned: forge.config.js only applies an ad-hoc signature (no Developer ID, no
+      # notarization), and CSC_IDENTITY_AUTO_DISCOVERY=false keeps any identity in the runner's
+      # keychain out of it.
+      - name: Build ${{ matrix.arch }} macOS DMG
+        run: npm run make:mac:${{ matrix.arch }}
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+
+      - name: Verify package contents
+        run: node scripts/verify-package.js out --platform darwin --arch ${{ matrix.arch }}
+
+      - name: Smoke-test the packaged app
+        continue-on-error: ${{ vars.PROMPTER_SMOKE_OPTIONAL == '1' }}
+        run: node scripts/smoke-packaged.js "out/Prompter-darwin-${{ matrix.arch }}/Prompter.app/Contents/MacOS/Prompter"
+
+      - name: Stage artifacts
+        run: |
+          mkdir -p staging
+          dmgs=$(find out/make -name '*.dmg')
+          if [ -z "$dmgs" ]; then
+            echo "::error::No .dmg produced in out/make for ${{ matrix.arch }}"
+            exit 1
+          fi
+          for dmg in $dmgs; do
+            cp "$dmg" staging/
+          done
+          # A DMG is still a file when appdmg wrote it from a broken tree, so prove it mounts and
+          # carries the app. Detach first: on the Mac mini a killed run can leave it mounted.
+          for dmg in staging/*.dmg; do
+            hdiutil detach mnt >/dev/null 2>&1 || true
+            hdiutil attach -nobrowse -readonly -noverify -mountpoint mnt "$dmg" >/dev/null
+            test -d mnt/Prompter.app || { hdiutil detach mnt >/dev/null; echo "::error::$dmg mounted without Prompter.app"; exit 1; }
+            hdiutil detach mnt >/dev/null
+          done
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-macOS-DMG-${{ matrix.arch }}
+          path: staging/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Free the build output (self-hosted only)
+        if: ${{ always() && matrix.selfhosted }}
+        run: rm -rf out dist staging
+
+  build-linux:
+    needs: [lint, preflight]
+    runs-on: ${{ fromJSON(matrix.runner) }}
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        include:
+          # node-pty has no Linux prebuilds: npm ci's postinstall (scripts/rebuild-native.js)
+          # compiles it against Electron on each runner, so each arch builds natively.
+          - arch: universal
+            electron_arch: x64
+            runner: ${{ vars.PROMPTER_HOSTED_RUNNERS == '1' && '"ubuntu-24.04"' || '["self-hosted", "Linux", "X64"]' }}
+            selfhosted: ${{ vars.PROMPTER_HOSTED_RUNNERS != '1' }}
+            suffix: ''
+          - arch: arm64
+            electron_arch: arm64
+            runner: '"ubuntu-24.04-arm"'
+            selfhosted: false
+            suffix: '-arm64'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          clean: ${{ !matrix.selfhosted }}
+
+      - name: Clear anything a previous run left (self-hosted only)
+        if: ${{ matrix.selfhosted }}
+        run: rm -rf dist dist-AppImage dist-deb dist-rpm staging
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+
+      # rpm: electron-builder needs rpmbuild for .rpm (AppImage uses the bundled static runtime).
+      # build-essential/python3: node-pty is compiled per arch. xvfb: a display for the smoke test.
+      - name: Install Linux packaging tools
+        run: sudo apt-get update && sudo apt-get install -y rpm build-essential python3 xvfb
+
+      - name: Cache electron-builder toolchain
+        if: ${{ !matrix.selfhosted }}
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/electron-builder
+          key: eb-tools-${{ runner.os }}-${{ matrix.electron_arch }}-${{ hashFiles('package.json', 'package-lock.json') }}
+          restore-keys: |
+            eb-tools-${{ runner.os }}-${{ matrix.electron_arch }}-
+
+      - name: Hash the dependency tree
+        id: lockhash
+        run: node scripts/lock-hash.js
+
+      - name: Cache node_modules
+        if: ${{ !matrix.selfhosted }}
+        id: cache-nm
+        uses: actions/cache@v5
+        with:
+          path: node_modules
+          key: nm-${{ runner.os }}-${{ matrix.electron_arch }}-${{ steps.lockhash.outputs.hash }}
+
+      # The cached tree already holds the node-pty built for Electron on this arch; the marker
+      # lives inside node_modules so a persistent workspace skips the install too.
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
+          if [ "${{ steps.cache-nm.outputs.cache-hit }}" = "true" ]; then
+            echo "node_modules restored from cache - skipping npm ci"
+            exit 0
+          fi
+          want='${{ steps.lockhash.outputs.hash }}'
+          have=$(cat node_modules/.prompter-lock-hash 2>/dev/null || echo none)
+          if [ -d node_modules ] && [ "$want" = "$have" ]; then
+            echo "node_modules already matches package-lock.json - skipping npm ci"
+            exit 0
+          fi
+          npm ci
+          echo "$want" > node_modules/.prompter-lock-hash
+
+      # The tree is packed ONCE (one afterPack, one app.asar), checked, then AppImage, deb and rpm
+      # are compressed from it in parallel, each into its own output directory.
+      - name: Package the app tree (${{ matrix.arch }})
+        id: pack
+        run: |
+          set -euo pipefail
+          npm run package:linux:${{ matrix.electron_arch }}
+          unpacked=$(find dist -maxdepth 1 -type d -name 'linux*unpacked' | head -1)
+          if [ -z "$unpacked" ]; then
+            echo "::error::No unpacked app tree in dist/ for ${{ matrix.arch }}"
+            exit 1
+          fi
+          echo "unpacked=$unpacked" >> "$GITHUB_OUTPUT"
+
+      - name: Verify package contents
+        run: node scripts/verify-package.js "${{ steps.pack.outputs.unpacked }}" --platform linux --arch ${{ matrix.electron_arch }}
+
+      - name: Smoke-test the packaged app
+        continue-on-error: ${{ vars.PROMPTER_SMOKE_OPTIONAL == '1' }}
+        run: xvfb-run -a node scripts/smoke-packaged.js "${{ steps.pack.outputs.unpacked }}/prompter"
+
+      - name: Build Linux packages (${{ matrix.arch }})
+        run: |
+          set -euo pipefail
+          unpacked="${{ steps.pack.outputs.unpacked }}"
+          echo "Compressing AppImage, deb and rpm in parallel from $unpacked"
+          pids=''
+          for target in AppImage deb rpm; do
+            out="dist-$target"
+            npx electron-builder --linux "$target" --${{ matrix.electron_arch }} --prepackaged "$unpacked" --publish never -c.directories.output="$out" > "$RUNNER_TEMP/build-$target.log" 2>&1 &
+            pids="$pids $!:$target"
+          done
+          failed=0
+          for entry in $pids; do
+            pid="${entry%%:*}"
+            target="${entry##*:}"
+            if wait "$pid"; then
+              echo "::group::$target"
+            else
+              failed=1
+              echo "::error::Linux target $target failed for ${{ matrix.arch }}"
+              echo "::group::$target (FAILED)"
+            fi
+            cat "$RUNNER_TEMP/build-$target.log"
+            echo "::endgroup::"
+          done
+          [ "$failed" -eq 0 ] || exit 1
+          mkdir -p dist
+          for target in AppImage deb rpm; do
+            find "dist-$target" -maxdepth 1 -type f -name "*.$target" -exec cp {} dist/ \;
+          done
+          rm -rf dist-AppImage dist-deb dist-rpm
+          ls -lh dist/
+
+      - name: Stage artifacts
+        run: |
+          mkdir -p staging
+          suffix="${{ matrix.suffix }}"
+          for ext in AppImage deb rpm; do
+            file=$(find dist -maxdepth 1 -name "*.${ext}" | head -1)
+            if [ -z "$file" ]; then
+              echo "::error::No .${ext} produced in dist/ for ${{ matrix.arch }}"
+              exit 1
+            fi
+            cp "$file" "staging/PrompterInstaller${suffix}.${ext}"
+          done
+          echo "=== Staged Linux artifacts ==="
+          ls -lh staging/
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-linux-${{ matrix.arch }}
+          path: staging/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Free the build output (self-hosted only)
+        if: ${{ always() && matrix.selfhosted }}
+        run: rm -rf dist dist-AppImage dist-deb dist-rpm staging
+
+  package:
+    # All-or-nothing: the download links resolve one exact asset name per platform/arch, so a
+    # release missing any platform's installer is a broken release.
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.build-windows.result == 'success' && needs.build-macos.result == 'success' && needs.build-linux.result == 'success' }}
+    needs: [preflight, build-windows, build-macos, build-linux]
+    runs-on: ${{ fromJSON(vars.PROMPTER_HOSTED_RUNNERS == '1' && '"ubuntu-24.04"' || '["self-hosted","linux-build"]') }}
+    # contents: write lets GITHUB_TOKEN publish into this repository when no
+    # PROMPTER_RELEASE_TOKEN is configured.
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-
-      - name: Work out the release tag
-        id: tag
-        run: |
-          set -euo pipefail
-          version=$(node -p "require('./package.json').version")
-          if [ "${{ github.event_name }}" = "push" ]; then
-            tag="${GITHUB_REF_NAME}"
-            # Installers are named from package.json; a tag that disagrees would mislabel them.
-            if [ "$tag" != "v$version" ]; then echo "::error::tag $tag does not match package.json version $version"; exit 1; fi
-          else
-            tag="v$version"
-          fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/download-artifact@v7
+      - name: Download all artifacts
+        uses: actions/download-artifact@v7
         with:
           pattern: build-*
-          path: release
-          merge-multiple: true
+          path: installers
 
-      - name: Checksums
-        working-directory: release
+      - name: Collect all installers
         run: |
-          set -euo pipefail
-          ls -lh
-          # 6 targets, 12 installers: 2 Windows setups, 2 DMGs + 2 zips, 2x AppImage/deb/rpm.
-          # Keep in step with scripts/stage-artifacts.js and the guard in prune-releases.yml.
-          count=$(ls | wc -l)
-          if [ "$count" -ne 12 ]; then echo "::error::expected 12 installers, got $count"; exit 1; fi
-          sha256sum * > SHA256SUMS.txt
-          cat SHA256SUMS.txt
+          rm -rf bundle && mkdir -p bundle
+          find installers -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' \) -exec cp {} bundle/ \;
 
-      - name: Publish release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.tag.outputs.tag }}
-          EVENT: ${{ github.event_name }}
+      - name: Require a full installer set
         run: |
-          set -euo pipefail
-          notes="Prompter ${TAG}. Verify downloads against SHA256SUMS.txt. Prompter is not affiliated with Anthropic."
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)
-            if [ "$EVENT" != "push" ] && [ "$draft" != "true" ]; then
-              echo "::error::release $TAG is already published; bump the version for a new draft"; exit 1
+          missing=0
+          for asset in \
+            PrompterInstaller.exe PrompterInstaller-arm64.exe \
+            PrompterInstaller.dmg PrompterInstaller-arm64.dmg \
+            PrompterInstaller.AppImage PrompterInstaller-arm64.AppImage \
+            PrompterInstaller.deb PrompterInstaller-arm64.deb \
+            PrompterInstaller.rpm PrompterInstaller-arm64.rpm; do
+            if [ ! -f "bundle/$asset" ]; then
+              echo "::error::Expected installer asset missing from bundle: $asset"
+              missing=1
             fi
-            gh release upload "$TAG" release/* --repo "$GITHUB_REPOSITORY" --clobber
-          elif [ "$EVENT" = "push" ]; then
-            pre=''; case "$TAG" in *-*) pre='--prerelease' ;; esac
-            gh release create "$TAG" release/* --repo "$GITHUB_REPOSITORY" --title "Prompter $TAG" --notes "$notes" --verify-tag $pre
-          else
-            gh release create "$TAG" release/* --repo "$GITHUB_REPOSITORY" --title "Prompter $TAG" --notes "$notes" --draft --target "$GITHUB_SHA"
+          done
+          if [ "$missing" -ne 0 ]; then
+            echo "::error::Refusing to publish a release with missing installer assets."
+            exit 1
           fi
+
+      - name: Checksum the bundle
+        run: |
+          echo "=== Bundle contents ==="
+          ls -lh bundle/
+          cd bundle && sha256sum * > sha256sums.txt && cd ..
+          echo "=== Checksums ==="
+          cat bundle/sha256sums.txt
+
+      # Re-running a version replaces the assets of its existing draft/pre-release in place
+      # instead of creating a second release for the same tag.
+      - name: Replace assets in the existing draft or pre-release
+        id: draft_sync
+        env:
+          GH_TOKEN: ${{ secrets.PROMPTER_RELEASE_TOKEN || github.token }}
+          REPO: ${{ env.RELEASE_REPO }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+        run: |
+          published=$(gh api "repos/$REPO/releases" --paginate \
+            --jq "[.[] | select((.tag_name | ltrimstr(\"v\")) == env.TAG and .draft == false and .prerelease == false)] | length")
+          if [ "$published" -gt 0 ]; then
+            if [ "${{ inputs.prerelease }}" = "true" ]; then
+              echo "::error::A published release for $TAG already exists in $REPO - refusing to overwrite."
+              exit 1
+            fi
+            echo "Published release for $TAG already exists - leaving drafts alone."
+            echo "synced=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          mapfile -t draft_ids < <(gh api "repos/$REPO/releases" --paginate \
+            --jq ".[] | select((.tag_name | ltrimstr(\"v\")) == env.TAG and (.draft == true or .prerelease == true)) | .id")
+          if [ "${#draft_ids[@]}" -eq 0 ]; then
+            echo "No existing draft or pre-release for $TAG."
+            echo "synced=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          keep="${draft_ids[0]}"
+          for id in "${draft_ids[@]:1}"; do
+            echo "Deleting duplicate release $TAG (id=$id)."
+            gh api -X DELETE "repos/$REPO/releases/$id"
+          done
+          echo "id=$keep" >> "$GITHUB_OUTPUT"
+          if [ "${{ inputs.prerelease }}" = "true" ]; then
+            gh api -X PATCH "repos/$REPO/releases/$keep" -F draft=true > /dev/null ||
+              echo "::warning::Could not take $TAG back to a draft - replacing its assets while it is public."
+          fi
+          echo "Replacing assets on $TAG (id=$keep)."
+          assets=$(gh api "repos/$REPO/releases/$keep/assets" --paginate)
+          for f in bundle/*; do
+            name=$(basename "$f")
+            for aid in $(echo "$assets" | jq -r --arg n "$name" '.[] | select(.name==$n) | .id'); do
+              gh api -X DELETE "repos/$REPO/releases/assets/$aid"
+            done
+          done
+          pids=''
+          for f in bundle/*; do
+            name=$(basename "$f")
+            echo "Uploading $name..."
+            gh api --method POST -H "Content-Type: application/octet-stream" \
+              "https://uploads.github.com/repos/$REPO/releases/$keep/assets?name=$name" \
+              --input "$f" > /dev/null &
+            pids="$pids $!:$name"
+          done
+          failed=0
+          for entry in $pids; do
+            if ! wait "${entry%%:*}"; then
+              echo "::error::Upload of ${entry##*:} failed"
+              failed=1
+            fi
+          done
+          if [ "$failed" -ne 0 ]; then
+            gh api -X PATCH "repos/$REPO/releases/$keep" -f name="$TAG (INCOMPLETE - do not publish)" || true
+            exit 1
+          fi
+          managed() {
+            case "$1" in
+              PrompterInstaller*.exe|PrompterInstaller*.dmg|PrompterInstaller*.AppImage|PrompterInstaller*.deb|PrompterInstaller*.rpm) return 0 ;;
+              sha256sums.txt) return 0 ;;
+              *) return 1 ;;
+            esac
+          }
+          echo "Removing managed draft assets this build no longer produces..."
+          gh api "repos/$REPO/releases/$keep/assets" --paginate --jq '.[] | "\(.id) \(.name)"' |
+            while read -r aid aname; do
+              if managed "$aname" && [ ! -e "bundle/$aname" ]; then
+                echo "Deleting stale asset $aname"
+                gh api -X DELETE "repos/$REPO/releases/assets/$aid" </dev/null
+              fi
+            done
+          echo "Verifying the draft's asset set matches the bundle..."
+          gh api "repos/$REPO/releases/$keep/assets" --paginate --jq '.[] | "\(.name) \(.size)"' |
+            while read -r n sz; do managed "$n" && echo "$n $sz"; done | sort > "$RUNNER_TEMP/remote-assets.txt"
+          for f in bundle/*; do
+            echo "$(basename "$f") $(stat -c%s "$f")"
+          done | sort > "$RUNNER_TEMP/local-assets.txt"
+          if ! diff -u "$RUNNER_TEMP/local-assets.txt" "$RUNNER_TEMP/remote-assets.txt"; then
+            echo "::error::The draft's assets do not match the bundle - the sync did not complete cleanly."
+            exit 1
+          fi
+          echo "Draft asset set verified ($(wc -l < "$RUNNER_TEMP/local-assets.txt") assets)."
+          echo "synced=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload bundle for download
+        if: ${{ !inputs.prerelease && steps.draft_sync.outputs.synced != 'true' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: PrompterInstallers
+          path: bundle/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Draft release
+        id: create
+        if: ${{ inputs.prerelease && steps.draft_sync.outputs.synced != 'true' }}
+        uses: softprops/action-gh-release@v3
+        with:
+          repository: ${{ env.RELEASE_REPO }}
+          token: ${{ secrets.PROMPTER_RELEASE_TOKEN || github.token }}
+          tag_name: ${{ needs.preflight.outputs.tag }}
+          name: ${{ needs.preflight.outputs.tag }}
+          # Tag the commit that was built when the tag does not exist yet (only meaningful when
+          # releasing into this same repository).
+          target_commitish: ${{ env.RELEASE_REPO == github.repository && github.sha || '' }}
+          draft: true
+          fail_on_unmatched_files: true
+          files: bundle/**/*
+
+      - name: Publish as a pre-release
+        if: ${{ inputs.prerelease }}
+        env:
+          GH_TOKEN: ${{ secrets.PROMPTER_RELEASE_TOKEN || github.token }}
+          REPO: ${{ env.RELEASE_REPO }}
+          ID: ${{ steps.draft_sync.outputs.id || steps.create.outputs.id }}
+        run: |
+          if [ -z "$ID" ]; then
+            echo "::error::No release id to publish."
+            exit 1
+          fi
+          gh api -X PATCH "repos/$REPO/releases/$ID" -F draft=false -F prerelease=true -f make_latest=false \
+            --jq '"Published \(.tag_name) as a pre-release: \(.html_url)"'
+
+  cleanup-artifacts:
+    needs: package
+    if: ${{ always() }}
+    runs-on: ${{ fromJSON(vars.PROMPTER_HOSTED_RUNNERS == '1' && '"ubuntu-24.04"' || '["self-hosted","linux-build"]') }}
+    permissions:
+      actions: write
+    steps:
+      - name: Delete intermediate artifacts
+        uses: geekyeggo/delete-artifact@v6
+        with:
+          name: build-*
+          failOnError: false

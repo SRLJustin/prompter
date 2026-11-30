@@ -37,11 +37,11 @@ Download the installer for your platform from the [Releases](https://github.com/
 
 | Platform | File |
 | --- | --- |
-| Windows (x64, arm64) | `Prompter-<version>-win-<arch>-setup.exe` |
-| macOS (Intel, Apple silicon) | `Prompter-<version>-mac-<arch>.dmg` (or `.zip`) |
-| Linux (x64, arm64) | `Prompter-<version>-linux-<arch>.AppImage`, `.deb` or `.rpm` |
+| Windows (x64, arm64) | `PrompterInstaller.exe`, `PrompterInstaller-arm64.exe` |
+| macOS (Intel, Apple silicon) | `PrompterInstaller.dmg`, `PrompterInstaller-arm64.dmg` |
+| Linux (x64, arm64) | `PrompterInstaller.AppImage`, `.deb` or `.rpm` (`PrompterInstaller-arm64.*` for arm64) |
 
-Each release has a `SHA256SUMS.txt` to check the downloads against. How the installers are built and code-signed is described in [docs/SIGNING.md](docs/SIGNING.md).
+Each release has a `sha256sums.txt` to check the downloads against. The Windows installers are code-signed; the macOS app is not signed or notarized, so the first time you open it, right-click it and choose **Open** (or allow it under System Settings > Privacy & Security). How the installers are built and signed is described in [docs/BUILDING.md](docs/BUILDING.md) and [docs/SIGNING.md](docs/SIGNING.md).
 
 Prompter finds the `claude` CLI on its own (see [Platforms](#platforms)). If it doesn't, set `CLAUDE_BIN` to the CLI's full path.
 
@@ -69,11 +69,11 @@ npm test         # unit tests (node --test)
 npm run rebuild  # rebuild node-pty for Electron (e.g. after switching Node or Electron versions)
 ```
 
-Packaging (unsigned unless signing is configured; details in [docs/SIGNING.md](docs/SIGNING.md)):
+Packaging (local builds are always unsigned; details in [docs/BUILDING.md](docs/BUILDING.md)):
 
 ```bash
 npm run make:win:x64       # on Windows: Squirrel setup.exe in out/make/
-npm run make:mac:arm64     # on macOS: .dmg and .zip in out/make/
+npm run make:mac:arm64     # on macOS: .dmg in out/make/
 npm run build:linux:x64    # on Linux: AppImage, deb and rpm in dist/ (rpm needs rpmbuild)
 npm run package:linux:x64  # on Linux: unpacked app only, in dist/linux-unpacked/
 ```

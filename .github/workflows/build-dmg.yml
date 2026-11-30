@@ -1,25 +1,95 @@
-name: Build macOS DMG
+name: Build macOS DMGs
 
-# One platform only, for testing a build without spending every runner. Publishes nothing;
-# the installers are attached to the run as artifacts. build-all.yml makes releases.
+# One platform only, mirroring installer-src's build-dmg.yml. Unsigned and not notarized, like
+# every Prompter macOS build. Publishes nothing. PROMPTER_HOSTED_RUNNERS=1 swaps the self-hosted
+# labels for GitHub's.
 
 on:
   workflow_dispatch:
 
-concurrency:
-  group: build-dmg-${{ github.ref }}
-  cancel-in-progress: true
-
-permissions: {}
+permissions:
+  contents: read
 
 jobs:
-  build:
-    uses: ./.github/workflows/build.yml
+  build-macos:
+    runs-on: ${{ fromJSON(matrix.runner) }}
+    strategy:
+      matrix:
+        include:
+          - arch: x64
+            # GitHub's Intel image unless a Mac mini runner is registered to this repository
+            # (PROMPTER_MAC_X64_SELFHOSTED=1); installer-src's org Mac mini cannot serve it.
+            runner: ${{ vars.PROMPTER_MAC_X64_SELFHOSTED == '1' && vars.PROMPTER_HOSTED_RUNNERS != '1' && '"macOS"' || '"macos-15-intel"' }}
+          - arch: arm64
+            runner: '"macos-15"'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      # node-pty uses its per-arch N-API prebuilds on macOS; nothing is compiled.
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build ${{ matrix.arch }} macOS DMG
+        run: npm run make:mac:${{ matrix.arch }}
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+
+      - name: Verify package contents
+        run: node scripts/verify-package.js out --platform darwin --arch ${{ matrix.arch }}
+
+      - name: Stage artifacts
+        run: |
+          mkdir -p staging
+          for dmg in $(find out/make -name '*.dmg'); do
+            cp "$dmg" staging/
+          done
+
+      - name: Upload DMG artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-macOS-DMG-${{ matrix.arch }}
+          path: staging/*
+          if-no-files-found: error
+          retention-days: 1
+
+  package:
+    needs: build-macos
+    runs-on: ${{ fromJSON(vars.PROMPTER_HOSTED_RUNNERS == '1' && '"ubuntu-24.04"' || '["self-hosted","linux-build"]') }}
     permissions:
-      contents: read
-      id-token: write
-    secrets: inherit
-    with:
-      windows: false
-      macos: true
-      linux: false
+      actions: write
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v7
+        with:
+          pattern: build-*
+          path: installers
+
+      - name: Collect all DMGs
+        run: |
+          mkdir -p bundle
+          find installers -type f -name '*.dmg' -exec cp {} bundle/ \;
+          echo "=== Bundle contents ==="
+          ls -lh bundle/
+          cd bundle && sha256sum * > sha256sums.txt && cd ..
+          echo "=== Checksums ==="
+          cat bundle/sha256sums.txt
+
+      - name: Upload bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: macOS-DMGs
+          path: bundle/*
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Delete intermediate artifacts
+        uses: geekyeggo/delete-artifact@v6
+        with:
+          name: build-*

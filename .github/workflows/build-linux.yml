@@ -1,25 +1,118 @@
 name: Build Linux
 
-# One platform only, for testing a build without spending every runner. Publishes nothing;
-# the installers are attached to the run as artifacts. build-all.yml makes releases.
+# One platform only, mirroring installer-src's build-linux.yml. Publishes nothing.
+# PROMPTER_HOSTED_RUNNERS=1 swaps the self-hosted labels for GitHub's.
 
 on:
   workflow_dispatch:
 
-concurrency:
-  group: build-linux-${{ github.ref }}
-  cancel-in-progress: true
-
-permissions: {}
+permissions:
+  contents: read
 
 jobs:
-  build:
-    uses: ./.github/workflows/build.yml
+  build-linux:
+    runs-on: ${{ fromJSON(matrix.runner) }}
+    strategy:
+      matrix:
+        include:
+          - arch: universal
+            electron_arch: x64
+            runner: ${{ vars.PROMPTER_HOSTED_RUNNERS == '1' && '"ubuntu-24.04"' || '["self-hosted","linux-build"]' }}
+            suffix: ''
+          - arch: arm64
+            electron_arch: arm64
+            runner: '"ubuntu-24.04-arm"'
+            suffix: '-arm64'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+
+      # rpm: rpmbuild for .rpm (AppImage uses the bundled static runtime).
+      # build-essential/python3: node-pty has no Linux prebuilds and is compiled per arch.
+      - name: Install Linux packaging tools
+        run: sudo apt-get update && sudo apt-get install -y rpm build-essential python3
+
+      - name: Hash the dependency tree
+        id: lockhash
+        run: node scripts/lock-hash.js
+
+      - name: Cache node_modules
+        id: cache-nm
+        uses: actions/cache@v5
+        with:
+          path: node_modules
+          key: nm-${{ runner.os }}-${{ matrix.electron_arch }}-${{ steps.lockhash.outputs.hash }}
+
+      # npm ci's postinstall (scripts/rebuild-native.js) compiles node-pty against Electron.
+      - name: Install dependencies
+        if: steps.cache-nm.outputs.cache-hit != 'true'
+        run: npm ci
+
+      - name: Build Linux packages (${{ matrix.arch }})
+        run: npm run build:linux:${{ matrix.electron_arch }}
+
+      - name: Verify package contents
+        run: node scripts/verify-package.js "$(find dist -maxdepth 1 -type d -name 'linux*unpacked' | head -1)" --platform linux --arch ${{ matrix.electron_arch }}
+
+      - name: Stage artifacts
+        run: |
+          mkdir -p staging
+          suffix="${{ matrix.suffix }}"
+          for ext in AppImage deb rpm; do
+            file=$(find dist -maxdepth 1 -name "*.${ext}" | head -1)
+            if [ -z "$file" ]; then
+              echo "::error::No .${ext} produced in dist/ for ${{ matrix.arch }}"
+              exit 1
+            fi
+            cp "$file" "staging/PrompterInstaller${suffix}.${ext}"
+          done
+          echo "=== Staged Linux artifacts ==="
+          ls -lh staging/
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-linux-${{ matrix.arch }}
+          path: staging/*
+          if-no-files-found: error
+          retention-days: 1
+
+  package:
+    needs: build-linux
+    runs-on: ${{ fromJSON(vars.PROMPTER_HOSTED_RUNNERS == '1' && '"ubuntu-24.04"' || '["self-hosted","linux-build"]') }}
     permissions:
-      contents: read
-      id-token: write
-    secrets: inherit
-    with:
-      windows: false
-      macos: false
-      linux: true
+      actions: write
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v7
+        with:
+          pattern: build-*
+          path: installers
+
+      - name: Collect all Linux installers
+        run: |
+          mkdir -p bundle
+          find installers -type f \( -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' \) -exec cp {} bundle/ \;
+          echo "=== Bundle contents ==="
+          ls -lh bundle/
+          cd bundle && sha256sum * > sha256sums.txt && cd ..
+          echo "=== Checksums ==="
+          cat bundle/sha256sums.txt
+
+      - name: Upload bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: Linux-Installers
+          path: bundle/*
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Delete intermediate artifacts
+        uses: geekyeggo/delete-artifact@v6
+        with:
+          name: build-*

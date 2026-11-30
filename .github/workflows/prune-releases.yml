@@ -1,79 +1,145 @@
 name: Prune old releases
 
-# Every release carries 12 installers (well over 1GB), and only the newest few are ever
-# downloaded. This deletes the ASSETS of published releases below the newest KEEP (by version);
-# the releases, their notes and tags stay as history. Drafts and pre-releases are never touched.
+# Mirrors installer-src's prune-releases.yml. Ten installers ride on every release, and only the
+# newest is ever downloaded (/releases/latest/download/<asset>), so everything older is storage
+# nobody can reach. This deletes the ASSETS of published releases below the newest KEEP (by
+# version); the releases, their notes and tags stay as history. Drafts and pre-releases are never
+# touched.
 #
-# Runs when a release is published by hand (e.g. a draft from build-all.yml), weekly as a backstop
-# (releases that build-all.yml publishes with GITHUB_TOKEN do not trigger other workflows), and on
-# manual dispatch, which previews by default.
+# Releases go to PROMPTER_RELEASE_REPO (default: this repository) - the same repository/token
+# split as build-all.yml. A schedule plus manual dispatch, not `on: release`, because that trigger
+# never fires for releases in another repository (or for ones GITHUB_TOKEN published).
 
 on:
-  release:
-    types: [published]
   schedule:
-    - cron: '17 4 * * 1'
+    # Daily, off the hour so it does not land in the crowd at :00.
+    - cron: '17 4 * * *'
   workflow_dispatch:
     inputs:
       keep:
-        description: 'How many published releases to keep whole (newest by version)'
+        description: 'How many published releases to keep (newest by version)'
         required: false
         default: '3'
       dry_run:
         description: 'List what would be deleted without deleting it'
         type: boolean
+        required: false
         default: true
 
+# One at a time, so two runs never race each other's deletes.
 concurrency:
   group: prune-releases
   cancel-in-progress: false
 
-permissions: {}
+permissions:
+  contents: write
 
 jobs:
   prune:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: write
+    runs-on: ${{ fromJSON(vars.PROMPTER_HOSTED_RUNNERS == '1' && '"ubuntu-24.04"' || '["self-hosted","linux-build"]') }}
     steps:
-      - name: Strip assets from superseded releases
+      - name: Delete superseded releases
         env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.PROMPTER_RELEASE_TOKEN || github.token }}
+          REPO: ${{ vars.PROMPTER_RELEASE_REPO || github.repository }}
           KEEP: ${{ inputs.keep || vars.PROMPTER_KEEP_RELEASES || '3' }}
-          # A manual dispatch previews by default; the automatic path has no inputs and deletes.
+          # A manual dispatch previews by default; the scheduled path has no inputs and must
+          # actually delete.
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || 'false' }}
         run: |
           set -euo pipefail
-          case "$KEEP" in ''|*[!0-9]*) echo "::error::keep must be a whole number, got '$KEEP'"; exit 1 ;; esac
-          if [ "$KEEP" -lt 1 ]; then echo "::error::keep must be at least 1"; exit 1; fi
 
-          mapfile -t rows < <(gh api "repos/$REPO/releases" --paginate \
-            --jq '.[] | select(.draft == false and .prerelease == false) | "\(.tag_name)\t\(.id)"' | sort -Vr)
-          echo "Published releases: ${#rows[@]} (keeping newest $KEEP)"
-          if [ "${#rows[@]}" -le "$KEEP" ]; then echo "Nothing to prune."; exit 0; fi
-
-          # Guard: if the newest release is incomplete, the older ones are the only working copies.
-          newest_tag="${rows[0]%%$'\t'*}"
-          count=$(gh api "repos/$REPO/releases/tags/$newest_tag" --jq '[.assets[].name] | length')
-          has_sums=$(gh api "repos/$REPO/releases/tags/$newest_tag" --jq '[.assets[].name] | index("SHA256SUMS.txt") != null')
-          if [ "$count" -lt 13 ] || [ "$has_sums" != "true" ]; then
-            echo "::error::$newest_tag has $count asset(s) (expected 13 incl. SHA256SUMS.txt); refusing to prune behind it."
+          case "$KEEP" in
+            ''|*[!0-9]*) echo "::error::keep must be a whole number, got '$KEEP'."; exit 1 ;;
+          esac
+          if [ "$KEEP" -lt 1 ]; then
+            echo "::error::keep must be at least 1 - something has to serve /releases/latest."
             exit 1
           fi
 
-          echo "### Release asset pruning" >> "$GITHUB_STEP_SUMMARY"
+          # Newest FIRST, by version rather than by GitHub's created_at, because
+          # created_at is what the drafts-then-publish flow reorders and it is not
+          # what anyone downloading sorts on either.
+          mapfile -t rows < <(gh api "repos/$REPO/releases" --paginate \
+            --jq '.[] | select(.draft == false and .prerelease == false) | "\(.tag_name)\t\(.id)"' \
+            | sort -Vr)
+
+          echo "Published releases: ${#rows[@]} (keeping newest $KEEP)"
+          if [ "${#rows[@]}" -le "$KEEP" ]; then
+            echo "Nothing to prune."
+            echo "Nothing to prune - ${#rows[@]} published release(s), keeping $KEEP." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          # THE GUARD. If the newest release is short of assets - a partial upload,
+          # an interrupted publish - then the older releases below are the only
+          # working copies, and deleting them turns a recoverable state into an
+          # unrecoverable one. Refuse instead: nothing here is urgent, and the next
+          # scheduled pass runs this again.
+          newest_tag="${rows[0]%%$'\t'*}"
+          names="PrompterInstaller.exe PrompterInstaller-arm64.exe PrompterInstaller.dmg PrompterInstaller-arm64.dmg
+                 PrompterInstaller.AppImage PrompterInstaller-arm64.AppImage PrompterInstaller.deb
+                 PrompterInstaller-arm64.deb PrompterInstaller.rpm PrompterInstaller-arm64.rpm
+                 sha256sums.txt"
+          have=$(gh api "repos/$REPO/releases/tags/$newest_tag" --jq '[.assets[].name] | join(" ")')
+          missing=""
+          for want in $names; do
+            case " $have " in *" $want "*) ;; *) missing="$missing $want" ;; esac
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::$newest_tag is missing:$missing - refusing to delete anything behind an incomplete release."
+            exit 1
+          fi
+          echo "$newest_tag carries a complete set - safe to prune behind it."
+
+          stripped=0
+          freed=0
+          {
+            echo "### Release asset pruning"
+            echo ""
+            echo "Kept whole (newest $KEEP by version):"
+            for row in "${rows[@]:0:$KEEP}"; do echo "- \`${row%%$'\t'*}\`"; done
+            echo ""
+            echo "Stripped:"
+          } >> "$GITHUB_STEP_SUMMARY"
+
           for row in "${rows[@]:$KEEP}"; do
-            tag="${row%%$'\t'*}"; id="${row##*$'\t'}"
-            mapfile -t assets < <(gh api "repos/$REPO/releases/$id/assets" --paginate --jq '.[] | "\(.id)\t\(.size)"')
-            [ "${#assets[@]}" -eq 0 ] && continue
-            bytes=0; for a in "${assets[@]}"; do bytes=$((bytes + ${a##*$'\t'})); done
-            mb=$((bytes / 1048576))
-            if [ "$DRY_RUN" = "true" ]; then
-              echo "- \`$tag\`: would strip ${#assets[@]} asset(s), ${mb}MB (dry run)" | tee -a "$GITHUB_STEP_SUMMARY"
+            tag="${row%%$'\t'*}"
+            id="${row##*$'\t'}"
+
+            # id<TAB>size per asset. Nothing else about the release is touched, so
+            # the notes, the tag and the release page itself all survive - only the
+            # bytes nobody can reach any more go.
+            mapfile -t assets < <(gh api "repos/$REPO/releases/$id/assets" --paginate \
+              --jq '.[] | "\(.id)\t\(.size)"')
+            if [ "${#assets[@]}" -eq 0 ]; then
+              # Already stripped on an earlier pass. This is what makes a daily
+              # schedule cheap: every release below the cut settles at zero assets
+              # and is skipped from then on.
               continue
             fi
-            for a in "${assets[@]}"; do gh api -X DELETE "repos/$REPO/releases/assets/${a%%$'\t'*}"; done
-            echo "- \`$tag\`: stripped ${#assets[@]} asset(s), ${mb}MB" | tee -a "$GITHUB_STEP_SUMMARY"
+
+            bytes=0
+            for a in "${assets[@]}"; do bytes=$((bytes + ${a##*$'\t'})); done
+            mb=$((bytes / 1024 / 1024))
+
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "[dry run] would strip ${#assets[@]} asset(s), ${mb}MB, from $tag"
+              echo "- \`$tag\` - ${#assets[@]} asset(s), ${mb}MB (dry run, kept)" >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+
+            echo "Stripping ${#assets[@]} asset(s), ${mb}MB, from $tag"
+            for a in "${assets[@]}"; do
+              gh api -X DELETE "repos/$REPO/releases/assets/${a%%$'\t'*}"
+            done
+            echo "- \`$tag\` - ${#assets[@]} asset(s), ${mb}MB" >> "$GITHUB_STEP_SUMMARY"
+            stripped=$((stripped + 1))
+            freed=$((freed + bytes))
           done
+
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "Dry run - nothing was deleted."
+          else
+            echo "Stripped $stripped release(s), freeing $((freed / 1024 / 1024))MB. Releases, notes and tags left in place."
+          fi
