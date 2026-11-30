@@ -1,170 +1,117 @@
-# Building, signing and releasing Prompter
+# Code signing
 
-Prompter is built the same way as RoeLite's installer:
+Prompter's Windows signing is copied from RoeLite's installer (`installer-src`) and uses the same
+certificate. macOS builds are intentionally **not** signed and **not** notarized. Linux packages are not
+signed; releases carry `sha256sums.txt`. How the builds run is described in [BUILDING.md](BUILDING.md).
 
-| Platform | Tool | Installers | Signing |
-| --- | --- | --- | --- |
-| Windows x64, arm64 | Electron Forge, Squirrel maker | `Prompter-<ver>-win-<arch>-setup.exe` | EV Authenticode with a Cloud KMS HSM key (jsign + Google PKCS#11) |
-| macOS x64, arm64 | Electron Forge, DMG and zip makers | `Prompter-<ver>-mac-<arch>.dmg` / `.zip` | Developer ID + hardened runtime, notarized and stapled |
-| Linux x64, arm64 | electron-builder | `Prompter-<ver>-linux-<arch>.AppImage` / `.deb` / `.rpm` | none (checksums only) |
+## Windows: EV Authenticode (Cloud KMS + jsign)
 
-Each target is built on a native runner for its architecture, so node-pty (the terminal's
-native module) is always built or chosen for the right CPU. Every signing step is optional:
-with nothing configured, CI still produces working unsigned installers.
+### How it works
 
-## Workflows
+These files are the same as installer-src's. Only the `ROELITE_*` environment names are renamed to
+`PROMPTER_*`.
 
-| Workflow | Trigger | What it does |
-| --- | --- | --- |
-| `build-all.yml` | push a tag `v*`, or run manually | Builds all six targets. A tag push publishes a GitHub Release with every installer and `SHA256SUMS.txt` (a pre-release when the tag has a `-`). A manual run only attaches artifacts to the run, unless you tick **draft_release**, which creates or refreshes a draft release for the `package.json` version. |
-| `build-exe.yml`, `build-dmg.yml`, `build-linux.yml` | manual | One platform only, artifacts on the run, no release. |
-| `build.yml` | called by the above | The build itself: check, package, verify contents, verify signatures, smoke-test the packaged app, stage. |
-| `prune-releases.yml` | release published, weekly, manual | Deletes the installers from published releases older than the newest 3 (keeps the releases, notes and tags). Manual runs are dry runs by default. |
+- `forge.config.js` sets `windowsSign = { hookModulePath: scripts/codesign/sign-windows.js }` only when
+  `PROMPTER_CODESIGN=1`. Local builds are therefore always unsigned. The packager uses the hook for every
+  PE in the app: `.exe`, `.dll`, and `.node`, including node-pty's `pty.node`, `conpty.node` and the ConPTY
+  binaries in `app.asar.unpacked`. The Squirrel maker uses it for `Update.exe`, the stub and `Setup.exe`.
+- `postMake` patches the finished `PrompterInstaller*.exe` (`scripts/patch-squirrel-setup-log.js`) so that
+  its "Open Setup Log" button opens the right folder. The patch breaks the signature, so the hook signs the
+  file again. jsign's `--replace` makes the new signature replace the old one instead of nesting under it.
+- `scripts/codesign/sign-windows.js` runs jsign through Java's SunPKCS11 provider and Google's PKCS#11
+  library (kmsp11). It uses alias `RoeLite-27`, the committed public chain
+  `scripts/codesign/roelite-27-chain.pem`, SHA-256, and an RFC 3161 timestamp from
+  `http://timestamp.globalsign.com/tsa/r6advanced1` (5 retries, 10 s apart). The key is
+  `RSA_SIGN_RAW_PKCS1_4096`, which jsign's own `GOOGLECLOUD` store cannot use.
+- `.github/actions/codesign-setup` does the following:
+  1. Authenticates with `google-github-actions/auth@v3` through workload identity federation. No Google
+     credentials are stored anywhere.
+  2. Installs Temurin 21 **x64**, because kmsp11 ships for amd64 only and arm64 runners also need an x64 JVM.
+  3. Downloads jsign 7.6 and kmsp11 1.9, pinned by SHA-256 and cached under `~/.codesign-tools`.
+  4. Writes `pkcs11.cfg` and `kms.yaml` (`generate_certs: true`, key ring
+     `projects/roelite-codesign/locations/australia-southeast2/keyRings/codesign-keyring`).
+  5. Exports `JSIGN_JAR`, `PROMPTER_PKCS11_CFG` and `KMS_PKCS11_CONFIG`.
+- `build-all.yml`'s `build-windows` job is the only job with `permissions: id-token: write`. It sets
+  `PROMPTER_CODESIGN=1` and then checks every installer and app file with `Get-AuthenticodeSignature`.
+  Each file must be `Valid`, have a subject containing `Roelof Solutions Pty Ltd`, and be timestamped.
+  `build-exe.yml` builds unsigned, as installer-src's does.
 
-To release: bump `version` in `package.json`, commit, then `git tag v<version> && git push origin v<version>`.
-The release job refuses a tag that does not match `package.json`.
+### What the owner must configure
 
-## Repository settings for roe69/prompter
+1. **Let the workload identity provider accept this repository.** The action uses installer-src's provider
+   by default:
+   `projects/327472973067/locations/global/workloadIdentityPools/github/providers/installer-src`.
+   Its attribute condition accepts only installer-src on `refs/heads/main`. Extend the condition so it also
+   accepts `roe69/prompter` on the refs Prompter builds from (`refs/heads/main`). For example:
 
-Add these under **Settings > Secrets and variables > Actions**. Names only. Never commit the values.
-
-### Windows EV signing (Cloud KMS + jsign)
-
-Windows signing is on only when the variable `PROMPTER_CODESIGN` is `1`. Otherwise Windows builds are unsigned.
-
-| Kind | Name | Value |
-| --- | --- | --- |
-| Variable | `PROMPTER_CODESIGN` | `1` to sign Windows builds |
-| Variable | `GCP_WORKLOAD_IDENTITY_PROVIDER` | Full provider resource name, `projects/<project-number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>` |
-| Variable | `GCP_SERVICE_ACCOUNT` | Optional. Service account to impersonate. Leave unset for direct workload identity federation (what RoeLite uses). |
-| Variable | `GCP_KMS_KEY_RING` | `projects/<project>/locations/<location>/keyRings/<ring>` |
-| Variable | `GCP_KMS_KEY_ALIAS` | The KMS key's name inside that ring, which is the PKCS#11 alias jsign signs with |
-| Variable | `WINDOWS_CODESIGN_CERT_CHAIN` | PEM certificate chain for that key, leaf first. This is public data, so a variable is fine. |
-| Variable | `WINDOWS_CODESIGN_SUBJECT` | Optional. Text the signer certificate's subject must contain, for example the company name. CI then rejects a build signed by anything else. |
-| Variable | `WINDOWS_CODESIGN_TSA_URL` | Optional. RFC 3161 timestamp server. Defaults to GlobalSign's. |
-
-No Google credentials are stored. The Windows job exchanges its GitHub OIDC token (`id-token: write`)
-for short-lived access through workload identity federation.
-
-#### Google Cloud change needed to reuse RoeLite's key
-
-The existing provider only trusts the `installer-src` repository, so it rejects tokens from
-`roe69/prompter`. Pick one of these options:
-
-1. **Separate provider (recommended).** In the same pool, create a provider for this repo:
    ```sh
-   gcloud iam workload-identity-pools providers create-oidc prompter \
-     --project=<project> --location=global --workload-identity-pool=<pool> \
-     --issuer-uri=https://token.actions.githubusercontent.com \
-     --attribute-mapping=google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.ref=assertion.ref \
-     --attribute-condition="assertion.repository == 'roe69/prompter' && (assertion.ref == 'refs/heads/main' || assertion.ref.startsWith('refs/tags/v'))"
+   gcloud iam workload-identity-pools providers update-oidc installer-src \
+     --project=<project of pool 327472973067> --location=global --workload-identity-pool=github \
+     --attribute-condition="(assertion.repository == 'RoeLite69/installer-src' || assertion.repository == 'roe69/prompter') && assertion.ref == 'refs/heads/main'"
    ```
-   Then set `GCP_WORKLOAD_IDENTITY_PROVIDER` to `projects/<project-number>/locations/global/workloadIdentityPools/<pool>/providers/prompter`.
-2. **Widen the existing provider.** Add `roe69/prompter` to the existing provider's
-   `--attribute-condition`. This option ties the two repositories together.
 
-Whichever provider you use, the repository's principal also needs permission to sign with the key
-and to read it:
+   Copy the existing installer-src clause exactly as the provider shows it now (`gcloud ... providers describe installer-src`), and add the `roe69/prompter` clause with
+   `||`. The mapping must include `attribute.repository=assertion.repository`.
 
-```sh
-gcloud kms keys add-iam-policy-binding <key> --project=<project> --location=<location> --keyring=<ring> \
-  --member="principalSet://iam.googleapis.com/projects/<project-number>/locations/global/workloadIdentityPools/<pool>/attribute.repository/roe69/prompter" \
-  --role=roles/cloudkms.signer
-gcloud kms keys add-iam-policy-binding <key> --project=<project> --location=<location> --keyring=<ring> \
-  --member="principalSet://iam.googleapis.com/projects/<project-number>/locations/global/workloadIdentityPools/<pool>/attribute.repository/roe69/prompter" \
-  --role=roles/cloudkms.viewer
-```
+   Alternatively, create a separate provider in the same pool for `roe69/prompter`. Then set the
+   repository variable `GCP_WORKLOAD_IDENTITY_PROVIDER` to its full resource name. The workflow passes
+   that variable to the action and falls back to installer-src's provider when it is unset.
 
-kmsp11 lists the key ring to find the key, which is why it needs `cloudkms.viewer` as well as
-`cloudkms.signer`. Grant both on the key ring instead if you want to sign with more than one key.
-If you use `GCP_SERVICE_ACCOUNT`, grant both roles to that service account instead, and give the
-principalSet above `roles/iam.workloadIdentityUser` on the service account.
+2. **Let this repository's principal sign with the key.** On key `RoeLite-27` (or on the key ring), grant
+   the following to
+   `principalSet://iam.googleapis.com/projects/327472973067/locations/global/workloadIdentityPools/github/attribute.repository/roe69/prompter`:
+   - `roles/cloudkms.signer`, to sign.
+   - `roles/cloudkms.viewer`, because kmsp11 lists the key ring to find the key.
 
-The tag condition in option 1 matters: releases build from `refs/tags/v*`, not from `main`.
+   ```sh
+   for role in roles/cloudkms.signer roles/cloudkms.viewer; do
+     gcloud kms keys add-iam-policy-binding RoeLite-27 --project=roelite-codesign \
+       --location=australia-southeast2 --keyring=codesign-keyring \
+       --member="principalSet://iam.googleapis.com/projects/327472973067/locations/global/workloadIdentityPools/github/attribute.repository/roe69/prompter" \
+       --role="$role"
+   done
+   ```
 
-#### What gets signed
+3. **Optional repository variables.**
+   - `GCP_WORKLOAD_IDENTITY_PROVIDER`: only needed for a separate provider.
+   - `PROMPTER_CODESIGN=0`: makes `build-all.yml` build Windows unsigned until steps 1 and 2 are done.
+     Without it, the signing step fails the Windows jobs.
 
-`@electron/windows-sign` signs every `.exe`, `.dll` and `.node` file in the app, including
-node-pty's `pty.node` and `conpty.node` and the ConPTY binaries in `app.asar.unpacked`. The Squirrel
-maker signs `Update.exe` and the setup stub. `scripts/codesign/sign-windows.js` calls jsign with
-`--replace`, an RFC 3161 timestamp and SHA-256. CI then checks every file with `Get-AuthenticodeSignature`.
+No secrets are needed for signing. Release publishing has its own optional variable and secret, listed in
+[BUILDING.md](BUILDING.md).
 
-### macOS signing and notarization
+When the certificate is renewed, update `scripts/codesign/roelite-27-chain.pem`, the key alias in
+`sign-windows.js` and the subject check, in the same way as in installer-src.
 
-Signing turns on when the secret `MACOS_CERT_P12_BASE64` is set. Without it, the app is
-ad-hoc signed. It still runs on Apple silicon, but Gatekeeper asks the user to confirm before
-it opens.
+## macOS: intentionally unsigned
 
-| Kind | Name | Value |
-| --- | --- | --- |
-| Secret | `MACOS_CERT_P12_BASE64` | "Developer ID Application" certificate and private key exported as .p12, base64-encoded (`base64 -i cert.p12`) |
-| Secret | `MACOS_CERT_PASSWORD` | Password of that .p12 |
-| Variable | `APPLE_SIGNING_IDENTITY` | The identity name, for example `Developer ID Application: Your Name (TEAMID)` |
-| Secret | `APPLE_API_KEY_P8` | App Store Connect API key (.p8 file contents) for notarization |
-| Secret | `APPLE_API_KEY_ID` | That key's ID |
-| Secret | `APPLE_API_ISSUER` | The issuer ID from App Store Connect > Users and Access > Integrations |
+Prompter has no Developer ID signing and no notarization. Its config has no Apple identity, no
+`osxNotarize`, no Apple secrets (`APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`, API keys,
+`CSC_*`) and no keychain import. `forge.config.js` applies an **ad-hoc** signature only
+(`osxSign.identity: '-'`, no hardened runtime). Apple silicon needs that to launch the app at all, and the
+explicit `-` keeps osx-sign from picking up a real identity that might be in a runner's keychain.
+CI also sets `CSC_IDENTITY_AUTO_DISCOVERY=false`, as installer-src does. The DMGs build without any
+secrets.
 
-The certificate goes into a temporary keychain that is deleted at the end of the job. The macOS
-build uses hardened runtime with `build/entitlements.mac.plist`. `@electron/osx-sign` signs every
-Mach-O file in the bundle, including node-pty's `pty.node` and `spawn-helper` in `app.asar.unpacked`.
-`@electron/notarize` then notarizes and staples the app. Without the three API key secrets, the app
-is signed but not notarized, and CI shows a warning.
+Because the app is not notarized, Gatekeeper blocks the first launch of a downloaded copy. Users must do
+one of the following:
 
-For a local signed build, use an Apple ID instead of an API key. Set these variables:
-`APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD` and `APPLE_TEAM_ID`
-(see `scripts/codesign/mac.js`).
+- Right-click (or Control-click) **Prompter** in Applications, choose **Open**, then **Open** again.
+- Try to open it once, then go to **System Settings > Privacy & Security** and click **Open Anyway**.
 
-### Other variables (optional)
+macOS remembers the choice after that.
 
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `PROMPTER_RUNNER_WIN_X64` | `"windows-latest"` | Runner for each target, as a JSON value: a quoted label or a label list such as `["self-hosted","win-build"]`. |
-| `PROMPTER_RUNNER_WIN_ARM64` | `"windows-11-arm"` | |
-| `PROMPTER_RUNNER_MAC_X64` | `"macos-15-intel"` | |
-| `PROMPTER_RUNNER_MAC_ARM64` | `"macos-15"` | |
-| `PROMPTER_RUNNER_LINUX_X64` | `"ubuntu-24.04"` | |
-| `PROMPTER_RUNNER_LINUX_ARM64` | `"ubuntu-24.04-arm"` | |
-| `PROMPTER_SMOKE_OPTIONAL` | unset | `1` keeps a failing packaged-app smoke test from failing the build. |
-| `PROMPTER_KEEP_RELEASES` | `3` | How many published releases `prune-releases.yml` leaves untouched. |
-| `PROMPTER_ICON_URL` | this repo's raw `build/icons/icon.ico` | Public URL of the `.ico` Squirrel shows in Add/Remove Programs (see below). |
+## Building unsigned locally
 
-The repo belongs to the personal account roe69, so RoeLite69's organization runners can't pick up
-its jobs. A self-hosted runner works only after you register it to this repository.
-
-Squirrel shows an icon in Add/Remove Programs. The installer stores a URL for it and Squirrel
-downloads the icon when it installs the app. The URL comes from the `PROMPTER_ICON_URL` repository
-variable (or environment variable, for a local build). The default is this repo's
-`build/icons/icon.ico` on raw.githubusercontent.com. While the repo is private, that download
-fails without an error and no icon is shown, so point the variable at a public copy of the icon.
-
-## Building locally (unsigned)
+Every local build is unsigned, because `PROMPTER_CODESIGN` is not set and the signing tools exist only in
+CI:
 
 ```sh
 npm ci
-npm run make:win:x64        # on Windows -> out/make/squirrel.windows/x64/
-npm run make:mac:arm64      # on macOS   -> out/make/*.dmg, out/make/zip/darwin/arm64/
-npm run build:linux:x64     # on Linux   -> dist/*.AppImage, *.deb, *.rpm (needs rpmbuild for .rpm)
-npm run package:linux       # Linux app folder only -> dist/linux-unpacked/
+npm run make:win:x64      # Windows -> out/make/squirrel.windows/x64/PrompterInstaller.exe (unsigned)
+npm run make:mac:arm64    # macOS   -> out/make/PrompterInstaller-arm64.dmg (ad-hoc only)
+npm run build:linux:x64   # Linux   -> dist/PrompterInstaller-x64.{AppImage,deb,rpm}
 ```
 
-Every one of these is unsigned unless you set the environment variables above. To check a build,
-run these:
-
-```sh
-node scripts/verify-package.js dist/linux-unpacked --platform linux --arch x64   # contents, native arch, no secrets
-node scripts/smoke-packaged.js dist/linux-unpacked/prompter                     # launches it and opens a terminal and the browser pane
-```
-
-Build each architecture on a machine of that architecture. node-pty is compiled for the host on
-Linux, and it uses prebuilt N-API binaries on Windows and macOS.
-
-The icons in `build/` are generated from `src/web/icon.svg` and committed. After you change the
-SVG, run `npm run icons` to regenerate them.
-
-## Linux sandbox
-
-The Linux executable is a small wrapper (`scripts/electron-builder-afterpack.js`). It starts the
-real binary (`prompter.bin`) with Chromium's sandbox, and adds `--no-sandbox` only when the system
-cannot provide a sandbox. That happens when AppArmor restricts unprivileged user namespaces (Ubuntu
-23.10 and later) and no setuid-root `chrome-sandbox` is available. AppImages never have a setuid
-`chrome-sandbox`. Set `PROMPTER_NO_SANDBOX=1` or `0` to force the choice.
+Do not set `PROMPTER_CODESIGN=1` locally unless jsign, kmsp11, an x64 JVM and Google credentials that are
+allowed to use the key are all configured as the action does it.

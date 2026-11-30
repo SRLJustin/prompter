@@ -1,18 +1,17 @@
 'use strict';
-// Electron Forge config: packages and makes the Windows (Squirrel) and macOS (DMG + zip)
+// Electron Forge config: packages and makes the Windows (Squirrel) and macOS (DMG)
 // installers. Linux packages are made by electron-builder instead (see "build" in
 // package.json), the same split RoeLite's installer uses.
 //
-// Signing is opt-in and driven by the environment, so a plain `npm run make` always works:
-//   Windows: PROMPTER_CODESIGN=1 plus the Cloud KMS/jsign env set up by
-//            .github/actions/codesign-setup (scripts/codesign/sign-windows.js).
-//   macOS:   APPLE_SIGNING_IDENTITY (+ notarization credentials), else ad-hoc
-//            (scripts/codesign/mac.js).
-// docs/SIGNING.md lists every secret and variable.
+// Signing (docs/SIGNING.md), ported from RoeLite's installer-src:
+//   Windows: EV Authenticode (Cloud KMS HSM key via jsign + kmsp11) - only the CI Windows job
+//            sets PROMPTER_CODESIGN=1; local builds stay unsigned. See scripts/codesign/sign-windows.js.
+//   macOS:   intentionally NOT signed with a Developer ID and NOT notarized. The bundle only gets
+//            an ad-hoc signature, which Apple silicon needs to launch it at all.
 
 const path = require('path');
 const { version } = require('./package.json');
-const { osxSign, osxNotarize } = require('./scripts/codesign/mac');
+const { patchSquirrelSetupLog } = require('./scripts/patch-squirrel-setup-log');
 const { pruneNativeModules, removeEmptyDirs } = require('./scripts/packaging/prune');
 const { flipForgeFuses } = require('./scripts/packaging/fuses');
 
@@ -20,6 +19,8 @@ const NAME = 'Prompter';
 const APP_ID = 'com.roe69.prompter';
 const COPYRIGHT = `Copyright © ${new Date().getFullYear()} roe69. Not affiliated with Anthropic.`;
 
+// EV Authenticode signing (Cloud KMS HSM key) - only the CI Windows job sets PROMPTER_CODESIGN=1;
+// local builds stay unsigned. See scripts/codesign/sign-windows.js.
 const SIGN_HOOK = path.join(__dirname, 'scripts', 'codesign', 'sign-windows.js');
 const windowsSign = process.env.PROMPTER_CODESIGN === '1' ? { hookModulePath: SIGN_HOOK } : undefined;
 
@@ -62,8 +63,11 @@ module.exports = {
       LSMinimumSystemVersion: '12.0',
       NSHumanReadableCopyright: COPYRIGHT,
     },
-    osxSign: osxSign(),
-    osxNotarize: osxNotarize(),
+    // Ad-hoc ("-") only: no Developer ID, no hardened runtime, no notarization. An explicit '-'
+    // also stops osx-sign from picking up any real identity that happens to be in the build
+    // machine's keychain. Users open the app with right-click > Open (or allow it in
+    // System Settings > Privacy & Security) the first time.
+    osxSign: { identity: '-', identityValidation: false, optionsForFile: () => ({ hardenedRuntime: false, timestamp: 'none' }) },
     windowsSign,
     // Electron fuses (no RunAsNode/NODE_OPTIONS/--inspect, asar only), flipped before signing.
     afterCopy: [flipForgeFuses],
@@ -97,7 +101,7 @@ module.exports = {
         description: 'Desktop front end for coding-agent CLIs',
         copyright: COPYRIGHT,
         exe: `${NAME}.exe`,
-        setupExe: arch === 'arm64' ? `${NAME}-Setup-arm64.exe` : `${NAME}-Setup-x64.exe`,
+        setupExe: arch === 'arm64' ? `${NAME}Installer-arm64.exe` : `${NAME}Installer.exe`,
         setupIcon: './build/icons/icon.ico',
         iconUrl: ICON_URL,
         noMsi: true,
@@ -109,12 +113,25 @@ module.exports = {
       name: '@electron-forge/maker-dmg',
       platforms: ['darwin'],
       config: arch => ({
-        name: `${NAME}-${arch}`,
+        name: arch === 'arm64' ? `${NAME}Installer-arm64` : `${NAME}Installer`,
         icon: './build/icons/icon.icns',
         format: 'ULFO',
         overwrite: true,
       }),
     },
-    { name: '@electron-forge/maker-zip', platforms: ['darwin'] },
   ],
+  hooks: {
+    postMake: async (forgeConfig, makeResults) => {
+      for (const result of makeResults) {
+        if (result.platform !== 'win32') continue;
+        for (const artifact of result.artifacts) {
+          if (!/^PrompterInstaller.*\.exe$/i.test(path.basename(artifact))) continue;
+          patchSquirrelSetupLog(artifact);
+          // The patch rewrites bytes Squirrel already signed: sign the final file again.
+          if (windowsSign) await require(SIGN_HOOK)(artifact);
+        }
+      }
+      return makeResults;
+    },
+  },
 };

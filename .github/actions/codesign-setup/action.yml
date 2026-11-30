@@ -1,56 +1,28 @@
 name: Windows code signing setup
 description: >
-  EV Authenticode signing with a Cloud KMS HSM key, reached keylessly through
-  workload identity federation (no long-lived Google credentials in the repo).
-  The key type RSA_SIGN_RAW_PKCS1 cannot be used by jsign's GOOGLECLOUD store,
-  so signing goes through Google's PKCS#11 library (kmsp11), which ships for
-  amd64 only - hence an x64 JVM on arm64 runners too. Exports the environment
-  scripts/codesign/sign-windows.js reads. The calling job needs
-  `permissions: id-token: write`. See docs/SIGNING.md.
+  Ported from RoeLite's installer-src; keep the two in step.
+  EV code signing: Cloud KMS HSM key RoeLite-27 (project roelite-codesign),
+  reached keylessly through workload identity federation. The key is
+  RSA_SIGN_RAW_PKCS1, which jsign's GOOGLECLOUD store cannot use, so it signs
+  through Google's PKCS#11 library - amd64 only, hence an x64 JVM on the arm64
+  runner too. Sets JSIGN_JAR, PROMPTER_PKCS11_CFG and KMS_PKCS11_CONFIG for
+  scripts/codesign/sign-windows.js. The calling job needs id-token: write.
+  The provider's attribute condition must accept roe69/prompter (docs/SIGNING.md).
 inputs:
   workload_identity_provider:
-    description: Full resource name of the GCP workload identity provider (projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>).
-    required: true
-  service_account:
-    description: Optional service account to impersonate. Empty uses direct workload identity federation.
+    description: >
+      GCP workload identity provider. Defaults to installer-src's; the build
+      workflows pass the GCP_WORKLOAD_IDENTITY_PROVIDER repository variable
+      when it is set.
     required: false
-    default: ''
-  kms_key_ring:
-    description: Cloud KMS key ring resource name (projects/<project>/locations/<location>/keyRings/<ring>).
-    required: true
-  key_alias:
-    description: Name of the Cloud KMS signing key inside the key ring.
-    required: true
-  cert_chain:
-    description: PEM certificate chain (leaf first) matching the KMS key. Public data, kept in a repository variable.
-    required: true
-  tsa_url:
-    description: RFC 3161 timestamp server.
-    required: false
-    default: http://timestamp.globalsign.com/tsa/r6advanced1
+    default: projects/327472973067/locations/global/workloadIdentityPools/github/providers/installer-src
 runs:
   using: composite
   steps:
-    - name: Check signing configuration
-      shell: pwsh
-      env:
-        WIP: ${{ inputs.workload_identity_provider }}
-        RING: ${{ inputs.kms_key_ring }}
-        ALIAS: ${{ inputs.key_alias }}
-        CHAIN: ${{ inputs.cert_chain }}
-      run: |
-        $missing = @()
-        if (-not $env:WIP) { $missing += 'GCP_WORKLOAD_IDENTITY_PROVIDER' }
-        if (-not $env:RING) { $missing += 'GCP_KMS_KEY_RING' }
-        if (-not $env:ALIAS) { $missing += 'GCP_KMS_KEY_ALIAS' }
-        if (-not $env:CHAIN) { $missing += 'WINDOWS_CODESIGN_CERT_CHAIN' }
-        if ($missing) { throw "PROMPTER_CODESIGN=1 but these repository variables are empty: $($missing -join ', ') (see docs/SIGNING.md)" }
-
     - name: Authenticate to Google Cloud (code signing)
       uses: google-github-actions/auth@v3
       with:
-        workload_identity_provider: ${{ inputs.workload_identity_provider }}
-        service_account: ${{ inputs.service_account }}
+        workload_identity_provider: ${{ inputs.workload_identity_provider || 'projects/327472973067/locations/global/workloadIdentityPools/github/providers/installer-src' }}
 
     - name: Setup Java x64 (code signing)
       uses: actions/setup-java@v6
@@ -59,7 +31,9 @@ runs:
         java-version: '21'
         architecture: x64
 
-    # Both downloads are pinned by SHA-256 and re-hashed after every cache restore.
+    # The two downloads are pinned by sha below, so they are kept across runs:
+    # in the home directory (persists on win-build) and through actions/cache
+    # (hosted runners). Every file is re-hashed before use either way.
     - name: Cache signing tools
       uses: actions/cache@v5
       with:
@@ -68,11 +42,6 @@ runs:
 
     - name: Fetch signing tools
       shell: pwsh
-      env:
-        RING: ${{ inputs.kms_key_ring }}
-        ALIAS: ${{ inputs.key_alias }}
-        CHAIN: ${{ inputs.cert_chain }}
-        TSA: ${{ inputs.tsa_url }}
       run: |
         $ErrorActionPreference = 'Stop'
         $dir = Join-Path $env:RUNNER_TEMP 'codesign'
@@ -86,6 +55,8 @@ runs:
           $cached = Join-Path $dl $t.file
           if (-not (Test-Path $cached) -or (Get-FileHash $cached -Algorithm SHA256).Hash -ne $t.sha) {
             Invoke-WebRequest $t.url -OutFile $cached
+          } else {
+            "cached: $($t.file)"
           }
           $out = Join-Path $dir $t.file
           Copy-Item $cached $out -Force
@@ -94,12 +65,7 @@ runs:
         Expand-Archive (Join-Path $dir 'kmsp11.zip') -DestinationPath $dir -Force
         $dll = (Join-Path $dir 'libkmsp11-1.9-windows-amd64\kmsp11.dll') -replace '\\', '/'
         "name = kmsp11`nlibrary = $dll`nslotListIndex = 0`n" | Set-Content -Encoding ascii (Join-Path $dir 'pkcs11.cfg')
-        # generate_certs: jsign fails with a NullPointerException before signing without it.
-        "generate_certs: true`ntokens:`n  - key_ring: `"$env:RING`"`n" | Set-Content -Encoding ascii (Join-Path $dir 'kms.yaml')
-        $env:CHAIN | Set-Content -Encoding ascii (Join-Path $dir 'chain.pem')
+        "generate_certs: true`ntokens:`n  - key_ring: `"projects/roelite-codesign/locations/australia-southeast2/keyRings/codesign-keyring`"`n" | Set-Content -Encoding ascii (Join-Path $dir 'kms.yaml')
         "JSIGN_JAR=$(Join-Path $dir 'jsign.jar')" | Add-Content $env:GITHUB_ENV
         "PROMPTER_PKCS11_CFG=$(Join-Path $dir 'pkcs11.cfg')" | Add-Content $env:GITHUB_ENV
         "KMS_PKCS11_CONFIG=$(Join-Path $dir 'kms.yaml')" | Add-Content $env:GITHUB_ENV
-        "PROMPTER_CODESIGN_CHAIN=$(Join-Path $dir 'chain.pem')" | Add-Content $env:GITHUB_ENV
-        "PROMPTER_CODESIGN_KEY_ALIAS=$env:ALIAS" | Add-Content $env:GITHUB_ENV
-        "PROMPTER_CODESIGN_TSA=$env:TSA" | Add-Content $env:GITHUB_ENV
