@@ -9,6 +9,7 @@ const { WebContentsView, session, shell } = require('electron');
 const crypto = require('crypto');
 
 const PARTITION = 'persist:prompter-browser';
+const MAX_TABS = 30;
 const ALLOWED_PERMISSIONS = new Set(['clipboard-sanitized-write', 'fullscreen']);
 
 function isWebUrl(u) {
@@ -97,8 +98,10 @@ function createBrowserPane({ window, isAppUrl }) {
     const wc = view.webContents;
     for (const ev of ['did-start-loading', 'did-stop-loading', 'did-navigate', 'did-navigate-in-page', 'page-title-updated', 'did-fail-load']) wc.on(ev, () => push());
     // Popups and target=_blank links become new tabs in the pane (web URLs only).
+    // Electron has no popup blocker, so cap the tab count: a page looping on window.open must
+    // not be able to exhaust memory.
     wc.setWindowOpenHandler(({ url: next }) => {
-      if (isPaneUrl(next) && !isAppUrl(next)) setImmediate(() => open(next));
+      if (isPaneUrl(next) && !isAppUrl(next) && tabs.size < MAX_TABS) setImmediate(() => open(next));
       return { action: 'deny' };
     });
     wc.on('will-navigate', (e, next) => { if (!isPaneUrl(next) || isAppUrl(next)) e.preventDefault(); });
@@ -110,6 +113,7 @@ function createBrowserPane({ window, isAppUrl }) {
 
   function open(url) {
     if (!isPaneUrl(url)) throw new Error('Only http(s) pages can open in the browser pane');
+    if (tabs.size >= MAX_TABS) throw new Error(`The browser pane holds at most ${MAX_TABS} tabs; close some first`);
     if (isAppUrl(url)) throw new Error("Prompter's own address can't open in the browser pane");
     const t = create(url);
     activeId = t.id;

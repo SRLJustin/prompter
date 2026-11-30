@@ -155,7 +155,7 @@ function createWindow(state) {
   wc.setWindowOpenHandler(({ url, disposition }) => { routeLink(url, disposition); return { action: 'deny' }; });
   wc.on('will-navigate', (e, url) => { if (!isAppUrl(url)) { e.preventDefault(); routeLink(url, 'foreground-tab'); } });
   wc.on('will-attach-webview', e => e.preventDefault());
-  wc.on('render-process-gone', (_e, d) => { if (d.reason !== 'clean-exit' && !quitting) setTimeout(() => !win.isDestroyed() && wc.loadURL(server.loginUrl), 500); });
+  wc.on('render-process-gone', (_e, d) => { if (d.reason !== 'clean-exit' && !quitting) setTimeout(() => { if (win && !win.isDestroyed()) wc.loadURL(server.loginUrl); }, 500); });
   win.once('ready-to-show', () => win.show());
   win.on('closed', () => { if (pane) pane.destroy(); pane = null; win = null; });
 

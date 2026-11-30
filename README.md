@@ -86,7 +86,7 @@ Run options (model, effort, advanced flags…) are kept in the UI's local storag
 - **Terminal pane**: tabs of your shell in the current session's folder, resizable, kept running across UI reloads, killed when you close the tab or quit.
 - **Browser pane** (desktop app): tabs, URL bar, back / forward / reload, open in your browser. Local dev-server links (`localhost`, `127.0.0.1`, `*.localhost`) open there; other links open there while the pane is showing, else in your browser. Ctrl/Cmd- or Shift-click always uses your browser. Pages run sandboxed in their own profile, separate from Prompter's.
 
-Shortcuts: Enter send, Shift+Enter newline, Esc stop, Ctrl+K new session, Ctrl+B toggle sidebar, Ctrl+` Chat/Terminal view, Ctrl+J terminal pane, Ctrl+Shift+` new terminal tab, Ctrl+Shift+B browser pane (desktop), `/` command suggestions. On macOS use Cmd.
+Shortcuts: Enter send, Shift+Enter newline, Esc stop, Ctrl+K new session, Ctrl+B toggle sidebar, Ctrl+` Chat/Terminal view, Ctrl+J terminal pane (not inside the session Terminal view, where Ctrl+J is the CLI's newline), Ctrl+Shift+` new terminal tab, Ctrl+Shift+B browser pane (desktop), `/` command suggestions. On macOS use Cmd.
 
 ## Layout
 

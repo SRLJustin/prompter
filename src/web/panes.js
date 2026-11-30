@@ -33,6 +33,13 @@
     });
   }
 
+  /** Ctrl/Cmd+J, Ctrl/Cmd+Shift+` and (desktop) Ctrl/Cmd+Shift+B. */
+  function isPaneShortcut(e) {
+    if (e.type !== 'keydown' || !(e.ctrlKey || e.metaKey) || e.altKey) return false;
+    const k = String(e.key || '').toLowerCase();
+    return (!e.shiftKey && k === 'j') || (e.shiftKey && e.code === 'Backquote') || (e.shiftKey && k === 'b' && !!bridge);
+  }
+
   // ========================================================== terminal pane
   const D = { tabs: [], active: null, seq: 0 };
   const dockHost = $('#dockHost');
@@ -75,6 +82,8 @@
     const fit = new FitAddon.FitAddon();
     xterm.loadAddon(fit);
     xterm.open(el);
+    // Pane shortcuts must not also reach the shell (Ctrl+J is a newline: it would run the line).
+    xterm.attachCustomKeyEventHandler(ev => !isPaneShortcut(ev));
     const t = { key: 'd' + (++D.seq), termId, el, xterm, fit, cwd, done: false, title: `${shell || 'shell'}${cwd ? ' · ' + base(cwd) : ''}` };
     // Keystrokes are posted in order; anything typed while a post is in flight is batched.
     let chain = Promise.resolve(), pending = '';
@@ -299,8 +308,9 @@
     'toggle-browser': () => bridge && toggleBrowser(),
   };
   document.addEventListener('keydown', e => {
-    const mod = e.ctrlKey || e.metaKey;
-    if (!mod || e.altKey) return;
+    if (!isPaneShortcut(e)) return;
+    // In the session terminal Ctrl+J is the agent CLI's own newline key; leave it to the CLI.
+    if (e.target && e.target.closest && e.target.closest('#termHost')) return;
     if (!e.shiftKey && e.key.toLowerCase() === 'j') { e.preventDefault(); commands['toggle-terminal'](); }
     else if (e.shiftKey && e.code === 'Backquote') { e.preventDefault(); commands['new-terminal'](); }
     else if (e.shiftKey && e.key.toLowerCase() === 'b' && bridge) { e.preventDefault(); commands['toggle-browser'](); }
