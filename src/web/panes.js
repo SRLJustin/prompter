@@ -1,0 +1,312 @@
+// Side panes, modeled on Claude desktop's Code tab:
+//  - Terminal pane (bottom): tabs of plain shells in the current session's folder. Works in the
+//    desktop app and in web mode; the shells run in the local server's pseudo-terminals.
+//  - Browser pane (right): desktop app only. The page is a native Electron view that the main
+//    process lays over #browserHost; this file draws the tabs and URL bar and reports where the
+//    view should sit.
+// Uses helpers from app.js ($, $$, esc, toast, store, postJSON, getJSON, base, tilde, S, CFG, cssVar).
+'use strict';
+
+(() => {
+  const bridge = window.prompter || null;
+  if (bridge) document.body.classList.add('desktop');
+
+  // ---------------------------------------------------------- drag-to-resize
+  function dragResize(handle, axis, { onMove, onStart, onEnd }) {
+    handle.addEventListener('pointerdown', e => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      handle.setPointerCapture(e.pointerId);
+      handle.classList.add('drag');
+      document.body.classList.add('resizing', axis === 'h' ? 'rh' : 'rv');
+      if (onStart) onStart();
+      const move = ev => onMove(ev);
+      const up = () => {
+        handle.removeEventListener('pointermove', move);
+        handle.classList.remove('drag');
+        document.body.classList.remove('resizing', 'rh', 'rv');
+        if (onEnd) onEnd();
+      };
+      handle.addEventListener('pointermove', move);
+      handle.addEventListener('pointerup', up, { once: true });
+      handle.addEventListener('pointercancel', up, { once: true });
+    });
+  }
+
+  // ========================================================== terminal pane
+  const D = { tabs: [], active: null, seq: 0 };
+  const dockHost = $('#dockHost');
+
+  function setDockHeight(px) {
+    const h = Math.max(90, Math.min(Math.round(px), Math.round(innerHeight * 0.8)));
+    document.documentElement.style.setProperty('--dockH', h + 'px');
+    return h;
+  }
+  setDockHeight(store.get('prompter.dockH', 260));
+
+  function xtermTheme() {
+    return { background: cssVar('--code'), foreground: cssVar('--codeText'), cursor: cssVar('--accent'), selectionBackground: '#6d78ee55' };
+  }
+
+  function dockCwd() {
+    const cwd = S.current ? S.cwd : CFG.newCwd;
+    return cwd && cwd !== '__nofolder' ? cwd : null;
+  }
+
+  function renderDockTabs() {
+    $('#dockTabs').innerHTML = D.tabs.map(t => `<div class="ptab ${t === D.active ? 'on' : ''} ${t.done ? 'dead' : ''}" data-id="${t.key}" title="${esc(t.cwd || '')}"><span class="pt">${esc(t.title)}</span><span class="px" data-x="1" title="Close (ends the shell)">✕</span></div>`).join('');
+    $('#dockToggle').classList.toggle('on', document.body.classList.contains('dockopen'));
+  }
+
+  function fitTab(t) {
+    if (!t || !document.body.classList.contains('dockopen')) return;
+    try { t.fit.fit(); } catch { return; }
+    if (!t.done && (t.cols !== t.xterm.cols || t.rows !== t.xterm.rows)) {
+      t.cols = t.xterm.cols; t.rows = t.xterm.rows;
+      postJSON(`/api/term/${t.termId}/resize`, { cols: t.cols, rows: t.rows }).catch(() => {});
+    }
+  }
+
+  function makeTab(termId, { cwd, shell }) {
+    const el = document.createElement('div');
+    el.className = 'dterm';
+    dockHost.appendChild(el);
+    const xterm = new Terminal({ fontFamily: '"JetBrains Mono", ui-monospace, Menlo, Consolas, monospace', fontSize: 13, cursorBlink: true, scrollback: 5000, theme: xtermTheme() });
+    const fit = new FitAddon.FitAddon();
+    xterm.loadAddon(fit);
+    xterm.open(el);
+    const t = { key: 'd' + (++D.seq), termId, el, xterm, fit, cwd, done: false, title: `${shell || 'shell'}${cwd ? ' · ' + base(cwd) : ''}` };
+    // Keystrokes are posted in order; anything typed while a post is in flight is batched.
+    let chain = Promise.resolve(), pending = '';
+    xterm.onData(data => {
+      if (t.done) return;
+      pending += data;
+      chain = chain.then(() => { if (!pending) return; const d = pending; pending = ''; return postJSON(`/api/term/${termId}/input`, { data: d }); }).catch(() => {});
+    });
+    const es = new EventSource(`/api/term/${termId}/stream`);
+    t.es = es;
+    es.onmessage = e => {
+      const m = JSON.parse(e.data);
+      if (m.d) {
+        const bin = atob(m.d), bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        xterm.write(bytes);
+      }
+      if (m.exit !== undefined) {
+        t.done = true; es.close();
+        xterm.write(`\r\n\x1b[2m[shell exited${m.exit ? ' with code ' + m.exit : ''}]\x1b[0m\r\n`);
+        renderDockTabs();
+      }
+    };
+    D.tabs.push(t);
+    return t;
+  }
+
+  function selectDockTab(t) {
+    D.active = t || null;
+    for (const x of D.tabs) x.el.classList.toggle('on', x === D.active);
+    renderDockTabs();
+    if (D.active) requestAnimationFrame(() => { fitTab(D.active); D.active.xterm.focus(); });
+  }
+
+  async function newShell() {
+    openDock(false);
+    const cwd = dockCwd();
+    let data;
+    try { data = await postJSON('/api/term', { kind: 'shell', cwd, cols: 100, rows: 24 }); }
+    catch (e) { toast(e.message || 'Could not start a terminal'); return; }
+    selectDockTab(makeTab(data.termId, { cwd: data.cwd, shell: data.shell }));
+  }
+
+  function closeDockTab(t) {
+    if (!t.done) postJSON(`/api/term/${t.termId}/kill`).catch(() => {});
+    t.done = true;
+    try { t.es.close(); } catch {}
+    t.xterm.dispose();
+    t.el.remove();
+    const i = D.tabs.indexOf(t);
+    D.tabs.splice(i, 1);
+    if (D.active === t) selectDockTab(D.tabs[Math.min(i, D.tabs.length - 1)]);
+    else renderDockTabs();
+    if (!D.tabs.length) closeDock();
+  }
+
+  function openDock(spawnIfEmpty = true) {
+    document.body.classList.add('dockopen');
+    store.set('prompter.dockOpen', true);
+    renderDockTabs();
+    if (!D.tabs.length && spawnIfEmpty) return newShell();
+    if (D.active) requestAnimationFrame(() => { fitTab(D.active); D.active.xterm.focus(); });
+  }
+  function closeDock() {
+    document.body.classList.remove('dockopen');
+    store.set('prompter.dockOpen', false);
+    renderDockTabs();
+  }
+  const toggleDock = () => (document.body.classList.contains('dockopen') ? closeDock() : openDock());
+
+  $('#dockTabs').addEventListener('click', e => {
+    const el = e.target.closest('.ptab'); if (!el) return;
+    const t = D.tabs.find(x => x.key === el.dataset.id); if (!t) return;
+    if (e.target.closest('[data-x]')) closeDockTab(t); else selectDockTab(t);
+  });
+  $('#dockTabs').addEventListener('auxclick', e => {
+    const el = e.target.closest('.ptab');
+    if (el && e.button === 1) { const t = D.tabs.find(x => x.key === el.dataset.id); if (t) closeDockTab(t); }
+  });
+  $('#dockNew').onclick = () => newShell();
+  $('#dockClose').onclick = closeDock;
+  $('#dockToggle').onclick = toggleDock;
+  new ResizeObserver(() => requestAnimationFrame(() => fitTab(D.active))).observe(dockHost);
+
+  let dragStart = null;
+  dragResize($('#dockResizer'), 'h', {
+    onStart: () => { dragStart = $('#dock').getBoundingClientRect().bottom; },
+    onMove: e => setDockHeight(dragStart - e.clientY),
+    onEnd: () => store.set('prompter.dockH', $('#dock').getBoundingClientRect().height),
+  });
+
+  // Shells survive a UI reload (they belong to the server): reattach to the ones still running.
+  (async () => {
+    let live = [];
+    try { live = await getJSON('/api/terms'); } catch {}
+    for (const x of live) makeTab(x.id, { cwd: x.cwd, shell: x.label });
+    if (D.tabs.length) selectDockTab(D.tabs[0]);
+    if (store.get('prompter.dockOpen', false) && D.tabs.length) openDock(false);
+    renderDockTabs();
+  })();
+
+  // ========================================================== browser pane
+  const B = { tabs: [], activeId: null, resizing: false };
+  const browserHost = $('#browserHost');
+  const browserOpen = () => document.body.classList.contains('browseropen');
+
+  function setBrowserWidth(px) {
+    const w = Math.max(280, Math.min(Math.round(px), Math.round(innerWidth * 0.8)));
+    document.documentElement.style.setProperty('--browserW', w + 'px');
+  }
+
+  // The native view always paints above the page, so hide it whenever something of ours has to
+  // show on top (dialogs) or while the divider is dragged (the view would swallow the pointer).
+  function syncBrowserView() {
+    if (!bridge) return;
+    const r = browserHost.getBoundingClientRect();
+    const blocked = B.resizing || $$('.modal.on').length > 0;
+    bridge.browser.setLayout({
+      open: browserOpen(),
+      visible: browserOpen() && !blocked && r.width > 0 && r.height > 0,
+      rect: { x: r.left, y: r.top, width: r.width, height: r.height },
+    }).catch(() => {});
+  }
+
+  function activeBrowserTab() { return B.tabs.find(t => t.id === B.activeId) || null; }
+
+  function renderBrowser() {
+    $('#browserTabs').innerHTML = B.tabs.map(t => {
+      let label = t.title || '';
+      if (!label) { try { label = new URL(t.url).host || t.url; } catch { label = t.url || 'New tab'; } }
+      return `<div class="ptab ${t.id === B.activeId ? 'on' : ''}" data-id="${t.id}" title="${esc(t.url || '')}">${t.loading ? '<span class="spin"></span>' : ''}<span class="pt">${esc(label || 'New tab')}</span><span class="px" data-x="1" title="Close tab">✕</span></div>`;
+    }).join('');
+    const a = activeBrowserTab();
+    $('#browserBack').disabled = !a || !a.canGoBack;
+    $('#browserFwd').disabled = !a || !a.canGoForward;
+    $('#browserExternal').disabled = !a || !/^https?:/.test(a.url || '');
+    $('#browserReload').title = a && a.loading ? 'Stop' : 'Reload';
+    const input = $('#browserUrl');
+    if (document.activeElement !== input) input.value = a && a.url !== 'about:blank' ? a.url : '';
+    $('#browserEmpty').style.display = a ? 'none' : '';
+    $('#browserToggle').classList.toggle('on', browserOpen());
+  }
+
+  function showBrowser() {
+    if (!bridge) return;
+    document.body.classList.add('browseropen');
+    store.set('prompter.browserOpen', true);
+    renderBrowser();
+    requestAnimationFrame(syncBrowserView);
+    if (!B.tabs.length) $('#browserUrl').focus();
+  }
+  function hideBrowser() {
+    document.body.classList.remove('browseropen');
+    store.set('prompter.browserOpen', false);
+    renderBrowser();
+    syncBrowserView();
+  }
+  const toggleBrowser = () => (browserOpen() ? hideBrowser() : showBrowser());
+
+  // "localhost:3000" -> http://localhost:3000, "example.com" -> https://example.com.
+  function normalizeUrl(text) {
+    const s = String(text || '').trim();
+    if (!s) return null;
+    if (/^(https?:|about:blank$)/i.test(s)) return s;
+    if (/^(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0|[\w-]+\.localhost)(:\d+)?(\/|$)/i.test(s) || /^:\d+/.test(s)) return 'http://' + (s.startsWith(':') ? 'localhost' + s : s);
+    if (/^[^\s/]+\.[^\s/]+/.test(s)) return 'https://' + s;
+    return null;
+  }
+
+  if (bridge) {
+    bridge.browser.onState(state => {
+      B.tabs = state.tabs || [];
+      B.activeId = state.activeId || null;
+      if (state.reveal && !browserOpen()) showBrowser();
+      renderBrowser();
+      if (state.reveal) syncBrowserView();
+    });
+    $('#browserForm').addEventListener('submit', e => {
+      e.preventDefault();
+      const url = normalizeUrl($('#browserUrl').value);
+      if (!url) { toast('Enter a web address, e.g. localhost:3000'); return; }
+      $('#browserUrl').blur();
+      const a = activeBrowserTab();
+      (a ? bridge.browser.navigate(a.id, url) : bridge.browser.open(url)).catch(err => toast(err.message || String(err)));
+    });
+    $('#browserUrl').addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); renderBrowser(); e.target.blur(); } });
+    $('#browserBack').onclick = () => { const a = activeBrowserTab(); if (a) bridge.browser.back(a.id); };
+    $('#browserFwd').onclick = () => { const a = activeBrowserTab(); if (a) bridge.browser.forward(a.id); };
+    $('#browserReload').onclick = () => { const a = activeBrowserTab(); if (a) (a.loading ? bridge.browser.stop(a.id) : bridge.browser.reload(a.id)); };
+    $('#browserExternal').onclick = () => { const a = activeBrowserTab(); if (a) bridge.browser.external(a.id); };
+    $('#browserNew').onclick = () => bridge.browser.open('about:blank').then(() => $('#browserUrl').focus());
+    $('#browserClose').onclick = hideBrowser;
+    $('#browserToggle').onclick = toggleBrowser;
+    $('#browserTabs').addEventListener('click', e => {
+      const el = e.target.closest('.ptab'); if (!el) return;
+      if (e.target.closest('[data-x]')) bridge.browser.close(el.dataset.id); else bridge.browser.select(el.dataset.id);
+    });
+    $('#browserTabs').addEventListener('auxclick', e => { const el = e.target.closest('.ptab'); if (el && e.button === 1) bridge.browser.close(el.dataset.id); });
+
+    let startX = 0, startW = 0;
+    dragResize($('#browserResizer'), 'v', {
+      onStart: () => { B.resizing = true; startX = 0; startW = $('#browserPane').getBoundingClientRect().width; syncBrowserView(); },
+      onMove: e => { if (!startX) startX = e.clientX; setBrowserWidth(startW + (startX - e.clientX)); },
+      onEnd: () => { B.resizing = false; store.set('prompter.browserW', $('#browserPane').getBoundingClientRect().width); syncBrowserView(); },
+    });
+    const w = store.get('prompter.browserW', null);
+    if (w) setBrowserWidth(w);
+    new ResizeObserver(() => syncBrowserView()).observe(browserHost);
+    window.addEventListener('resize', syncBrowserView);
+    const mo = new MutationObserver(syncBrowserView);
+    $$('.modal').forEach(m => mo.observe(m, { attributes: true, attributeFilter: ['class'] }));
+    bridge.browser.list().then(state => {
+      B.tabs = state.tabs || []; B.activeId = state.activeId || null;
+      if (store.get('prompter.browserOpen', false)) showBrowser(); else renderBrowser();
+    }).catch(() => {});
+  }
+
+  // ========================================================== shortcuts + menu commands
+  const commands = {
+    'toggle-terminal': toggleDock,
+    'new-terminal': newShell,
+    'toggle-browser': () => bridge && toggleBrowser(),
+  };
+  document.addEventListener('keydown', e => {
+    const mod = e.ctrlKey || e.metaKey;
+    if (!mod || e.altKey) return;
+    if (!e.shiftKey && e.key.toLowerCase() === 'j') { e.preventDefault(); commands['toggle-terminal'](); }
+    else if (e.shiftKey && e.code === 'Backquote') { e.preventDefault(); commands['new-terminal'](); }
+    else if (e.shiftKey && e.key.toLowerCase() === 'b' && bridge) { e.preventDefault(); commands['toggle-browser'](); }
+  });
+  if (bridge && bridge.onCommand) bridge.onCommand(name => { if (commands[name]) commands[name](); });
+
+  // xterm reads colors once; repaint terminals when the OS theme flips.
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { for (const t of D.tabs) t.xterm.options.theme = xtermTheme(); });
+})();

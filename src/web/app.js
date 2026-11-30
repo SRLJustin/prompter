@@ -1539,14 +1539,16 @@ function applyProvider() {
 
 // ============================================================ keyboard + init
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') {
+  // Keys typed into a terminal belong to the program running there (Esc in vim, Ctrl+K/B in bash).
+  const inTerm = !!(e.target && e.target.closest && e.target.closest('.xterm'));
+  if (e.key === 'Escape' && !inTerm) {
     if ($$('.modal.on').length) { $$('.modal.on').forEach(m => m.classList.remove('on')); return; }
     if ($$('.menu.on').length) { closeMenus(); return; }
     if (S.runId) stop();
   }
   const mod = e.ctrlKey || e.metaKey;
-  if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); newSession(); }
-  if (mod && e.key.toLowerCase() === 'b') { e.preventDefault(); setCollapsed(!document.body.classList.contains('collapsed')); }
+  if (mod && !inTerm && e.key.toLowerCase() === 'k') { e.preventDefault(); newSession(); }
+  if (mod && !inTerm && !e.shiftKey && e.key.toLowerCase() === 'b') { e.preventDefault(); setCollapsed(!document.body.classList.contains('collapsed')); }
   if (mod && e.key === '`') { e.preventDefault(); if (S.view === 'term') setView('chat'); else if (S.term && !S.term.done) setView('term'); else openTerminal(); }
 });
 window.addEventListener('resize', () => { if (S.view === 'term' && S.doFit) S.doFit(); });

@@ -105,7 +105,8 @@ body.collapsed #side { margin-left: -292px; }
 #account .who span { color: var(--muted); font-size: 11px; }
 
 /* ---------- main ---------- */
-#main { flex: 1; display: flex; flex-direction: column; min-width: 0; position: relative; }
+#center { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+#main { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; }
 .floatbtn { position: absolute; top: 10px; left: 10px; z-index: 5; display: none; background: var(--surface); border: 1px solid var(--border); }
 body.collapsed .floatbtn { display: inline-grid; }
 .wrap { width: 100%; padding: 0 clamp(16px, 3vw, 40px); }
@@ -590,3 +591,48 @@ body.home #composer .wrap { max-width: calc(900px + 2 * var(--gutter)); }
 .thinking.open > .body { display: block; }
 .thinking.live .tico svg { animation: rot 2.4s linear infinite; }
 .thinking.live .tlabel::after { content: '…'; }
+
+/* ---------- side panes: terminal (bottom) and browser (right, desktop app) ---------- */
+#paneToggles { position: absolute; top: 10px; right: 12px; z-index: 5; display: flex; gap: 2px; }
+#paneToggles .iconbtn.on { color: var(--accent); background: var(--accentSoft); }
+body:not(.desktop) #browserToggle { display: none; }
+body.termmode #termBar { padding-right: 76px; }
+.iconbtn.sm { width: 26px; height: 26px; border-radius: 7px; }
+.iconbtn.sm svg.i { width: 14px; height: 14px; }
+.resizer { flex: none; background: var(--border); position: relative; z-index: 6; display: none; }
+.resizer::after { content: ""; position: absolute; inset: -4px; }
+.resizer.h { height: 1px; cursor: row-resize; }
+.resizer.v { width: 1px; cursor: col-resize; }
+.resizer:hover, .resizer.drag { background: var(--accent); }
+body.resizing, body.resizing * { user-select: none !important; }
+body.resizing.rh { cursor: row-resize; } body.resizing.rv { cursor: col-resize; }
+.panebar { display: flex; align-items: center; gap: 4px; padding: 4px 6px; min-height: 34px; border-bottom: 1px solid var(--border); background: var(--side); }
+.ptabs { display: flex; gap: 2px; overflow-x: auto; min-width: 0; scrollbar-width: none; }
+.ptabs::-webkit-scrollbar { display: none; }
+.ptab { display: inline-flex; align-items: center; gap: 6px; max-width: 200px; padding: 3px 4px 3px 10px; border-radius: 7px; font-size: 12px; color: var(--text2); cursor: pointer; white-space: nowrap; flex: none; }
+.ptab:hover { background: var(--hover); color: var(--text); }
+.ptab.on { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+.ptab .pt { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.ptab .px { width: 18px; height: 18px; display: inline-grid; place-items: center; border-radius: 5px; color: var(--muted); font-size: 11px; }
+.ptab .px:hover { background: var(--active); color: var(--text); }
+.ptab .spin { width: 10px; height: 10px; }
+.ptab.dead .pt { text-decoration: line-through; color: var(--muted); }
+
+#dock { display: none; flex-direction: column; height: var(--dockH, 260px); min-height: 90px; max-height: 80vh; background: var(--code); }
+body.dockopen #dock { display: flex; }
+body.dockopen #dockResizer { display: block; }
+#dockHost { flex: 1; min-height: 0; position: relative; }
+#dockHost .dterm { position: absolute; inset: 6px 4px 4px 10px; display: none; }
+#dockHost .dterm.on { display: block; }
+#dockHost .xterm { height: 100%; }
+
+#browserPane { display: none; flex-direction: column; width: var(--browserW, 46vw); min-width: 280px; max-width: 80vw; background: var(--surface); }
+body.browseropen #browserPane { display: flex; }
+body.browseropen #browserResizer { display: block; }
+.urlbar { display: flex; align-items: center; gap: 2px; padding: 5px 6px; border-bottom: 1px solid var(--border); }
+.urlbar input { flex: 1; min-width: 0; padding: 4px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); outline: none; font-size: 12.5px; }
+.urlbar input:focus { border-color: var(--accent); }
+.urlbar .iconbtn:disabled { opacity: .35; }
+#browserHost { flex: 1; min-height: 0; position: relative; display: grid; place-items: center; }
+#browserEmpty { max-width: 260px; text-align: center; padding: 20px; }
+@media (max-width: 760px) { #browserPane, #browserResizer { display: none !important; } }
