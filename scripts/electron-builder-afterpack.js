@@ -16,10 +16,15 @@
 
 const fs = require('fs');
 const path = require('path');
+const { flip } = require('./packaging/fuses');
 
 exports.default = async function afterPack(context) {
   if (context.electronPlatformName !== 'linux') return;
-  installSandboxWrapper(context.appOutDir, context.packager.executableName);
+  const exe = context.packager.executableName;
+  // Fuses first, on the real Electron binary (see scripts/packaging/fuses.js).
+  const real = path.join(context.appOutDir, `${exe}.bin`);
+  await flip(fs.existsSync(real) ? real : path.join(context.appOutDir, exe), 'linux', null);
+  installSandboxWrapper(context.appOutDir, exe);
 };
 
 function wrapperScript(exeName) {

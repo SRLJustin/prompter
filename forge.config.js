@@ -14,6 +14,7 @@ const path = require('path');
 const { version } = require('./package.json');
 const { osxSign, osxNotarize } = require('./scripts/codesign/mac');
 const { pruneNativeModules, removeEmptyDirs } = require('./scripts/packaging/prune');
+const { flipForgeFuses } = require('./scripts/packaging/fuses');
 
 const NAME = 'Prompter';
 const APP_ID = 'com.roe69.prompter';
@@ -64,6 +65,8 @@ module.exports = {
     osxSign: osxSign(),
     osxNotarize: osxNotarize(),
     windowsSign,
+    // Electron fuses (no RunAsNode/NODE_OPTIONS/--inspect, asar only), flipped before signing.
+    afterCopy: [flipForgeFuses],
     afterPrune: [afterPrune],
     // electron-packager does not read .gitignore: anything in the working tree ships unless it
     // is excluded here. Only package.json, electron/, src/, build/icon.png and production

@@ -3,7 +3,8 @@
 // Checks a packaged Prompter app before it is shipped:
 //   - app.asar holds the server, the web UI and the runtime UI libraries,
 //   - node-pty's native binaries are unpacked next to it and built for the target platform/arch,
-//   - no credentials or signing material slipped into the package.
+//   - no credentials or signing material slipped into the package,
+//   - the Electron binary's fuses are flipped (scripts/packaging/fuses.js).
 //
 // Usage: node scripts/verify-package.js <dir> [--platform linux|darwin|win32] [--arch x64|arm64]
 // <dir> is searched for app.asar (e.g. out/ from forge or dist/linux-unpacked from
@@ -11,6 +12,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { FUSES, readFuses } = require('./packaging/fuses');
 
 const args = process.argv.slice(2);
 const opt = name => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : null; };
@@ -111,6 +113,23 @@ async function main() {
       if (FORBIDDEN.some(r => r.test(rel))) fail(`forbidden file in resources: ${rel}`);
     }
     console.log(`[verify] ${files.size} files in app.asar, ${natives.length} native binaries unpacked`);
+
+    // The app binary sits next to resources/ (Windows, Linux) or in Contents/MacOS (macOS).
+    const resources = path.dirname(asar);
+    const exeCandidates = platform === 'darwin' ? [path.join(resources, '..', 'MacOS', 'Prompter')]
+      : platform === 'win32' ? [path.join(resources, '..', 'Prompter.exe')]
+        : [path.join(resources, '..', 'prompter.bin'), path.join(resources, '..', 'prompter')];
+    const exe = exeCandidates.find(f => fs.existsSync(f));
+    if (!exe) fail(`app binary not found (looked for ${exeCandidates.join(', ')})`);
+    else {
+      try {
+        const got = await readFuses(exe);
+        for (const [name, want] of Object.entries(FUSES)) {
+          if (got[name] !== want) fail(`fuse ${name} is ${got[name]}, expected ${want} (${exe})`);
+        }
+        console.log(`[verify] ok fuses in ${path.basename(exe)}`);
+      } catch (e) { fail(`could not read fuses from ${exe}: ${e.message}`); }
+    }
   }
   if (problems) { console.error(`[verify] ${problems} problem(s)`); process.exit(1); }
   console.log('[verify] package OK');
