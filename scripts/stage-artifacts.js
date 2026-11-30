@@ -34,8 +34,10 @@ const base = `Prompter-${version}-${OS}-${arch}`;
 const PLAN = {
   win32: [[f => /squirrel\.windows/.test(f) && new RegExp(`[\\\\/]${arch}[\\\\/]`).test(f) && /\.exe$/i.test(f), `${base}-setup.exe`]],
   darwin: [
-    [f => /\.dmg$/.test(f) && f.includes(arch), `${base}.dmg`],
-    [f => /[\\/]zip[\\/]darwin[\\/]/.test(f) && f.includes(arch) && /\.zip$/.test(f), `${base}.zip`],
+    // Match the arch on the file/folder name, not the whole path: a checkout path containing
+    // "x64" or "arm64" would otherwise match both DMGs.
+    [f => /\.dmg$/.test(f) && path.basename(f).includes(arch), `${base}.dmg`],
+    [f => new RegExp(`[\\\\/]zip[\\\\/]darwin[\\\\/]${arch}[\\\\/][^\\\\/]+\\.zip$`).test(f), `${base}.zip`],
   ],
   linux: ['AppImage', 'deb', 'rpm'].map(ext => [f => path.dirname(f) === path.join(ROOT, 'dist') && f.endsWith(`.${ext}`), `${base}.${ext}`]),
 }[platform];
