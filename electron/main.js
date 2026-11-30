@@ -129,6 +129,14 @@ function lockDownSession() {
   ses.setPermissionCheckHandler((_wc, permission, origin) => allowed.has(permission) && isAppUrl(origin + '/'));
 }
 
+// Paint the window in the UI's own background before the page loads, so there's no flash.
+// Matches the Appearance setting (System / Dark / Light; dark by default) and app.css tokens.
+function windowBackground() {
+  const pref = (server && server.prefs && server.prefs().theme) || 'dark';
+  const light = pref === 'light' || (pref === 'system' && !nativeTheme.shouldUseDarkColors);
+  return light ? '#faf9f5' : '#0a0807';
+}
+
 function createWindow(state) {
   const bounds = state.windowBounds({ width: 1320, height: 860 });
   win = new BrowserWindow({
@@ -137,7 +145,7 @@ function createWindow(state) {
     minHeight: 440,
     show: false,
     title: 'Prompter',
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1b1d23' : '#f7f8fa',
+    backgroundColor: windowBackground(),
     icon: windowIcon(),
     autoHideMenuBar: process.platform !== 'darwin',
     webPreferences: {

@@ -4,7 +4,7 @@
 //  - Browser pane (right): desktop app only. The page is a native Electron view that the main
 //    process lays over #browserHost; this file draws the tabs and URL bar and reports where the
 //    view should sit.
-// Uses helpers from app.js ($, $$, esc, toast, store, postJSON, getJSON, base, tilde, S, CFG, cssVar).
+// Uses helpers from app.js ($, $$, esc, toast, store, postJSON, getJSON, base, tilde, S, CFG, cssVar, xtermTheme).
 'use strict';
 
 (() => {
@@ -50,10 +50,6 @@
     return h;
   }
   setDockHeight(store.get('prompter.dockH', 260));
-
-  function xtermTheme() {
-    return { background: cssVar('--code'), foreground: cssVar('--codeText'), cursor: cssVar('--accent'), selectionBackground: '#6d78ee55' };
-  }
 
   function dockCwd() {
     const cwd = S.current ? S.cwd : CFG.newCwd;
@@ -317,6 +313,6 @@
   });
   if (bridge && bridge.onCommand) bridge.onCommand(name => { if (commands[name]) commands[name](); });
 
-  // xterm reads colors once; repaint terminals when the OS theme flips.
-  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { for (const t of D.tabs) t.xterm.options.theme = xtermTheme(); });
+  // xterm reads colors once; repaint terminals when the theme changes (setting or OS flip).
+  window.addEventListener('prompter-theme', () => { for (const t of D.tabs) t.xterm.options.theme = xtermTheme(); });
 })();

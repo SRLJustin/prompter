@@ -91,7 +91,16 @@ async function loadSessions() { try { S.sessions = await getJSON('/api/sessions'
 async function loadCatalog(refresh) { try { S.catalog = await getJSON('/api/catalog' + (refresh ? '?refresh' : '')); store.set('prompter.catalogCache', { ...S.catalog, commands: [] }); } catch {} syncPills(); renderAccount(); }
 async function loadPrompts() { if (!S.prompts) { try { S.prompts = await getJSON('/api/prompts'); } catch { S.prompts = []; } } return S.prompts; }
 async function loadPrintCmds() { try { S.printCmds = await getJSON('/api/commands'); } catch {} }
-async function loadLimits() { try { S.limits = (await getJSON('/api/limits')).rateLimit; } catch {} renderLimits(); }
+async function loadLimits() { try { S.limits = (await getJSON('/api/limits')).rateLimit; } catch {} renderLimits(); loadPlan(); }
+// Plan windows with "$ per 1%" calibration (provider-computed; no model call). Cached 2 min server-side.
+async function loadPlan(refresh) {
+  if (!PROV().capabilities.planLimits) return;
+  try { S.plan = await getJSON('/api/plan' + (refresh ? '?refresh' : '')); store.set('prompter.planCache', S.plan); } catch {}
+  renderLimits(); updateCache();
+}
+// Server prefs win over this window's cached choice (theme.js), so all windows agree.
+function applyThemePref() { if (S.prefs?.theme) setTheme(S.prefs.theme); }
+async function loadPrefs() { try { S.prefs = await getJSON('/api/prefs'); } catch {} applyThemePref(); updateCache(); }
 async function loadAuth() { try { S.auth = await getJSON('/api/auth'); } catch {} renderAccount(); }
 
 // ============================================================ sidebar
@@ -248,25 +257,23 @@ async function finishRename(id, value) {
 }
 
 // ---------- sidebar footer: view toggle, limits, account ----------
-const WIN_LABEL = { five_hour: 'Session (5h)', seven_day: 'Weekly', seven_day_opus: 'Weekly · Opus', seven_day_sonnet: 'Weekly · Sonnet', seven_day_fable: 'Weekly · Fable', seven_day_oauth_apps: 'Weekly · apps' };
 function until(ts) {
   if (!ts) return '';
   const ms = (ts > 1e12 ? ts : ts * 1000) - Date.now();
   return ms <= 0 ? 'resetting' : 'resets in ' + dur(ms);
 }
+function limitRow(w, title) {
+  const pct = Math.round(w.percent || 0);
+  return `<div class="lim${w.active ? ' active' : ''}"${title ? ` title="${esc(title)}"` : ''}><span class="ln">${esc(w.label)}${w.active ? '<i class="ldot" title="The limit that applies right now"></i>' : ''}</span><span class="lp">${pct}%</span><div class="lbar"><span style="width:${Math.min(100, pct)}%" class="${pct >= 90 ? 'hot' : pct >= 70 ? 'warm' : ''}"></span></div><span class="lr">${esc(until(w.resetsAt))}</span></div>`;
+}
+// Both sources are already 0..100 (the server normalizes on ingest), so percents are never rescaled here.
 function renderLimits() {
-  const info = S.limits, ws = [];
-  if (info) {
-    const uw = info.unifiedWindows || info.windows;
-    if (uw && typeof uw === 'object') for (const [k, v] of Object.entries(uw)) ws.push({ key: k, util: v.utilization, resetsAt: v.resetsAt || v.resets_at });
-    else if (info.utilization != null) ws.push({ key: info.rateLimitType || 'limit', util: info.utilization, resetsAt: info.resetsAt });
-  }
-  let html = `<div class="lh"><span>Plan usage</span><span>${info?.at ? 'updated ' + ago(info.at) + (ago(info.at) === 'now' ? '' : ' ago') : ''}</span></div>`;
+  const plan = S.plan?.limits?.length ? S.plan : null;
+  const ws = plan ? plan.limits : (S.limits?.windows || []);
+  const at = plan ? plan.at : S.limits?.at;
+  let html = `<div class="lh"><span>Plan usage</span><span>${at ? 'updated ' + ago(at) + (ago(at) === 'now' ? '' : ' ago') : ''}</span></div>`;
   if (!ws.length) html += `<div class="note">Appears after your next reply.</div>`;
-  for (const w of ws) {
-    const pct = Math.round((w.util > 1 ? w.util : w.util * 100) || 0);
-    html += `<div class="lim"><span class="ln">${esc(WIN_LABEL[w.key] || w.key.replace(/_/g, ' '))}</span><span class="lp">${pct}%</span><div class="lbar"><span style="width:${Math.min(100, pct)}%" class="${pct >= 90 ? 'hot' : pct >= 70 ? 'warm' : ''}"></span></div><span class="lr">${esc(until(w.resetsAt))}</span></div>`;
-  }
+  for (const w of ws) html += limitRow(w, plan ? (w.usdPerPercent ? `≈${money(w.usdPerPercent)} of API-priced use per 1%` : 'Calibrating: needs a few percent of use in this window') : '');
   $('#limits').innerHTML = html;
 }
 function renderAccount() {
@@ -1144,6 +1151,9 @@ function renderSettings() {
     <section><h4>settings.json <span>full file; a backup of the previous version is kept next to it as settings.json.prompter-backup</span></h4><textarea class="fi mono" id="setText" rows="16" spellcheck="false">${esc(st.text)}</textarea>
       <div style="display:flex;gap:8px;margin-top:8px;align-items:center"><span class="note" id="setMsg"></span><span class="sp"></span><button class="linkbtn" id="setRevert">Revert</button><button class="pill" id="setSave">Save file</button></div></section>
     <section><h4>Prompter</h4>
+      <div class="sgrid" style="margin-bottom:10px"><label>Appearance</label><div class="seg" id="themeSeg" style="max-width:280px">${[['system', 'System'], ['dark', 'Dark'], ['light', 'Light']].map(([v, t]) => `<button data-theme="${v}" class="${themePref() === v ? 'on' : ''}">${t}</button>`).join('')}</div>
+        <label>Cache warning shows</label><select class="fi" id="cacheWarn" style="max-width:340px">${[['both', '% of plan limit with $ in brackets'], ['pct', '% of plan limit only'], ['usd', '$ (API prices) only'], ['off', 'Off (no warning)']].map(([v, t]) => `<option value="${v}" ${warnMode() === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
+        <label>Ask before sending when over</label><div style="display:flex;gap:8px;align-items:center"><input class="fi" id="confirmTokens" type="number" min="0" step="10000" style="width:130px" value="${esc(confirmThreshold())}"><span class="note">uncached tokens (0 = never ask)</span></div></div>
       <div class="sgrid" style="margin-bottom:10px"><label>Terminal folder trust</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="autoTrust" ${S.prefs?.autoTrust !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Treat folders you open from Prompter as trusted, so the terminal doesn’t ask again<br><span class="note">Same as answering “Yes, I trust this folder” in the CLI. Chat already runs there without asking.</span></span></label></div>
       <div class="sgrid" style="margin-bottom:10px"><label>Unpin sessions after</label><div style="display:flex;gap:8px;align-items:center"><input class="fi" id="unpinHours" type="number" min="0" step="1" style="width:110px" value="${esc(S.prefs?.unpinAfterHours ?? 24)}"><span class="note">hours without activity (0 = never)</span></div></div>
       <div class="acctrow"><div class="note">Prompter’s own state (pins, archive, model checks, usage) is in ${esc(APP ? tilde(APP.paths.state) : 'state.json')}. Run options live in this window.</div><span class="sp"></span><button class="pill" id="setRecheck">${icon('refresh')}Check model access</button></div></section>`;
@@ -1158,6 +1168,11 @@ async function saveSetting(key, raw) {
   loadCatalog(true); loadModels();
 }
 $('#setModal').addEventListener('change', async e => {
+  if (e.target.id === 'cacheWarn' || e.target.id === 'confirmTokens') {
+    const body = e.target.id === 'cacheWarn' ? { cacheWarn: e.target.value } : { confirmAboveTokens: Number(e.target.value) };
+    try { S.prefs = await postJSON('/api/prefs', body); toast('Saved'); updateCache(); } catch (err) { toast(err.message); }
+    return;
+  }
   if (e.target.id === 'autoTrust') {
     try { S.prefs = await postJSON('/api/prefs', { autoTrust: e.target.checked }); toast(S.prefs.autoTrust ? 'Prompter folders open trusted in the terminal' : 'The terminal will ask about new folders'); }
     catch (err) { toast(err.message); }
@@ -1171,6 +1186,13 @@ $('#setModal').addEventListener('change', async e => {
   const t = e.target.closest('[data-set]'); if (t) saveSetting(t.dataset.set, t.value);
 });
 $('#setModal').addEventListener('click', async e => {
+  const th = e.target.closest('#themeSeg [data-theme]');
+  if (th) {
+    setTheme(th.dataset.theme);
+    $$('#themeSeg [data-theme]').forEach(b => b.classList.toggle('on', b === th));
+    try { S.prefs = await postJSON('/api/prefs', { theme: th.dataset.theme }); } catch (err) { toast(err.message); }
+    return;
+  }
   const acct = e.target.closest('[data-acct]');
   if (acct) { $('#setModal').classList.remove('on'); if (acct.dataset.acct === 'login') openTerminal({ kind: 'login', label: 'claude auth login' }); else if (confirm('Sign out of Claude Code on this computer?')) openTerminal({ kind: 'logout', label: 'claude auth logout' }); return; }
   if (e.target.closest('#setRevert')) { $('#setText').value = S.settings.text; $('#setMsg').textContent = 'Reverted'; return; }
@@ -1206,7 +1228,8 @@ async function showPrompt(id) {
 }
 
 // ---------- context usage ----------
-const CAT_COLORS = { system_prompt: '#6d78ee', system_tools: '#8c877b', system_tools_deferred: '#5e5a4f', custom_agents: '#6a9fd4', memory_files: '#c9a227', skills: '#b07cc6', messages: '#5cb87a', mcp_tools: '#3fa7a3', autocompact_buffer: '#4a4844' };
+// Context categories use the theme's chart tokens (app.css --cat-*), so they follow light/dark.
+const CAT_COLORS = Object.fromEntries(['system_prompt', 'system_tools', 'system_tools_deferred', 'custom_agents', 'memory_files', 'skills', 'messages', 'mcp_tools', 'autocompact_buffer'].map(k => [k, `var(--cat-${k.replace(/_/g, '-')})`]));
 function setCtx(c) {
   const b = $('#ctxBtn');
   if (!c || !S.current) { b.style.display = 'none'; return; }
@@ -1223,7 +1246,7 @@ async function loadContext(id, refresh) {
     if (S.current !== id) return;
     S.ctx = d;
     if (d.context) setCtx({ percentage: d.context.percentage, tokens: d.context.totalTokens, max: d.context.maxTokens });
-    if (d.usage?.rate_limits) { S.limits = d.usage.rate_limits; renderLimits(); }
+    if (d.usage?.rate_limits) loadLimits(); // the server stored them normalized (0..100)
     if (menuOpen('ctxMenu')) RENDER.ctxMenu();
   } catch {}
 }
@@ -1231,7 +1254,7 @@ RENDER.ctxMenu = () => {
   const m = $('#ctxMenu'), d = S.ctx;
   if (!d?.context) { m.innerHTML = '<div class="note">Loading context details…</div>'; loadContext(S.current); return; }
   const c = d.context, max = c.maxTokens || 1, cats = c.categories.filter(x => x.tokens > 0);
-  let html = `<div class="ph">Context <b>${c.percentage}%</b><span>${fmtK(c.totalTokens)} of ${fmtK(c.maxTokens)} tokens</span></div><div class="stack">${cats.filter(x => x.kind !== 'free' && x.kind !== 'deferred').map(x => `<span style="width:${x.tokens / max * 100}%;background:${CAT_COLORS[x.id] || '#999'}"></span>`).join('')}</div><table class="ctab">`;
+  let html = `<div class="ph">Context <b>${c.percentage}%</b><span>${fmtK(c.totalTokens)} of ${fmtK(c.maxTokens)} tokens</span></div><div class="stack">${cats.filter(x => x.kind !== 'free' && x.kind !== 'deferred').map(x => `<span style="width:${x.tokens / max * 100}%;background:${CAT_COLORS[x.id] || 'var(--muted)'}"></span>`).join('')}</div><table class="ctab">`;
   html += cats.map(x => `<tr class="${x.kind}"><td><i style="background:${CAT_COLORS[x.id] || 'transparent'}"></i>${esc(x.name)}</td><td>${fmtK(x.tokens)}</td><td>${(x.tokens / max * 100).toFixed(1)}%</td></tr>`).join('') + '</table>';
   const s = d.usage?.session;
   if (s) {
@@ -1285,7 +1308,7 @@ function cacheState() {
 }
 function updateCache() {
   const bar = $('#cacheBar'), c = cacheState();
-  if (!c || document.body.classList.contains('busy')) { bar.className = ''; bar.innerHTML = ''; return; }
+  if (!c || document.body.classList.contains('busy') || warnMode() === 'off') { bar.className = ''; bar.innerHTML = ''; return; }
   if (!c.cold) {
     bar.className = 'warm' + (c.left < 10 * 60e3 ? ' soon' : '');
     bar.innerHTML = `<span class="dot"></span>Conversation cached for ${dur(c.left)} more`;
@@ -1295,15 +1318,53 @@ function updateCache() {
   const why = c.switching ? `Switching to ${esc(prettyModel(c.switching.to))} means re-reading the whole conversation.`
     : c.instrChange && c.age < c.ttl ? 'New instructions mean re-reading the whole conversation.'
     : `This conversation is no longer cached (idle ${dur(c.age)}).`;
-  const big = c.tokens >= 50000, armed = S.coldArmed && Date.now() - S.coldArmed < 8000;
+  const thr = confirmThreshold(), big = !!thr && c.tokens >= thr, armed = S.coldArmed && Date.now() - S.coldArmed < 8000;
   bar.className = 'cold' + (big ? ' big' : '') + (armed ? ' armed' : '');
-  const extra = c.cost ? `about ${money(c.cost.cold)} instead of ${money(c.cost.warm)}` : `about ${c.ratio}× a normal reply`;
-  bar.innerHTML = `<b>⚠ ${why}</b> The next reply uses more of your limit (${extra} at API prices).${big ? ' A new session or <code>/compact</code> is cheaper.' : ''}${armed ? ' <b>Press Send again to go ahead.</b>' : ''}`;
-  bar.title = `${fmtK(c.tokens)} tokens will be sent again without the cache discount.`;
+  bar.innerHTML = `<b>⚠ ${why}</b> The next reply re-sends ${fmtTokens(c.tokens)} tokens: ${coldCostText(c)}.${big ? ' A new session or <code>/compact</code> is cheaper.' : ''}${armed ? ' <b>Press Send again to go ahead.</b>' : ''}`;
+  bar.title = `${fmtK(c.tokens)} tokens will be sent again without the cache discount.` + (S.plan?.billing === 'subscription' ? ' Limit share is estimated from your own replies since the window started; usage from other devices can make it an overestimate.' : '');
+}
+const warnMode = () => S.prefs?.cacheWarn || 'both';
+const confirmThreshold = () => S.prefs?.confirmAboveTokens ?? 50000;
+// "187.51k" (tokens / 1000, two decimals); plain number under 1000.
+const fmtTokens = n => n >= 1000 ? (n / 1000).toFixed(2) + 'k' : String(n);
+// Limit shares are tiny per reply, so small values keep more decimals.
+const fmtPct = x => x < 0.001 ? '<0.001%' : x < 1 ? x.toFixed(3) + '%' : x < 10 ? x.toFixed(1) + '%' : Math.round(x) + '%';
+// "≈X% of your weekly Fable limit ($cold) instead of Y% ($warm)"; dollars only for API accounts,
+// when the user picked $, or while the plan windows are still calibrating.
+function coldCostText(c) {
+  if (!c.cost) return `about ${c.ratio}× a normal reply`;
+  const mode = warnMode(), billing = S.plan?.billing, isApi = billing === 'api';
+  const model = (c.switching && c.switching.to) || S.meta?.model;
+  const cold = !isApi && mode !== 'usd' ? limitShare(c.cost.cold, model) : null;
+  if (cold) {
+    const warmPct = fmtPct(c.cost.warm / cold.limit.usdPerPercent);
+    return mode === 'pct' ? `≈${fmtPct(cold.pct)} of your ${esc(cold.label)} limit instead of ${warmPct}`
+      : `≈${fmtPct(cold.pct)} of your ${esc(cold.label)} limit (${money(c.cost.cold)}) instead of ${warmPct} (${money(c.cost.warm)})`;
+  }
+  const usd = `${money(c.cost.cold)} instead of ${money(c.cost.warm)}`;
+  if (isApi) return usd;
+  if (billing === 'subscription' && mode !== 'usd') return `${usd} at API prices · % still calibrating`;
+  return `${usd} at API prices`;
+}
+// Share of a plan window a reply of `usd` (API-priced) would use. Of the windows that apply to
+// this model (general ones, plus a model-scoped one whose scopeMatch is a part of the id), picks
+// the one the reply moves the most; the warm comparison uses the same window.
+function limitShare(usd, modelId) {
+  const p = S.plan;
+  if (!p || p.billing !== 'subscription' || !p.limits?.length || !(usd > 0)) return null;
+  const parts = String(modelId || '').toLowerCase().split(/[^a-z0-9]+/);
+  let best = null;
+  for (const l of p.limits) {
+    if (l.scopeMatch && !parts.includes(l.scopeMatch)) continue;
+    if (!l.usdPerPercent) continue;
+    const pct = usd / l.usdPerPercent;
+    if (!best || pct > best.pct) best = { pct, label: l.short || l.label, limit: l };
+  }
+  return best;
 }
 function confirmSend() {
-  const c = cacheState();
-  if (!c || !c.cold || c.tokens < 50000) return true;
+  const c = cacheState(), thr = confirmThreshold();
+  if (!c || !c.cold || !thr || c.tokens < thr || warnMode() === 'off') return true;
   if (S.coldArmed && Date.now() - S.coldArmed < 8000) { S.coldArmed = 0; return true; }
   S.coldArmed = Date.now(); updateCache(); setTimeout(updateCache, 8100);
   return false;
@@ -1463,10 +1524,18 @@ $('#viewSeg').addEventListener('click', e => {
   else { setView('chat'); if (S.current && S.term?.sessionId === S.current) openSession(S.current); }
 });
 const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+// xterm takes colours as values, not CSS; read them from the theme tokens (app.css --term-*).
+const ANSI = ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white'];
+function xtermTheme() {
+  const t = { background: cssVar('--term-bg'), foreground: cssVar('--term-fg'), cursor: cssVar('--accent'), cursorAccent: cssVar('--term-bg'), selectionBackground: cssVar('--selection') };
+  for (const c of ANSI) { t[c] = cssVar('--term-' + c); t['bright' + c[0].toUpperCase() + c.slice(1)] = cssVar('--term-bright-' + c); }
+  return t;
+}
+window.addEventListener('prompter-theme', () => { if (S.xterm) S.xterm.options.theme = xtermTheme(); });
 function ensureXterm() {
   if (S.xterm) return S.xterm;
   const t = new Terminal({ fontFamily: '"JetBrains Mono", ui-monospace, Menlo, Consolas, monospace', fontSize: 13, cursorBlink: true, scrollback: 5000,
-    theme: { background: cssVar('--code'), foreground: cssVar('--codeText'), cursor: cssVar('--accent'), selectionBackground: '#6d78ee55' } });
+    theme: xtermTheme() });
   const fit = new FitAddon.FitAddon(); t.loadAddon(fit); t.open($('#termHost'));
   let chain = Promise.resolve(), pending = '';
   t.onData(data => {
@@ -1559,12 +1628,13 @@ window.addEventListener('resize', () => { if (S.view === 'term' && S.doFit) S.do
   // Draw with the last known model list and catalog so labels don't change once they load.
   S.models = store.get('prompter.modelsCache', null);
   S.catalog = store.get('prompter.catalogCache', null);
+  S.plan = store.get('prompter.planCache', null);
   syncPills(); renderLimits(); renderAccount();
   await loadSessions();
   const hash = location.hash.slice(1);
   const id = S.sessions.some(s => s.id === hash) ? hash : (CFG.lastSession && S.sessions.some(s => s.id === CFG.lastSession) ? CFG.lastSession : null);
   if (id) openSession(id); else newSession();
-  loadCatalog(); loadModels(); loadPrompts().then(() => { syncInstr(); renderSetup(); }); loadPrintCmds(); loadLimits(); loadAuth();
+  loadPrefs(); loadCatalog(); loadModels(); loadPrompts().then(() => { syncInstr(); renderSetup(); }); loadPrintCmds(); loadLimits(); loadAuth();
   setInterval(loadSessions, 5000);
   setInterval(() => { updateCache(); renderLimits(); }, 20000);
 })();

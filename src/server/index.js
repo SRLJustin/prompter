@@ -26,7 +26,7 @@ function defaultDataDir() { return path.join(os.homedir(), '.prompter'); }
  * @param {string} [o.dataDir]        Writable dir for state, scratch folders and trash.
  * @param {string} [o.token]          Per-launch secret; generated when omitted.
  * @param {Object} [o.platformHooks]  { desktop?: boolean, openPath?(dir) } from the desktop shell.
- * @returns {Promise<{ url: string, loginUrl: string, port: number, token: string, close: () => Promise<void> }>}
+ * @returns {Promise<{ url: string, loginUrl: string, port: number, token: string, prefs: () => object, close: () => Promise<void> }>}
  */
 async function start(o = {}) {
   const host = o.host || '127.0.0.1';
@@ -85,6 +85,7 @@ async function start(o = {}) {
     url: base + '/',
     loginUrl: `${base}/?token=${encodeURIComponent(token)}`,
     port, token, dataDir,
+    prefs: () => store.state.prefs, // read-only view for the desktop shell (window background colour)
     close: () => new Promise(resolve => {
       runs.stopAll(); terms.killAll();
       server.close(() => resolve());
