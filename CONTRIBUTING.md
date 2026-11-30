@@ -225,7 +225,7 @@ module.exports = {
 
 Add `require('./acme')` to `MODULES` in `src/server/providers/index.js`. Routes currently use the first provider (`providers.default()`), so to try yours end to end, temporarily put it first in the list. Making the provider selectable in the UI is part of the multi-provider work; include it in your PR or open an issue to coordinate.
 
-Caveat: the UI still requests every feature, and several routes call optional members without checking that they exist (see [Current limitations](docs/PROVIDERS.md#current-limitations)). A partial provider such as the skeleton above answers HTTP 500 on endpoints like `/api/catalog`, `/api/models`, `/api/flags` and `/api/settings` until the routes and UI honour `capabilities`. Guarding those routes is a welcome part of a first provider PR.
+Caveat: the UI still requests every feature (see [Current limitations](docs/PROVIDERS.md#current-limitations)). For a partial provider such as the skeleton above, endpoints like `/api/catalog`, `/api/models`, `/api/flags` and `/api/settings` answer HTTP 501 (not supported), and the UI shows that as an error until it honours `capabilities`. Hiding those features by capability flag is a welcome part of a first provider PR.
 
 ### 4. Map the output carefully
 

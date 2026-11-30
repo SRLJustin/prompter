@@ -69,6 +69,10 @@ function createRouter(ctx) {
     const p = url.pathname;
     const seg = p.split('/');
     const provider = P();
+    // Optional provider members (docs/PROVIDERS.md): answer 501 instead of crashing with a 500
+    // when the active provider doesn't implement one.
+    const lacks = (...names) => names.some(n => typeof provider[n] !== 'function');
+    const unsupported = () => json(res, 501, { error: `not supported by ${provider.displayName || provider.id}` });
 
     if (req.method === 'GET' && (p === '/' || p === '/index.html')) {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache', 'Content-Security-Policy': CSP, ...SECURITY_HEADERS });
@@ -87,11 +91,12 @@ function createRouter(ctx) {
     if (req.method === 'GET' && p === '/api/app') return json(res, 200, appInfo());
     if (req.method === 'GET' && p === '/api/provider/detect') return json(res, 200, await provider.detect());
     if (req.method === 'GET' && p === '/api/commands') return json(res, 200, runs.commands());
-    if (req.method === 'GET' && p === '/api/catalog') return json(res, 200, await provider.catalog(url.searchParams.has('refresh')));
-    if (req.method === 'GET' && p === '/api/flags') return json(res, 200, (await provider.flags()).filter(f => !f.blocked));
-    if (req.method === 'GET' && p === '/api/models') return json(res, 200, await provider.listModels({ recheck: url.searchParams.has('recheck'), probe: url.searchParams.has('probe') || url.searchParams.has('recheck') }));
+    if (req.method === 'GET' && p === '/api/catalog') return lacks('catalog') ? unsupported() : json(res, 200, await provider.catalog(url.searchParams.has('refresh')));
+    if (req.method === 'GET' && p === '/api/flags') return lacks('flags') ? unsupported() : json(res, 200, (await provider.flags()).filter(f => !f.blocked));
+    if (req.method === 'GET' && p === '/api/models') return lacks('listModels') ? unsupported() : json(res, 200, await provider.listModels({ recheck: url.searchParams.has('recheck'), probe: url.searchParams.has('probe') || url.searchParams.has('recheck') }));
     if (req.method === 'POST' && p === '/api/models/mark') {
       // A reply failed because the model isn't available: remember it so the UI falls back next time.
+      if (lacks('isValidModel', 'markModelUnavailable')) return unsupported();
       const b = await readBody(req);
       const id = String(b.id || '');
       if (!provider.isValidModel(id)) return json(res, 400, { error: 'bad model' });
@@ -99,19 +104,22 @@ function createRouter(ctx) {
       return json(res, 200, { ok: true });
     }
     if (req.method === 'POST' && p === '/api/models/probe') {
+      if (lacks('isValidModel', 'probeModel')) return unsupported();
       const b = await readBody(req);
       if (!provider.isValidModel(b.id)) return json(res, 400, { error: 'bad model' });
       provider.probeModel(String(b.id)); return json(res, 200, { ok: true });
     }
-    if (req.method === 'GET' && p === '/api/settings') return json(res, 200, provider.readSettings());
+    if (req.method === 'GET' && p === '/api/settings') return lacks('readSettings') ? unsupported() : json(res, 200, provider.readSettings());
     if (req.method === 'POST' && p === '/api/settings') {
       const b = await readBody(req);
       if (typeof b.text === 'string') {
+        if (lacks('saveSettings')) return unsupported();
         let obj; try { obj = JSON.parse(b.text); } catch (e) { return json(res, 400, { error: 'Invalid JSON: ' + e.message }); }
         if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return json(res, 400, { error: 'settings must be a JSON object' });
         return json(res, 200, { text: provider.saveSettings(obj) });
       }
       if (b.set && typeof b.set === 'object') {
+        if (lacks('setSettingKeys')) return unsupported();
         try { return json(res, 200, { text: provider.setSettingKeys(b.set) }); }
         catch (e) { return json(res, 400, { error: e instanceof SyntaxError ? 'settings.json is not valid JSON; fix it in the editor first' : e.message }); }
       }
@@ -127,11 +135,12 @@ function createRouter(ctx) {
       if (!h) return json(res, 404, { error: 'not found' });
       if (activeBySession.has(id)) return json(res, 409, { error: 'session is busy' });
       if (seg[4] === 'rename') {
+        if (lacks('renameSession')) return unsupported();
         const title = String(body.title || '').replace(/\s+/g, ' ').trim().slice(0, 200);
         if (!title) return json(res, 400, { error: 'title required' });
         provider.renameSession(h, id, title); return json(res, 200, { ok: true });
       }
-      if (seg[4] === 'trash') { const dest = provider.trashSession(h); store.setListFlag('pins', id, false); return json(res, 200, { ok: true, movedTo: dest }); }
+      if (seg[4] === 'trash') { if (lacks('trashSession')) return unsupported(); const dest = provider.trashSession(h); store.setListFlag('pins', id, false); return json(res, 200, { ok: true, movedTo: dest }); }
       if (seg[4] === 'open-folder') {
         const cwd = provider.sessionMeta(h).cwd;
         if (!cwd || !fs.existsSync(cwd)) return json(res, 404, { error: 'folder not found' });
@@ -152,8 +161,8 @@ function createRouter(ctx) {
       return json(res, 200, store.state.prefs);
     }
     if (req.method === 'GET' && p === '/api/limits') return json(res, 200, { rateLimit: store.state.rateLimit });
-    if (req.method === 'GET' && p === '/api/auth') return json(res, 200, await provider.authStatus());
-    if (req.method === 'GET' && p === '/api/prompts') return json(res, 200, provider.capturedPrompts());
+    if (req.method === 'GET' && p === '/api/auth') return lacks('authStatus') ? unsupported() : json(res, 200, await provider.authStatus());
+    if (req.method === 'GET' && p === '/api/prompts') return lacks('capturedPrompts') ? unsupported() : json(res, 200, provider.capturedPrompts());
     if (req.method === 'GET' && p === '/api/sessions') {
       const list = provider.listSessions(Number(url.searchParams.get('limit') || 400));
       store.expirePins(list);
@@ -163,21 +172,24 @@ function createRouter(ctx) {
     }
     if (req.method === 'GET' && seg[1] === 'api' && seg[2] === 'session' && seg[3]) {
       const id = seg[3];
+      if (!provider.isValidSessionId(id)) return json(res, 400, { error: 'bad id' });
       const h = provider.findSession(id);
       if (!h) return json(res, 404, { error: 'not found' });
-      if (seg[4] === 'prompt') return json(res, 200, provider.sessionPrompt(h));
+      if (seg[4] === 'prompt') return lacks('sessionPrompt') ? unsupported() : json(res, 200, provider.sessionPrompt(h));
       if (seg[4] === 'usage') {
+        if (lacks('sessionUsage')) return unsupported();
         if (activeBySession.has(id)) return json(res, 409, { error: 'session busy' });
         const r = await provider.sessionUsage(h, id, { refresh: url.searchParams.has('refresh') });
         if (r.rateLimit) { store.state.rateLimit = { ...r.rateLimit, at: Date.now() }; store.save(); }
         return json(res, 200, r.data);
       }
-      if (seg[4] === 'cost') return json(res, 200, provider.sessionCost(h));
+      if (seg[4] === 'cost') return lacks('sessionCost') ? unsupported() : json(res, 200, provider.sessionCost(h));
       return json(res, 200, { ...provider.transcript(h), running: activeBySession.get(id) || null });
     }
     if (req.method === 'POST' && p === '/api/send') {
       const body = await readBody(req);
       if (!body.text || typeof body.text !== 'string') return json(res, 400, { error: 'text required' });
+      if (body.sessionId && !provider.isValidSessionId(body.sessionId)) return json(res, 400, { error: 'bad session id' });
       if (body.sessionId && activeBySession.has(body.sessionId)) return json(res, 409, { error: 'session busy (running or open in terminal)' });
       if (body.cwd === '__nofolder' && !body.sessionId) body.cwd = makeScratch(scratchRoot);
       if (body.cwd && !fs.existsSync(body.cwd)) return json(res, 400, { error: `folder not found: ${body.cwd}` });
@@ -204,6 +216,7 @@ function createRouter(ctx) {
           return json(res, 200, { cwd, termId, shell: sh.name, args: null });
         } catch (e) { return json(res, 500, { error: e.message }); }
       }
+      if (lacks('buildTerminal')) return unsupported();
       if (body.sessionId && !provider.isValidSessionId(body.sessionId)) return json(res, 400, { error: 'bad session id' });
       if (body.sessionId && activeBySession.has(body.sessionId)) {
         const cur = activeBySession.get(body.sessionId);

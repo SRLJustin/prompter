@@ -88,7 +88,7 @@ Is the CLI installed? Served at `GET /api/provider/detect`. Resolve, don't rejec
 
 ### `isValidSessionId(id) => boolean`
 
-Strict validation of a session id. Most route handlers call it before using an id from a URL or request body (session actions, terminals), so it is a security boundary: reject anything that could be a path or a flag.
+Strict validation of a session id. Route handlers call it before using an id from a URL or request body (session reads and actions, chat turns, terminals), so it is a security boundary: reject anything that could be a path or a flag.
 
 ### `listSessions(limit) => Object[]`
 
@@ -96,7 +96,7 @@ Session metadata, newest first, at most `limit`. Each item is what `sessionMeta`
 
 ### `findSession(id) => handle | null`
 
-Locates a session. `GET /api/session/<id>[/prompt|/usage|/cost]` passes the id from the URL straight to `findSession` without calling `isValidSessionId` first, so validate here too and return `null` for anything invalid (the Claude provider checks its id pattern before touching the file system). The handle is opaque to the server (the Claude provider uses the transcript's file path) and is passed back to the other session methods.
+Locates a session. Routes call `isValidSessionId` first, but validate here too and return `null` for anything invalid (the Claude provider checks its id pattern before touching the file system). The handle is opaque to the server (the Claude provider uses the transcript's file path) and is passed back to the other session methods.
 
 ### `sessionMeta(handle) => Object`
 
@@ -163,7 +163,7 @@ The server itself adds `ratelimit`, `error` (spawn failures and stderr on a non-
 
 ## `Provider`: optional members
 
-Leave out what your CLI can't do and set the matching capability to `false`.
+Leave out what your CLI can't do and set the matching capability to `false`. A route whose member is missing answers HTTP 501 (`not supported by <displayName>`).
 
 | Member | Called by | Meaning |
 | --- | --- | --- |
@@ -193,6 +193,6 @@ Leave out what your CLI can't do and set the matching capability to `false`.
 These are good first contributions for whoever adds the second provider:
 
 - **Routes use `providers.default()` only.** There is no provider picker, and session ids aren't namespaced by provider yet. Sessions already carry `provider` in `/api/sessions`.
-- **The UI doesn't read `capabilities` yet.** The flags reach the UI in `/api/app`, but features are still shown unconditionally. Several routes call optional members without checking for them (`catalog`, `flags`, `listModels`, `readSettings`, `authStatus`, `sessionUsage`, ...), so a provider without them gets HTTP 500 on those endpoints until the routes and UI honour the flags.
+- **The UI doesn't read `capabilities` yet.** The flags reach the UI in `/api/app`, but features are still shown unconditionally. Routes answer HTTP 501 when an optional member is missing, but the UI still requests those endpoints and shows the error, so hide the matching features by capability flag when you add a provider that lacks them.
 - **Run options are Claude-shaped.** The message bar sends Claude Code's options (effort, fast mode, permission modes). Map what makes sense for your CLI and ignore the rest.
 - **The interactive terminal kind is still called `claude`** in the UI's requests (`kind: 'claude'` or no kind means "the agent"; `kind: 'agent'` is also accepted).
