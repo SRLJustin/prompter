@@ -26,6 +26,9 @@ const CSP = [
   "font-src 'self' data:", "connect-src 'self'", "object-src 'none'", "base-uri 'none'", "frame-ancestors 'none'", "form-action 'none'",
 ].join('; ');
 
+// Working folders from the UI must be absolute paths to existing directories (a relative path
+// would resolve against wherever Prompter happened to start).
+function isDir(p) { try { return typeof p === 'string' && path.isAbsolute(p) && fs.statSync(p).isDirectory(); } catch { return false; } }
 function json(res, code, obj) { res.writeHead(code, { 'Content-Type': 'application/json', ...SECURITY_HEADERS }); res.end(JSON.stringify(obj)); }
 function readBody(req) {
   return new Promise((resolve, reject) => {
@@ -192,7 +195,7 @@ function createRouter(ctx) {
       if (body.sessionId && !provider.isValidSessionId(body.sessionId)) return json(res, 400, { error: 'bad session id' });
       if (body.sessionId && activeBySession.has(body.sessionId)) return json(res, 409, { error: 'session busy (running or open in terminal)' });
       if (body.cwd === '__nofolder' && !body.sessionId) body.cwd = makeScratch(scratchRoot);
-      if (body.cwd && !fs.existsSync(body.cwd)) return json(res, 400, { error: `folder not found: ${body.cwd}` });
+      if (body.cwd && !isDir(body.cwd)) return json(res, 400, { error: `folder not found: ${body.cwd}` });
       let spec; try { spec = await provider.buildTurn(body); } catch (e) { return json(res, 400, { error: e.message }); }
       return json(res, 200, { runId: runs.start(provider, body, spec), args: spec.displayArgs });
     }
@@ -225,11 +228,11 @@ function createRouter(ctx) {
       }
       if (body.cwd === '__nofolder' && !body.sessionId) body.cwd = makeScratch(scratchRoot);
       const isAgent = !body.kind || body.kind === 'claude' || body.kind === 'agent';
-      if (isAgent && store.state.prefs.autoTrust && body.cwd && fs.existsSync(body.cwd) && provider.trustFolder) { try { provider.trustFolder(fs.realpathSync(body.cwd)); } catch {} }
+      if (isAgent && store.state.prefs.autoTrust && isDir(body.cwd) && provider.trustFolder) { try { provider.trustFolder(fs.realpathSync(body.cwd)); } catch {} }
       let spec;
       try { spec = await provider.buildTerminal({ kind: isAgent ? null : body.kind, sessionId: body.sessionId, cwd: body.cwd, opts: body }); }
       catch (e) { return json(res, 400, { error: e.message }); }
-      const cwd = body.cwd && fs.existsSync(body.cwd) ? body.cwd : os.homedir();
+      const cwd = isDir(body.cwd) ? body.cwd : os.homedir();
       let termId;
       try {
         termId = terms.start({ command: spec.command, env: spec.env, cwd, cols: body.cols, rows: body.rows, sessionId: isAgent ? body.sessionId : null, kind: body.kind,

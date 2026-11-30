@@ -13,16 +13,30 @@ const { getFlags } = require('./flags');
 const { argsMustBeSingleLine } = require('./bin');
 const { EFFORTS } = require('./control');
 
-const MODEL_RE = /^[A-Za-z0-9._\-\[\]]{1,80}$/;
-const NAME_RE = /^[A-Za-z0-9._:\- ]{1,80}$/;
+// Values must start with a letter or digit: a leading "-" would be parsed by the CLI as another
+// flag, and a leading "_" allows "__proto__" as an object key in Prompter's own state.
+const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._\-\[\]]{0,79}$/;
+const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._:\- ]{0,79}$/;
 const ENV_RE = /^[A-Za-z_][A-Za-z0-9_]{0,100}$/;
+// Environment variables the Advanced options modal may NOT set for a CLI run. Each of these
+// injects code into, or changes how the OS/runtime loads, the CLI process - Prompter must only
+// ever run the user's installed CLI unmodified. Everything else (API settings, proxies, CA
+// bundles, CLAUDE_CODE_* switches) is the user's own business and passes through.
+// See docs/ARCHITECTURE.md ("Security").
+const BLOCKED_ENV = new Set(['NODE_OPTIONS', 'NODE_PATH', 'NODE_REPL_EXTERNAL_MODULE', 'BUN_OPTIONS', 'ELECTRON_RUN_AS_NODE',
+  'LD_PRELOAD', 'LD_LIBRARY_PATH', 'LD_AUDIT', 'CLAUDE_BIN', 'CLAUDE_CONFIG_DIR']);
+const BLOCKED_ENV_PREFIX = ['DYLD_', 'PROMPTER_'];
+function envAllowed(name) {
+  const k = name.toUpperCase(); // Windows env names are case-insensitive
+  return !BLOCKED_ENV.has(k) && !BLOCKED_ENV_PREFIX.some(p => k.startsWith(p));
+}
 const MODES = ['default', 'acceptEdits', 'bypassPermissions', 'plan', 'auto', 'dontAsk'];
 const EXTRA_ARGS = (process.env.CLAUDE_ARGS || '').split(' ').filter(Boolean);
 
 // Long prompts go through a file: command lines have length limits (about 32k on Windows), and
 // the cmd.exe fallback launcher can't carry newlines at all.
 function promptArg(text, tempFiles) {
-  if (Buffer.byteLength(text) > 100000 || (process.platform === 'win32' && Buffer.byteLength(text) > 8000) || (argsMustBeSingleLine() && /[\r\n]/.test(text))) {
+  if (Buffer.byteLength(text) > 100000 || (process.platform === 'win32' && Buffer.byteLength(text) > 8000) || (argsMustBeSingleLine() && /[\r\n%]/.test(text))) {
     const f = path.join(os.tmpdir(), `prompter-sysprompt-${crypto.randomUUID()}.txt`);
     fs.writeFileSync(f, text, { mode: 0o600 });
     tempFiles.push(f); // removed when the CLI process exits (see removeTempFiles)
@@ -78,6 +92,7 @@ async function settingArgs(o) {
   if (o.appendSystemPrompt) {
     const extra = String(o.appendSystemPrompt);
     // The cmd.exe fallback can't pass newlines; flatten rather than silently truncate.
+    // (A "%" still can't pass there; commandFor refuses it with an explanation.)
     args.push('--append-system-prompt', argsMustBeSingleLine() ? extra.replace(/\s*[\r\n]+\s*/g, ' ') : extra);
     if (!isNew) snapshotOff = true;
   }
@@ -90,14 +105,25 @@ async function settingArgs(o) {
       if (def.takesValue === 'none') { args.push(def.flag); continue; }
       const v = ef.value == null ? '' : String(ef.value);
       if (!v.trim()) { if (def.takesValue === 'required') throw new Error(`${def.flag} needs a value`); args.push(def.flag); continue; }
-      if (def.variadic) { const parts = v.split('\n').map(s => s.trim()).filter(Boolean); args.push(def.flag, ...parts); }
+      if (def.variadic) {
+        const parts = v.split('\n').map(s => s.trim()).filter(Boolean);
+        // Each part is a separate argv entry; one starting with "-" would smuggle in another
+        // (possibly blocked or managed) flag.
+        const bad = parts.find(x => x.startsWith('-'));
+        if (bad) throw new Error(`${def.flag} values can't start with "-": ${bad}`);
+        args.push(def.flag, ...parts);
+      }
       else if (v.includes('\n') && def.flag !== '--agents' && def.flag !== '--json-schema' && def.flag !== '--mcp-config') { for (const part of v.split('\n').map(x => x.trim()).filter(Boolean)) args.push(`${def.flag}=${part}`); }
       else args.push(`${def.flag}=${v}`);
     }
   }
   const env = {};
   if (o.env && typeof o.env === 'object') {
-    for (const [k, v] of Object.entries(o.env)) { if (!ENV_RE.test(k)) throw new Error('bad env var name: ' + k); env[k] = String(v); }
+    for (const [k, v] of Object.entries(o.env)) {
+      if (!ENV_RE.test(k)) throw new Error('bad env var name: ' + k);
+      if (!envAllowed(k)) throw new Error(`${k} can't be set from Prompter (it changes how the CLI itself is loaded)`);
+      env[k] = String(v);
+    }
   }
   return { args, env, tempFiles };
 }
@@ -110,4 +136,4 @@ async function turnArgs(o) {
 
 function removeTempFiles(files) { for (const f of files || []) fs.unlink(f, () => {}); }
 
-module.exports = { settingArgs, turnArgs, removeTempFiles, MODEL_RE };
+module.exports = { settingArgs, turnArgs, removeTempFiles, envAllowed, MODEL_RE, NAME_RE };

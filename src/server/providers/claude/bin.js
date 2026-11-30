@@ -63,14 +63,21 @@ function parseCmdShim(cmdPath) {
   return node ? { file: node, prefix: [target] } : null;
 }
 
-// cmd.exe escaping, same rules as the cross-spawn package.
+// cmd.exe escaping, same rules as the cross-spawn package. `doubleEscape` is for a .cmd/.bat
+// target: the batch file re-parses its arguments (%*), which consumes one level of carets, so
+// without a second level a "&" in an argument would start a new command.
 const META = /([()\][%!^"`<>&|;, *?])/g;
-function escapeCmdArg(arg) {
+function escapeCmdArg(arg, doubleEscape = false) {
   let a = String(arg);
   a = a.replace(/(\\*)"/g, '$1$1\\"');
   a = a.replace(/(\\*)$/, '$1$1');
-  return `"${a}"`.replace(META, '^$1');
+  a = `"${a}"`.replace(META, '^$1');
+  return doubleEscape ? a.replace(META, '^$1') : a;
 }
+
+// What no amount of escaping makes safe through cmd.exe: %VAR% is expanded before carets are
+// read (and the result re-parsed), and a line break ends the command.
+function unsafeForCmd(arg) { return /[%\r\n\0]/.test(String(arg)); }
 
 let cached = null;
 
@@ -100,7 +107,9 @@ function commandFor(args) {
   const l = resolveLauncher();
   if (!l) throw new NotInstalledError();
   if (l.viaCmd) {
-    const line = [l.path.replace(META, '^$1'), ...args.map(escapeCmdArg)].join(' ');
+    const bad = args.find(unsafeForCmd);
+    if (bad !== undefined) throw new Error('This argument cannot be passed safely through cmd.exe (it contains % or a line break). Install the native claude.exe or reinstall the npm package so its launcher can be read.');
+    const line = [l.path.replace(META, '^$1'), ...args.map(a => escapeCmdArg(a, true))].join(' ');
     return { file: l.file, args: ['/d', '/s', '/c', `"${line}"`], verbatim: true, viaCmd: true };
   }
   return { file: l.file, args: [...l.prefix, ...args], verbatim: false, viaCmd: false };
@@ -117,10 +126,10 @@ function execClaude(args, opts, cb) {
   return execFile(c.file, c.args, { ...opts, windowsHide: true, windowsVerbatimArguments: c.verbatim }, cb);
 }
 
-/** True when multi-line arguments can't be passed safely (cmd.exe fallback). */
+/** True when multi-line arguments (or ones containing %) can't be passed safely (cmd.exe fallback). */
 function argsMustBeSingleLine() {
   const l = resolveLauncher();
   return !!(l && l.viaCmd);
 }
 
-module.exports = { resolveLauncher, commandFor, spawnClaude, execClaude, argsMustBeSingleLine, NotInstalledError, findOnPath, escapeCmdArg };
+module.exports = { resolveLauncher, commandFor, spawnClaude, execClaude, argsMustBeSingleLine, NotInstalledError, findOnPath, escapeCmdArg, unsafeForCmd };
