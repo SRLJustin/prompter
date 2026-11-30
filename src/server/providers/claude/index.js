@@ -45,7 +45,7 @@ module.exports = {
         terminal: true, models: true, modelProbe: true, costs: true, contextUsage: true, rateLimits: true,
         instructions: true, capturedPrompts: true, settingsFile: true, auth: true, advancedFlags: true,
         effort: true, fastMode: true, permissionModes: true, folderTrust: true, rename: true, trash: true, planLimits: true,
-        fork: true, restore: true, export: true,
+        fork: true, restore: true, export: true, mcp: true,
       },
 
       async detect() {
@@ -98,8 +98,8 @@ module.exports = {
       },
 
       // ---- chat turns
-      async buildTurn(opts) {
-        const built = await turnArgs(opts);
+      async buildTurn(opts, extras) {
+        const built = await turnArgs(opts, extras);
         let command;
         try { command = bin.commandFor(built.args); } catch (e) { removeTempFiles(built.tempFiles); throw e; }
         return { command, env: cleanEnv(built.env), cwd: opts.cwd || os.homedir(), input: opts.text, displayArgs: shortArgs(built.args), cleanup: () => removeTempFiles(built.tempFiles) };
@@ -107,13 +107,13 @@ module.exports = {
       createTurnParser,
 
       // ---- interactive terminal
-      async buildTerminal({ kind, sessionId, opts }) {
+      async buildTerminal({ kind, sessionId, opts, mcpServers }) {
         let args, extraEnv = {}, displayArgs = null, tempFiles = [];
         if (kind && kind !== 'claude') {
           if (!Object.hasOwn(AUTH_COMMANDS, kind)) throw new Error('unknown terminal kind'); // not inherited keys like 'constructor'
           args = AUTH_COMMANDS[kind];
         } else {
-          const built = await settingArgs({ ...opts, sessionId });
+          const built = await settingArgs({ ...opts, sessionId }, { mcpServers });
           args = built.args; extraEnv = built.env; displayArgs = shortArgs(args); tempFiles = built.tempFiles;
         }
         let command;

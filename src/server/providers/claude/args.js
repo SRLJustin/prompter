@@ -45,8 +45,28 @@ function promptArg(text, tempFiles) {
   return ['--system-prompt', text];
 }
 
+// Prompter's built-in MCP server (docs/MCP.md), handed to the CLI as an --mcp-config file next to
+// the user's own MCP servers (no --strict-mcp-config). A file rather than inline JSON keeps the
+// per-run token out of the process list; it is mode 0600 and removed when the CLI exits.
+const MCP_NAME_RE = /^[a-z][a-z0-9_-]{0,30}$/;
+function mcpConfigArgs(servers, tempFiles) {
+  if (!servers || typeof servers !== 'object') return [];
+  const out = {};
+  for (const [name, s] of Object.entries(servers)) {
+    if (!MCP_NAME_RE.test(name) || !s || s.type !== 'http' || !/^http:\/\/127\.0\.0\.1:\d{1,5}\/mcp$/.test(String(s.url))) throw new Error('bad built-in MCP server config');
+    out[name] = { type: 'http', url: s.url, headers: { ...(s.headers || {}) } };
+  }
+  if (!Object.keys(out).length) return [];
+  const f = path.join(os.tmpdir(), `prompter-mcp-${crypto.randomUUID()}.json`);
+  fs.writeFileSync(f, JSON.stringify({ mcpServers: out }), { mode: 0o600 });
+  tempFiles.push(f);
+  // "=" form: --mcp-config is variadic and must not swallow the next argument.
+  return [`--mcp-config=${f}`];
+}
+
 // Settings shared by chat turns (print mode) and the interactive terminal.
-async function settingArgs(o) {
+// extras.mcpServers: the built-in MCP server from routes.js (never from the request body).
+async function settingArgs(o, extras = {}) {
   const args = [], tempFiles = [];
   const isNew = !o.sessionId;
   if (o.sessionId) { if (!ID_RE.test(o.sessionId)) throw new Error('bad session id'); args.push('--resume', o.sessionId); }
@@ -125,15 +145,16 @@ async function settingArgs(o) {
       env[k] = String(v);
     }
   }
+  args.push(...mcpConfigArgs(extras.mcpServers, tempFiles)); // last: nothing after it can throw
   return { args, env, tempFiles };
 }
 
-async function turnArgs(o) {
+async function turnArgs(o, extras) {
   const base = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', ...EXTRA_ARGS];
-  const built = await settingArgs(o);
+  const built = await settingArgs(o, extras);
   return { args: [...base, ...built.args], env: built.env, tempFiles: built.tempFiles };
 }
 
 function removeTempFiles(files) { for (const f of files || []) fs.unlink(f, () => {}); }
 
-module.exports = { settingArgs, turnArgs, removeTempFiles, envAllowed, MODEL_RE, NAME_RE };
+module.exports = { settingArgs, turnArgs, removeTempFiles, envAllowed, mcpConfigArgs, MODEL_RE, NAME_RE };

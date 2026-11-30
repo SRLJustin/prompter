@@ -93,9 +93,9 @@
  * @property {(h:any, o:{atUuid?:string, title?:string}) => {sessionId:string}} [forkSession]  Copy a session, optionally only up to one message.
  * @property {(h:any, format:'md'|'jsonl') => {text:string, type:string, ext:string}} [exportSession]
  * @property {(h:any) => string} [sessionFile]               Transcript path, for "show in folder".
- * @property {(opts:Object) => Promise<TurnSpec>} buildTurn
+ * @property {(opts:Object, extras?:{ mcpServers?:Object }) => Promise<TurnSpec>} buildTurn  extras.mcpServers: Prompter's built-in MCP server (capability `mcp`), see docs/MCP.md.
  * @property {() => (line:string) => ParsedLine} createTurnParser
- * @property {(o:{kind?:string, sessionId?:string, cwd?:string, opts:Object}) => Promise<{command:Command, env:Object, displayArgs:string[]|null, authChange?:boolean, cleanup?:() => void}>} [buildTerminal]
+ * @property {(o:{kind?:string, sessionId?:string, cwd?:string, opts:Object, mcpServers?:Object}) => Promise<{command:Command, env:Object, displayArgs:string[]|null, authChange?:boolean, cleanup?:() => void}>} [buildTerminal]
  * @property {(dir:string) => boolean} [trustFolder]
  * @property {(env:Object<string,string>) => Object<string,string>} [scrubShellEnv]  Drop variables that would confuse this CLI when typed in a plain shell.
  * @property {() => void} [onAuthChanged]
