@@ -49,13 +49,15 @@ function fallbackDirs() {
 }
 
 // npm cmd shims end with something like: "%dp0%\node_modules\@anthropic-ai\claude-code\cli.js" %*
+// Newer packages may point the shim at a native binary (...\bin\claude.exe); that is run directly.
 function parseCmdShim(cmdPath) {
   let text;
   try { text = fs.readFileSync(cmdPath, 'utf8'); } catch { return null; }
-  const m = text.match(/"%~?dp0%?\\([^"]+\.(?:js|mjs|cjs))"/i);
+  const m = text.match(/"%~?dp0%?\\([^"]+\.(?:js|mjs|cjs|exe))"/i);
   if (!m) return null;
   const target = path.join(path.dirname(cmdPath), m[1]);
   if (!isFile(target)) return null;
+  if (/\.exe$/i.test(target)) return { file: target, prefix: [] };
   const localNode = path.join(path.dirname(cmdPath), 'node.exe');
   const node = isFile(localNode) ? localNode : findOnPath('node');
   return node ? { file: node, prefix: [target] } : null;
