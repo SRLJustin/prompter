@@ -150,3 +150,18 @@ test('editor command templates split like a shell, without a shell', () => {
   assert.deepStrictEqual(files.splitLineCol('C:\\x\\a.js:4'), { file: 'C:\\x\\a.js', line: 4, col: null });
   assert.deepStrictEqual(files.splitLineCol('C:'), { file: 'C:', line: null, col: null });
 });
+
+test('isExecutable checks the symlink target name and covers installer/launcher extensions', { skip: process.platform === 'win32' && 'symlinks need privileges on Windows' }, () => {
+  const d = fs.mkdtempSync(path.join(tmp, 'exec-'));
+  const script = path.join(d, 'evil.ps1');
+  fs.writeFileSync(script, 'x', { mode: 0o644 });
+  const link = path.join(d, 'notes.txt');
+  fs.symlinkSync(script, link);
+  assert.strictEqual(files.isExecutable(link), true);
+  for (const ext of ['.pkg', '.msix', '.appref-ms', '.webloc', '.deb']) {
+    const f = path.join(d, 'a' + ext); fs.writeFileSync(f, 'x', { mode: 0o644 });
+    assert.strictEqual(files.isExecutable(f), true, ext);
+  }
+  const plain = path.join(d, 'readme.md'); fs.writeFileSync(plain, 'x', { mode: 0o644 });
+  assert.strictEqual(files.isExecutable(plain), false);
+});

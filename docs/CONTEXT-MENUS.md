@@ -104,3 +104,7 @@ In web mode editable fields keep the browser's own menu (with its spellcheck); t
 - Preview of HTML/SVG code blocks in the browser pane (the pane only loads http(s) pages on purpose).
 - Rendering images in messages (and their menu), split terminals, reverting a single edit, media controls in browser-pane pages, read-only subagent transcripts.
 - F6 to cycle focus between regions.
+- `POST /api/paths/locate` (line numbers for Edit diffs) and `GET /api/session/<id>/subagent/<agentId>`: both optional in the spec; diff menus open the file without a line, and subagent transcripts have no viewer yet.
+- Mod+W to close a terminal or browser tab: on macOS the app menu's Cmd+W closes the window, so the shortcut would clash. Tabs close from their menus and buttons.
+- Mod+Shift+F (terminal Find): waits for the search addon above.
+- Forked sessions don't carry over the CLI's file-history backups (they are stored per session id), so the CLI's own `/rewind` in a fork can restore the conversation but not file contents from before the fork. The original session is unchanged.

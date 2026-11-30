@@ -393,6 +393,9 @@ const CM = (() => {
     // Escape hatch: Shift+right-click gets the browser's own menu (Electron: Inspect element in
     // developer builds, shown by the main process).
     if (e.shiftKey && e.button === 2) return;
+    // The browser fired its own long-press contextmenu: drop our fallback timer so the menu
+    // doesn't open twice (and arm a click swallow nobody needs).
+    clearTimeout(touchState.timer); touchState.timer = null;
     const keyboard = e.button !== 2 && (e.pointerType === '' || (e.clientX === 0 && e.clientY === 0));
     const touch = e.pointerType === 'touch' || !!(e.sourceCapabilities && e.sourceCapabilities.firesTouchEvents);
     const target = keyboard && document.activeElement && document.activeElement !== document.body ? document.activeElement : e.target;
@@ -420,8 +423,12 @@ const CM = (() => {
       if (!r) return;
       touchState.fired = true;
       open({ target: touchState.target, ctx, items: r.items, label: r.label, subject: r.subject, x: touchState.x, y: touchState.y });
-      // Swallow the click that ends the long press.
-      document.addEventListener('click', ev => { ev.stopPropagation(); ev.preventDefault(); }, { capture: true, once: true });
+      // Swallow the click that ends the long press. Browsers often send no click after a long
+      // press, so the swallow ends at the next pointerdown; otherwise it would eat the next tap
+      // (on a menu item, say).
+      const swallow = ev => { ev.stopPropagation(); ev.preventDefault(); };
+      document.addEventListener('click', swallow, { capture: true, once: true });
+      document.addEventListener('pointerdown', () => document.removeEventListener('click', swallow, true), { capture: true, once: true });
       setTimeout(() => { touchState.fired = false; }, 800);
     }, LONG_PRESS_MS);
   }

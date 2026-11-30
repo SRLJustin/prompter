@@ -14,7 +14,11 @@ const { spawn } = require('child_process');
 
 // Extensions that launch something when "opened", whatever the OS. Kept broad on purpose.
 const EXEC_EXT = new Set(['.exe', '.bat', '.cmd', '.com', '.ps1', '.psm1', '.vbs', '.vbe', '.js', '.jse', '.wsf', '.wsh', '.hta', '.msi', '.msp', '.lnk', '.scr',
-  '.pif', '.cpl', '.msc', '.reg', '.jar', '.app', '.desktop', '.sh', '.bash', '.zsh', '.command', '.run', '.bin', '.appimage', '.py', '.pyw', '.pl', '.rb', '.url', '.scpt', '.terminal', '.workflow']);
+  '.pif', '.cpl', '.msc', '.reg', '.jar', '.app', '.desktop', '.sh', '.bash', '.zsh', '.command', '.run', '.bin', '.appimage', '.py', '.pyw', '.pl', '.rb', '.url', '.scpt', '.terminal', '.workflow',
+  // Windows installers and shell handlers that run code, macOS packages/launchers, Linux packages.
+  '.wsc', '.ws', '.vb', '.ps1xml', '.psc1', '.mst', '.shb', '.scf', '.inf', '.ins', '.chm', '.xll', '.gadget', '.application', '.appref-ms',
+  '.settingcontent-ms', '.library-ms', '.search-ms', '.diagcab', '.appx', '.appxbundle', '.msix', '.msixbundle', '.xbap',
+  '.pkg', '.mpkg', '.webloc', '.inetloc', '.fileloc', '.action', '.prefpane', '.kext', '.deb', '.rpm', '.flatpakref', '.snap', '.csh', '.ksh', '.fish']);
 const MAX_PATH = 4096;
 
 function expandHome(p) { return p === '~' ? os.homedir() : /^~[\\/]/.test(p) ? path.join(os.homedir(), p.slice(2)) : p; }
@@ -39,8 +43,9 @@ function resolveUserPath(p, cwd) {
 
 function isExecutable(p, st) {
   try { st = st || fs.statSync(p); } catch { return false; }
-  const ext = path.extname(p).toLowerCase();
-  if (EXEC_EXT.has(ext)) return true; // includes macOS .app bundles, which are directories
+  // A symlink named notes.txt can point at a script; the OS may go by either name, so check both.
+  let real = p; try { real = fs.realpathSync(p); } catch {}
+  if (EXEC_EXT.has(path.extname(p).toLowerCase()) || EXEC_EXT.has(path.extname(real).toLowerCase())) return true; // includes macOS .app bundles, which are directories
   if (st.isDirectory()) return false;
   if (process.platform === 'win32') return false;
   return (st.mode & 0o111) !== 0;
