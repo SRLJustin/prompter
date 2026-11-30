@@ -132,7 +132,8 @@ jobs:
     env:
       # Signed by default, as in installer-src. PROMPTER_CODESIGN=0 (repository variable) builds
       # unsigned until the Google Cloud side accepts this repository.
-      PROMPTER_CODESIGN: ${{ vars.PROMPTER_CODESIGN == '0' && '0' || '1' }}
+      # An unset variable is null, and null == '0' is true in Actions (both become 0), so test for '' first.
+      PROMPTER_CODESIGN: ${{ vars.PROMPTER_CODESIGN != '' && vars.PROMPTER_CODESIGN || '1' }}
       # Add/Remove Programs icon URL baked into the installer; empty keeps forge.config.js's default.
       PROMPTER_ICON_URL: ${{ vars.PROMPTER_ICON_URL }}
     steps:
@@ -373,8 +374,13 @@ jobs:
 
       # rpm: electron-builder needs rpmbuild for .rpm (AppImage uses the bundled static runtime).
       # build-essential/python3: node-pty is compiled per arch. xvfb: a display for the smoke test.
+      # The rest are Electron's runtime libraries, which the packaged app needs to start in the smoke
+      # test; our self-hosted runner container (ubuntu-noble) does not ship them.
       - name: Install Linux packaging tools
-        run: sudo apt-get update && sudo apt-get install -y rpm build-essential python3 xvfb
+        run: >-
+          sudo apt-get update && sudo apt-get install -y rpm build-essential python3 xvfb
+          libnss3 libnspr4 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 libdrm2 libgtk-3-0t64 libgbm1
+          libasound2t64 libxkbcommon0 libxcomposite1 libxdamage1 libxrandr2 libxss1 libxtst6 libpango-1.0-0 libcairo2
 
       - name: Cache electron-builder toolchain
         if: ${{ !matrix.selfhosted }}
