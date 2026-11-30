@@ -22,7 +22,9 @@ The UI currently uses the default provider only. If your provider needs UI chang
 
 ```bash
 npm install
-npm run web     # prints a sign-in link
+npm start       # desktop app
+npm run smoke   # desktop app self-test (prints a JSON report and quits)
+npm run web     # headless web mode: prints a sign-in link
 npm run check   # syntax-check all JS
 npm test        # unit tests
 ```
