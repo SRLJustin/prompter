@@ -1,54 +1,73 @@
 # Prompter
 
-A desktop front end for coding-agent CLIs. Prompter runs **your own installed agent CLI** with **your own login** and gives it a chat UI, a real terminal view, session history, model and cost information, and settings editors.
+A desktop front end for coding-agent CLIs. Prompter runs **your own installed agent CLI** with **your own login** and gives it a chat UI, a real terminal view, a terminal pane with your shell, an in-app browser pane, session history, model and cost information, and settings editors.
 
-Today Prompter supports one provider: **Claude Code** (the `claude` CLI). The code is built around a provider interface so other agents (Codex CLI, Gemini CLI, Aider, OpenCode, …) can be added. **If you use another agent, please contribute a provider** — see [CONTRIBUTING.md](CONTRIBUTING.md).
+Today Prompter supports one provider: **Claude Code** (the `claude` CLI). The server is built around a [provider interface](docs/PROVIDERS.md) so other agents can be plugged in. **If you use Codex CLI, Gemini CLI, Aider, OpenCode or any other agent, please open a pull request adding a provider** (or improving anything else). See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 > Prompter is an independent project. It is **not affiliated with, endorsed by, or sponsored by Anthropic**. "Claude" and "Claude Code" are trademarks of Anthropic and are used here only to name the CLI Prompter can drive.
 
-## How it works
+<!-- Screenshots: replace these placeholders with real captures (docs/screenshots/*.png). -->
+| Chat | Terminal view | Panes |
+| --- | --- | --- |
+| _screenshot: chat with tool rows and diffs_ | _screenshot: interactive CLI in the Terminal view_ | _screenshot: terminal pane + browser pane_ |
 
-- Chat turns run `claude -p --output-format stream-json --resume <id>` and stream the reply to the UI. Sessions use the CLI's own system prompt, settings (`~/.claude/settings.json`), CLAUDE.md, plugins, hooks and login.
-- The Terminal view runs the interactive CLI in a pseudo-terminal, so every slash command (`/login`, `/model`, `/config`…) works.
-- The terminal pane (Ctrl+J) holds tabs of your own shell in the session's folder; the desktop app's browser pane (Ctrl+Shift+B) shows dev servers and links next to the chat.
-- Session lists and transcripts are read from the CLI's own files (`~/.claude/projects`).
+## Features
 
-### What Prompter never does
+- **Chat** with live token streaming, tool rows with diffs, todo checklists and highlighted code. Sessions use the CLI's own system prompt, settings, `CLAUDE.md`, plugins, hooks and login.
+- **Terminal view**: the interactive CLI in a real pseudo-terminal (xterm.js), so every slash command (`/login`, `/model`, `/config`, ...) works. Switch with Ctrl+`.
+- **Terminal pane** (Ctrl+J): tabs of your own shell in the session's folder. Resizable, kept running across UI reloads, killed when you close the tab or quit.
+- **Browser pane** (desktop app, Ctrl+Shift+B): tabs, URL bar, back / forward / reload, open in your browser. Local dev-server links (`localhost`, `127.0.0.1`, `*.localhost`) open there; other links open there while the pane is showing, else in your browser. Ctrl/Cmd- or Shift-click always uses your browser. Pages run sandboxed in their own profile, separate from Prompter's.
+- **Sidebar**: pinned sessions (new sessions pin themselves), folders, archived. Right-click a session to open it, open it in the terminal, pin, rename (same record as the CLI's `/rename`), mark unread, archive, copy the resume command / ID / path, open its folder, start a new session there, or delete it.
+- **Sidebar footer**: Chat / Terminal switch, plan usage bars, account with sign in / switch and sign out.
+- **New session**: pick a folder (or **No folder**, which makes a scratch folder) and an instruction set before the first message.
+- **Message bar**: folder, instructions (CLI default, captured system prompts, custom, extra instructions), context usage ring, API-equivalent cost, permission mode, model picker (account models, favourites, effort, fast mode, 1M context) and advanced options (fallback order, agent, output style, spend cap, env vars, tool lists, MCP, every other CLI flag, live command preview).
+- **Settings**: account, Claude Code defaults written to `~/.claude/settings.json`, a full editor for that file, Prompter preferences.
+- **Cache warning** when the prompt cache expired or a switch would re-send the whole context.
 
-- It never reads, copies, stores, proxies or transmits your Claude credentials or OAuth tokens. Sign-in and sign-out run the CLI's own `claude auth login` / `logout`.
-- It only launches the unmodified `claude` binary you installed. It doesn't bundle or patch it.
-- It serves only you, on this machine: the local server binds to `127.0.0.1`, checks the Host and Origin of every request, and requires a random per-launch token. It never routes requests for other users.
+Shortcuts: Enter send, Shift+Enter newline, Esc stop, Ctrl+K new session, Ctrl+B toggle sidebar, Ctrl+` Chat / Terminal view, Ctrl+J terminal pane (not inside the session Terminal view, where Ctrl+J is the CLI's newline), Ctrl+Shift+` new terminal tab, Ctrl+Shift+B browser pane (desktop), `/` command suggestions. On macOS use Cmd.
 
-## Run
+## Requirements
 
-Requirements: Node 18.17+ and the [Claude Code CLI](https://docs.claude.com/en/docs/claude-code) installed and signed in.
+- The [Claude Code CLI](https://docs.claude.com/en/docs/claude-code) installed and signed in (`claude` works in your terminal).
+- Running from source: Node.js 18.17 or newer and npm. Building `node-pty` needs the usual native toolchain (Xcode command line tools on macOS, `build-essential` and Python on Linux, Visual Studio Build Tools on Windows).
 
-Desktop app (Electron, the main way to use Prompter):
+## Install
+
+Download the installer for your platform (Windows, macOS, Linux) from the [Releases](https://github.com/roe69/prompter/releases) page and run it. Release builds are code-signed; see [docs/SIGNING.md](docs/SIGNING.md) for how signing is set up.
+
+Prompter finds the `claude` CLI on its own (see [Platforms](#platforms)). If it doesn't, set `CLAUDE_BIN` to the CLI's full path.
+
+## Run from source
 
 ```bash
-npm install      # also rebuilds node-pty for Electron
-npm start        # launches the app
-npm run smoke    # starts the app, opens a terminal and a browser tab, prints a report, quits
+npm install      # installs dependencies and rebuilds node-pty for Electron
+npm start        # desktop app
 ```
 
-The app starts Prompter's server inside the Electron main process on `127.0.0.1` (a port picked at random on first launch, then reused so the UI's local storage survives restarts), signs its own window in with a fresh token, and keeps its data in the OS app-data folder. Packaging and signing are set up separately.
-
-Headless web mode (development):
+Headless web mode, for development:
 
 ```bash
-npm install      # node-pty for terminals (web mode can fall back to python3 on macOS/Linux)
-npm run web
+npm run web      # prints http://127.0.0.1:4747/?token=...
 ```
 
-Open the printed link (`http://127.0.0.1:4747/?token=…`). It signs that browser in with an HttpOnly cookie; the token changes every launch. Everything except the browser pane works in web mode.
+Open the printed link in a browser. It signs that browser in with an HttpOnly cookie; the token changes every launch. Everything except the browser pane works in web mode.
 
-If Electron reports that node-pty failed to load (e.g. after switching Node or Electron versions), run `npm run rebuild`.
+Other scripts:
 
-Environment variables:
+```bash
+npm run smoke    # starts the desktop app, opens a terminal and a browser tab, prints a JSON report, quits
+npm run check    # syntax-checks every JS file
+npm test         # unit tests (node --test)
+npm run rebuild  # rebuild node-pty for Electron (e.g. after switching Node or Electron versions)
+```
+
+Packaging and signing scripts live in `package.json` and the release workflow; see [docs/SIGNING.md](docs/SIGNING.md).
+
+### Environment variables
 
 | Variable | Meaning |
 | --- | --- |
-| `PORT` | Port for web mode (default 4747, falls back to a free port). |
+| `PORT` | Port for web mode (default 4747, falls back to a free port when 4747 is taken and `PORT` isn't set). |
 | `PROMPTER_DATA_DIR` | Where Prompter keeps its state (web mode default `~/.prompter`; desktop default is the OS app-data folder). |
 | `PROMPTER_TOKEN` | Fixed launch token instead of a random one (scripts, testing). |
 | `CLAUDE_BIN` | Path or name of the `claude` executable. |
@@ -59,56 +78,44 @@ API clients other than the browser can send the token in an `X-Prompter-Token` h
 ### Platforms
 
 - **Windows**: finds `claude.exe` (native installer) or the npm `claude.cmd` shim. Terminals use `node-pty` (ConPTY); shells are PowerShell 7 (`pwsh`) when installed, else Windows PowerShell.
-- **macOS / Linux**: terminals use `node-pty`; web mode falls back to a small Python bridge (`python3`) without it. Shells are your `$SHELL` (a login shell on macOS). The desktop app imports your login shell's `PATH` at startup, so the CLI and the tools it runs are found even when launched from Finder or a desktop launcher.
+- **macOS / Linux**: terminals use `node-pty`; web mode falls back to a small Python bridge (`python3`) when `node-pty` isn't available. Shells are your `$SHELL` (a login shell on macOS). The desktop app imports your login shell's `PATH` at startup, so the CLI and the tools it runs are found even when Prompter is launched from Finder or a desktop launcher.
+
+## Compliance and privacy
+
+Prompter is a local front end. It drives the CLI you already use, the same way you would in a terminal.
+
+- **Your own CLI, unmodified.** Prompter only launches the `claude` binary you installed. It doesn't bundle, patch or replace it.
+- **Your own login.** Sign-in and sign-out run the CLI's own `claude auth login` / `claude auth logout` in a terminal. The login flow and token storage stay entirely inside the CLI.
+- **Credentials are never touched.** Prompter never reads, copies, stores, proxies or transmits Claude credentials or OAuth tokens (`~/.claude/.credentials.json`, the OS keychain, or anything else).
+- **Local only, for you.** The server binds to `127.0.0.1`, checks the Host and Origin of every request, and requires a random per-launch token. It never routes requests for other users. Keep Prompter for your own use and don't share access to it.
+- **What it reads and writes.** Session transcripts under `~/.claude/projects`, captured system prompts in those transcripts, `~/.claude/settings.json` (only when you edit settings), and from `~/.claude.json` only the model price cache (read) and per-folder trust flags (written). Before editing `settings.json` or `.claude.json`, Prompter keeps the previous version next to the file as `*.prompter-backup`; the backups stay in the CLI's folder because those files can contain API keys.
+- **Your terms apply.** Use of Claude Code through Prompter is subject to Anthropic's terms for your account.
+
+**Costs are estimates.** Cost figures in Prompter are *API-equivalent* estimates: token usage from the transcripts priced with the CLI's own price data. On a subscription plan you aren't billed these amounts; they show what the same usage would cost at API prices.
 
 ## Data
 
-Prompter's own state lives in its data dir (`~/.prompter` in web mode, the OS app-data folder in the desktop app):
+Prompter's own state lives in its data dir (`~/.prompter` in web mode, the OS app-data folder in the desktop app), never inside the app bundle:
 
 - `state.json`: pins, archive, preferences, model checks, plan usage.
 - `scratch/`: folders for "No folder" sessions.
 - `trash/`: transcripts you delete (move a file back to restore it).
 - Desktop app only: `desktop.json` (window position, server port) and the browser pane's separate profile (`Partitions/prompter-browser`).
 
-Before Prompter edits `~/.claude/settings.json` or `~/.claude.json`, it keeps the previous version next to the file (`*.prompter-backup`). These backups stay in the CLI's own folder because those files can contain API keys.
-
-Run options (model, effort, advanced flags…) are kept in the UI's local storage.
-
-## Features
-
-- **Sidebar**: pinned sessions (new sessions pin themselves), folders, archived. Right-click a session: open, open in terminal, pin, rename (same record as the CLI's `/rename`), mark unread, archive, copy resume command / ID / path, open folder, new session here, delete.
-- **Sidebar footer**: Chat / Terminal switch (Ctrl+`), plan usage bars, account with sign in / switch and sign out.
-- **Chat**: live token streaming, tool rows with diffs, todo checklists, highlighted code.
-- **New session**: pick a folder (or **No folder**) and an instruction set before the first message.
-- **Message bar**: folder, instructions (CLI default, captured prompts, custom, extra instructions), context usage ring, API-equivalent cost, permission mode, model picker (account models, favourites, effort, fast mode, 1M context), advanced options (fallback order, agent, output style, spend cap, env vars, tool lists, MCP, every other CLI flag, live command preview).
-- **Settings**: account, Claude Code defaults written to `~/.claude/settings.json`, a full editor for that file, Prompter preferences.
-- **Cache warning** when the prompt cache expired or a switch will re-send the whole context.
-- **Terminal pane**: tabs of your shell in the current session's folder, resizable, kept running across UI reloads, killed when you close the tab or quit.
-- **Browser pane** (desktop app): tabs, URL bar, back / forward / reload, open in your browser. Local dev-server links (`localhost`, `127.0.0.1`, `*.localhost`) open there; other links open there while the pane is showing, else in your browser. Ctrl/Cmd- or Shift-click always uses your browser. Pages run sandboxed in their own profile, separate from Prompter's.
-
-Shortcuts: Enter send, Shift+Enter newline, Esc stop, Ctrl+K new session, Ctrl+B toggle sidebar, Ctrl+` Chat/Terminal view, Ctrl+J terminal pane (not inside the session Terminal view, where Ctrl+J is the CLI's newline), Ctrl+Shift+` new terminal tab, Ctrl+Shift+B browser pane (desktop), `/` command suggestions. On macOS use Cmd.
-
-## Layout
-
-```
-electron/main.js                desktop app: starts the server, window, menu, IPC, shutdown
-electron/preload.js             window.prompter bridge (contextBridge, no raw IPC)
-electron/browserPane.js         browser pane (WebContentsView tabs)
-bin/web.js                      headless web mode
-src/server/index.js             start({ host, port, dataDir, token, platformHooks })
-src/server/routes.js            HTTP API
-src/server/security.js          Host/Origin checks, launch token
-src/server/runs.js              chat turns (SSE)
-src/server/terminals.js, pty.js interactive terminals (node-pty or python bridge)
-src/server/shell.js             the user's shell for the terminal pane
-src/server/vendor.js            serves front-end libraries from node_modules (no CDNs)
-src/server/providers/           provider registry + interface
-src/server/providers/claude/    everything specific to the Claude Code CLI
-src/web/                        the UI (app.js; panes.js for the terminal and browser panes)
-```
+Run options (model, effort, advanced flags, ...) are kept in the UI's local storage.
 
 ## Notes
 
-- Chat turns use print mode (`claude -p`), whose built-in prompt is the Agent SDK flavour. For the interactive CLI's exact prompt, pick "CLI (interactive)" under Instructions, or use the Terminal view.
+- Chat turns use print mode (`claude -p`), whose built-in system prompt is the Agent SDK flavour. For the interactive CLI's exact prompt, pick "CLI (interactive)" under Instructions, or use the Terminal view.
 - Prompter strips `CLAUDE*` variables inherited from whatever launched it, so runs behave like a plain terminal.
-- Use of Claude Code through Prompter is subject to Anthropic's terms for your account. Keep Prompter for your own use; don't share access to it.
+
+## Documentation
+
+- [CONTRIBUTING.md](CONTRIBUTING.md): development setup, project layout, adding a provider.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): server, providers, web UI, Electron shell, security model.
+- [docs/PROVIDERS.md](docs/PROVIDERS.md): provider interface reference.
+- [CHANGELOG.md](CHANGELOG.md)
+
+## License
+
+All rights reserved until a license is chosen.
