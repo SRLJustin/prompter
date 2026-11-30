@@ -20,6 +20,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Windows support for `claude.exe` and the npm `claude.cmd` shim; login-shell `PATH` import on macOS/Linux.
 - Security: loopback-only server, Host / Origin / Sec-Fetch-Site checks, per-launch token exchanged for an HttpOnly cookie, CSP, no CDN code (libraries served from `node_modules`).
 - Data dir outside the app bundle (OS app-data folder, `~/.prompter` in web mode, or `PROMPTER_DATA_DIR`).
+- Installers built in GitHub Actions: Windows Squirrel setup (x64, arm64), macOS DMG and zip (x64, arm64), Linux AppImage, deb and rpm (x64, arm64), with opt-in Authenticode and Developer ID signing, a packaged-app smoke test and `SHA256SUMS.txt` on releases.
+- Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
 [Unreleased]: https://github.com/roe69/prompter/compare/v0.1.0...HEAD
