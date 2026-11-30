@@ -6,7 +6,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const bin = require('./bin');
-const { cleanEnv } = require('./env');
+const { cleanEnv, scrubEnv } = require('./env');
 const transcripts = require('./transcripts');
 const { sessionCost } = require('./costs');
 const { capturedPrompts, sessionPrompt, ENTRY_LABEL } = require('./prompts');
@@ -50,6 +50,9 @@ module.exports = {
           resolve({ installed: !err, path: l.path, version: String(stdout || '').trim() || null, error: err ? String(err.message || err) : null });
         }));
       },
+      // Plain shells in the terminal pane shouldn't inherit a parent Claude session's variables,
+      // so `claude` typed there behaves like it does in a normal terminal.
+      scrubShellEnv: env => scrubEnv(env),
       paths() { return { configDir: CONFIG_DIR, settingsFile: settings.SETTINGS_FILE, settingsBackup: settings.BACKUP_FILE }; },
 
       // ---- sessions

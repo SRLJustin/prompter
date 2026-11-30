@@ -1,9 +1,9 @@
 'use strict';
 // Pseudo-terminals for the interactive CLI view.
 //
-// Prefers node-pty (bundled with the desktop app; works on Windows via ConPTY). Headless web
-// mode on macOS/Linux falls back to ptybridge.py (python3's pty module), so `npm run web`
-// works without native modules.
+// The desktop app always uses node-pty (bundled and rebuilt for Electron; ConPTY on Windows).
+// Headless web mode prefers node-pty too, and on macOS/Linux falls back to ptybridge.py
+// (python3's pty module), so `npm run web` works without native modules.
 //
 // Interface: spawnPty({ file, args, verbatim, cwd, env, cols, rows }) ->
 //   { onData(cb(Buffer)), onExit(cb(code)), write(str), resize(cols, rows), kill(), pid }
@@ -12,8 +12,9 @@ const path = require('path');
 const { spawn } = require('child_process');
 const { stopProcess } = require('./proc');
 
-let nodePty = null;
-try { nodePty = require('node-pty'); } catch { nodePty = null; }
+const IN_ELECTRON = !!process.versions.electron;
+let nodePty = null, nodePtyError = null;
+try { nodePty = require('node-pty'); } catch (e) { nodePty = null; nodePtyError = e; }
 
 const BRIDGE = path.join(__dirname, 'ptybridge.py');
 
@@ -52,13 +53,14 @@ function viaPython({ file, args, cwd, env, cols, rows }) {
 
 function ptyBackend() {
   if (nodePty) return 'node-pty';
-  if (process.platform !== 'win32') return 'python';
+  if (process.platform !== 'win32' && !IN_ELECTRON) return 'python';
   return null;
 }
 
 function spawnPty(opts) {
   if (nodePty) return viaNodePty(opts);
-  if (process.platform !== 'win32') return viaPython(opts);
+  if (process.platform !== 'win32' && !IN_ELECTRON) return viaPython(opts);
+  if (IN_ELECTRON) throw new Error(`Terminals need node-pty, which failed to load (${nodePtyError && nodePtyError.message}). Run \`npm run rebuild\` and restart.`);
   throw new Error('Terminal needs node-pty on Windows. Use the desktop app, or run `npm install node-pty`.');
 }
 

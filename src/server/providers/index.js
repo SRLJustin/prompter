@@ -65,6 +65,7 @@
  * @property {() => (line:string) => ParsedLine} createTurnParser
  * @property {(o:{kind?:string, sessionId?:string, cwd?:string, opts:Object}) => Promise<{command:Command, env:Object, displayArgs:string[]|null, authChange?:boolean, cleanup?:() => void}>} [buildTerminal]
  * @property {(dir:string) => boolean} [trustFolder]
+ * @property {(env:Object<string,string>) => Object<string,string>} [scrubShellEnv]  Drop variables that would confuse this CLI when typed in a plain shell.
  * @property {() => void} [onAuthChanged]
  * @property {(force?:boolean) => Promise<Object>} [catalog]
  * @property {(q:{recheck?:boolean, probe?:boolean}) => Promise<Object>} [listModels]

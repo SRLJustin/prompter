@@ -26,6 +26,13 @@ function cleanEnv(extra) {
   return Object.assign(env, extra || {});
 }
 
+/** Remove inherited Claude session variables from an env object (for plain shells). */
+function scrubEnv(env) {
+  const out = {};
+  for (const [k, v] of Object.entries(env)) if (!shouldStrip(k)) out[k] = v;
+  return out;
+}
+
 const strippedVars = Object.keys(process.env).filter(k => shouldStrip(k) && !k.startsWith('PROMPTER_'));
 
-module.exports = { cleanEnv, strippedVars };
+module.exports = { cleanEnv, scrubEnv, strippedVars };

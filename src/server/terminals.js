@@ -9,12 +9,12 @@ function createTerminals({ activeBySession }) {
 
   function send(t, obj) { const d = `data: ${JSON.stringify(obj)}\n\n`; for (const res of t.clients) res.write(d); }
 
-  /** @param {{ command, env, cwd, cols, rows, sessionId, kind, onExit }} o */
+  /** @param {{ command, env, cwd, cols, rows, sessionId, kind, label, onExit }} o */
   function start(o) {
     const cols = Math.max(20, Math.min(400, Number(o.cols) || 100)), rows = Math.max(5, Math.min(200, Number(o.rows) || 30));
     const pty = spawnPty({ file: o.command.file, args: o.command.args, verbatim: o.command.verbatim, cwd: o.cwd, env: o.env, cols, rows });
     const id = crypto.randomUUID();
-    const t = { pty, chunks: [], size: 0, clients: new Set(), done: false, exitCode: null, sessionId: o.sessionId || null, kind: o.kind, cwd: o.cwd };
+    const t = { id, pty, chunks: [], size: 0, clients: new Set(), done: false, exitCode: null, sessionId: o.sessionId || null, kind: o.kind, cwd: o.cwd, label: o.label || null, startedAt: Date.now() };
     terms.set(id, t);
     if (t.sessionId) activeBySession.set(t.sessionId, 'term:' + id);
     pty.onData(chunk => {
@@ -51,8 +51,13 @@ function createTerminals({ activeBySession }) {
   }
   function kill(t) { if (!t.done) t.pty.kill(); }
   function killAll() { for (const t of terms.values()) kill(t); }
+  // Live plain-shell terminals, so the terminal pane can reattach after the UI reloads.
+  function list() {
+    return [...terms.values()].filter(t => !t.done && t.kind === 'shell')
+      .map(t => ({ id: t.id, kind: t.kind, cwd: t.cwd, label: t.label, startedAt: t.startedAt }));
+  }
 
-  return { start, get, attach, input, resize, kill, killAll };
+  return { start, get, attach, input, resize, kill, killAll, list };
 }
 
 module.exports = { createTerminals };

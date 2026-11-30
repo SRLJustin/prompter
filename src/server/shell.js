@@ -1,0 +1,53 @@
+'use strict';
+// The user's own shell, for the plain terminals in the terminal pane.
+//
+// Windows: PowerShell 7 (pwsh) when installed, else Windows PowerShell. macOS/Linux: $SHELL
+// (zsh on macOS, bash elsewhere when unset). macOS terminals conventionally start login
+// shells, so ~/.zprofile etc. run there; Linux terminal emulators don't.
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+function onPath(name) {
+  for (const dir of String(process.env.PATH || process.env.Path || '').split(path.delimiter)) {
+    if (!dir) continue;
+    try { if (fs.statSync(path.join(dir, name)).isFile()) return path.join(dir, name); } catch {}
+  }
+  return null;
+}
+
+function isExecutable(p) { try { fs.accessSync(p, fs.constants.X_OK); return fs.statSync(p).isFile(); } catch { return false; } }
+
+/** @returns {{ file: string, args: string[], name: string }} */
+function defaultShell() {
+  if (process.platform === 'win32') {
+    const pwsh = onPath('pwsh.exe');
+    if (pwsh) return { file: pwsh, args: ['-NoLogo'], name: 'pwsh' };
+    const sysRoot = process.env.SystemRoot || 'C:\\Windows';
+    const ps = path.join(sysRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    if (fs.existsSync(ps)) return { file: ps, args: ['-NoLogo'], name: 'powershell' };
+    return { file: process.env.ComSpec || 'cmd.exe', args: [], name: 'cmd' };
+  }
+  const candidates = [process.env.SHELL, process.platform === 'darwin' ? '/bin/zsh' : '/bin/bash', '/bin/sh'];
+  const file = candidates.find(p => p && path.isAbsolute(p) && isExecutable(p)) || '/bin/sh';
+  return { file, args: process.platform === 'darwin' ? ['-l'] : [], name: path.basename(file) };
+}
+
+// Prompter's own variables (and Electron's node-mode switch) must not reach the shell.
+function shellEnv(scrub) {
+  const env = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (k.startsWith('PROMPTER_') || k === 'ELECTRON_RUN_AS_NODE') continue;
+    env[k] = v;
+  }
+  const out = typeof scrub === 'function' ? scrub(env) : env;
+  return Object.assign(out, { TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'Prompter' });
+}
+
+function shellCwd(dir) {
+  try { if (dir && fs.statSync(dir).isDirectory()) return dir; } catch {}
+  return os.homedir();
+}
+
+module.exports = { defaultShell, shellEnv, shellCwd };

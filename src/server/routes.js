@@ -6,15 +6,25 @@ const os = require('os');
 const path = require('path');
 const { makeScratch } = require('./scratch');
 const { ptyBackend } = require('./pty');
+const { resolveVendor } = require('./vendor');
+const { defaultShell, shellEnv, shellCwd } = require('./shell');
 
 const STATIC = {
   '/icon.svg': ['icon.svg', 'image/svg+xml'],
   '/favicon.ico': ['icon.svg', 'image/svg+xml'],
   '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/panes.js': ['panes.js', 'text/javascript; charset=utf-8'],
   '/app.css': ['app.css', 'text/css; charset=utf-8'],
 };
 const SECURITY_HEADERS = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY' };
+// Everything the UI needs is served from this origin (libraries come from /vendor). Inline
+// style attributes are used by the UI's templates; inline scripts are not allowed. Remote
+// images in replies are blocked so viewing a transcript can't ping third-party servers.
+const CSP = [
+  "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob:",
+  "font-src 'self' data:", "connect-src 'self'", "object-src 'none'", "base-uri 'none'", "frame-ancestors 'none'", "form-action 'none'",
+].join('; ');
 
 function json(res, code, obj) { res.writeHead(code, { 'Content-Type': 'application/json', ...SECURITY_HEADERS }); res.end(JSON.stringify(obj)); }
 function readBody(req) {
@@ -49,7 +59,7 @@ function createRouter(ctx) {
       app: { name: app.name, version: app.version, desktop: !!(platformHooks && platformHooks.desktop) },
       platform: process.platform,
       paths: { home: os.homedir(), sep: path.sep, dataDir, scratchRoot, state: store.file, trash: path.join(dataDir, 'trash') },
-      terminal: { backend: ptyBackend() },
+      terminal: { backend: ptyBackend(), shell: ptyBackend() ? defaultShell().name : null },
       providers: providers.list.map(p => ({ id: p.id, displayName: p.displayName, assistantName: p.assistantName, cliName: p.cliName, capabilities: p.capabilities, paths: p.paths ? p.paths() : {} })),
       defaultProvider: P().id,
     };
@@ -61,8 +71,14 @@ function createRouter(ctx) {
     const provider = P();
 
     if (req.method === 'GET' && (p === '/' || p === '/index.html')) {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache', ...SECURITY_HEADERS });
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache', 'Content-Security-Policy': CSP, ...SECURITY_HEADERS });
       return fs.createReadStream(path.join(webRoot, 'index.html')).pipe(res);
+    }
+    if (req.method === 'GET' && p.startsWith('/vendor/')) {
+      const v = resolveVendor(p);
+      if (!v) return json(res, 404, { error: 'not found' });
+      res.writeHead(200, { 'Content-Type': v.type, 'Cache-Control': 'max-age=86400', ...SECURITY_HEADERS });
+      return fs.createReadStream(v.file).pipe(res);
     }
     if (req.method === 'GET' && STATIC[p]) {
       res.writeHead(200, { 'Content-Type': STATIC[p][1], 'Cache-Control': 'no-cache', ...SECURITY_HEADERS });
@@ -175,8 +191,19 @@ function createRouter(ctx) {
     if (req.method === 'POST' && seg[1] === 'api' && seg[2] === 'stop' && seg[3]) { runs.stop(seg[3]); return json(res, 200, { ok: true }); }
 
     // terminals
+    if (req.method === 'GET' && p === '/api/terms') return json(res, 200, terms.list());
     if (req.method === 'POST' && p === '/api/term') {
       const body = await readBody(req);
+      if (body.kind === 'shell') {
+        // A plain shell for the terminal pane: provider-independent, never tied to a session.
+        const sh = defaultShell();
+        const scrub = env => providers.list.reduce((e, pr) => (pr.scrubShellEnv ? pr.scrubShellEnv(e) : e), env);
+        const cwd = shellCwd(body.cwd === '__nofolder' ? null : body.cwd);
+        try {
+          const termId = terms.start({ command: { file: sh.file, args: sh.args }, env: shellEnv(scrub), cwd, cols: body.cols, rows: body.rows, kind: 'shell', label: sh.name });
+          return json(res, 200, { cwd, termId, shell: sh.name, args: null });
+        } catch (e) { return json(res, 500, { error: e.message }); }
+      }
       if (body.sessionId && !provider.isValidSessionId(body.sessionId)) return json(res, 400, { error: 'bad session id' });
       if (body.sessionId && activeBySession.has(body.sessionId)) {
         const cur = activeBySession.get(body.sessionId);
