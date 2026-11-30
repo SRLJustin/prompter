@@ -208,7 +208,11 @@ jobs:
           foreach ($f in $files) {
             $s = Get-AuthenticodeSignature $f.FullName
             "{0,-10} {1} | {2}" -f $s.Status, $f.Name, $s.SignerCertificate.Subject
-            if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch 'Roelof Solutions Pty Ltd' -or -not $s.TimeStamperCertificate) { $bad++ }
+            # Our files carry our EV signature. Electron ships a few DLLs already signed by Microsoft
+            # (d3dcompiler_47.dll, dxil.dll); those are left as they are - we never re-sign third-party binaries.
+            $ours = $s.SignerCertificate.Subject -match 'Roelof Solutions Pty Ltd'
+            $microsoft = $s.SignerCertificate.Subject -match 'O=Microsoft Corporation'
+            if ($s.Status -ne 'Valid' -or -not ($ours -or $microsoft) -or -not $s.TimeStamperCertificate) { $bad++ }
           }
           if ($bad) { throw "$bad file(s) not validly signed and timestamped" }
 
