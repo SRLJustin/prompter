@@ -15,13 +15,26 @@ function writeSettings(obj) {
   const text = JSON.stringify(obj, null, 2) + '\n';
   try { fs.copyFileSync(SETTINGS_FILE, BACKUP_FILE); } catch {}
   fs.mkdirSync(path.dirname(SETTINGS_FILE), { recursive: true });
-  fs.writeFileSync(SETTINGS_FILE, text);
+  // Write a temp file and rename it over the original, so the CLI never reads a half-written
+  // file. Keep the original's permissions: settings.json can hold secrets and may be 0600.
+  // A symlinked settings.json (dotfile managers) is written through, not replaced by a file.
+  let target = SETTINGS_FILE, mode = 0o600;
+  try { target = fs.realpathSync(SETTINGS_FILE); mode = fs.statSync(target).mode & 0o777; } catch {}
+  const tmp = target + `.prompter-${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(tmp, text, { mode });
+    fs.renameSync(tmp, target);
+  } catch (e) { try { fs.unlinkSync(tmp); } catch {} throw e; }
   return text;
 }
+// Key paths come from the UI ("permissions.defaultMode"). Segments that would walk into
+// Object.prototype must never be followed: that would pollute every object in the server.
+const UNSAFE_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
 function setPath(obj, keyPath, value) {
-  const keys = keyPath.split('.');
+  const keys = String(keyPath).split('.');
+  if (keys.some(k => !k || UNSAFE_KEYS.has(k))) throw new Error('bad key ' + keyPath);
   let o = obj;
-  for (const k of keys.slice(0, -1)) { if (typeof o[k] !== 'object' || o[k] === null) o[k] = {}; o = o[k]; }
+  for (const k of keys.slice(0, -1)) { if (!Object.hasOwn(o, k) || typeof o[k] !== 'object' || o[k] === null) o[k] = {}; o = o[k]; }
   const last = keys[keys.length - 1];
   if (value === null || value === undefined || value === '') delete o[last]; else o[last] = value;
 }

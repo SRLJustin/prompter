@@ -27,9 +27,14 @@ function ensureTrusted(dir) {
   if (entry.hasTrustDialogAccepted === true) return false;
   if (!backedUp) { try { fs.writeFileSync(GLOBAL_CONFIG + '.prompter-backup', text, { mode: 0o600 }); backedUp = true; } catch {} }
   cfg.projects[dir] = { ...entry, hasTrustDialogAccepted: true };
-  const tmp = GLOBAL_CONFIG + `.prompter-${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2), { mode: 0o600 });
-  fs.renameSync(tmp, GLOBAL_CONFIG); // atomic swap so the CLI never reads a half-written file
+  // Atomic swap so the CLI never reads a half-written file; a symlinked file is written through.
+  let target = GLOBAL_CONFIG, mode = 0o600;
+  try { target = fs.realpathSync(GLOBAL_CONFIG); mode = fs.statSync(target).mode & 0o777; } catch {}
+  const tmp = target + `.prompter-${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2), { mode });
+    fs.renameSync(tmp, target);
+  } catch (e) { try { fs.unlinkSync(tmp); } catch {} throw e; }
   return true;
 }
 
