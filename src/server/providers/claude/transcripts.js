@@ -1,0 +1,133 @@
+'use strict';
+// Reading and editing the CLI's session transcripts (<config>/projects/<dir>/<id>.jsonl).
+
+const fs = require('fs');
+const path = require('path');
+const { PROJECTS_DIR } = require('./paths');
+
+const ID_RE = /^[0-9a-f-]{36}$/;
+
+function readSlice(file, start, len) {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const buf = Buffer.alloc(len);
+    const n = fs.readSync(fd, buf, 0, len, start);
+    return buf.subarray(0, n).toString('utf8');
+  } finally { fs.closeSync(fd); }
+}
+function parseLines(text, dropFirst, dropLast) {
+  const lines = text.split('\n');
+  if (dropFirst) lines.shift();
+  if (dropLast) lines.pop();
+  const out = [];
+  for (const l of lines) { if (!l.trim()) continue; try { out.push(JSON.parse(l)); } catch {} }
+  return out;
+}
+function readRecords(file) { return parseLines(fs.readFileSync(file, 'utf8'), false, false); }
+function userText(rec) {
+  const c = rec.message && rec.message.content;
+  if (typeof c === 'string') return c;
+  if (Array.isArray(c)) { const t = c.find(b => b.type === 'text'); return t ? t.text : null; }
+  return null;
+}
+function isNoise(text) {
+  return !text || /^\s*<(local-command|command-|system-reminder|bash-)/.test(text) || text.startsWith('Caveat:');
+}
+
+const metaCache = new Map();
+function sessionMeta(file) {
+  const st = fs.statSync(file);
+  const cached = metaCache.get(file);
+  if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) return cached.meta;
+  const CHUNK = 256 * 1024;
+  const head = parseLines(readSlice(file, 0, Math.min(CHUNK, st.size)), false, st.size > CHUNK);
+  const tailStart = Math.max(0, st.size - CHUNK);
+  const tail = tailStart > 0 ? parseLines(readSlice(file, tailStart, st.size - tailStart), true, false) : head;
+  let cwd = null, firstPrompt = null, title = null, aiTitle = null, lastPrompt = null, entrypoint = null, model = null, lastUsage = null, lastApiAt = null;
+  for (const r of head) {
+    if (!cwd && r.cwd) cwd = r.cwd;
+    if (!entrypoint && r.entrypoint) entrypoint = r.entrypoint;
+    if (!firstPrompt && r.type === 'user' && !r.isMeta && !r.isSidechain) { const t = userText(r); if (!isNoise(t)) firstPrompt = t; }
+  }
+  for (const r of [...head, ...tail]) {
+    if (r.type === 'custom-title' && r.customTitle) title = r.customTitle;
+    if (r.type === 'ai-title' && r.aiTitle) aiTitle = r.aiTitle;
+    if (r.type === 'summary' && r.summary && !aiTitle) aiTitle = r.summary;
+    if (r.type === 'last-prompt' && r.lastPrompt) lastPrompt = r.lastPrompt;
+    if (!cwd && r.cwd) cwd = r.cwd;
+    if (r.type === 'assistant' && !r.isSidechain && r.message && r.message.usage && r.message.model !== '<synthetic>') { lastUsage = r.message.usage; model = r.message.model || model; lastApiAt = Date.parse(r.timestamp) || lastApiAt; }
+  }
+  let contextTokens = null;
+  if (lastUsage) contextTokens = (lastUsage.input_tokens || 0) + (lastUsage.cache_read_input_tokens || 0) + (lastUsage.cache_creation_input_tokens || 0) + (lastUsage.output_tokens || 0);
+  // Which prompt-cache lifetime the session writes with (1h or 5m), from the last reply's usage.
+  let cacheTtlMs = null;
+  const cc = lastUsage && lastUsage.cache_creation;
+  if (cc) cacheTtlMs = cc.ephemeral_1h_input_tokens > 0 ? 3600e3 : cc.ephemeral_5m_input_tokens > 0 ? 300e3 : null;
+  if (!cacheTtlMs && lastUsage && (lastUsage.cache_read_input_tokens || lastUsage.cache_creation_input_tokens)) cacheTtlMs = 300e3;
+  const meta = {
+    id: path.basename(file, '.jsonl'), cwd, entrypoint, model, contextTokens, lastApiAt, cacheTtlMs,
+    title: (title || aiTitle || firstPrompt || lastPrompt || '(empty session)').slice(0, 140),
+    mtime: st.mtimeMs, size: st.size,
+  };
+  if (!firstPrompt && !title && !aiTitle && !lastPrompt) meta.empty = true;
+  metaCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, meta });
+  return meta;
+}
+function forget(file) { metaCache.delete(file); }
+
+function listSessionFiles() {
+  const files = [];
+  let dirs = [];
+  try { dirs = fs.readdirSync(PROJECTS_DIR); } catch { return files; }
+  for (const d of dirs) {
+    const full = path.join(PROJECTS_DIR, d);
+    let entries = [];
+    try { entries = fs.readdirSync(full); } catch { continue; }
+    for (const e of entries) if (e.endsWith('.jsonl')) files.push(path.join(full, e));
+  }
+  return files;
+}
+function findSessionFile(id) {
+  if (!ID_RE.test(id)) return null;
+  for (const f of listSessionFiles()) if (path.basename(f, '.jsonl') === id) return f;
+  return null;
+}
+function listSessions(limit) {
+  const out = [];
+  for (const f of listSessionFiles()) { try { const m = sessionMeta(f); if (!m.empty) out.push(m); } catch {} }
+  out.sort((a, b) => b.mtime - a.mtime);
+  return out.slice(0, limit);
+}
+function loadTranscript(file, recs) {
+  const out = [];
+  for (const r of recs || readRecords(file)) {
+    if (r.isSidechain) continue;
+    if (r.type === 'user' || r.type === 'assistant') {
+      if (r.isMeta) continue;
+      if (r.type === 'user' && typeof r.message?.content === 'string' && isNoise(r.message.content)) continue;
+      out.push({ type: r.type, message: r.message, ts: r.timestamp });
+    } else if (r.type === 'system' && r.subtype === 'compact_boundary') {
+      out.push({ type: 'divider', text: 'Conversation compacted' });
+    }
+  }
+  return out;
+}
+
+function renameSession(file, id, title) {
+  // Same record the CLI writes for /rename, so the CLI and desktop app show the new name too.
+  fs.appendFileSync(file, JSON.stringify({ type: 'custom-title', customTitle: title, sessionId: id }) + '\n');
+  forget(file);
+}
+// Moves the transcript out of the CLI's projects folder (into Prompter's data dir), so it can be
+// restored by moving it back.
+function trashSession(file, trashRoot) {
+  const dir = path.join(trashRoot, 'claude', path.basename(path.dirname(file)));
+  fs.mkdirSync(dir, { recursive: true });
+  const dest = path.join(dir, path.basename(file));
+  try { fs.renameSync(file, dest); }
+  catch (e) { if (e.code !== 'EXDEV') throw e; fs.copyFileSync(file, dest); fs.unlinkSync(file); }
+  forget(file);
+  return dest;
+}
+
+module.exports = { ID_RE, parseLines, readRecords, sessionMeta, forget, listSessionFiles, findSessionFile, listSessions, loadTranscript, renameSession, trashSession };

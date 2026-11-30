@@ -1,0 +1,133 @@
+'use strict';
+// Claude Code provider: drives the user's own installed `claude` CLI.
+// Implements the Provider interface documented in ../index.js.
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const bin = require('./bin');
+const { cleanEnv } = require('./env');
+const transcripts = require('./transcripts');
+const { sessionCost } = require('./costs');
+const { capturedPrompts, sessionPrompt, ENTRY_LABEL } = require('./prompts');
+const { claudeControl, getCatalog, invalidateCatalog } = require('./control');
+const { getFlags } = require('./flags');
+const { authStatus, AUTH_COMMANDS } = require('./auth');
+const { settingArgs, turnArgs, MODEL_RE } = require('./args');
+const { createTurnParser } = require('./stream');
+const { createModels } = require('./models');
+const { ensureTrusted } = require('./globalConfig');
+const settings = require('./settings');
+const { CONFIG_DIR } = require('./paths');
+
+const shortArgs = args => args.map(a => a.length < 200 ? a : `<${a.length} chars>`);
+
+/** @type {import('../index').ProviderModule} */
+module.exports = {
+  id: 'claude',
+  displayName: 'Claude Code',
+
+  /** @returns {import('../index').Provider} */
+  create(ctx) {
+    const models = createModels(ctx.store);
+    const usageCache = new Map(); // sessionId -> { mtimeMs, data }
+
+    return {
+      id: 'claude',
+      displayName: 'Claude Code',
+      assistantName: 'Claude',
+      cliName: 'claude',
+      capabilities: {
+        terminal: true, models: true, modelProbe: true, costs: true, contextUsage: true, rateLimits: true,
+        instructions: true, capturedPrompts: true, settingsFile: true, auth: true, advancedFlags: true,
+        effort: true, fastMode: true, permissionModes: true, folderTrust: true, rename: true, trash: true,
+      },
+
+      async detect() {
+        const l = bin.resolveLauncher(true);
+        if (!l) return { installed: false, error: new bin.NotInstalledError().message };
+        return new Promise(resolve => bin.execClaude(['--version'], { env: cleanEnv(), timeout: 20000 }, (err, stdout) => {
+          resolve({ installed: !err, path: l.path, version: String(stdout || '').trim() || null, error: err ? String(err.message || err) : null });
+        }));
+      },
+      paths() { return { configDir: CONFIG_DIR, settingsFile: settings.SETTINGS_FILE }; },
+
+      // ---- sessions
+      isValidSessionId: id => transcripts.ID_RE.test(String(id || '')),
+      listSessions: limit => transcripts.listSessions(limit),
+      findSession: id => transcripts.findSessionFile(id),
+      sessionMeta: h => transcripts.sessionMeta(h),
+      transcript(h) {
+        const recs = transcripts.readRecords(h);
+        return { meta: transcripts.sessionMeta(h), messages: transcripts.loadTranscript(h, recs), cost: sessionCost(h, recs) };
+      },
+      sessionCost: h => sessionCost(h),
+      sessionPrompt: h => sessionPrompt(h),
+      async sessionUsage(h, id, { refresh } = {}) {
+        const meta = transcripts.sessionMeta(h);
+        const before = fs.statSync(h);
+        const ck = usageCache.get(id);
+        if (ck && ck.mtimeMs === before.mtimeMs && !refresh) return { data: ck.data };
+        const r = await claudeControl({ cwd: meta.cwd, sessionId: id, requests: [{ subtype: 'get_context_usage' }, { subtype: 'get_usage' }] });
+        // The probe touches the transcript; put its modified time back so the sidebar order doesn't change.
+        try { fs.utimesSync(h, before.atime, before.mtime); transcripts.forget(h); } catch {}
+        const context = r.get_context_usage || null;
+        if (context) delete context.gridRows;
+        const usage = r.get_usage || null;
+        const data = { context, usage: usage && { session: usage.session, subscription_type: usage.subscription_type, rate_limits: usage.rate_limits, behaviors: usage.behaviors } };
+        if (context) usageCache.set(id, { mtimeMs: before.mtimeMs, data });
+        return { data, rateLimit: usage && usage.rate_limits ? usage.rate_limits : null };
+      },
+      renameSession: (h, id, title) => transcripts.renameSession(h, id, title),
+      trashSession: h => transcripts.trashSession(h, path.join(ctx.dataDir, 'trash')),
+
+      // ---- chat turns
+      async buildTurn(opts) {
+        const built = await turnArgs(opts);
+        return { command: bin.commandFor(built.args), env: cleanEnv(built.env), cwd: opts.cwd || os.homedir(), input: opts.text, displayArgs: shortArgs(built.args) };
+      },
+      createTurnParser,
+
+      // ---- interactive terminal
+      async buildTerminal({ kind, sessionId, opts }) {
+        let args, extraEnv = {}, displayArgs = null;
+        if (kind && kind !== 'claude') {
+          if (!AUTH_COMMANDS[kind]) throw new Error('unknown terminal kind');
+          args = AUTH_COMMANDS[kind];
+        } else {
+          const built = await settingArgs({ ...opts, sessionId });
+          args = built.args; extraEnv = built.env; displayArgs = shortArgs(args);
+        }
+        return { command: bin.commandFor(args), env: cleanEnv({ ...extraEnv, TERM: 'xterm-256color', COLORTERM: 'truecolor' }), displayArgs, authChange: kind === 'login' || kind === 'logout' };
+      },
+      trustFolder: dir => ensureTrusted(dir, path.join(ctx.dataDir, 'backups')),
+      onAuthChanged() { getCatalog(true).catch(() => {}); },
+
+      // ---- catalog, models, flags
+      catalog: force => getCatalog(force),
+      listModels: q => models.listModels(q),
+      isValidModel: id => MODEL_RE.test(String(id || '')),
+      markModelUnavailable: (id, error) => models.markUnavailable(id, error),
+      probeModel: id => models.queueProbe(id),
+      flags: () => getFlags(),
+      capturedPrompts: () => capturedPrompts().map(x => ({ ...x, label: ENTRY_LABEL[x.entrypoint] || x.entrypoint })),
+      authStatus,
+
+      // ---- settings file
+      readSettings() {
+        const text = settings.readSettingsText(); let parsed = null; try { parsed = JSON.parse(text); } catch {}
+        return { path: settings.SETTINGS_FILE, text, json: parsed };
+      },
+      saveSettings(obj) {
+        const text = settings.writeSettings(obj, path.join(ctx.dataDir, 'backups'));
+        invalidateCatalog(); // catalog reflects settings (default model, mode, style)
+        return text;
+      },
+      setSettingKeys(set) {
+        const obj = JSON.parse(settings.readSettingsText());
+        for (const [k, v] of Object.entries(set)) { if (!/^[A-Za-z0-9_.]+$/.test(k)) throw new Error('bad key ' + k); settings.setPath(obj, k, v); }
+        return this.saveSettings(obj);
+      },
+    };
+  },
+};

@@ -1,0 +1,20 @@
+{
+  "name": "prompter",
+  "productName": "Prompter",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Desktop front end for coding-agent CLIs (Claude Code today; more providers welcome).",
+  "license": "UNLICENSED",
+  "main": "src/server/index.js",
+  "engines": {
+    "node": ">=18.17"
+  },
+  "scripts": {
+    "web": "node bin/web.js",
+    "check": "node scripts/check.js",
+    "test": "node --test"
+  },
+  "optionalDependencies": {
+    "node-pty": "^1.0.0"
+  }
+}

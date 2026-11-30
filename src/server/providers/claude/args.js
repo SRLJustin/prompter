@@ -1,0 +1,110 @@
+'use strict';
+// Building CLI arguments from the run options the UI sends. Every value is validated, and
+// free-form flags are only accepted when `claude --help` lists them and they aren't managed by
+// Prompter or blocked (see flags.js).
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+const { ID_RE } = require('./transcripts');
+const { capturedPrompts } = require('./prompts');
+const { getFlags } = require('./flags');
+const { argsMustBeSingleLine } = require('./bin');
+const { EFFORTS } = require('./control');
+
+const MODEL_RE = /^[A-Za-z0-9._\-\[\]]{1,80}$/;
+const NAME_RE = /^[A-Za-z0-9._:\- ]{1,80}$/;
+const ENV_RE = /^[A-Za-z_][A-Za-z0-9_]{0,100}$/;
+const MODES = ['default', 'acceptEdits', 'bypassPermissions', 'plan', 'auto', 'dontAsk'];
+const EXTRA_ARGS = (process.env.CLAUDE_ARGS || '').split(' ').filter(Boolean);
+
+// Long prompts go through a file: command lines have length limits (about 32k on Windows), and
+// the cmd.exe fallback launcher can't carry newlines at all.
+function promptArg(text) {
+  if (Buffer.byteLength(text) > 100000 || (process.platform === 'win32' && Buffer.byteLength(text) > 8000) || (argsMustBeSingleLine() && /[\r\n]/.test(text))) {
+    const f = path.join(os.tmpdir(), `prompter-sysprompt-${crypto.randomUUID()}.txt`);
+    fs.writeFileSync(f, text, { mode: 0o600 });
+    return ['--system-prompt-file', f];
+  }
+  return ['--system-prompt', text];
+}
+
+// Settings shared by chat turns (print mode) and the interactive terminal.
+async function settingArgs(o) {
+  const args = [];
+  const isNew = !o.sessionId;
+  if (o.sessionId) { if (!ID_RE.test(o.sessionId)) throw new Error('bad session id'); args.push('--resume', o.sessionId); }
+  if (o.model) { if (!MODEL_RE.test(o.model)) throw new Error('bad model name'); args.push('--model', o.model); }
+  if (o.permissionMode) { if (!MODES.includes(o.permissionMode)) throw new Error('bad permission mode'); args.push('--permission-mode', o.permissionMode); }
+  if (o.effort) { if (!EFFORTS.includes(o.effort)) throw new Error('bad effort'); args.push('--effort', o.effort); }
+  if (o.agent) { if (!NAME_RE.test(o.agent)) throw new Error('bad agent name'); args.push('--agent', o.agent); }
+  const settings = {};
+  if (typeof o.fast === 'boolean') settings.fastMode = o.fast;
+  if (o.outputStyle) { if (!NAME_RE.test(o.outputStyle)) throw new Error('bad output style'); settings.outputStyle = o.outputStyle; }
+  if (Object.keys(settings).length) args.push('--settings', JSON.stringify(settings));
+  if (o.fallbackModel) {
+    const list = String(o.fallbackModel).split(',').map(s => s.trim()).filter(Boolean);
+    if (!list.every(m => MODEL_RE.test(m))) throw new Error('bad fallback model');
+    if (list.length) args.push('--fallback-model', list.join(','));
+  }
+  if (o.maxBudgetUsd != null && o.maxBudgetUsd !== '') {
+    const n = Number(o.maxBudgetUsd);
+    if (!(n > 0)) throw new Error('budget must be a positive number');
+    args.push('--max-budget-usd', String(n));
+  }
+  // Instructions (system prompt). The CLI records a session's prompt on its first request and
+  // reuses it on resume, ignoring --system-prompt. Overriding an existing session therefore
+  // also passes --system-prompt-snapshot off, which renders the prompt fresh every request.
+  //   fresh    -> the CLI's own default prompt, rendered fresh (no recorded copy)
+  //   captured -> a system prompt recorded in another session (e.g. the desktop app's)
+  //   custom   -> text supplied by the user
+  const ins = o.instructions && o.instructions.mode ? o.instructions : null;
+  let snapshotOff = false;
+  if (ins) {
+    let text = null;
+    if (ins.mode === 'captured') {
+      const p = capturedPrompts().find(x => x.entrypoint === ins.source);
+      if (!p) throw new Error('no captured instructions for ' + ins.source);
+      text = p.blocks.join('\n\n');
+    } else if (ins.mode === 'custom') {
+      text = String(ins.text || '');
+      if (!text.trim()) throw new Error('custom instructions are empty');
+    } else if (ins.mode !== 'fresh') throw new Error('bad instructions mode');
+    if (!isNew) snapshotOff = true;
+    if (text != null) args.push(...promptArg(text));
+  }
+  if (o.appendSystemPrompt) {
+    const extra = String(o.appendSystemPrompt);
+    // The cmd.exe fallback can't pass newlines; flatten rather than silently truncate.
+    args.push('--append-system-prompt', argsMustBeSingleLine() ? extra.replace(/\s*[\r\n]+\s*/g, ' ') : extra);
+    if (!isNew) snapshotOff = true;
+  }
+  if (snapshotOff) args.push('--system-prompt-snapshot', 'off');
+  if (Array.isArray(o.extraFlags) && o.extraFlags.length) {
+    const table = await getFlags();
+    for (const ef of o.extraFlags) {
+      const def = table.find(f => f.flag === ef.flag);
+      if (!def || def.managed || def.blocked) throw new Error(`flag not allowed: ${ef.flag}`);
+      if (def.takesValue === 'none') { args.push(def.flag); continue; }
+      const v = ef.value == null ? '' : String(ef.value);
+      if (!v.trim()) { if (def.takesValue === 'required') throw new Error(`${def.flag} needs a value`); args.push(def.flag); continue; }
+      if (def.variadic) { const parts = v.split('\n').map(s => s.trim()).filter(Boolean); args.push(def.flag, ...parts); }
+      else if (v.includes('\n') && def.flag !== '--agents' && def.flag !== '--json-schema' && def.flag !== '--mcp-config') { for (const part of v.split('\n').map(x => x.trim()).filter(Boolean)) args.push(`${def.flag}=${part}`); }
+      else args.push(`${def.flag}=${v}`);
+    }
+  }
+  const env = {};
+  if (o.env && typeof o.env === 'object') {
+    for (const [k, v] of Object.entries(o.env)) { if (!ENV_RE.test(k)) throw new Error('bad env var name: ' + k); env[k] = String(v); }
+  }
+  return { args, env };
+}
+
+async function turnArgs(o) {
+  const base = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', ...EXTRA_ARGS];
+  const built = await settingArgs(o);
+  return { args: [...base, ...built.args], env: built.env };
+}
+
+module.exports = { settingArgs, turnArgs, MODEL_RE };

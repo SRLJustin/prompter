@@ -1,0 +1,58 @@
+'use strict';
+// Interactive terminals: the real CLI in a pseudo-terminal, streamed to xterm.js over SSE.
+
+const crypto = require('crypto');
+const { spawnPty } = require('./pty');
+
+function createTerminals({ activeBySession }) {
+  const terms = new Map(); // id -> { pty, chunks, size, clients, done, exitCode, sessionId, kind, cwd }
+
+  function send(t, obj) { const d = `data: ${JSON.stringify(obj)}\n\n`; for (const res of t.clients) res.write(d); }
+
+  /** @param {{ command, env, cwd, cols, rows, sessionId, kind, onExit }} o */
+  function start(o) {
+    const cols = Math.max(20, Math.min(400, Number(o.cols) || 100)), rows = Math.max(5, Math.min(200, Number(o.rows) || 30));
+    const pty = spawnPty({ file: o.command.file, args: o.command.args, verbatim: o.command.verbatim, cwd: o.cwd, env: o.env, cols, rows });
+    const id = crypto.randomUUID();
+    const t = { pty, chunks: [], size: 0, clients: new Set(), done: false, exitCode: null, sessionId: o.sessionId || null, kind: o.kind, cwd: o.cwd };
+    terms.set(id, t);
+    if (t.sessionId) activeBySession.set(t.sessionId, 'term:' + id);
+    pty.onData(chunk => {
+      t.chunks.push(chunk); t.size += chunk.length;
+      while (t.size > 512 * 1024 && t.chunks.length > 1) t.size -= t.chunks.shift().length;
+      send(t, { d: chunk.toString('base64') });
+    });
+    pty.onExit(code => {
+      if (t.done) return;
+      t.done = true; t.exitCode = code; send(t, { exit: code });
+      for (const res of t.clients) res.end();
+      t.clients.clear();
+      if (t.sessionId && activeBySession.get(t.sessionId) === 'term:' + id) activeBySession.delete(t.sessionId);
+      if (o.onExit) o.onExit(code);
+      setTimeout(() => terms.delete(id), 5 * 60 * 1000).unref();
+    });
+    return id;
+  }
+
+  const get = id => terms.get(id) || null;
+
+  function attach(t, req, res) {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+    if (t.chunks.length) res.write(`data: ${JSON.stringify({ d: Buffer.concat(t.chunks).toString('base64') })}\n\n`);
+    if (t.done) { res.write(`data: ${JSON.stringify({ exit: t.exitCode ?? 0 })}\n\n`); return res.end(); }
+    t.clients.add(res);
+    req.on('close', () => t.clients.delete(res));
+  }
+
+  function input(t, data) { if (!t.done && typeof data === 'string') t.pty.write(data); }
+  function resize(t, cols, rows) {
+    const c = Math.max(20, Math.min(400, Number(cols) || 100)), r = Math.max(5, Math.min(200, Number(rows) || 30));
+    if (!t.done) t.pty.resize(c, r);
+  }
+  function kill(t) { if (!t.done) t.pty.kill(); }
+  function killAll() { for (const t of terms.values()) kill(t); }
+
+  return { start, get, attach, input, resize, kill, killAll };
+}
+
+module.exports = { createTerminals };

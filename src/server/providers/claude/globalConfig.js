@@ -1,0 +1,37 @@
+'use strict';
+// The CLI's global config file (~/.claude.json). Prompter reads only the price cache and writes
+// only per-folder trust flags. The file can hold account details, so nothing else from it is
+// kept, logged or sent anywhere.
+
+const fs = require('fs');
+const path = require('path');
+const { GLOBAL_CONFIG } = require('./paths');
+
+function readGlobalConfig() {
+  try { return JSON.parse(fs.readFileSync(GLOBAL_CONFIG, 'utf8')); } catch { return {}; }
+}
+function priceTable() { return readGlobalConfig().additionalModelCostsCache || {}; }
+
+// The interactive CLI asks "Do you trust this folder?" once per folder and records the answer in
+// projects[<path>].hasTrustDialogAccepted. Chat turns run in print mode, which never asks, so a
+// folder already used from Prompter would otherwise prompt again in the terminal. When the user
+// enables auto-trust, Prompter records the same "yes" before opening the terminal.
+let backedUp = false;
+function ensureTrusted(dir, backupDir) {
+  if (!dir) return false;
+  let text, cfg;
+  try { text = fs.readFileSync(GLOBAL_CONFIG, 'utf8'); cfg = JSON.parse(text); } catch { return false; }
+  cfg.projects = cfg.projects || {};
+  const entry = cfg.projects[dir] || {};
+  if (entry.hasTrustDialogAccepted === true) return false;
+  if (!backedUp && backupDir) {
+    try { fs.mkdirSync(backupDir, { recursive: true }); fs.writeFileSync(path.join(backupDir, path.basename(GLOBAL_CONFIG) + '.bak'), text, { mode: 0o600 }); backedUp = true; } catch {}
+  }
+  cfg.projects[dir] = { ...entry, hasTrustDialogAccepted: true };
+  const tmp = GLOBAL_CONFIG + `.prompter-${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2), { mode: 0o600 });
+  fs.renameSync(tmp, GLOBAL_CONFIG); // atomic swap so the CLI never reads a half-written file
+  return true;
+}
+
+module.exports = { readGlobalConfig, priceTable, ensureTrusted };

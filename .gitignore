@@ -4,3 +4,4 @@ dist/
 state.json
 *.log
 .DS_Store
+__pycache__/
