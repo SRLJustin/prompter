@@ -192,6 +192,10 @@ jobs:
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
 
+      # The in-app updater reads releases from the repository they are published to.
+      - name: Point the updater at the release repository
+        run: npm pkg set prompterUpdateRepo=${{ env.RELEASE_REPO }}
+
       - name: Build Windows EXE (${{ matrix.arch }})
         run: npm run make:win:${{ matrix.arch }}
 
@@ -224,7 +228,15 @@ jobs:
         shell: bash
         run: |
           mkdir -p staging
-          cp "out/make/squirrel.windows/${{ matrix.arch }}/${{ matrix.artifact_name }}" staging/
+          src="out/make/squirrel.windows/${{ matrix.arch }}"
+          cp "$src/${{ matrix.artifact_name }}" staging/
+          # Squirrel's own feed (RELEASES + the full .nupkg) for the in-app updater, which applies
+          # it with Update.exe --update (docs/UPDATES.md). Prefixed per arch: x64 and arm64 would
+          # otherwise publish the same file names.
+          ls "$src"/*-full.nupkg >/dev/null 2>&1 || { echo "::error::No full .nupkg in $src"; exit 1; }
+          cp "$src/RELEASES" "staging/squirrel-${{ matrix.arch }}-RELEASES"
+          for pkg in "$src"/*.nupkg; do cp "$pkg" "staging/squirrel-${{ matrix.arch }}-$(basename "$pkg")"; done
+          ls -l staging
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
@@ -295,6 +307,10 @@ jobs:
       # Unsigned: forge.config.js only applies an ad-hoc signature (no Developer ID, no
       # notarization), and CSC_IDENTITY_AUTO_DISCOVERY=false keeps any identity in the runner's
       # keychain out of it.
+      # The in-app updater reads releases from the repository they are published to.
+      - name: Point the updater at the release repository
+        run: npm pkg set prompterUpdateRepo=${{ env.RELEASE_REPO }}
+
       - name: Build ${{ matrix.arch }} macOS DMG
         run: npm run make:mac:${{ matrix.arch }}
         env:
@@ -427,6 +443,10 @@ jobs:
 
       # The tree is packed ONCE (one afterPack, one app.asar), checked, then AppImage, deb and rpm
       # are compressed from it in parallel, each into its own output directory.
+      # The in-app updater reads releases from the repository they are published to.
+      - name: Point the updater at the release repository
+        run: npm pkg set prompterUpdateRepo=${{ env.RELEASE_REPO }}
+
       - name: Package the app tree (${{ matrix.arch }})
         id: pack
         run: |
@@ -527,7 +547,7 @@ jobs:
       - name: Collect all installers
         run: |
           rm -rf bundle && mkdir -p bundle
-          find installers -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' \) -exec cp {} bundle/ \;
+          find installers -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' -o -name 'squirrel-*' \) -exec cp {} bundle/ \;
 
       - name: Require a full installer set
         run: |
@@ -537,9 +557,16 @@ jobs:
             PrompterInstaller.dmg PrompterInstaller-arm64.dmg \
             PrompterInstaller.AppImage PrompterInstaller-arm64.AppImage \
             PrompterInstaller.deb PrompterInstaller-arm64.deb \
-            PrompterInstaller.rpm PrompterInstaller-arm64.rpm; do
+            PrompterInstaller.rpm PrompterInstaller-arm64.rpm \
+            squirrel-x64-RELEASES squirrel-arm64-RELEASES; do
             if [ ! -f "bundle/$asset" ]; then
               echo "::error::Expected installer asset missing from bundle: $asset"
+              missing=1
+            fi
+          done
+          for arch in x64 arm64; do
+            if ! ls bundle/squirrel-$arch-*-full.nupkg >/dev/null 2>&1; then
+              echo "::error::Expected a squirrel-$arch-*-full.nupkg in the bundle"
               missing=1
             fi
           done
@@ -624,7 +651,7 @@ jobs:
           managed() {
             case "$1" in
               PrompterInstaller*.exe|PrompterInstaller*.dmg|PrompterInstaller*.AppImage|PrompterInstaller*.deb|PrompterInstaller*.rpm) return 0 ;;
-              sha256sums.txt) return 0 ;;
+              squirrel-*-RELEASES|squirrel-*.nupkg|sha256sums.txt) return 0 ;;
               *) return 1 ;;
             esac
           }
