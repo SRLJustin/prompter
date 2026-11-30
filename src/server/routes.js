@@ -7,7 +7,7 @@ const path = require('path');
 const { makeScratch } = require('./scratch');
 const { ptyBackend } = require('./pty');
 const { resolveVendor } = require('./vendor');
-const { defaultShell, shellEnv, shellCwd } = require('./shell');
+const { defaultShell, shellCwd } = require('./shell');
 const files = require('./files');
 
 const STATIC = {
@@ -48,7 +48,7 @@ const UNAUTHORIZED_PAGE = `<!doctype html><meta charset="utf-8"><title>Prompter<
 Open that link, or restart Prompter.</p></body>`;
 
 function createRouter(ctx) {
-  const { providers, store, runs, terms, activeBySession, dataDir, platformHooks, webRoot, app } = ctx;
+  const { providers, store, runs, terms, activeBySession, dataDir, platformHooks, webRoot, app, mcp } = ctx;
   const scratchRoot = path.join(dataDir, 'scratch');
   const P = () => providers.default();
 
@@ -82,6 +82,15 @@ function createRouter(ctx) {
     if (name === 'settingsBackup') return pp.settingsBackup || null;
     return null;
   }
+
+  // Built-in MCP server (docs/MCP.md): a per-process grant for providers that can take it, unless
+  // the user turned it off. Returns the extras for buildTurn / buildTerminal and a revoke().
+  function mcpGrant(provider, cwd, sessionId) {
+    if (!mcp || !provider.capabilities || !provider.capabilities.mcp || store.state.prefs.mcpServer === false) return { extras: {}, revoke() {} };
+    const g = mcp.grant({ cwd: cwd || os.homedir(), sessionId: sessionId || null });
+    return { extras: { mcpServers: g.servers }, revoke: g.revoke };
+  }
+  const withRevoke = (spec, revoke) => { const prev = spec.cleanup; spec.cleanup = () => { revoke(); if (prev) prev(); }; return spec; };
 
   function appInfo() {
     return {
@@ -278,6 +287,7 @@ function createRouter(ctx) {
         store.state.prefs.searchEngineUrl = v;
       }
       if (b.showDevItems != null) store.state.prefs.showDevItems = !!b.showDevItems;
+      if (b.mcpServer != null) store.state.prefs.mcpServer = !!b.mcpServer;
       if (b.unpinAfterHours != null) {
         const h = Number(b.unpinAfterHours);
         if (!(h >= 0 && h <= 24 * 365)) return json(res, 400, { error: 'hours must be 0 or more' });
@@ -329,8 +339,9 @@ function createRouter(ctx) {
       if (body.sessionId && activeBySession.has(body.sessionId)) return json(res, 409, { error: 'session busy (running or open in terminal)' });
       if (body.cwd === '__nofolder' && !body.sessionId) body.cwd = makeScratch(scratchRoot);
       if (body.cwd && !isDir(body.cwd)) return json(res, 400, { error: `folder not found: ${body.cwd}` });
-      let spec; try { spec = await provider.buildTurn(body); } catch (e) { return json(res, 400, { error: e.message }); }
-      return json(res, 200, { runId: runs.start(provider, body, spec), args: spec.displayArgs });
+      const g = mcpGrant(provider, body.cwd, body.sessionId);
+      let spec; try { spec = await provider.buildTurn(body, g.extras); } catch (e) { g.revoke(); return json(res, 400, { error: e.message }); }
+      return json(res, 200, { runId: runs.start(provider, body, withRevoke(spec, g.revoke)), args: spec.displayArgs });
     }
     if (req.method === 'GET' && seg[1] === 'api' && seg[2] === 'run' && seg[3]) {
       if (!runs.attach(seg[3], req, res)) return json(res, 404, { error: 'no such run' });
@@ -338,18 +349,19 @@ function createRouter(ctx) {
     }
     if (req.method === 'POST' && seg[1] === 'api' && seg[2] === 'stop' && seg[3]) { runs.stop(seg[3]); return json(res, 200, { ok: true }); }
 
+    // UI events from the built-in MCP server (terminal tabs it opened, notifications).
+    if (req.method === 'GET' && p === '/api/mcp/events') { if (!mcp) return json(res, 404, { error: 'not found' }); return mcp.ui.attach(req, res); }
+
     // terminals
     if (req.method === 'GET' && p === '/api/terms') return json(res, 200, terms.list());
     if (req.method === 'POST' && p === '/api/term') {
       const body = await readBody(req);
       if (body.kind === 'shell') {
         // A plain shell for the terminal pane: provider-independent, never tied to a session.
-        const sh = defaultShell();
-        const scrub = env => providers.list.reduce((e, pr) => (pr.scrubShellEnv ? pr.scrubShellEnv(e) : e), env);
         const cwd = shellCwd(body.cwd === '__nofolder' ? null : body.cwd);
         try {
-          const termId = terms.start({ command: { file: sh.file, args: sh.args }, env: shellEnv(scrub), cwd, cols: body.cols, rows: body.rows, kind: 'shell', label: sh.name });
-          return json(res, 200, { cwd, termId, shell: sh.name, args: null });
+          const r = ctx.startShell(cwd, { cols: body.cols, rows: body.rows });
+          return json(res, 200, { cwd, termId: r.termId, shell: r.shell, args: null });
         } catch (e) { return json(res, 500, { error: e.message }); }
       }
       if (lacks('buildTerminal')) return unsupported();
@@ -362,9 +374,12 @@ function createRouter(ctx) {
       if (body.cwd === '__nofolder' && !body.sessionId) body.cwd = makeScratch(scratchRoot);
       const isAgent = !body.kind || body.kind === 'claude' || body.kind === 'agent';
       if (isAgent && store.state.prefs.autoTrust && isDir(body.cwd) && provider.trustFolder) { try { provider.trustFolder(fs.realpathSync(body.cwd)); } catch {} }
+      // Only the agent itself gets the built-in tools, not sign-in / sign-out terminals.
+      const g = isAgent ? mcpGrant(provider, isDir(body.cwd) ? body.cwd : null, body.sessionId) : { extras: {}, revoke() {} };
       let spec;
-      try { spec = await provider.buildTerminal({ kind: isAgent ? null : body.kind, sessionId: body.sessionId, cwd: body.cwd, opts: body }); }
-      catch (e) { return json(res, 400, { error: e.message }); }
+      try { spec = await provider.buildTerminal({ kind: isAgent ? null : body.kind, sessionId: body.sessionId, cwd: body.cwd, opts: body, ...g.extras }); }
+      catch (e) { g.revoke(); return json(res, 400, { error: e.message }); }
+      withRevoke(spec, g.revoke);
       const cwd = isDir(body.cwd) ? body.cwd : os.homedir();
       let termId;
       try {

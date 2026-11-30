@@ -15,11 +15,11 @@ function createTerminals({ activeBySession }) {
     const cols = Math.max(20, Math.min(400, Number(o.cols) || 100)), rows = Math.max(5, Math.min(200, Number(o.rows) || 30));
     const pty = spawnPty({ file: o.command.file, args: o.command.args, verbatim: o.command.verbatim, cwd: o.cwd, env: o.env, cols, rows });
     const id = crypto.randomUUID();
-    const t = { id, pty, chunks: [], size: 0, clients: new Set(), done: false, exitCode: null, sessionId: o.sessionId || null, kind: o.kind, cwd: o.cwd, label: o.label || null, startedAt: Date.now() };
+    const t = { id, pty, chunks: [], size: 0, clients: new Set(), done: false, exitCode: null, sessionId: o.sessionId || null, kind: o.kind, cwd: o.cwd, label: o.label || null, startedAt: Date.now(), written: 0 };
     terms.set(id, t);
     if (t.sessionId) activeBySession.set(t.sessionId, 'term:' + id);
     pty.onData(chunk => {
-      t.chunks.push(chunk); t.size += chunk.length;
+      t.chunks.push(chunk); t.size += chunk.length; t.written += chunk.length;
       while (t.size > 512 * 1024 && t.chunks.length > 1) t.size -= t.chunks.shift().length;
       send(t, { d: chunk.toString('base64') });
     });
@@ -66,6 +66,8 @@ function createTerminals({ activeBySession }) {
     let proc = null; try { proc = t.pty.process || null; } catch {}
     return { id: t.id, pid: t.pty.pid || null, alive: !t.done, exitCode: t.exitCode, kind: t.kind || null, label: t.label, cwd, process: proc, startedAt: t.startedAt };
   }
+  /** Scrollback as one Buffer, and the total bytes ever written (to find output after a point). */
+  function output(t) { return { buf: Buffer.concat(t.chunks.map(c => (Buffer.isBuffer(c) ? c : Buffer.from(c)))), end: t.written }; }
   function killAll() { for (const t of terms.values()) kill(t); }
   // Live plain-shell terminals, so the terminal pane can reattach after the UI reloads.
   function list() {
@@ -73,7 +75,7 @@ function createTerminals({ activeBySession }) {
       .map(t => ({ id: t.id, kind: t.kind, cwd: t.cwd, label: t.label, startedAt: t.startedAt }));
   }
 
-  return { start, get, attach, input, resize, kill, signal, info, killAll, list };
+  return { start, get, attach, input, resize, kill, signal, info, killAll, list, output };
 }
 
 module.exports = { createTerminals };

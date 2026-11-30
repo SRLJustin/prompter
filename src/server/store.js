@@ -11,8 +11,9 @@ const DEFAULTS = () => ({ rateLimit: null, pins: [], pinnedAt: {}, archived: [],
 // Send when a cold reply re-sends at least this many tokens (0 = never ask).
 // editorCommand: argv template for "Open in editor" ({path} {line} {col}); empty = VS Code if
 // installed. searchEngineUrl: the query is appended URL-encoded. showDevItems: Inspect element
-// and developer tools in context menus of packaged builds.
-const DEFAULT_PREFS = { unpinAfterHours: 24, autoTrust: true, theme: 'dark', cacheWarn: 'both', confirmAboveTokens: 50000, editorCommand: '', searchEngineUrl: 'https://duckduckgo.com/?q=', showDevItems: false };
+// and developer tools in context menus of packaged builds. mcpServer: give every agent CLI run
+// Prompter's built-in MCP tools (browser pane, terminal pane, notifications; docs/MCP.md).
+const DEFAULT_PREFS = { mcpServer: true, unpinAfterHours: 24, autoTrust: true, theme: 'dark', cacheWarn: 'both', confirmAboveTokens: 50000, editorCommand: '', searchEngineUrl: 'https://duckduckgo.com/?q=', showDevItems: false };
 
 function createStore(dataDir) {
   const file = path.join(dataDir, 'state.json');

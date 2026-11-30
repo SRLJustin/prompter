@@ -12,6 +12,8 @@ const { createRuns } = require('./runs');
 const { createTerminals } = require('./terminals');
 const { createRouter, json, UNAUTHORIZED_PAGE, SECURITY_HEADERS } = require('./routes');
 const { createGate, newToken } = require('./security');
+const { createMcp } = require('./mcp');
+const { defaultShell, shellEnv } = require('./shell');
 
 const pkg = require('../../package.json');
 const LOOPBACK = new Set(['127.0.0.1', 'localhost']);
@@ -25,7 +27,7 @@ function defaultDataDir() { return path.join(os.homedir(), '.prompter'); }
  * @param {number} [o.port]           0 picks a free port.
  * @param {string} [o.dataDir]        Writable dir for state, scratch folders and trash.
  * @param {string} [o.token]          Per-launch secret; generated when omitted.
- * @param {Object} [o.platformHooks]  { desktop?: boolean, openPath?(dir) } from the desktop shell.
+ * @param {Object} [o.platformHooks]  { desktop?: boolean, openPath?(dir), browser?(op, args) } from the desktop shell.
  * @returns {Promise<{ url: string, loginUrl: string, port: number, token: string, prefs: () => object, close: () => Promise<void> }>}
  */
 async function start(o = {}) {
@@ -41,17 +43,31 @@ async function start(o = {}) {
   const providers = createProviders({ dataDir, store });
   const runs = createRuns({ store, activeBySession });
   const terms = createTerminals({ activeBySession });
+  const platformHooks = o.platformHooks || {};
+  let gate = null; // created once the real port is known
+  // A plain shell in the terminal pane (also used by the built-in MCP server's terminal tools).
+  function startShell(cwd, { cols, rows } = {}) {
+    const sh = defaultShell();
+    const scrub = env => providers.list.reduce((e, pr) => (pr.scrubShellEnv ? pr.scrubShellEnv(e) : e), env);
+    const termId = terms.start({ command: { file: sh.file, args: sh.args }, env: shellEnv(scrub), cwd, cols, rows, kind: 'shell', label: sh.name });
+    return { termId, cwd, shell: sh.name };
+  }
+  const mcp = createMcp({
+    matchesLaunchToken: t => !!gate && gate.matches(t), hooks: () => platformHooks, terms,
+    startShell: cwd => startShell(cwd, { cols: 120, rows: 30 }), app: { name: 'Prompter', version: pkg.version },
+  });
   const route = createRouter({
-    providers, store, runs, terms, activeBySession, dataDir, platformHooks: o.platformHooks || {},
+    providers, store, runs, terms, activeBySession, dataDir, platformHooks, mcp, startShell,
     webRoot: path.join(__dirname, '..', 'web'), app: { name: 'Prompter', version: pkg.version },
   });
 
-  let gate = null; // created once the real port is known
   const server = http.createServer(async (req, res) => {
     try {
       const denied = gate.check(req);
       if (denied) return json(res, denied[0], { error: denied[1] });
       const url = new URL(req.url, 'http://localhost');
+      // The built-in MCP server authenticates on its own (per-run bearer tokens, see mcp/index.js).
+      if (url.pathname === '/mcp') return await mcp.handle(req, res);
       // One-time login link: trade the token in the URL for a cookie, then drop it from the URL.
       if (req.method === 'GET' && url.pathname === '/' && url.searchParams.has('token')) {
         if (!gate.matches(url.searchParams.get('token'))) { res.writeHead(401, { 'Content-Type': 'text/html; charset=utf-8', ...SECURITY_HEADERS }); return res.end(UNAUTHORIZED_PAGE); }
@@ -77,6 +93,7 @@ async function start(o = {}) {
   const port = server.address().port;
   gate = createGate({ token, port });
   const base = `http://${host}:${port}`;
+  mcp.setBaseUrl(`http://127.0.0.1:${port}`);
 
   const provider = providers.default();
   if (provider.catalog) provider.catalog().catch(() => {});
@@ -87,7 +104,7 @@ async function start(o = {}) {
     port, token, dataDir,
     prefs: () => store.state.prefs, // read-only view for the desktop shell (window background colour)
     close: () => new Promise(resolve => {
-      runs.stopAll(); terms.killAll();
+      runs.stopAll(); terms.killAll(); mcp.close();
       server.close(() => resolve());
       if (server.closeAllConnections) server.closeAllConnections(); // SSE streams would keep it open
     }),
