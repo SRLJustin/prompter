@@ -5,11 +5,13 @@
 // we own the actual web contents. Pages run in their own session partition, sandboxed, with no
 // preload and no Node, so a site opened here can't reach Prompter's UI, cookies or server token.
 
-const { WebContentsView, session, shell } = require('electron');
+const { WebContentsView, Menu, clipboard, dialog, session, shell } = require('electron');
 const crypto = require('crypto');
+const { editSection } = require('./contextMenu');
 
 const PARTITION = 'persist:prompter-browser';
 const MAX_TABS = 30;
+const MAX_CLOSED = 20;
 const ALLOWED_PERMISSIONS = new Set(['clipboard-sanitized-write', 'fullscreen']);
 
 function isWebUrl(u) {
@@ -37,16 +39,18 @@ function preparePartition() {
 }
 
 /**
- * @param {{ window: import('electron').BrowserWindow, isAppUrl: (url:string) => boolean }} o
+ * @param {{ window: import('electron').BrowserWindow, isAppUrl: (url:string) => boolean, prefs?: () => object, devAllowed?: () => boolean }} o
  *   isAppUrl: true for Prompter's own server, which must never load inside the pane (the pane's
  *   session has no token, and keeping them apart is the point).
+ *   prefs: Prompter prefs (search engine for "Search the web"). devAllowed: show Inspect items.
  */
-function createBrowserPane({ window, isAppUrl }) {
+function createBrowserPane({ window, isAppUrl, prefs = () => ({}), devAllowed = () => false }) {
   preparePartition();
   const tabs = new Map(); // id -> { id, view }
   let activeId = null;
   let layout = { open: false, visible: false, rect: null };
   let attached = null; // the view currently added to the window
+  const closed = []; // recently closed tab URLs, newest last (Reopen closed tab)
 
   const wcOf = t => t.view.webContents;
   const host = () => window.webContents;
@@ -55,11 +59,13 @@ function createBrowserPane({ window, isAppUrl }) {
     return {
       reveal,
       activeId,
+      closedCount: closed.length,
       tabs: [...tabs.values()].map(t => {
         const wc = wcOf(t);
         return {
           id: t.id, url: wc.getURL() || t.pendingUrl || '', title: wc.getTitle() || '', loading: wc.isLoading(),
           canGoBack: wc.navigationHistory.canGoBack(), canGoForward: wc.navigationHistory.canGoForward(),
+          audible: wc.isCurrentlyAudible(), muted: wc.isAudioMuted(),
         };
       }),
     };
@@ -107,19 +113,100 @@ function createBrowserPane({ window, isAppUrl }) {
     wc.on('will-navigate', (e, next) => { if (!isPaneUrl(next) || isAppUrl(next)) e.preventDefault(); });
     wc.on('will-redirect', (e, next) => { if (!isPaneUrl(next) || isAppUrl(next)) e.preventDefault(); });
     wc.on('render-process-gone', () => push());
+    wc.on('audio-state-changed', () => push());
+    wc.on('context-menu', (_e, p) => pageMenu(t, p));
     wc.loadURL(url).catch(() => {}); // failures show as an error page / did-fail-load
     return t;
   }
 
-  function open(url) {
+  function open(url, { background = false } = {}) {
     if (!isPaneUrl(url)) throw new Error('Only http(s) pages can open in the browser pane');
     if (tabs.size >= MAX_TABS) throw new Error(`The browser pane holds at most ${MAX_TABS} tabs; close some first`);
     if (isAppUrl(url)) throw new Error("Prompter's own address can't open in the browser pane");
     const t = create(url);
-    activeId = t.id;
+    if (!background || !activeId) activeId = t.id;
     place();
-    push(true);
+    push(!background);
     return t.id;
+  }
+
+  function searchUrl(q) {
+    const base = String(prefs().searchEngineUrl || 'https://duckduckgo.com/?q=');
+    return isWebUrl(base) ? base + encodeURIComponent(String(q).slice(0, 500)) : null;
+  }
+  const ask = payload => { if (!window.isDestroyed()) host().send('prompter:browser-ask', payload); };
+  const short = (s, n = 28) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n) + '…' : s; };
+  const sep = { type: 'separator' };
+  const tryOpen = (url, o) => { try { open(url, o); } catch {} };
+
+  // Right-click inside a page: built natively from Chromium's params, Chrome's section order.
+  // Only http(s)/mailto leave the app; other schemes from page content are never opened.
+  function pageMenu(t, p) {
+    const wc = wcOf(t);
+    const sections = [];
+    const link = p.linkURL;
+    if (link) {
+      const web = isWebUrl(link), mail = /^mailto:/i.test(link);
+      sections.push([
+        ...(web ? [{ label: 'Open link in new tab', click: () => tryOpen(link) }, { label: 'Open link in background tab', click: () => tryOpen(link, { background: true }) }] : []),
+        ...(web || mail ? [{ label: 'Open link in default browser', click: () => shell.openExternal(link) }] : []),
+        sep,
+        { label: 'Copy link address', click: () => clipboard.writeText(link) },
+        ...(p.linkText && p.linkText !== link ? [{ label: 'Copy link text', click: () => clipboard.writeText(p.linkText) }] : []),
+        { label: 'Ask Claude about link', click: () => ask({ text: `[${p.linkText || link}](${link})`, url: wc.getURL(), title: wc.getTitle() }) },
+      ]);
+    }
+    if (p.mediaType === 'image' && p.srcURL) {
+      const web = isWebUrl(p.srcURL);
+      sections.push([
+        ...(web ? [{ label: 'Open image in new tab', click: () => tryOpen(p.srcURL) }] : []),
+        { label: 'Save image as…', click: () => wc.downloadURL(p.srcURL) },
+        { label: 'Copy image', click: () => wc.copyImageAt(p.x, p.y) },
+        ...(web ? [{ label: 'Copy image address', click: () => clipboard.writeText(p.srcURL) }] : []),
+      ]);
+    } else if ((p.mediaType === 'video' || p.mediaType === 'audio') && p.srcURL && isWebUrl(p.srcURL)) {
+      sections.push([
+        { label: 'Open media in new tab', click: () => tryOpen(p.srcURL) },
+        { label: 'Copy media address', click: () => clipboard.writeText(p.srcURL) },
+        { label: 'Save media as…', click: () => wc.downloadURL(p.srcURL) },
+      ]);
+    }
+    const sel = String(p.selectionText || '').trim();
+    if (sel && !p.isEditable) {
+      const su = sel.length <= 500 ? searchUrl(sel) : null;
+      sections.push([
+        { label: 'Copy', accelerator: 'CmdOrCtrl+C', registerAccelerator: false, click: () => wc.copy() },
+        ...(su ? [{ label: `Search the web for “${short(sel)}”`, click: () => tryOpen(su) }] : []),
+        { label: 'Ask Claude about selection', click: () => ask({ text: sel, url: wc.getURL(), title: wc.getTitle() }) },
+      ]);
+    }
+    if (p.isEditable) sections.push(editSection(wc, p));
+    const nh = wc.navigationHistory, url = wc.getURL();
+    sections.push([
+      { label: 'Back', accelerator: 'Alt+Left', registerAccelerator: false, enabled: nh.canGoBack(), click: () => nh.goBack() },
+      { label: 'Forward', accelerator: 'Alt+Right', registerAccelerator: false, enabled: nh.canGoForward(), click: () => nh.goForward() },
+      { label: 'Reload', accelerator: 'CmdOrCtrl+R', registerAccelerator: false, click: () => wc.reload() },
+      sep,
+      { label: 'Save page as…', click: () => savePage(wc) },
+      { label: 'Print…', click: () => wc.print() },
+      sep,
+      ...(isWebUrl(url) ? [{ label: 'Open page in default browser', click: () => shell.openExternal(url) }] : []),
+      { label: 'Copy page URL', enabled: !!url, click: () => clipboard.writeText(url) },
+      { label: 'Ask Claude about this page', enabled: isWebUrl(url), click: () => ask({ text: `[${wc.getTitle() || url}](${url})`, url, title: wc.getTitle() }) },
+    ]);
+    if (devAllowed()) sections.push([
+      { label: 'Inspect element', click: () => { wc.inspectElement(p.x, p.y); } },
+      { label: 'Toggle developer tools', click: () => wc.toggleDevTools() },
+    ]);
+    const tpl = sections.filter(s => s.length).flatMap((s, i) => (i ? [sep, ...s] : s));
+    Menu.buildFromTemplate(tpl).popup({ window });
+  }
+
+  // Downloads and saved pages always go through a save dialog; nothing is written silently.
+  async function savePage(wc) {
+    const title = (wc.getTitle() || 'page').replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 80) || 'page';
+    const r = await dialog.showSaveDialog(window, { defaultPath: title + '.html', filters: [{ name: 'Web page, complete', extensions: ['html', 'htm'] }] });
+    if (!r.canceled && r.filePath) await wc.savePage(r.filePath, 'HTMLComplete').catch(() => {});
   }
 
   function close(id) {
@@ -128,6 +215,8 @@ function createBrowserPane({ window, isAppUrl }) {
     const ids = [...tabs.keys()];
     const i = ids.indexOf(id);
     tabs.delete(id);
+    const u = t.view.webContents.getURL();
+    if (isWebUrl(u)) { closed.push(u); if (closed.length > MAX_CLOSED) closed.shift(); }
     if (attached === t.view) { try { window.contentView.removeChildView(t.view); } catch {} attached = null; }
     try { t.view.webContents.close(); } catch {}
     if (activeId === id) { const rest = [...tabs.keys()]; activeId = rest[Math.min(i, rest.length - 1)] || null; }
@@ -141,7 +230,22 @@ function createBrowserPane({ window, isAppUrl }) {
   function handle(op, a, b) {
     switch (op) {
       case 'list': return snapshot(false);
-      case 'open': return open(String(a));
+      case 'open': return open(String(a), { background: !!(b && b.background) });
+      case 'duplicate': { const t = tabs.get(a); if (!t) return null; const u = wcOf(t).getURL(); return isPaneUrl(u) && !isAppUrl(u) ? open(u) : null; }
+      case 'reopen': { const u = closed.pop(); push(); return u ? open(u) : null; }
+      case 'closeOthers': for (const id of [...tabs.keys()]) if (id !== a) close(id); return;
+      case 'closeRight': { const ids = [...tabs.keys()]; const i = ids.indexOf(a); if (i >= 0) for (const id of ids.slice(i + 1)) close(id); return; }
+      case 'hardReload': return withTab(a, (_t, wc) => wc.reloadIgnoringCache());
+      case 'mute': return withTab(a, (_t, wc) => wc.setAudioMuted(!!b));
+      case 'print': return withTab(a, (_t, wc) => wc.print());
+      case 'savePage': { const t = tabs.get(a); return t ? savePage(wcOf(t)) : null; }
+      case 'devtools': if (!devAllowed()) throw new Error('developer tools are off'); return withTab(a, (_t, wc) => wc.toggleDevTools());
+      case 'history': {
+        const t = tabs.get(a); if (!t) return null;
+        const nh = wcOf(t).navigationHistory;
+        return { index: nh.getActiveIndex(), entries: nh.getAllEntries().map(e => ({ url: e.url, title: e.title })) };
+      }
+      case 'goTo': { const i = Number(b); return withTab(a, (_t, wc) => { if (Number.isInteger(i) && i >= 0 && i < wc.navigationHistory.length()) wc.navigationHistory.goToIndex(i); }); }
       case 'navigate': {
         const url = String(b);
         if (!isPaneUrl(url) || isAppUrl(url)) throw new Error('Only http(s) pages can open in the browser pane');

@@ -6,13 +6,15 @@
 // touches the CLI's credentials. Also hosts the in-app browser pane (WebContentsViews), while
 // terminals run in the server's pseudo-terminals (node-pty).
 
-const { app, BrowserWindow, Menu, dialog, ipcMain, nativeTheme, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeImage, nativeTheme, session, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { createBrowserPane, isWebUrl, isLocalDevUrl } = require('./browserPane');
 const { createDesktopState } = require('./windowState');
 const { buildMenu } = require('./menu');
 const { importLoginPath } = require('./loginPath');
+const contextMenu = require('./contextMenu');
+const { isExecutable } = require('../src/server/files');
 
 const APP_ID = 'com.roe69.prompter';
 const ROOT = path.join(__dirname, '..');
@@ -22,6 +24,7 @@ let server = null;     // { url, loginUrl, port, close }
 let appOrigin = null;  // http://127.0.0.1:<port>
 let win = null;
 let pane = null;
+let appMenus = null;   // native edit menus for the app window (contextMenu.attachAppMenus)
 let quitting = false;
 
 // PROMPTER_DATA_DIR moves all app data (state, scratch folders, window state, browser profile)
@@ -83,6 +86,24 @@ function openExternal(url) {
   return Promise.resolve();
 }
 
+function existingAbsolute(p) {
+  if (typeof p !== 'string' || p.length > 4096 || !path.isAbsolute(p)) throw new Error('Not an absolute path');
+  if (!fs.existsSync(p)) throw new Error('Not found');
+  return p;
+}
+// shell.openPath runs programs too; the same executable guard as the server's /api/open applies.
+async function openFile(p) {
+  existingAbsolute(p);
+  if (isExecutable(p)) throw new Error('Executable files are only shown in their folder, never opened');
+  const err = await shell.openPath(p);
+  if (err) throw new Error(err);
+}
+function showItemInFolder(p) { shell.showItemInFolder(existingAbsolute(p)); }
+
+// Inspect element / developer tools: always in development, in packaged builds only when the
+// user turned on the developer items preference.
+function devAllowed() { return !app.isPackaged || !!(server && server.prefs && server.prefs().showDevItems); }
+
 function send(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 }
@@ -107,7 +128,7 @@ async function startServer(state) {
   const opts = {
     host: '127.0.0.1',
     dataDir: app.getPath('userData'),
-    platformHooks: { desktop: true, openPath: openFolder },
+    platformHooks: { desktop: true, openPath: openFolder, openFile, showItemInFolder },
   };
   // The port is picked at random once, then reused: the UI keeps its preferences in browser
   // storage, which is per origin, so a new port every launch would forget them.
@@ -159,7 +180,8 @@ function createWindow(state) {
   });
   if (state.wasMaximized()) win.maximize();
   state.track(win);
-  pane = createBrowserPane({ window: win, isAppUrl });
+  pane = createBrowserPane({ window: win, isAppUrl, prefs: () => (server && server.prefs()) || {}, devAllowed });
+  appMenus = contextMenu.attachAppMenus({ win, devAllowed });
 
   const wc = win.webContents;
   wc.setWindowOpenHandler(({ url, disposition }) => { routeLink(url, disposition); return { action: 'deny' }; });
@@ -180,13 +202,65 @@ function registerIpc() {
   };
   ipcMain.handle('prompter:app-info', guard(() => ({
     name: app.getName(), version: app.getVersion(), electron: process.versions.electron, chrome: process.versions.chrome,
-    platform: process.platform, arch: process.arch, dataDir: app.getPath('userData'),
+    platform: process.platform, arch: process.arch, dataDir: app.getPath('userData'), devTools: devAllowed(),
   })));
   ipcMain.handle('prompter:open-folder', guard(dir => openFolder(dir)));
   ipcMain.handle('prompter:open-external', guard(url => openExternal(String(url))));
   ipcMain.handle('prompter:browser', guard((op, a, b) => {
     if (!pane) throw new Error('no window');
     return pane.handle(String(op), a, b);
+  }));
+  // Context menus (see contextMenu.js): native popups for menus over the browser pane, and the
+  // extras an editable field adds to its native edit menu.
+  ipcMain.handle('prompter:menu-popup', guard((items, pos) => (win ? contextMenu.popup(win, items, pos) : null)));
+  ipcMain.handle('prompter:menu-extras', guard((fieldId, items) => { if (appMenus) appMenus.setExtras(fieldId, items); }));
+  ipcMain.handle('prompter:inspect', guard((x, y) => {
+    if (!devAllowed() || !win) throw new Error('developer tools are off');
+    const z = win.webContents.getZoomFactor() || 1;
+    win.webContents.inspectElement(Math.round(Number(x) * z) || 0, Math.round(Number(y) * z) || 0);
+  }));
+  ipcMain.handle('prompter:clipboard', guard((op, a) => {
+    const str = v => { const t = String(v == null ? '' : v); if (t.length > 20e6) throw new Error('too large'); return t; };
+    switch (op) {
+      case 'readText': return clipboard.readText();
+      case 'writeText': clipboard.writeText(str(a)); return;
+      case 'write': clipboard.write({ text: str(a && a.text), html: str(a && a.html) }); return;
+      case 'writeImage': {
+        const u = str(a);
+        if (!/^data:image\/(png|jpeg|gif|webp);base64,/.test(u)) throw new Error('not an image');
+        const img = nativeImage.createFromDataURL(u);
+        if (img.isEmpty()) throw new Error('not an image');
+        clipboard.writeImage(img); return;
+      }
+      default: throw new Error('unknown clipboard op');
+    }
+  }));
+  ipcMain.handle('prompter:shell', guard((op, a) => {
+    if (op === 'openExternal') return openExternal(String(a));
+    if (op === 'openPath') return openFile(a);
+    if (op === 'showItemInFolder') return showItemInFolder(a);
+    throw new Error('unknown shell op');
+  }));
+  ipcMain.handle('prompter:dialog', guard(async (op, o) => {
+    o = o && typeof o === 'object' ? o : {};
+    const defaultPath = typeof o.defaultPath === 'string' && o.defaultPath.length < 4096 ? o.defaultPath : undefined;
+    if (op === 'openFile' || op === 'openFolder') {
+      const props = op === 'openFolder' ? ['openDirectory'] : ['openFile'];
+      if (o.multi) props.push('multiSelections');
+      const r = await dialog.showOpenDialog(win, { defaultPath, properties: props });
+      return r.canceled ? [] : r.filePaths;
+    }
+    if (op === 'saveText') {
+      const content = String(o.content == null ? '' : o.content);
+      if (content.length > 50e6) throw new Error('too large');
+      const filters = Array.isArray(o.filters) ? o.filters.slice(0, 5).map(f => ({ name: String(f.name || 'File').slice(0, 60), extensions: (Array.isArray(f.extensions) ? f.extensions : []).map(String).filter(x => /^[\w*]{1,12}$/.test(x)).slice(0, 10) })) : undefined;
+      // The user picks the destination in the dialog; nothing is written without it.
+      const r = await dialog.showSaveDialog(win, { defaultPath, filters });
+      if (r.canceled || !r.filePath) return null;
+      await fs.promises.writeFile(r.filePath, content, 'utf8');
+      return r.filePath;
+    }
+    throw new Error('unknown dialog op');
   }));
 }
 

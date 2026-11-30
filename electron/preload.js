@@ -25,6 +25,16 @@ function onCommand(cb) {
 }
 const runCommand = name => { for (const cb of commandListeners) cb(name); };
 
+// Menu items cross the bridge as plain data only (functions can't, and main re-validates).
+function plainItems(items, depth = 0) {
+  if (!Array.isArray(items) || depth > 3) return [];
+  return items.slice(0, 80).map(i => ({
+    id: String((i && i.id) || ''), type: String((i && i.type) || 'normal'), label: String((i && i.label) || ''),
+    enabled: !(i && i.enabled === false), checked: !!(i && i.checked), accel: i && i.accel ? String(i.accel) : undefined,
+    submenu: i && Array.isArray(i.submenu) ? plainItems(i.submenu, depth + 1) : undefined,
+  }));
+}
+
 contextBridge.exposeInMainWorld('prompter', {
   desktop: true,
   platform: process.platform,
@@ -37,9 +47,52 @@ contextBridge.exposeInMainWorld('prompter', {
   /** Menu commands (toggle-terminal, new-terminal, toggle-browser) sent by the app menu. */
   onCommand,
 
+  menu: {
+    /** Show items as a native menu at {x, y} (CSS px); resolves with the chosen id or null. */
+    popup: (items, pos) => invoke('prompter:menu-popup', plainItems(items), { x: +(pos && pos.x) || 0, y: +(pos && pos.y) || 0 }),
+    /** Extra items for the focused field's native edit menu; fieldId null clears them. */
+    setEditableExtras: (fieldId, items) => invoke('prompter:menu-extras', fieldId == null ? null : String(fieldId), plainItems(items)),
+    /** An editable-field extra was chosen: cb({ fieldId, itemId }). */
+    onInvoke: cb => subscribe('prompter:ctxmenu-invoke', cb),
+  },
+  /** Developer builds (or with the developer-items pref): open DevTools at a point. */
+  inspect: (x, y) => invoke('prompter:inspect', +x || 0, +y || 0),
+  clipboard: {
+    readText: () => invoke('prompter:clipboard', 'readText'),
+    writeText: text => invoke('prompter:clipboard', 'writeText', String(text ?? '')),
+    write: ({ text, html } = {}) => invoke('prompter:clipboard', 'write', { text: String(text ?? ''), html: String(html ?? '') }),
+    writeImage: dataUrl => invoke('prompter:clipboard', 'writeImage', String(dataUrl || '')),
+  },
+  shell: {
+    openExternal: url => invoke('prompter:shell', 'openExternal', String(url || '')),
+    /** Open a file or folder with its default app. Executables are refused. */
+    openPath: p => invoke('prompter:shell', 'openPath', String(p || '')),
+    showItemInFolder: p => invoke('prompter:shell', 'showItemInFolder', String(p || '')),
+  },
+  dialog: {
+    openFile: (o = {}) => invoke('prompter:dialog', 'openFile', { defaultPath: o.defaultPath ? String(o.defaultPath) : undefined, multi: !!o.multi }),
+    openFolder: (o = {}) => invoke('prompter:dialog', 'openFolder', { defaultPath: o.defaultPath ? String(o.defaultPath) : undefined }),
+    /** Save text through a save dialog; resolves with the chosen path or null. */
+    saveText: (o = {}) => invoke('prompter:dialog', 'saveText', { defaultPath: o.defaultPath ? String(o.defaultPath) : undefined, content: String(o.content ?? ''), filters: Array.isArray(o.filters) ? o.filters.map(f => ({ name: String(f.name || ''), extensions: (f.extensions || []).map(String) })) : undefined }),
+  },
+
   browser: {
     list: () => browser('list'),
-    open: url => browser('open', String(url || '')),
+    open: (url, o) => browser('open', String(url || ''), { background: !!(o && o.background) }),
+    duplicate: id => browser('duplicate', String(id)),
+    reopenClosed: () => browser('reopen'),
+    closeOthers: id => browser('closeOthers', String(id)),
+    closeRight: id => browser('closeRight', String(id)),
+    hardReload: id => browser('hardReload', String(id)),
+    setMuted: (id, on) => browser('mute', String(id), !!on),
+    print: id => browser('print', String(id)),
+    savePage: id => browser('savePage', String(id)),
+    toggleDevTools: id => browser('devtools', String(id)),
+    /** { index, entries: [{ url, title }] } for back/forward history menus. */
+    history: id => browser('history', String(id)),
+    goToIndex: (id, i) => browser('goTo', String(id), Number(i)),
+    /** "Ask Claude about…" from a page's own context menu: cb({ text, url, title }). */
+    onAsk: cb => subscribe('prompter:browser-ask', cb),
     navigate: (id, url) => browser('navigate', String(id), String(url || '')),
     back: id => browser('back', String(id)),
     forward: id => browser('forward', String(id)),
