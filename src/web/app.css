@@ -768,3 +768,38 @@ body.browseropen #browserResizer { display: block; }
 body.hidethinking .thinking { opacity: .6; }
 body.hidethinking .thinking .prev { display: none; }
 @media (prefers-reduced-motion: reduce) { #toast, .menu, .tool .chev, .thinking .chev { transition: none !important; } }
+
+/* ---------- calm interaction states ----------
+   Selection, hover, focus and borders were gold/orange everywhere, so nothing stood out.
+   Neutral warm-white alphas for structure; accent only as small marks. */
+:root:not([data-theme="light"]) {
+  --hover: rgba(228, 228, 206, .045);
+  --active: rgba(228, 228, 206, .075);
+  --border: rgba(228, 228, 206, .075);
+  --border2: rgba(228, 228, 206, .14);
+  --userBg: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  --userBorder: color-mix(in srgb, var(--accent) 16%, transparent);
+  --selection: rgba(232, 119, 74, .22);
+  --focus: 0 0 0 1px rgba(232, 119, 74, .32);
+}
+:root[data-theme="light"] {
+  --selection: rgba(201, 100, 66, .16);
+  --focus: 0 0 0 1px rgba(201, 100, 66, .28);
+}
+/* selected session: lighter row + thin mark, no filled gold block */
+.item.active { background: var(--active); font-weight: 500; }
+.item.active::before { width: 2px; top: 9px; bottom: 9px; background: var(--accent); opacity: .8; }
+/* message box: quiet outline on focus, no glow */
+.box:focus-within { border-color: var(--border2); box-shadow: var(--shadow), var(--focus); }
+/* bubbles and cards: neutral hairlines */
+.msg.user .bubble { border: 1px solid var(--userBorder); }
+.msg.assistant { border-color: var(--border); box-shadow: none; }
+.steps, .tool, .thinking, .md pre.codeblock { border-color: var(--border); }
+/* cache warning: one quiet line, not a bordered box */
+#cacheBar.cold { border: 0; background: color-mix(in srgb, var(--warn) 7%, transparent); padding: 6px 10px; }
+#cacheBar.cold.big { background: color-mix(in srgb, var(--err) 7%, transparent); }
+#cacheBar.armed { outline: 1px solid color-mix(in srgb, var(--err) 55%, transparent); }
+/* menus and pills: hover is a soft lift, open state no orange */
+.pill.open { background: var(--hover); border-color: var(--border2); color: var(--text); }
+.mi.cur { background: transparent; }
+.mi:hover, .mi.sel, .ctxmenu .mi:focus-visible, .ctxmenu .mi.sel { background: var(--hover); }

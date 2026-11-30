@@ -616,6 +616,7 @@ async function openSession(id) {
   try { data = await getJSON('/api/session/' + id); } catch { thread().innerHTML = '<div class="errbox">Session not found.</div>'; return; }
   if (S.current !== id) return;
   S.cwd = data.meta.cwd; S.meta = data.meta;
+  renderSetup(); // clears the new-session "choose a folder" highlight
   S.cost = data.cost || null; S.costMap = data.cost?.perReply || null; S.costSeen = new Set(); S.turnCost = null;
   document.title = `${data.meta.title} · Prompter`;
   for (const m of data.messages) addMessage(m);
