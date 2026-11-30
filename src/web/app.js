@@ -20,13 +20,13 @@ try {
   }
 } catch {}
 // toast(text) or toast(text, { undo: async () => {...} }): reversible actions get an Undo button
-// and stay up for 5s instead of 1.8s.
+// and stay up for 5s instead of 1.8s; o.ms sets another duration.
 function toast(t, o = {}) {
   const el = $('#toast');
   el.innerHTML = `<span>${esc(t)}</span>` + (o.undo ? '<button class="tundo" type="button">Undo</button>' : '');
   el.classList.toggle('hasundo', !!o.undo);
   el.classList.add('on'); clearTimeout(el._t);
-  el._t = setTimeout(() => el.classList.remove('on'), o.undo ? 5000 : 1800);
+  el._t = setTimeout(() => el.classList.remove('on'), o.ms || (o.undo ? 5000 : 1800));
   if (o.undo) el.querySelector('.tundo').onclick = async () => {
     el.classList.remove('on');
     try { await o.undo(); toast('Undone'); } catch (e) { toast(e.message || String(e)); }
@@ -1199,6 +1199,7 @@ function renderSettings() {
         <label>Cache warning shows</label><select class="fi" id="cacheWarn" style="max-width:340px">${[['both', '% of plan limit with $ in brackets'], ['pct', '% of plan limit only'], ['usd', '$ (API prices) only'], ['off', 'Off (no warning)']].map(([v, t]) => `<option value="${v}" ${warnMode() === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
         <label>Ask before sending when over</label><div style="display:flex;gap:8px;align-items:center"><input class="fi" id="confirmTokens" type="number" min="0" step="10000" style="width:130px" value="${esc(confirmThreshold())}"><span class="note">uncached tokens (0 = never ask)</span></div></div>
       <div class="sgrid" style="margin-bottom:10px"><label>Terminal folder trust</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="autoTrust" ${S.prefs?.autoTrust !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Treat folders you open from Prompter as trusted, so the terminal doesn’t ask again<br><span class="note">Same as answering “Yes, I trust this folder” in the CLI. Chat already runs there without asking.</span></span></label></div>
+      <div class="sgrid" style="margin-bottom:10px"><label>Built-in tools</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="mcpServer" ${S.prefs?.mcpServer !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Give sessions Prompter’s tools: browser pane, terminal pane and notifications<br><span class="note">Added to every chat turn and Terminal view as the MCP server “prompter”, next to your own MCP servers. Applies to turns started after the change.</span></span></label></div>
       <div class="sgrid" style="margin-bottom:10px"><label>Unpin sessions after</label><div style="display:flex;gap:8px;align-items:center"><input class="fi" id="unpinHours" type="number" min="0" step="1" style="width:110px" value="${esc(S.prefs?.unpinAfterHours ?? 24)}"><span class="note">hours without activity (0 = never)</span></div></div>
       <div class="acctrow"><div class="note">Prompter’s own state (pins, archive, model checks, usage) is in ${esc(APP ? tilde(APP.paths.state) : 'state.json')}. Run options live in this window.</div><span class="sp"></span><button class="pill" id="setRecheck">${icon('refresh')}Check model access</button></div></section>`;
 }
@@ -1219,6 +1220,11 @@ $('#setModal').addEventListener('change', async e => {
   }
   if (e.target.id === 'autoTrust') {
     try { S.prefs = await postJSON('/api/prefs', { autoTrust: e.target.checked }); toast(S.prefs.autoTrust ? 'Prompter folders open trusted in the terminal' : 'The terminal will ask about new folders'); }
+    catch (err) { toast(err.message); }
+    return;
+  }
+  if (e.target.id === 'mcpServer') {
+    try { S.prefs = await postJSON('/api/prefs', { mcpServer: e.target.checked }); toast(S.prefs.mcpServer ? 'Sessions get Prompter’s built-in tools' : 'Built-in tools are off for new turns'); }
     catch (err) { toast(err.message); }
     return;
   }

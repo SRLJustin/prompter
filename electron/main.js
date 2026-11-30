@@ -14,6 +14,7 @@ const { createDesktopState } = require('./windowState');
 const { buildMenu } = require('./menu');
 const { importLoginPath } = require('./loginPath');
 const contextMenu = require('./contextMenu');
+const { createMcpBridge, smokeMcp } = require('./mcp-bridge');
 const { isExecutable } = require('../src/server/files');
 
 const APP_ID = 'com.roe69.prompter';
@@ -128,7 +129,8 @@ async function startServer(state) {
   const opts = {
     host: '127.0.0.1',
     dataDir: app.getPath('userData'),
-    platformHooks: { desktop: true, openPath: openFolder, openFile, showItemInFolder },
+    // browser: the built-in MCP server's browser tools act on this window's browser pane.
+    platformHooks: { desktop: true, openPath: openFolder, openFile, showItemInFolder, browser: createMcpBridge({ getPane: () => pane }).browser },
   };
   // The port is picked at random once, then reused: the UI keeps its preferences in browser
   // storage, which is per origin, so a new port every launch would forget them.
@@ -342,6 +344,8 @@ function runSmoke() {
         return out;
       })()`);
     } catch (e) { errors.push(String(e)); }
+    try { ui && (ui.mcp = await smokeMcp({ port: server.port, token: server.token, pageUrl: `http://127.0.0.1:${dev.address().port}/`, cwd: app.getPath('userData') })); }
+    catch (e) { errors.push('mcp: ' + ((e && e.message) || e)); }
     if (process.env.PROMPTER_SMOKE_SHOT) {
       try { fs.writeFileSync(process.env.PROMPTER_SMOKE_SHOT, (await wc.capturePage()).toPNG()); } catch (e) { errors.push('screenshot: ' + e.message); }
     }

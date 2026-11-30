@@ -274,6 +274,12 @@ function createBrowserPane({ window, isAppUrl, prefs = () => ({}), devAllowed = 
 
   function isOpen() { return layout.open; }
 
+  // For the built-in MCP server's browser tools (mcp-bridge.js): the page behind a tab, and
+  // bringing a tab to the front so the user sees what the agent is doing.
+  const tabContents = id => { const t = tabs.get(id); return t ? wcOf(t) : null; };
+  function reveal(id) { if (tabs.has(id)) { activeId = id; place(); } push(true); }
+  const isShowing = id => { const t = tabs.get(id); return !!(t && attached === t.view); };
+
   function destroy() {
     for (const id of [...tabs.keys()]) close(id);
   }
@@ -281,7 +287,7 @@ function createBrowserPane({ window, isAppUrl, prefs = () => ({}), devAllowed = 
   // Zoom changes move the page area without a renderer layout change.
   host().on('zoom-changed', () => setTimeout(place, 0));
 
-  return { handle, open, isOpen, destroy };
+  return { handle, open, isOpen, destroy, tabContents, reveal, isShowing, activeId: () => activeId };
 }
 
 module.exports = { createBrowserPane, isWebUrl, isLocalDevUrl, PARTITION };

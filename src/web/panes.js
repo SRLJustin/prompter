@@ -215,10 +215,31 @@
   (async () => {
     let live = [];
     try { live = await getJSON('/api/terms'); } catch {}
-    for (const x of live) makeTab(x.id, { cwd: x.cwd, shell: x.label });
+    for (const x of live) if (!D.tabs.some(t => t.termId === x.id)) makeTab(x.id, { cwd: x.cwd, shell: x.label });
     if (D.tabs.length) selectDockTab(D.tabs[0]);
     if (store.get('prompter.dockOpen', false) && D.tabs.length) openDock(false);
     renderDockTabs();
+  })();
+
+  // Events from Prompter's built-in MCP server (docs/MCP.md): a shell the agent opened or ran a
+  // command in comes to the front, and its notifications show as a toast (plus a system
+  // notification when this window isn't focused).
+  function mcpEvent(m) {
+    if (m.type === 'terminal' && typeof m.termId === 'string') {
+      let t = D.tabs.find(x => x.termId === m.termId);
+      if (!t) t = makeTab(m.termId, { cwd: m.cwd, shell: m.shell });
+      openDock(false); selectDockTab(t);
+    } else if (m.type === 'notify') {
+      const title = String(m.title || '').slice(0, 120), body = String(m.body || '').slice(0, 1000);
+      toast(body ? `${title}: ${body}` : title, { ms: 6000 });
+      if (document.hidden || !document.hasFocus()) { try { if (Notification.permission === 'granted') new Notification(title, { body, icon: '/icon.svg' }); } catch {} }
+    }
+  }
+  (function listenMcp() {
+    const es = new EventSource('/api/mcp/events');
+    es.onmessage = e => { try { mcpEvent(JSON.parse(e.data)); } catch {} };
+    // EventSource reconnects by itself; only a hard failure (e.g. 401 after a restart) closes it.
+    es.onerror = () => { if (es.readyState === EventSource.CLOSED) setTimeout(listenMcp, 5000); };
   })();
 
   // ========================================================== browser pane
