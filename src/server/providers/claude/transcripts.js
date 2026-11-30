@@ -105,9 +105,10 @@ function loadTranscript(file, recs) {
     if (r.type === 'user' || r.type === 'assistant') {
       if (r.isMeta) continue;
       if (r.type === 'user' && typeof r.message?.content === 'string' && isNoise(r.message.content)) continue;
-      out.push({ type: r.type, message: r.message, ts: r.timestamp });
+      // uuid / parentUuid let the UI fork, retry and copy message ids; requestId is shown in reply details.
+      out.push({ type: r.type, message: r.message, ts: r.timestamp, uuid: r.uuid || null, parentUuid: r.parentUuid || null, requestId: r.requestId || null });
     } else if (r.type === 'system' && r.subtype === 'compact_boundary') {
-      out.push({ type: 'divider', text: 'Conversation compacted' });
+      out.push({ type: 'divider', text: 'Conversation compacted', uuid: r.uuid || null });
     }
   }
   return out;
@@ -130,4 +131,21 @@ function trashSession(file, trashRoot) {
   return dest;
 }
 
-module.exports = { ID_RE, parseLines, readRecords, sessionMeta, forget, listSessionFiles, findSessionFile, listSessions, loadTranscript, renameSession, trashSession };
+// Undo for trashSession: move the transcript back where it was. Both paths are checked so a
+// tampered state.json can't move arbitrary files: the source must be in Prompter's trash and
+// the destination a <projects>/<dir>/<id>.jsonl path that doesn't exist yet.
+function restoreSession(id, from, to, trashRoot) {
+  const inside = (child, parent) => { const r = path.relative(parent, child); return !!r && !r.startsWith('..') && !path.isAbsolute(r); };
+  if (!ID_RE.test(id) || typeof from !== 'string' || typeof to !== 'string') throw new Error('nothing to restore');
+  if (path.basename(from) !== id + '.jsonl' || path.basename(to) !== id + '.jsonl') throw new Error('nothing to restore');
+  if (!inside(path.resolve(from), path.resolve(trashRoot)) || path.dirname(path.dirname(path.resolve(to))) !== path.resolve(PROJECTS_DIR)) throw new Error('nothing to restore');
+  if (!fs.existsSync(from)) throw new Error('the trashed transcript is gone');
+  if (fs.existsSync(to)) throw new Error('a session with this id already exists');
+  fs.mkdirSync(path.dirname(to), { recursive: true });
+  try { fs.renameSync(from, to); }
+  catch (e) { if (e.code !== 'EXDEV') throw e; fs.copyFileSync(from, to); fs.unlinkSync(from); }
+  forget(to);
+  return to;
+}
+
+module.exports = { restoreSession, ID_RE, parseLines, readRecords, sessionMeta, forget, listSessionFiles, findSessionFile, listSessions, loadTranscript, renameSession, trashSession };

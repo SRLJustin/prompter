@@ -8,6 +8,7 @@ const { makeScratch } = require('./scratch');
 const { ptyBackend } = require('./pty');
 const { resolveVendor } = require('./vendor');
 const { defaultShell, shellEnv, shellCwd } = require('./shell');
+const files = require('./files');
 
 const STATIC = {
   '/icon.svg': ['icon.svg', 'image/svg+xml'],
@@ -56,6 +57,28 @@ function createRouter(ctx) {
     const p = spawn(opener, [dir], { detached: true, stdio: 'ignore', windowsHide: true });
     p.on('error', () => {});
     p.unref();
+  }
+
+  // Open / reveal / edit one local path. "default" never launches executables or scripts: those
+  // are revealed in the file manager instead (the response says so).
+  async function openTarget(abs, mode, line, col) {
+    let st; try { st = fs.statSync(abs); } catch { const e = new Error('not found'); e.status = 404; throw e; }
+    const hooks = platformHooks || {};
+    const reveal = () => (hooks.showItemInFolder ? hooks.showItemInFolder(abs) : files.native.reveal(abs));
+    if (mode === 'reveal') { await reveal(); return { ok: true, mode: 'reveal' }; }
+    if (mode === 'editor' && await files.openInEditor(abs, line, col, store.state.prefs.editorCommand)) return { ok: true, mode: 'editor' };
+    if (files.isExecutable(abs, st)) { await reveal(); return { ok: true, mode: 'reveal', reason: 'executable files are never opened, only shown in their folder' }; }
+    if (st.isDirectory()) { await openFolder(abs); return { ok: true, mode: 'default' }; }
+    await (hooks.openFile ? hooks.openFile(abs) : files.native.open(abs));
+    return { ok: true, mode: 'default' };
+  }
+  function specialPath(name) {
+    const pp = P().paths ? P().paths() : {};
+    if (name === 'trash') { const t = path.join(dataDir, 'trash'); fs.mkdirSync(t, { recursive: true }); return t; }
+    if (name === 'dataDir') return dataDir;
+    if (name === 'settings') return pp.settingsFile || null;
+    if (name === 'settingsBackup') return pp.settingsBackup || null;
+    return null;
   }
 
   function appInfo() {
@@ -133,6 +156,14 @@ function createRouter(ctx) {
       const id = seg[3];
       if (!provider.isValidSessionId(id)) return json(res, 400, { error: 'bad id' });
       const body = await readBody(req);
+      if (seg[4] === 'restore') {
+        if (lacks('restoreSession')) return unsupported();
+        const t = (store.state.trash || {})[id];
+        if (!t) return json(res, 404, { error: 'nothing to restore' });
+        try { provider.restoreSession(id, t.from, t.to); } catch (e) { return json(res, 409, { error: e.message }); }
+        store.forgetTrash(id);
+        return json(res, 200, { ok: true });
+      }
       if (seg[4] === 'pin') { store.setListFlag('pins', id, body.on !== false); return json(res, 200, { ok: true }); }
       if (seg[4] === 'archive') { store.setListFlag('archived', id, body.on !== false); if (body.on !== false) store.setListFlag('pins', id, false); return json(res, 200, { ok: true }); }
       const h = provider.findSession(id);
@@ -144,13 +175,76 @@ function createRouter(ctx) {
         if (!title) return json(res, 400, { error: 'title required' });
         provider.renameSession(h, id, title); return json(res, 200, { ok: true });
       }
-      if (seg[4] === 'trash') { if (lacks('trashSession')) return unsupported(); const dest = provider.trashSession(h); store.setListFlag('pins', id, false); return json(res, 200, { ok: true, movedTo: dest }); }
+      if (seg[4] === 'trash') {
+        if (lacks('trashSession')) return unsupported();
+        const from = provider.sessionFile ? provider.sessionFile(h) : null;
+        const dest = provider.trashSession(h);
+        store.setListFlag('pins', id, false);
+        if (from && dest) store.rememberTrash(id, dest, from);
+        return json(res, 200, { ok: true, movedTo: dest, restorable: !!(from && dest && provider.restoreSession) });
+      }
+      if (seg[4] === 'fork') {
+        if (lacks('forkSession')) return unsupported();
+        if (body.atUuid != null && (typeof body.atUuid !== 'string' || !/^[\w-]{1,100}$/.test(body.atUuid))) return json(res, 400, { error: 'bad message id' });
+        const title = body.title == null ? null : String(body.title).slice(0, 200);
+        try { return json(res, 200, { ok: true, sessionId: provider.forkSession(h, { atUuid: body.atUuid || null, title }).sessionId, cwd: provider.sessionMeta(h).cwd || null }); }
+        catch (e) { return json(res, 400, { error: e.message }); }
+      }
       if (seg[4] === 'open-folder') {
         const cwd = provider.sessionMeta(h).cwd;
         if (!cwd || !fs.existsSync(cwd)) return json(res, 404, { error: 'folder not found' });
         await openFolder(cwd); return json(res, 200, { ok: true });
       }
       return json(res, 404, { error: 'unknown action' });
+    }
+    if (req.method === 'POST' && p === '/api/sessions/bulk') {
+      // One request (and one Undo) for multi-session menu actions.
+      const b = await readBody(req);
+      const ACTIONS = ['pin', 'unpin', 'archive', 'unarchive', 'trash', 'restore'];
+      if (!ACTIONS.includes(b.action)) return json(res, 400, { error: 'unknown action' });
+      if (!Array.isArray(b.ids) || !b.ids.length || b.ids.length > 500) return json(res, 400, { error: 'ids must be a list of 1 to 500 session ids' });
+      const results = [];
+      for (const raw of b.ids) {
+        const id = String(raw);
+        if (!provider.isValidSessionId(id)) { results.push({ id, error: 'bad id' }); continue; }
+        try {
+          if (b.action === 'pin' || b.action === 'unpin') store.setListFlag('pins', id, b.action === 'pin');
+          else if (b.action === 'archive' || b.action === 'unarchive') { store.setListFlag('archived', id, b.action === 'archive'); if (b.action === 'archive') store.setListFlag('pins', id, false); }
+          else if (b.action === 'restore') {
+            if (lacks('restoreSession')) throw new Error('not supported');
+            const t = (store.state.trash || {})[id]; if (!t) throw new Error('nothing to restore');
+            provider.restoreSession(id, t.from, t.to); store.forgetTrash(id);
+          } else {
+            if (lacks('trashSession')) throw new Error('not supported');
+            if (activeBySession.has(id)) throw new Error('session is busy');
+            const h = provider.findSession(id); if (!h) throw new Error('not found');
+            const from = provider.sessionFile ? provider.sessionFile(h) : null;
+            const dest = provider.trashSession(h); store.setListFlag('pins', id, false);
+            if (from && dest) store.rememberTrash(id, dest, from);
+          }
+          results.push({ id, ok: true });
+        } catch (e) { results.push({ id, error: e.message }); }
+      }
+      return json(res, 200, { results, ok: results.filter(r => r.ok).length });
+    }
+    if (req.method === 'POST' && p === '/api/open') {
+      const b = await readBody(req);
+      const mode = b.mode || 'default';
+      if (!['default', 'reveal', 'editor'].includes(mode)) return json(res, 400, { error: 'mode must be default, reveal or editor' });
+      let abs = null;
+      if (b.special != null) {
+        if (!['trash', 'settings', 'settingsBackup', 'dataDir'].includes(b.special)) return json(res, 400, { error: 'unknown special path' });
+        abs = specialPath(b.special);
+      } else abs = files.resolveUserPath(String(b.path || ''), b.cwd);
+      if (!abs) return json(res, 400, { error: 'path must be absolute, ~/…, or relative to a session folder' });
+      const line = Number.isInteger(b.line) && b.line > 0 ? b.line : null, col = Number.isInteger(b.col) && b.col > 0 ? b.col : null;
+      try { return json(res, 200, await openTarget(abs, mode, line, col)); }
+      catch (e) { return json(res, e.status || 500, { error: e.message }); }
+    }
+    if (req.method === 'POST' && p === '/api/paths/stat') {
+      const b = await readBody(req);
+      if (!Array.isArray(b.paths) || b.paths.length > 200) return json(res, 400, { error: 'paths must be a list of at most 200' });
+      return json(res, 200, files.statPaths(typeof b.cwd === 'string' ? b.cwd : null, b.paths.map(x => String(x).slice(0, 4096))));
     }
     if (req.method === 'GET' && p === '/api/prefs') return json(res, 200, store.state.prefs);
     if (req.method === 'POST' && p === '/api/prefs') {
@@ -169,6 +263,19 @@ function createRouter(ctx) {
         if (!(Number.isFinite(n) && n >= 0 && n <= 1e8)) return json(res, 400, { error: 'token threshold must be 0 or more' });
         store.state.prefs.confirmAboveTokens = Math.round(n);
       }
+      if (b.editorCommand != null) {
+        const v = String(b.editorCommand).trim();
+        if (v.length > 500 || /[\r\n\0]/.test(v)) return json(res, 400, { error: 'editor command must be one line' });
+        if (v && !v.includes('{path}')) return json(res, 400, { error: 'editor command must contain {path}' });
+        store.state.prefs.editorCommand = v;
+      }
+      if (b.searchEngineUrl != null) {
+        const v = String(b.searchEngineUrl).trim();
+        let ok = false; try { ok = /^https?:$/.test(new URL(v).protocol); } catch {}
+        if (!ok || v.length > 500) return json(res, 400, { error: 'search engine must be an http(s) URL' });
+        store.state.prefs.searchEngineUrl = v;
+      }
+      if (b.showDevItems != null) store.state.prefs.showDevItems = !!b.showDevItems;
       if (b.unpinAfterHours != null) {
         const h = Number(b.unpinAfterHours);
         if (!(h >= 0 && h <= 24 * 365)) return json(res, 400, { error: 'hours must be 0 or more' });
@@ -202,6 +309,15 @@ function createRouter(ctx) {
         return json(res, 200, r.data);
       }
       if (seg[4] === 'cost') return lacks('sessionCost') ? unsupported() : json(res, 200, provider.sessionCost(h));
+      if (seg[4] === 'file') return lacks('sessionFile') ? unsupported() : json(res, 200, { path: provider.sessionFile(h) });
+      if (seg[4] === 'export') {
+        if (lacks('exportSession')) return unsupported();
+        const format = url.searchParams.get('format') === 'jsonl' ? 'jsonl' : 'md';
+        const x = provider.exportSession(h, format);
+        const name = `${id}.${x.ext}`;
+        res.writeHead(200, { 'Content-Type': x.type + '; charset=utf-8', 'Content-Disposition': `attachment; filename="${name}"`, 'Cache-Control': 'no-store', ...SECURITY_HEADERS });
+        return res.end(x.text);
+      }
       return json(res, 200, { ...provider.transcript(h), running: activeBySession.get(id) || null });
     }
     if (req.method === 'POST' && p === '/api/send') {
@@ -262,6 +378,12 @@ function createRouter(ctx) {
       if (req.method === 'POST' && seg[4] === 'input') { const b = await readBody(req); terms.input(t, b.data); return json(res, 200, { ok: true }); }
       if (req.method === 'POST' && seg[4] === 'resize') { const b = await readBody(req); terms.resize(t, b.cols, b.rows); return json(res, 200, { ok: true }); }
       if (req.method === 'POST' && seg[4] === 'kill') { terms.kill(t); return json(res, 200, { ok: true }); }
+      if (req.method === 'GET' && seg[4] === 'info') return json(res, 200, terms.info(t));
+      if (req.method === 'POST' && seg[4] === 'signal') {
+        const b = await readBody(req);
+        if (!['SIGINT', 'SIGTERM', 'SIGKILL'].includes(b.signal)) return json(res, 400, { error: 'signal must be SIGINT, SIGTERM or SIGKILL' });
+        terms.signal(t, b.signal); return json(res, 200, { ok: true });
+      }
     }
     json(res, 404, { error: 'not found' });
   };

@@ -2,6 +2,7 @@
 // Interactive terminals: the real CLI in a pseudo-terminal, streamed to xterm.js over SSE.
 
 const crypto = require('crypto');
+const fs = require('fs');
 const { spawnPty } = require('./pty');
 
 function createTerminals({ activeBySession }) {
@@ -50,6 +51,21 @@ function createTerminals({ activeBySession }) {
     if (!t.done) t.pty.resize(c, r);
   }
   function kill(t) { if (!t.done) t.pty.kill(); }
+  // SIGINT goes in as Ctrl+C so it reaches the foreground program on every OS (and through ConPTY).
+  function signal(t, sig) {
+    if (t.done) return;
+    if (sig === 'SIGINT') { t.pty.write('\x03'); return; }
+    if (process.platform === 'win32' || !t.pty.pid) { t.pty.kill(); return; }
+    try { process.kill(t.pty.pid, sig); } catch { t.pty.kill(); }
+  }
+  /** For tab titles and close confirmations: the shell's pid, foreground program and folder. */
+  function info(t) {
+    let cwd = t.cwd || null;
+    // Linux exposes the shell's current folder; elsewhere the start folder is the best we know.
+    if (!t.done && t.pty.pid && process.platform === 'linux') { try { cwd = fs.readlinkSync(`/proc/${t.pty.pid}/cwd`); } catch {} }
+    let proc = null; try { proc = t.pty.process || null; } catch {}
+    return { id: t.id, pid: t.pty.pid || null, alive: !t.done, exitCode: t.exitCode, kind: t.kind || null, label: t.label, cwd, process: proc, startedAt: t.startedAt };
+  }
   function killAll() { for (const t of terms.values()) kill(t); }
   // Live plain-shell terminals, so the terminal pane can reattach after the UI reloads.
   function list() {
@@ -57,7 +73,7 @@ function createTerminals({ activeBySession }) {
       .map(t => ({ id: t.id, kind: t.kind, cwd: t.cwd, label: t.label, startedAt: t.startedAt }));
   }
 
-  return { start, get, attach, input, resize, kill, killAll, list };
+  return { start, get, attach, input, resize, kill, signal, info, killAll, list };
 }
 
 module.exports = { createTerminals };

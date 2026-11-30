@@ -8,6 +8,7 @@ const path = require('path');
 const bin = require('./bin');
 const { cleanEnv, scrubEnv } = require('./env');
 const transcripts = require('./transcripts');
+const { forkSession, exportMarkdown } = require('./fork');
 const { sessionCost } = require('./costs');
 const { capturedPrompts, sessionPrompt, ENTRY_LABEL } = require('./prompts');
 const { claudeControl, getCatalog, invalidateCatalog } = require('./control');
@@ -44,6 +45,7 @@ module.exports = {
         terminal: true, models: true, modelProbe: true, costs: true, contextUsage: true, rateLimits: true,
         instructions: true, capturedPrompts: true, settingsFile: true, auth: true, advancedFlags: true,
         effort: true, fastMode: true, permissionModes: true, folderTrust: true, rename: true, trash: true, planLimits: true,
+        fork: true, restore: true, export: true,
       },
 
       async detect() {
@@ -86,6 +88,14 @@ module.exports = {
       },
       renameSession: (h, id, title) => transcripts.renameSession(h, id, title),
       trashSession: h => transcripts.trashSession(h, path.join(ctx.dataDir, 'trash')),
+      restoreSession: (id, from, to) => transcripts.restoreSession(id, from, to, path.join(ctx.dataDir, 'trash')),
+      forkSession: (h, o) => forkSession(h, o),
+      sessionFile: h => h,
+      exportSession(h, format) {
+        const meta = transcripts.sessionMeta(h);
+        if (format === 'jsonl') return { text: fs.readFileSync(h, 'utf8'), type: 'application/x-ndjson', ext: 'jsonl' };
+        return { text: exportMarkdown(transcripts.loadTranscript(h), meta), type: 'text/markdown', ext: 'md' };
+      },
 
       // ---- chat turns
       async buildTurn(opts) {

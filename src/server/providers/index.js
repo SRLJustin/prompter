@@ -89,6 +89,10 @@
  * @property {(h:any, id:string, o:{refresh?:boolean}) => Promise<{data:Object, rateLimit?:RateLimitSnapshot}>} [sessionUsage]
  * @property {(h:any, id:string, title:string) => void} [renameSession]
  * @property {(h:any) => string} [trashSession]             Returns where the transcript went.
+ * @property {(id:string, from:string, to:string) => string} [restoreSession]  Undo trashSession (from = trashed path, to = original).
+ * @property {(h:any, o:{atUuid?:string, title?:string}) => {sessionId:string}} [forkSession]  Copy a session, optionally only up to one message.
+ * @property {(h:any, format:'md'|'jsonl') => {text:string, type:string, ext:string}} [exportSession]
+ * @property {(h:any) => string} [sessionFile]               Transcript path, for "show in folder".
  * @property {(opts:Object) => Promise<TurnSpec>} buildTurn
  * @property {() => (line:string) => ParsedLine} createTurnParser
  * @property {(o:{kind?:string, sessionId?:string, cwd?:string, opts:Object}) => Promise<{command:Command, env:Object, displayArgs:string[]|null, authChange?:boolean, cleanup?:() => void}>} [buildTerminal]

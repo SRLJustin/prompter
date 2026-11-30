@@ -5,17 +5,21 @@
 const fs = require('fs');
 const path = require('path');
 
-const DEFAULTS = () => ({ rateLimit: null, pins: [], pinnedAt: {}, archived: [], modelStatus: {}, prefs: {} });
+const DEFAULTS = () => ({ rateLimit: null, pins: [], pinnedAt: {}, archived: [], modelStatus: {}, prefs: {}, trash: {} });
 // theme: 'system' | 'dark' | 'light'. cacheWarn: what the cold-cache warning shows ('both' =
 // % of plan limit with $ in brackets, 'pct', 'usd', 'off'). confirmAboveTokens: ask for a second
 // Send when a cold reply re-sends at least this many tokens (0 = never ask).
-const DEFAULT_PREFS = { unpinAfterHours: 24, autoTrust: true, theme: 'dark', cacheWarn: 'both', confirmAboveTokens: 50000 };
+// editorCommand: argv template for "Open in editor" ({path} {line} {col}); empty = VS Code if
+// installed. searchEngineUrl: the query is appended URL-encoded. showDevItems: Inspect element
+// and developer tools in context menus of packaged builds.
+const DEFAULT_PREFS = { unpinAfterHours: 24, autoTrust: true, theme: 'dark', cacheWarn: 'both', confirmAboveTokens: 50000, editorCommand: '', searchEngineUrl: 'https://duckduckgo.com/?q=', showDevItems: false };
 
 function createStore(dataDir) {
   const file = path.join(dataDir, 'state.json');
   let state = DEFAULTS();
   try { state = Object.assign(state, JSON.parse(fs.readFileSync(file, 'utf8'))); } catch {}
   state.pinnedAt = state.pinnedAt || {};
+  if (!state.trash || typeof state.trash !== 'object' || Array.isArray(state.trash)) state.trash = {};
   state.prefs = Object.assign({}, DEFAULT_PREFS, state.prefs || {});
   // Older versions stored the CLI's raw rate-limit payloads (fractions and integers mixed);
   // only the normalized { windows } shape is understood now.
@@ -53,7 +57,16 @@ function createStore(dataDir) {
     }
   }
 
-  return { get state() { return state; }, file, save, setListFlag, expirePins };
+  // Where trashed transcripts went, so Delete can be undone. Only the newest 300 are kept.
+  function rememberTrash(id, from, to) {
+    state.trash[id] = { from, to, at: Date.now() };
+    const ids = Object.keys(state.trash);
+    if (ids.length > 300) for (const k of ids.sort((a, b) => state.trash[a].at - state.trash[b].at).slice(0, ids.length - 300)) delete state.trash[k];
+    save();
+  }
+  function forgetTrash(id) { if (state.trash[id]) { delete state.trash[id]; save(); } }
+
+  return { get state() { return state; }, file, save, setListFlag, expirePins, rememberTrash, forgetTrash };
 }
 
 module.exports = { createStore, DEFAULT_PREFS };

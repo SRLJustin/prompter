@@ -6,7 +6,7 @@
 // (python3's pty module), so `npm run web` works without native modules.
 //
 // Interface: spawnPty({ file, args, verbatim, cwd, env, cols, rows }) ->
-//   { onData(cb(Buffer)), onExit(cb(code)), write(str), resize(cols, rows), kill(), pid }
+//   { onData(cb(Buffer)), onExit(cb(code)), write(str), resize(cols, rows), kill(), pid, process? }
 
 const path = require('path');
 const { spawn } = require('child_process');
@@ -24,6 +24,8 @@ function viaNodePty({ file, args, verbatim, cwd, env, cols, rows }) {
   const p = nodePty.spawn(file, argv, { name: 'xterm-256color', cols, rows, cwd, env, useConpty: true });
   return {
     pid: p.pid,
+    // Foreground program name (POSIX); on Windows node-pty reports the shell.
+    get process() { try { return p.process; } catch { return null; } },
     onData: cb => p.onData(d => cb(Buffer.from(d, 'utf8'))),
     onExit: cb => p.onExit(e => cb(e.exitCode)),
     write: d => p.write(d),
