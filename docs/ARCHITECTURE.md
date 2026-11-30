@@ -1,0 +1,119 @@
+# Architecture
+
+Prompter is a local web app wrapped in a desktop shell. A small zero-framework Node HTTP server drives the user's own agent CLI and serves a single-page UI; the Electron app hosts that server in its main process and shows the UI in a locked-down window, plus native panes the browser can't provide.
+
+```
+┌──────────────────────── Electron main process (electron/) ───────────────────────┐
+│  main.js: window, menu, IPC, shutdown      browserPane.js: WebContentsView tabs  │
+│        │ start({ dataDir: userData, platformHooks })                             │
+│        ▼                                                                         │
+│  ┌──────────── Prompter server (src/server/, 127.0.0.1 only) ─────────────┐      │
+│  │ security.js gate ─▶ routes.js ─▶ runs.js (chat turns, SSE)             │      │
+│  │                                ├▶ terminals.js + pty.js (node-pty)     │      │
+│  │                                ├▶ store.js, scratch.js, vendor.js      │      │
+│  │                                └▶ providers/<id>/  ─── spawns ──▶ user's CLI │
+│  └────────────────────────────────────────────────────────────────────────┘      │
+└──────────────────────────────────────────────────────────────────────────────────┘
+          ▲ HTTP + SSE (cookie token)                ▲ IPC (window.prompter)
+┌─────────┴──────── Renderer: src/web/ (sandboxed, context-isolated) ──────────────┐
+│  index.html, app.js (chat, sidebar, settings), panes.js (terminal/browser panes) │
+└──────────────────────────────────────────────────────────────────────────────────┘
+```
+
+In headless web mode (`npm run web`, [`bin/web.js`](../bin/web.js)) the same server runs on its own and any browser on the machine opens the printed link. Everything except the browser pane works there.
+
+## Server (`src/server/`)
+
+| Module | Role |
+| --- | --- |
+| `index.js` | `start({ host, port, dataDir, token, platformHooks })`. Refuses non-loopback hosts, creates the store, providers, runs and terminals, wires the security gate, returns `{ url, loginUrl, port, token, dataDir, close }`. `close()` stops chat runs and kills every terminal. |
+| `security.js` | The request gate (see [Security model](#security-model)). |
+| `routes.js` | Static UI files, `/vendor/*`, and the JSON / SSE API under `/api/`. Applies the CSP and security headers. |
+| `runs.js` | Chat turns: one CLI process per turn. Feeds stdout lines to the provider's turn parser and broadcasts the events over SSE. Late subscribers get the whole event log replayed, so a reloaded UI picks up a running turn. |
+| `terminals.js` | Interactive terminals (the agent CLI, its login / logout, plain shells). Keeps a scrollback buffer, streams output over SSE, takes input and resize over POST. |
+| `pty.js`, `ptybridge.py` | Pseudo-terminals: `node-pty` (ConPTY on Windows), or on macOS/Linux in web mode a fallback through Python's `pty` module. |
+| `shell.js` | The user's shell for terminal-pane tabs: `pwsh` / Windows PowerShell, or `$SHELL` (login shell on macOS). |
+| `proc.js` | Stopping child processes; on Windows the whole tree via `taskkill`. |
+| `store.js` | `<dataDir>/state.json`: pins, archive, prefs, model checks, plan usage. Atomic writes. |
+| `scratch.js` | Fresh `<dataDir>/scratch/scratch-<date>-<hex>` folders for "No folder" sessions. |
+| `vendor.js` | Serves the UI's libraries (marked, DOMPurify, highlight.js, xterm, fonts) from `node_modules` through an allowlist, so the app works offline and loads no code from CDNs. |
+
+`activeBySession` (a `Map` shared by runs, terminals and routes) records which session is busy with a chat turn or an open terminal, so two processes never write to one session.
+
+### API overview
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /api/app` | App info, platform, paths, terminal backend, providers and their capabilities. |
+| `GET /api/sessions`, `GET /api/session/<id>[/prompt\|/usage\|/cost]` | Session list and details. |
+| `POST /api/session/<id>/<pin\|archive\|rename\|trash\|open-folder>` | Sidebar actions. |
+| `POST /api/send`, `GET /api/run/<runId>` (SSE), `POST /api/stop/<runId>` | Chat turns. |
+| `GET /api/terms`, `POST /api/term`, `/api/term/<id>/<stream\|input\|resize\|kill>` | Terminals. |
+| `GET /api/catalog`, `/api/models`, `/api/flags`, `/api/commands`, `/api/prompts`, `/api/auth`, `/api/limits`, `/api/provider/detect` | Provider data for the UI. |
+| `GET/POST /api/settings`, `GET/POST /api/prefs` | CLI settings file, Prompter preferences. |
+
+## Providers (`src/server/providers/`)
+
+Everything specific to one agent CLI lives in a provider module. `providers/index.js` documents the interface and holds the registry; routes only talk to that interface. Full reference: [PROVIDERS.md](PROVIDERS.md).
+
+The Claude Code provider (`providers/claude/`):
+
+| Module | Role |
+| --- | --- |
+| `bin.js` | Finds the user's `claude` (`CLAUDE_BIN`, `PATH`, common install folders). On Windows runs `claude.exe` directly, and for the npm `claude.cmd` shim either runs the native exe it points at or goes through `cmd.exe` with careful escaping (Node won't spawn `.cmd` files without a shell). |
+| `env.js` | Clean child environment: strips inherited `CLAUDE*` variables and Prompter's own `PROMPTER_*` ones. |
+| `args.js` | Validated CLI arguments from UI options; long system prompts go through temp files removed after exit. |
+| `stream.js` | `stream-json` output to UI events. |
+| `control.js` | Short-lived `claude -p --input-format stream-json` process for control requests (`initialize` for the model catalog, `get_context_usage`, `get_usage`). Nothing is sent to the model. |
+| `transcripts.js` | Session list and transcripts from `~/.claude/projects/*/*.jsonl`; rename (the CLI's own `custom-title` record) and trash. |
+| `costs.js` | API-equivalent cost per reply, priced from the CLI's own price cache in `~/.claude.json`. |
+| `models.js` | Model picker list and optional per-model access checks (one tiny request per model through the CLI, cached 24 h). |
+| `prompts.js` | System prompts captured in transcripts. |
+| `flags.js` | Flags parsed from `claude --help` for the advanced options, minus the ones Prompter manages or blocks. |
+| `auth.js` | `claude auth status`; login / logout run in a terminal. |
+| `settings.js`, `globalConfig.js`, `paths.js` | `settings.json` editing with a backup next to it; folder trust flags in `~/.claude.json`; CLI config locations (`CLAUDE_CONFIG_DIR` aware). |
+
+## Web UI (`src/web/`)
+
+A single page with no build step: `index.html`, `app.js`, `panes.js`, `app.css`, `icon.svg`, `manifest.webmanifest`. Libraries come from `/vendor/`. Assistant markdown is rendered with marked and sanitized with DOMPurify; the CSP blocks inline scripts and remote images (so viewing a transcript can't ping third-party servers).
+
+- `app.js`: sidebar, chat view, message bar dropups, settings and advanced options modals, Terminal view (xterm.js). It reads provider names and paths from `/api/app` and keeps run options in local storage.
+- `panes.js`: the terminal pane (works in both modes) and the browser pane's tab strip and URL bar (desktop only; it reports where the native view should sit). Detects the desktop app through `window.prompter`.
+
+## Desktop app (`electron/`)
+
+| Module | Role |
+| --- | --- |
+| `main.js` | Single-instance lock; imports the login shell's `PATH`; starts the server with `dataDir = app.getPath('userData')` and `platformHooks: { desktop: true, openPath }`; reuses one random port across launches (local storage is per origin); locks down permissions; creates the window and loads the one-time login URL; registers IPC; shuts the server down before quitting. `--smoke` runs a self-test and prints a JSON report. |
+| `preload.js` | Exposes `window.prompter` through `contextBridge`: `appInfo`, `openFolder`, `openExternal`, `onCommand`, `browser.*`, `terminal.*`. No raw `ipcRenderer`. |
+| `browserPane.js` | Browser pane tabs as `WebContentsView`s over the pane area, in their own session partition (`persist:prompter-browser`), sandboxed, no preload, minimal permissions, at most 30 tabs. |
+| `menu.js` | App menu with pane commands (accelerators shown, handled by the page so web mode behaves the same) and help links. |
+| `windowState.js` | `<userData>/desktop.json`: window bounds, maximized state, server port. |
+| `loginPath.js` | Merges the login shell's `PATH` (macOS/Linux) so the CLI is found when launched from Finder or a launcher. Bounded by a timeout. |
+
+Packaging and code signing are configured in `package.json` and the release workflow; see [SIGNING.md](SIGNING.md).
+
+## Data dir
+
+| Mode | Location |
+| --- | --- |
+| Desktop | `app.getPath('userData')` (e.g. `%APPDATA%\Prompter`, `~/Library/Application Support/Prompter`, `~/.config/Prompter`) |
+| Web | `~/.prompter` |
+| Either | `PROMPTER_DATA_DIR` overrides |
+
+Contents: `state.json`, `scratch/`, `trash/<provider>/...`, and in the desktop app `desktop.json` plus Chromium profile data (including the browser pane's `Partitions/prompter-browser`). Nothing writable lives in the app bundle, which is read-only when packaged (asar).
+
+The CLI's own files stay where the CLI keeps them. Backups of `settings.json` and `.claude.json` are written next to the originals (`*.prompter-backup`), not into the data dir, because those files can hold API keys.
+
+## Security model
+
+Threats: other local processes, and web pages open in any browser on the machine, trying to drive a server that can run the CLI with the user's login.
+
+1. **Loopback only.** `start()` refuses any host other than `127.0.0.1` / `localhost`.
+2. **Host check.** The `Host` header must name this server and port (blocks DNS rebinding).
+3. **Origin and `Sec-Fetch-Site` checks.** Browser requests must come from the server's own origin. Other localhost ports are same-site for cookies, so `SameSite` alone isn't enough.
+4. **Per-launch token.** 32 random bytes per launch (or `PROMPTER_TOKEN`). The login link `/?token=...` sets an `HttpOnly; SameSite=Strict` cookie named per port and redirects to `/`, dropping the token from the URL. API clients can send `X-Prompter-Token`. Comparison is constant-time. Unauthorized API calls get 401; static assets without secrets are still served so the 401 page renders.
+5. **CSP and headers.** `default-src 'self'`, no inline scripts, no remote images, `frame-ancestors 'none'`, `nosniff`, `no-referrer`, `X-Frame-Options: DENY`.
+6. **Input validation.** Session ids, model ids, permission modes, env var names and free-form flags are validated before anything is spawned; processes are spawned without a shell (except the escaped `cmd.exe` path for npm shims on Windows).
+7. **Electron.** The app window is sandboxed and context-isolated without Node; every IPC call is checked to come from the app page in the main window; navigation away from the app and `<webview>` are blocked; only notification and clipboard permissions are granted. `shell.openPath` only receives directories, `shell.openExternal` only http(s) and mailto links. Browser-pane pages live in a separate profile and can't reach the app's cookie or token.
+8. **Credentials.** Prompter never reads the CLI's credentials file or keychain entries; sign-in runs the CLI's own commands in a terminal. Provider environments never receive `PROMPTER_*` variables.
