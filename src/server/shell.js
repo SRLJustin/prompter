@@ -8,6 +8,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { stripAppImageEnv } = require('./hostEnv');
 
 function onPath(name) {
   for (const dir of String(process.env.PATH || process.env.Path || '').split(path.delimiter)) {
@@ -41,7 +42,7 @@ function shellEnv(scrub) {
     if (k.startsWith('PROMPTER_') || k === 'ELECTRON_RUN_AS_NODE') continue;
     env[k] = v;
   }
-  const out = typeof scrub === 'function' ? scrub(env) : env;
+  const out = typeof scrub === 'function' ? scrub(stripAppImageEnv(env)) : stripAppImageEnv(env);
   return Object.assign(out, { TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'Prompter' });
 }
 

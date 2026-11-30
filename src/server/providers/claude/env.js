@@ -6,6 +6,8 @@
 // (entrypoint, effort, host session ids). Strip them so runs behave like a plain terminal.
 // Prompter's own PROMPTER_* variables (e.g. the launch token) never reach child processes.
 
+const { stripAppImageEnv } = require('../../hostEnv');
+
 const KEEP_CLAUDE_VARS = new Set(['CLAUDE_CONFIG_DIR']);
 const STRIP_VARS = new Set([
   'CLAUDECODE', 'MCP_SERVER_CONNECTION_BATCH_SIZE', 'MCP_CONNECTION_NONBLOCKING',
@@ -23,7 +25,7 @@ function shouldStrip(k) {
 function cleanEnv(extra) {
   const env = {};
   for (const [k, v] of Object.entries(process.env)) if (!shouldStrip(k)) env[k] = v;
-  return Object.assign(env, extra || {});
+  return Object.assign(stripAppImageEnv(env), extra || {});
 }
 
 /** Remove inherited Claude session variables from an env object (for plain shells). */

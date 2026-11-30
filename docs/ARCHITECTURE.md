@@ -33,6 +33,7 @@ In headless web mode (`npm run web`, [`bin/web.js`](../bin/web.js)) the same ser
 | `terminals.js` | Interactive terminals (the agent CLI, its login / logout, plain shells). Keeps a scrollback buffer, streams output over SSE, takes input and resize over POST. |
 | `pty.js`, `ptybridge.py` | Pseudo-terminals: `node-pty` (ConPTY on Windows), or on macOS/Linux in web mode a fallback through Python's `pty` module. |
 | `shell.js` | The user's shell for terminal-pane tabs: `pwsh` / Windows PowerShell, or `$SHELL` (login shell on macOS). |
+| `hostEnv.js` | Removes an AppImage's own `PATH` / `LD_LIBRARY_PATH` / `XDG_DATA_DIRS` entries from every child process's environment. |
 | `proc.js` | Stopping child processes; on Windows the whole tree via `taskkill`. |
 | `store.js` | `<dataDir>/state.json`: pins, archive, prefs, model checks, plan usage. Atomic writes. |
 | `scratch.js` | Fresh `<dataDir>/scratch/scratch-<date>-<hex>` folders for "No folder" sessions. |
