@@ -90,7 +90,7 @@ Set these under **Settings > Secrets and variables > Actions**. Names only. Neve
 | Variable | `PROMPTER_RELEASE_REPO` | this repository | `owner/name` of the repository releases are published into. installer-src publishes into a separate repository; this is the same mechanism. |
 | Secret | `PROMPTER_RELEASE_TOKEN` | the job's `GITHUB_TOKEN` | A token with Contents read/write on `PROMPTER_RELEASE_REPO`. Required only when that is another repository. (This is installer-src's `INSTALLER_RELEASE_TOKEN`.) |
 | Variable | `PROMPTER_CODESIGN` | signing on | `0` builds Windows unsigned in `build-all.yml`, until Google Cloud accepts this repository ([SIGNING.md](SIGNING.md)). |
-| Variable | `GCP_WORKLOAD_IDENTITY_PROVIDER` | installer-src's provider | Overrides the workload identity provider used for signing ([SIGNING.md](SIGNING.md)). |
+| Variable | `GCP_WORKLOAD_IDENTITY_PROVIDER` | Prompter's own provider (`prompter`) | Overrides the workload identity provider used for signing ([SIGNING.md](SIGNING.md)). |
 | Variable | `PROMPTER_SMOKE_OPTIONAL` | unset | `1` keeps a failing packaged-app smoke test from failing the build. |
 | Variable | `PROMPTER_KEEP_RELEASES` | `3` | How many published releases `prune-releases.yml` keeps whole on its scheduled run. |
 | Variable | `PROMPTER_ICON_URL` | this repo's raw `build/icons/icon.ico` | Public URL of the `.ico` that Squirrel downloads at install time for Add/Remove Programs. While the repo is private, that download fails silently and no icon is shown, so point this at a public copy. |
