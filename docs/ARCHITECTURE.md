@@ -50,7 +50,7 @@ In headless web mode (`npm run web`, [`bin/web.js`](../bin/web.js)) the same ser
 | `POST /api/session/<id>/<pin\|archive\|rename\|trash\|open-folder>` | Sidebar actions. |
 | `POST /api/send`, `GET /api/run/<runId>` (SSE), `POST /api/stop/<runId>` | Chat turns. |
 | `GET /api/terms`, `POST /api/term`, `/api/term/<id>/<stream\|input\|resize\|kill>` | Terminals. |
-| `GET /api/catalog`, `/api/models`, `/api/flags`, `/api/commands`, `/api/prompts`, `/api/auth`, `/api/limits`, `/api/provider/detect` | Provider data for the UI. |
+| `GET /api/catalog`, `/api/models`, `/api/flags`, `/api/commands`, `/api/prompts`, `/api/auth`, `/api/limits`, `/api/plan`, `/api/provider/detect` | Provider data for the UI. `/api/limits` is the last plan usage seen; `/api/plan` asks the provider for current windows plus their "$ per 1%" calibration (no model call, cached 2 min). |
 | `POST /api/models/mark`, `/api/models/probe` | Remember a model as unavailable; queue an access check. |
 | `GET/POST /api/settings`, `GET/POST /api/prefs` | CLI settings file, Prompter preferences. |
 
@@ -69,6 +69,8 @@ The Claude Code provider (`providers/claude/`):
 | `control.js` | Short-lived `claude -p --input-format stream-json` process for control requests (`initialize` for the model catalog, `get_context_usage`, `get_usage`). Nothing is sent to the model. |
 | `transcripts.js` | Session list and transcripts from `~/.claude/projects/*/*.jsonl`; rename (the CLI's own `custom-title` record) and trash. |
 | `costs.js` | API-equivalent cost per reply, priced from the CLI's own price cache in `~/.claude.json`. |
+| `limits.js` | Plan-limit windows normalized to one 0..100 shape. `rate_limit_event` reports a 0..1 fraction and `get_usage` an integer percent; each is converted at ingest so the two scales are never mixed. |
+| `plan.js` | `GET /api/plan`: billing mode from `claude auth status`, windows from `get_usage`, and per-window calibration (API-priced spend of local replies since the window started, for scoped windows only that model family, divided by the percent once it is at least 3). Drives the cold-cache warning's "≈X% of your weekly limit". |
 | `models.js` | Model picker list and optional per-model access checks (one tiny request per model through the CLI, cached 24 h). |
 | `prompts.js` | System prompts captured in transcripts. |
 | `flags.js` | Flags parsed from `claude --help` for the advanced options, minus the ones Prompter manages or blocks. |
@@ -77,7 +79,7 @@ The Claude Code provider (`providers/claude/`):
 
 ## Web UI (`src/web/`)
 
-A single page with no build step: `index.html`, `app.js`, `panes.js`, `app.css`, `icon.svg`, `manifest.webmanifest`. Libraries come from `/vendor/`. Assistant markdown is rendered with marked and sanitized with DOMPurify; the CSP blocks inline scripts and remote images (so viewing a transcript can't ping third-party servers).
+A single page with no build step: `index.html`, `theme.js`, `app.js`, `panes.js`, `app.css`, `icon.svg`, `manifest.webmanifest`. All colours, radii and shadows are CSS custom properties at the top of `app.css` (dark by default, light as an alternative); `theme.js` runs in `<head>` and sets `<html data-theme>` from the Appearance setting (System / Dark / Light, stored in the server's prefs) before first paint. Libraries come from `/vendor/`. Assistant markdown is rendered with marked and sanitized with DOMPurify; the CSP blocks inline scripts and remote images (so viewing a transcript can't ping third-party servers).
 
 - `app.js`: sidebar, chat view, message bar dropups, settings and advanced options modals, Terminal view (xterm.js). It reads provider names and paths from `/api/app` and keeps run options in local storage.
 - `panes.js`: the terminal pane (works in both modes) and the browser pane's tab strip and URL bar (desktop only; it reports where the native view should sit). Detects the desktop app through `window.prompter`.

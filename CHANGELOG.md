@@ -4,6 +4,17 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Added
+
+- New look: warm black-and-gold theme (orange for actions, gold for highlights) with a light theme and an Appearance setting (System / Dark / Light). Warm syntax colours for code and the terminal; new gold-and-orange icon.
+- Plan usage in the sidebar comes from `GET /api/plan`, including model-scoped windows such as "Weekly · Fable", with a dot on the limit that applies right now.
+- The cold-cache warning states how many tokens the next reply re-sends and what share of your plan limit it uses, e.g. "re-sends 187.51k tokens: ≈0.034% of your weekly limit ($0.750) instead of <0.001% ($0.019)". The share is calibrated from your own replies since the window started; API-billed accounts see dollars.
+- Settings: what the cache warning shows (% with $, % only, $ only, off) and the token count above which Send asks twice (0 = never).
+
+### Fixed
+
+- Plan usage no longer mixes the CLI's two scales (a 0..1 fraction per turn, integer percent from `get_usage`); both are stored as 0..100.
+
 ## [0.1.0]
 
 First release of Prompter, a desktop front end for coding-agent CLIs. It grew out of an earlier single-folder prototype.
