@@ -10,6 +10,9 @@
 const WINDOW_MS = { weekly: 7 * 86400e3, session: 5 * 3600e3 };
 const isFive = k => /five|session/.test(String(k || ''));
 const groupOf = (group, kind) => (group === 'weekly' || group === 'session') ? group : isFive(group) || isFive(kind) ? 'session' : 'weekly';
+// Model family a scope names: display_name "Fable" or "Opus 4.5" -> "fable"/"opus"; an id
+// "claude-fable-5" -> "fable". Matches plan.js famOf(), so scoped spend and the UI agree.
+const scopeFamily = s => { const x = String(s).toLowerCase(); const m = x.match(/^claude-([a-z]+)-/) || x.match(/[a-z]+/); return m ? (m[1] || m[0]) : null; };
 const toMs = v => v == null ? null : typeof v === 'number' ? (v > 1e12 ? v : v * 1000) : (Date.parse(v) || null);
 
 function makeWindow({ key, group, percent, resetsAt, scopeModel = null, active = false, severity = null }) {
@@ -25,7 +28,7 @@ function makeWindow({ key, group, percent, resetsAt, scopeModel = null, active =
     scopeModel: scope,
     // Lower-case token a model id must contain to fall under this window ("fable" matches
     // claude-fable-5-2). The UI matches on it without knowing Claude's id format.
-    scopeMatch: scope ? scope.toLowerCase() : null,
+    scopeMatch: scope ? scopeFamily(scope) : null,
     active: !!active, severity,
   };
 }
@@ -67,4 +70,4 @@ function fromRateLimitEvent(info) {
 /** The normalized record stored as state.rateLimit and sent to the UI. */
 const snapshot = (windows, source) => windows.length ? { windows, source } : null;
 
-module.exports = { fromGetUsage, fromRateLimitEvent, snapshot, WINDOW_MS };
+module.exports = { fromGetUsage, fromRateLimitEvent, snapshot, scopeFamily, WINDOW_MS };

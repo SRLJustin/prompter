@@ -51,7 +51,7 @@ function repliesOf(file, table) {
   for (const r of seen.values()) {
     const c = replyCost(r.message.model, r.message.usage, table);
     const t = Date.parse(r.timestamp);
-    if (c && t) replies.push({ t, fam: famOf(r.message.model), usd: c.usd });
+    if (c && t) replies.push({ id: r.message.id, t, fam: famOf(r.message.model), usd: c.usd });
   }
   fileIndex.set(file, { mtimeMs: st.mtimeMs, size: st.size, replies });
   return replies;
@@ -69,9 +69,12 @@ function spendSince(startMs) {
     const sub = path.join(path.dirname(f), path.basename(f, '.jsonl'), 'subagents');
     try { for (const x of fs.readdirSync(sub)) if (x.endsWith('.jsonl')) files.push(path.join(sub, x)); } catch {}
   }
+  // Forked/branched sessions copy earlier replies into a new transcript; count each reply once.
+  const ids = new Set();
   for (const f of files) {
     for (const r of repliesOf(f, table)) {
-      if (r.t < startMs) continue;
+      if (r.t < startMs || ids.has(r.id)) continue;
+      ids.add(r.id);
       byFam[r.fam] = (byFam[r.fam] || 0) + r.usd; total += r.usd; replies++;
     }
   }
@@ -130,4 +133,4 @@ function createPlan(store) {
   return { plan };
 }
 
-module.exports = { createPlan, billingMode, spendSince, famOf, MIN_PERCENT };
+module.exports = { createPlan, billingMode, spendSince, calibrate, famOf, MIN_PERCENT };
