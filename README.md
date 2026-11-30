@@ -17,6 +17,7 @@ Today Prompter supports one provider: **Claude Code** (the `claude` CLI). The se
 - **Terminal view**: the interactive CLI in a real pseudo-terminal (xterm.js), so every slash command (`/login`, `/model`, `/config`, ...) works. Switch with Ctrl+`.
 - **Terminal pane** (Ctrl+J): tabs of your own shell in the session's folder. Resizable, kept running across UI reloads, killed when you close the tab or quit.
 - **Browser pane** (desktop app, Ctrl+Shift+B): tabs, URL bar, back / forward / reload, open in your browser. Local dev-server links (`localhost`, `127.0.0.1`, `*.localhost`) open there; other links open there while the pane is showing, else in your browser. Ctrl/Cmd- or Shift-click always uses your browser. Pages run sandboxed in their own profile, separate from Prompter's.
+- **Built-in tools** for every session: Prompter adds its own MCP server (`prompter`) to each chat turn and Terminal view, next to your MCP servers, so the agent can open, read and screenshot pages in the browser pane, run commands in a terminal-pane shell you can watch, and send you a notification. Turn it off in Settings. See [docs/MCP.md](docs/MCP.md).
 - **Sidebar**: pinned sessions (new sessions pin themselves), folders, archived. Right-click a session to open it, open it in the terminal, pin, rename (same record as the CLI's `/rename`), mark unread, archive, copy the resume command / ID / path, open its folder, start a new session there, or delete it.
 - **Sidebar footer**: Chat / Terminal switch, plan usage bars, account with sign in / switch and sign out.
 - **New session**: pick a folder (or **No folder**, which makes a scratch folder) and an instruction set before the first message.
@@ -129,6 +130,7 @@ Run options (model, effort, advanced flags, ...) are kept in the UI's local stor
 - [CONTRIBUTING.md](CONTRIBUTING.md): development setup, project layout, adding a provider.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): server, providers, web UI, Electron shell, security model.
 - [docs/PROVIDERS.md](docs/PROVIDERS.md): provider interface reference.
+- [docs/MCP.md](docs/MCP.md): the built-in MCP server (tools, injection, security).
 - [CHANGELOG.md](CHANGELOG.md)
 
 ## License

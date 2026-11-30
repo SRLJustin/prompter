@@ -46,6 +46,7 @@ bin/web.js                      headless web mode entry point
 electron/main.js                desktop app: starts the server, window, menu, IPC, shutdown, --smoke
 electron/preload.js             window.prompter bridge (contextBridge, no raw IPC)
 electron/browserPane.js         browser pane (WebContentsView tabs, separate profile)
+electron/mcp-bridge.js          browser-pane side of the built-in MCP server
 electron/menu.js                app menu
 electron/windowState.js         window bounds and server port (desktop.json)
 electron/loginPath.js           imports the login shell's PATH on macOS/Linux
@@ -56,13 +57,14 @@ src/server/runs.js              chat turns (SSE)
 src/server/terminals.js, pty.js interactive terminals (node-pty, or ptybridge.py in web mode)
 src/server/shell.js             the user's shell for the terminal pane
 src/server/store.js             state.json in the data dir
+src/server/mcp/                 built-in MCP server (/mcp): protocol, tools, per-run grants
 src/server/vendor.js            serves front-end libraries from node_modules (no CDNs)
 src/server/providers/index.js   provider registry and interface (JSDoc)
 src/server/providers/claude/    the Claude Code provider (reference implementation)
 src/web/                        the UI (app.js; panes.js for the terminal and browser panes)
 scripts/                        check.js, rebuild-native.js
 test/                           unit tests
-docs/                           ARCHITECTURE.md, PROVIDERS.md, SIGNING.md
+docs/                           ARCHITECTURE.md, PROVIDERS.md, MCP.md, SIGNING.md
 ```
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the pieces fit together.

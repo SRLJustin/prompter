@@ -80,6 +80,7 @@ The Claude provider sets all of these to `true`:
 | `effort`, `fastMode`, `permissionModes` | Message-bar controls | `buildTurn` / `buildTerminal` options, `catalog` |
 | `folderTrust` | Auto-trusting a folder before opening the CLI there | `trustFolder` |
 | `rename`, `trash` | Sidebar actions | `renameSession`, `trashSession` |
+| `mcp` | Prompter's built-in MCP server ([MCP.md](MCP.md)) is added to every agent process | `buildTurn(opts, extras)` and `buildTerminal({ ..., mcpServers })` receive `mcpServers` and pass it to the CLI |
 
 ## `Provider`: required members
 
@@ -111,9 +112,9 @@ The full conversation for the chat view (`GET /api/session/<id>`).
 - `messages`: an array of `{ type: 'user' | 'assistant', message, ts }` and `{ type: 'divider', text }`. `message` is an Anthropic Messages-style object: `{ role, content }` where `content` is a string or an array of content blocks (`text`, `thinking`, `tool_use`, `tool_result`). Assistant messages may carry `model`, `id` and `usage`. Map your CLI's format to these blocks; the UI renders tool calls, diffs and todo lists from `tool_use` inputs.
 - `cost`: `null`, or the cost summary (see `sessionCost`).
 
-### `buildTurn(opts) => Promise<TurnSpec>`
+### `buildTurn(opts, extras) => Promise<TurnSpec>`
 
-Builds the process for one chat turn (`POST /api/send`). `opts` is the request body from the UI:
+Builds the process for one chat turn (`POST /api/send`). `extras` comes from the server, never from the request: with the `mcp` capability and the user's "Built-in tools" setting on, `extras.mcpServers` is `{ prompter: { type: 'http', url, headers } }`, Prompter's built-in MCP server with a token valid for this process only. Hand it to your CLI the way it takes MCP servers (the Claude provider writes it to a 0600 temp file for `--mcp-config` and removes it in `cleanup`), and don't disable the user's own servers. Without the capability `extras` is `{}`. `opts` is the request body from the UI:
 
 | Field | Meaning |
 | --- | --- |
@@ -173,7 +174,7 @@ Leave out what your CLI can't do and set the matching capability to `false`. A r
 | `sessionUsage(h, id, { refresh })` | `GET /api/session/<id>/usage` | `{ data: { context, usage }, rateLimit? }`. Context window and plan usage. Not called while the session is busy. |
 | `renameSession(h, id, title)` | `POST /api/session/<id>/rename` | Title is already trimmed to 200 characters. Prefer the CLI's own rename record so the CLI shows it too. |
 | `trashSession(h)` | `POST /api/session/<id>/trash` | Move the transcript to `<dataDir>/trash/<providerId>/...` and return the new path. Don't delete. |
-| `buildTerminal({ kind, sessionId, cwd, opts })` | `POST /api/term` | Spec for the interactive CLI in a pseudo-terminal: `{ command, env, displayArgs, authChange?, cleanup? }`. `kind` is `null` for the agent itself (resume `sessionId` if given) or an auth command (`login`, `logout`, `status`); throw on unknown kinds. Set `authChange: true` for login / logout. |
+| `buildTerminal({ kind, sessionId, cwd, opts, mcpServers })` | `POST /api/term` | Spec for the interactive CLI in a pseudo-terminal: `{ command, env, displayArgs, authChange?, cleanup? }`. `mcpServers` as in `buildTurn`'s `extras` (only for the agent itself, never for auth kinds). `kind` is `null` for the agent itself (resume `sessionId` if given) or an auth command (`login`, `logout`, `status`); throw on unknown kinds. Set `authChange: true` for login / logout. |
 | `trustFolder(dir)` | `POST /api/term` | Mark a folder trusted before opening the interactive CLI there, when the user enabled auto-trust. Receives a real path. |
 | `scrubShellEnv(env)` | `POST /api/term` (shell tabs) | Remove variables that would confuse your CLI when the user types it in a plain shell. Called for every provider. |
 | `onAuthChanged()` | Terminal exit | A login / logout terminal finished: refresh account-dependent caches. |

@@ -6,6 +6,7 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ### Added
 
+- Built-in MCP server: every chat turn and Terminal view gets Prompter's own tools as the MCP server `prompter` (browser pane: open, navigate, back / forward / reload, read, screenshot, tabs; terminal pane: open, run, read; notify), injected with `--mcp-config` next to the user's own MCP servers. Per-process tokens, input validation, folder limits and a screenshot rate limit; a Settings switch turns it off. Providers opt in with the `mcp` capability. See docs/MCP.md.
 - New look: warm black-and-gold theme (orange for actions, gold for highlights) with a light theme and an Appearance setting (System / Dark / Light). Warm syntax colours for code and the terminal; new gold-and-orange icon.
 - Plan usage in the sidebar comes from `GET /api/plan`, including model-scoped windows such as "Weekly · Fable", with a dot on the limit that applies right now.
 - The cold-cache warning states how many tokens the next reply re-sends and what share of your plan limit it uses, e.g. "re-sends 187.51k tokens: ≈0.034% of your weekly limit ($0.750) instead of <0.001% ($0.019)". The share is calibrated from your own replies since the window started; API-billed accounts see dollars.
