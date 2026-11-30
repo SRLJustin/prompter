@@ -1,0 +1,79 @@
+name: Prune old releases
+
+# Every release carries ~14 installers (well over 1GB), and only the newest few are ever
+# downloaded. This deletes the ASSETS of published releases below the newest KEEP (by version);
+# the releases, their notes and tags stay as history. Drafts and pre-releases are never touched.
+#
+# Runs when a release is published by hand (e.g. a draft from build-all.yml), weekly as a backstop
+# (releases that build-all.yml publishes with GITHUB_TOKEN do not trigger other workflows), and on
+# manual dispatch, which previews by default.
+
+on:
+  release:
+    types: [published]
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+    inputs:
+      keep:
+        description: 'How many published releases to keep whole (newest by version)'
+        required: false
+        default: '3'
+      dry_run:
+        description: 'List what would be deleted without deleting it'
+        type: boolean
+        default: true
+
+concurrency:
+  group: prune-releases
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  prune:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Strip assets from superseded releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          KEEP: ${{ inputs.keep || vars.PROMPTER_KEEP_RELEASES || '3' }}
+          # A manual dispatch previews by default; the automatic path has no inputs and deletes.
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || 'false' }}
+        run: |
+          set -euo pipefail
+          case "$KEEP" in ''|*[!0-9]*) echo "::error::keep must be a whole number, got '$KEEP'"; exit 1 ;; esac
+          if [ "$KEEP" -lt 1 ]; then echo "::error::keep must be at least 1"; exit 1; fi
+
+          mapfile -t rows < <(gh api "repos/$REPO/releases" --paginate \
+            --jq '.[] | select(.draft == false and .prerelease == false) | "\(.tag_name)\t\(.id)"' | sort -Vr)
+          echo "Published releases: ${#rows[@]} (keeping newest $KEEP)"
+          if [ "${#rows[@]}" -le "$KEEP" ]; then echo "Nothing to prune."; exit 0; fi
+
+          # Guard: if the newest release is incomplete, the older ones are the only working copies.
+          newest_tag="${rows[0]%%$'\t'*}"
+          count=$(gh api "repos/$REPO/releases/tags/$newest_tag" --jq '[.assets[].name] | length')
+          has_sums=$(gh api "repos/$REPO/releases/tags/$newest_tag" --jq '[.assets[].name] | index("SHA256SUMS.txt") != null')
+          if [ "$count" -lt 15 ] || [ "$has_sums" != "true" ]; then
+            echo "::error::$newest_tag has $count asset(s) (expected 15 incl. SHA256SUMS.txt); refusing to prune behind it."
+            exit 1
+          fi
+
+          echo "### Release asset pruning" >> "$GITHUB_STEP_SUMMARY"
+          for row in "${rows[@]:$KEEP}"; do
+            tag="${row%%$'\t'*}"; id="${row##*$'\t'}"
+            mapfile -t assets < <(gh api "repos/$REPO/releases/$id/assets" --paginate --jq '.[] | "\(.id)\t\(.size)"')
+            [ "${#assets[@]}" -eq 0 ] && continue
+            bytes=0; for a in "${assets[@]}"; do bytes=$((bytes + ${a##*$'\t'})); done
+            mb=$((bytes / 1048576))
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "- \`$tag\`: would strip ${#assets[@]} asset(s), ${mb}MB (dry run)" | tee -a "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            for a in "${assets[@]}"; do gh api -X DELETE "repos/$REPO/releases/assets/${a%%$'\t'*}"; done
+            echo "- \`$tag\`: stripped ${#assets[@]} asset(s), ${mb}MB" | tee -a "$GITHUB_STEP_SUMMARY"
+          done

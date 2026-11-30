@@ -1,0 +1,25 @@
+name: Build Linux
+
+# One platform only, for testing a build without spending every runner. Publishes nothing;
+# the installers are attached to the run as artifacts. build-all.yml makes releases.
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: build-linux-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+    permissions:
+      contents: read
+      id-token: write
+    secrets: inherit
+    with:
+      windows: false
+      macos: false
+      linux: true

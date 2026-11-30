@@ -1,0 +1,100 @@
+name: Build All Installers
+
+# Builds Windows (x64, arm64), macOS (x64, arm64) and Linux (x64, arm64) installers, then
+# publishes them with SHA256SUMS.txt to a GitHub Release:
+#   - pushing a tag vX.Y.Z publishes release vX.Y.Z (a pre-release when the tag has a "-"),
+#   - a manual run publishes nothing unless "draft_release" is ticked, which creates or refreshes
+#     a DRAFT release for the package.json version.
+# Signing follows the repository's configuration (docs/SIGNING.md); unsigned when absent.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      draft_release:
+        description: 'Create/refresh a draft GitHub Release for the package.json version'
+        type: boolean
+        default: false
+
+# Two runs for the same ref would race on the same release: serialize, never cancel a sync
+# half-way through.
+concurrency:
+  group: build-all-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+    # The ceiling for every job in build.yml; only its Windows job actually requests id-token.
+    permissions:
+      contents: read
+      id-token: write
+    secrets: inherit
+
+  release:
+    needs: build
+    if: ${{ github.event_name == 'push' || inputs.draft_release }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Work out the release tag
+        id: tag
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./package.json').version")
+          if [ "${{ github.event_name }}" = "push" ]; then
+            tag="${GITHUB_REF_NAME}"
+            # Installers are named from package.json; a tag that disagrees would mislabel them.
+            if [ "$tag" != "v$version" ]; then echo "::error::tag $tag does not match package.json version $version"; exit 1; fi
+          else
+            tag="v$version"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: build-*
+          path: release
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: release
+        run: |
+          set -euo pipefail
+          ls -lh
+          # 6 targets: 2 Windows setups, 2 DMGs + 2 zips, 2x AppImage/deb/rpm.
+          count=$(ls | wc -l)
+          if [ "$count" -ne 14 ]; then echo "::error::expected 14 installers, got $count"; exit 1; fi
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          notes="Prompter ${TAG}. Verify downloads against SHA256SUMS.txt. Prompter is not affiliated with Anthropic."
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)
+            if [ "$EVENT" != "push" ] && [ "$draft" != "true" ]; then
+              echo "::error::release $TAG is already published; bump the version for a new draft"; exit 1
+            fi
+            gh release upload "$TAG" release/* --repo "$GITHUB_REPOSITORY" --clobber
+          elif [ "$EVENT" = "push" ]; then
+            pre=''; case "$TAG" in *-*) pre='--prerelease' ;; esac
+            gh release create "$TAG" release/* --repo "$GITHUB_REPOSITORY" --title "Prompter $TAG" --notes "$notes" --verify-tag $pre
+          else
+            gh release create "$TAG" release/* --repo "$GITHUB_REPOSITORY" --title "Prompter $TAG" --notes "$notes" --draft --target "$GITHUB_SHA"
+          fi

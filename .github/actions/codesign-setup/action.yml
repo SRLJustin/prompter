@@ -1,0 +1,105 @@
+name: Windows code signing setup
+description: >
+  EV Authenticode signing with a Cloud KMS HSM key, reached keylessly through
+  workload identity federation (no long-lived Google credentials in the repo).
+  The key type RSA_SIGN_RAW_PKCS1 cannot be used by jsign's GOOGLECLOUD store,
+  so signing goes through Google's PKCS#11 library (kmsp11), which ships for
+  amd64 only - hence an x64 JVM on arm64 runners too. Exports the environment
+  scripts/codesign/sign-windows.js reads. The calling job needs
+  `permissions: id-token: write`. See docs/SIGNING.md.
+inputs:
+  workload_identity_provider:
+    description: Full resource name of the GCP workload identity provider (projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>).
+    required: true
+  service_account:
+    description: Optional service account to impersonate. Empty uses direct workload identity federation.
+    required: false
+    default: ''
+  kms_key_ring:
+    description: Cloud KMS key ring resource name (projects/<project>/locations/<location>/keyRings/<ring>).
+    required: true
+  key_alias:
+    description: Name of the Cloud KMS signing key inside the key ring.
+    required: true
+  cert_chain:
+    description: PEM certificate chain (leaf first) matching the KMS key. Public data, kept in a repository variable.
+    required: true
+  tsa_url:
+    description: RFC 3161 timestamp server.
+    required: false
+    default: http://timestamp.globalsign.com/tsa/r6advanced1
+runs:
+  using: composite
+  steps:
+    - name: Check signing configuration
+      shell: pwsh
+      env:
+        WIP: ${{ inputs.workload_identity_provider }}
+        RING: ${{ inputs.kms_key_ring }}
+        ALIAS: ${{ inputs.key_alias }}
+        CHAIN: ${{ inputs.cert_chain }}
+      run: |
+        $missing = @()
+        if (-not $env:WIP) { $missing += 'GCP_WORKLOAD_IDENTITY_PROVIDER' }
+        if (-not $env:RING) { $missing += 'GCP_KMS_KEY_RING' }
+        if (-not $env:ALIAS) { $missing += 'GCP_KMS_KEY_ALIAS' }
+        if (-not $env:CHAIN) { $missing += 'WINDOWS_CODESIGN_CERT_CHAIN' }
+        if ($missing) { throw "PROMPTER_CODESIGN=1 but these repository variables are empty: $($missing -join ', ') (see docs/SIGNING.md)" }
+
+    - name: Authenticate to Google Cloud (code signing)
+      uses: google-github-actions/auth@v3
+      with:
+        workload_identity_provider: ${{ inputs.workload_identity_provider }}
+        service_account: ${{ inputs.service_account }}
+
+    - name: Setup Java x64 (code signing)
+      uses: actions/setup-java@v6
+      with:
+        distribution: temurin
+        java-version: '21'
+        architecture: x64
+
+    # Both downloads are pinned by SHA-256 and re-hashed after every cache restore.
+    - name: Cache signing tools
+      uses: actions/cache@v5
+      with:
+        path: ~/.codesign-tools
+        key: codesign-tools-jsign-7.6-kmsp11-1.9
+
+    - name: Fetch signing tools
+      shell: pwsh
+      env:
+        RING: ${{ inputs.kms_key_ring }}
+        ALIAS: ${{ inputs.key_alias }}
+        CHAIN: ${{ inputs.cert_chain }}
+        TSA: ${{ inputs.tsa_url }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $dir = Join-Path $env:RUNNER_TEMP 'codesign'
+        $dl = Join-Path $HOME '.codesign-tools'
+        New-Item -ItemType Directory -Force $dir, $dl | Out-Null
+        $tools = @(
+          @{ url = 'https://github.com/ebourg/jsign/releases/download/7.6/jsign-7.6.jar'; file = 'jsign.jar'; sha = '6CF58AA080E7FF82656F320CFF8D4A3BFF30408DF8766806DCBA3740DD839FA5' },
+          @{ url = 'https://github.com/GoogleCloudPlatform/kms-integrations/releases/download/pkcs11-v1.9/libkmsp11-1.9-windows-amd64.zip'; file = 'kmsp11.zip'; sha = '2592C65FA78B07F4F112FA137FCCE1F5497BC47907FFCED51AB5AD0F9E3904A0' }
+        )
+        foreach ($t in $tools) {
+          $cached = Join-Path $dl $t.file
+          if (-not (Test-Path $cached) -or (Get-FileHash $cached -Algorithm SHA256).Hash -ne $t.sha) {
+            Invoke-WebRequest $t.url -OutFile $cached
+          }
+          $out = Join-Path $dir $t.file
+          Copy-Item $cached $out -Force
+          if ((Get-FileHash $out -Algorithm SHA256).Hash -ne $t.sha) { throw "checksum mismatch: $($t.url)" }
+        }
+        Expand-Archive (Join-Path $dir 'kmsp11.zip') -DestinationPath $dir -Force
+        $dll = (Join-Path $dir 'libkmsp11-1.9-windows-amd64\kmsp11.dll') -replace '\\', '/'
+        "name = kmsp11`nlibrary = $dll`nslotListIndex = 0`n" | Set-Content -Encoding ascii (Join-Path $dir 'pkcs11.cfg')
+        # generate_certs: jsign fails with a NullPointerException before signing without it.
+        "generate_certs: true`ntokens:`n  - key_ring: `"$env:RING`"`n" | Set-Content -Encoding ascii (Join-Path $dir 'kms.yaml')
+        $env:CHAIN | Set-Content -Encoding ascii (Join-Path $dir 'chain.pem')
+        "JSIGN_JAR=$(Join-Path $dir 'jsign.jar')" | Add-Content $env:GITHUB_ENV
+        "PROMPTER_PKCS11_CFG=$(Join-Path $dir 'pkcs11.cfg')" | Add-Content $env:GITHUB_ENV
+        "KMS_PKCS11_CONFIG=$(Join-Path $dir 'kms.yaml')" | Add-Content $env:GITHUB_ENV
+        "PROMPTER_CODESIGN_CHAIN=$(Join-Path $dir 'chain.pem')" | Add-Content $env:GITHUB_ENV
+        "PROMPTER_CODESIGN_KEY_ALIAS=$env:ALIAS" | Add-Content $env:GITHUB_ENV
+        "PROMPTER_CODESIGN_TSA=$env:TSA" | Add-Content $env:GITHUB_ENV
