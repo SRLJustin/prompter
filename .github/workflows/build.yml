@@ -71,6 +71,8 @@ jobs:
             runner: ${{ vars.PROMPTER_RUNNER_WIN_ARM64 || '"windows-11-arm"' }}
     env:
       PROMPTER_CODESIGN: ${{ vars.PROMPTER_CODESIGN == '1' && '1' || '0' }}
+      # Add/Remove Programs icon URL baked into the installer; empty keeps forge.config.js's default.
+      PROMPTER_ICON_URL: ${{ vars.PROMPTER_ICON_URL }}
     steps:
       - uses: actions/checkout@v6
         with:

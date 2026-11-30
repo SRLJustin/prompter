@@ -126,14 +126,16 @@ For a local signed build, use an Apple ID instead of an API key. Set these varia
 | `PROMPTER_RUNNER_LINUX_ARM64` | `"ubuntu-24.04-arm"` | |
 | `PROMPTER_SMOKE_OPTIONAL` | unset | `1` keeps a failing packaged-app smoke test from failing the build. |
 | `PROMPTER_KEEP_RELEASES` | `3` | How many published releases `prune-releases.yml` leaves untouched. |
+| `PROMPTER_ICON_URL` | this repo's raw `build/icons/icon.ico` | Public URL of the `.ico` Squirrel shows in Add/Remove Programs (see below). |
 
 The repo belongs to the personal account roe69, so RoeLite69's organization runners can't pick up
 its jobs. A self-hosted runner works only after you register it to this repository.
 
-Squirrel shows an icon in Add/Remove Programs. It downloads the icon from `PROMPTER_ICON_URL` at
-build time (an environment variable). The default is this repo's `build/icons/icon.ico` on
-raw.githubusercontent.com. While the repo is private, that download fails without an error and
-no icon is shown.
+Squirrel shows an icon in Add/Remove Programs. The installer stores a URL for it and Squirrel
+downloads the icon when it installs the app. The URL comes from the `PROMPTER_ICON_URL` repository
+variable (or environment variable, for a local build). The default is this repo's
+`build/icons/icon.ico` on raw.githubusercontent.com. While the repo is private, that download
+fails without an error and no icon is shown, so point the variable at a public copy of the icon.
 
 ## Building locally (unsigned)
 
