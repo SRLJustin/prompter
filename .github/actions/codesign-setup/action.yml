@@ -15,14 +15,14 @@ inputs:
       workflows pass the GCP_WORKLOAD_IDENTITY_PROVIDER repository variable
       when it is set.
     required: false
-    default: projects/327472973067/locations/global/workloadIdentityPools/github/providers/installer-src
+    default: projects/327472973067/locations/global/workloadIdentityPools/github/providers/prompter
 runs:
   using: composite
   steps:
     - name: Authenticate to Google Cloud (code signing)
       uses: google-github-actions/auth@v3
       with:
-        workload_identity_provider: ${{ inputs.workload_identity_provider || 'projects/327472973067/locations/global/workloadIdentityPools/github/providers/installer-src' }}
+        workload_identity_provider: ${{ inputs.workload_identity_provider || 'projects/327472973067/locations/global/workloadIdentityPools/github/providers/prompter' }}
 
     - name: Setup Java x64 (code signing)
       uses: actions/setup-java@v6

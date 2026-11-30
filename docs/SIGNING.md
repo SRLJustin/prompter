@@ -36,46 +36,45 @@ These files are the same as installer-src's. Only the `ROELITE_*` environment na
   Each file must be `Valid`, have a subject containing `Roelof Solutions Pty Ltd`, and be timestamped.
   `build-exe.yml` builds unsigned, as installer-src's does.
 
-### What the owner must configure
+### Google Cloud setup (done 2026-12-01)
 
-1. **Let the workload identity provider accept this repository.** The action uses installer-src's provider
-   by default:
-   `projects/327472973067/locations/global/workloadIdentityPools/github/providers/installer-src`.
-   Its attribute condition accepts only installer-src on `refs/heads/main`. Extend the condition so it also
-   accepts `roe69/prompter` on the refs Prompter builds from (`refs/heads/main`). For example:
+Prompter follows the same per-repository pattern as installer-src, managers, specter-services and
+roesnip: its own workload identity provider plus two role bindings for its principal.
 
-   ```sh
-   gcloud iam workload-identity-pools providers update-oidc installer-src \
-     --project=<project of pool 327472973067> --location=global --workload-identity-pool=github \
-     --attribute-condition="(assertion.repository == 'RoeLite69/installer-src' || assertion.repository == 'roe69/prompter') && assertion.ref == 'refs/heads/main'"
-   ```
+- **Provider** `prompter` in pool `github` (project `roelite-codesign`, number 327472973067), issuer
+  `https://token.actions.githubusercontent.com`, mapping
+  `google.subject=assertion.sub,attribute.repository=assertion.repository`, condition
+  `assertion.repository == 'roe69/prompter' && assertion.ref == 'refs/heads/main'`. The codesign action
+  uses it by default:
+  `projects/327472973067/locations/global/workloadIdentityPools/github/providers/prompter`.
+- **Roles** for
+  `principalSet://iam.googleapis.com/projects/327472973067/locations/global/workloadIdentityPools/github/attribute.repository/roe69/prompter`:
+  - `roles/cloudkms.signerVerifier` on key `RoeLite-27`, to sign.
+  - `roles/cloudkms.viewer` on key ring `codesign-keyring`, because kmsp11 lists the ring to find the key.
 
-   Copy the existing installer-src clause exactly as the provider shows it now (`gcloud ... providers describe installer-src`), and add the `roe69/prompter` clause with
-   `||`. The mapping must include `attribute.repository=assertion.repository`.
+  Nothing is granted at project level.
 
-   Alternatively, create a separate provider in the same pool for `roe69/prompter`. Then set the
-   repository variable `GCP_WORKLOAD_IDENTITY_PROVIDER` to its full resource name. The workflow passes
-   that variable to the action and falls back to installer-src's provider when it is unset.
+To recreate it (for example in a fork owned by someone else, with their own key):
 
-2. **Let this repository's principal sign with the key.** On key `RoeLite-27` (or on the key ring), grant
-   the following to
-   `principalSet://iam.googleapis.com/projects/327472973067/locations/global/workloadIdentityPools/github/attribute.repository/roe69/prompter`:
-   - `roles/cloudkms.signer`, to sign.
-   - `roles/cloudkms.viewer`, because kmsp11 lists the key ring to find the key.
+```sh
+gcloud iam workload-identity-pools providers create-oidc prompter \
+  --workload-identity-pool=github --location=global --project=roelite-codesign \
+  --issuer-uri=https://token.actions.githubusercontent.com \
+  --attribute-mapping='google.subject=assertion.sub,attribute.repository=assertion.repository' \
+  --attribute-condition="assertion.repository == 'roe69/prompter' && assertion.ref == 'refs/heads/main'"
+M="principalSet://iam.googleapis.com/projects/327472973067/locations/global/workloadIdentityPools/github/attribute.repository/roe69/prompter"
+gcloud kms keys add-iam-policy-binding RoeLite-27 --project=roelite-codesign \
+  --location=australia-southeast2 --keyring=codesign-keyring --member="$M" --role=roles/cloudkms.signerVerifier
+gcloud kms keyrings add-iam-policy-binding codesign-keyring --project=roelite-codesign \
+  --location=australia-southeast2 --member="$M" --role=roles/cloudkms.viewer
+```
 
-   ```sh
-   for role in roles/cloudkms.signer roles/cloudkms.viewer; do
-     gcloud kms keys add-iam-policy-binding RoeLite-27 --project=roelite-codesign \
-       --location=australia-southeast2 --keyring=codesign-keyring \
-       --member="principalSet://iam.googleapis.com/projects/327472973067/locations/global/workloadIdentityPools/github/attribute.repository/roe69/prompter" \
-       --role="$role"
-   done
-   ```
+Keep the condition as tight as this (repository + `refs/heads/main`): the principalSet is per repository
+across the whole pool, so a looser condition would let more refs sign.
 
-3. **Optional repository variables.**
-   - `GCP_WORKLOAD_IDENTITY_PROVIDER`: only needed for a separate provider.
-   - `PROMPTER_CODESIGN=0`: makes `build-all.yml` build Windows unsigned until steps 1 and 2 are done.
-     Without it, the signing step fails the Windows jobs.
+Optional repository variables:
+- `GCP_WORKLOAD_IDENTITY_PROVIDER`: a different provider's full resource name (forks with their own setup).
+- `PROMPTER_CODESIGN=0`: build Windows unsigned (for example in a fork without signing).
 
 No secrets are needed for signing. Release publishing has its own optional variable and secret, listed in
 [BUILDING.md](BUILDING.md).
