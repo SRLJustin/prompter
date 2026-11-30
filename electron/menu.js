@@ -8,12 +8,23 @@ const { app, Menu, shell } = require('electron');
 
 const REPO = 'https://github.com/roe69/prompter';
 
-function buildMenu({ send, openDataDir }) {
+function buildMenu({ send, openDataDir, checkForUpdates }) {
   const isMac = process.platform === 'darwin';
   const cmd = (label, accelerator, name) => ({ label, accelerator, registerAccelerator: false, click: () => send(name) });
 
+  const updates = checkForUpdates ? [{ label: 'Check for Updates…', click: () => checkForUpdates() }] : [];
+
   const template = [
-    ...(isMac ? [{ role: 'appMenu' }] : []),
+    // macOS: the standard app menu, with Check for Updates under About as Mac apps put it.
+    ...(isMac ? [{
+      label: app.name,
+      submenu: [
+        { role: 'about' }, ...updates, { type: 'separator' },
+        { role: 'services' }, { type: 'separator' },
+        { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' },
+        { role: 'quit' },
+      ],
+    }] : []),
     {
       label: 'File',
       submenu: [
@@ -50,7 +61,7 @@ function buildMenu({ send, openDataDir }) {
         { label: 'Add a Provider (Contributing)', click: () => shell.openExternal(`${REPO}/blob/main/CONTRIBUTING.md`) },
         { type: 'separator' },
         { label: 'Claude Code Documentation', click: () => shell.openExternal('https://docs.claude.com/en/docs/claude-code/overview') },
-        ...(isMac ? [] : [{ type: 'separator' }, { label: `About ${app.name}`, click: () => app.showAboutPanel() }]),
+        ...(isMac ? [] : [{ type: 'separator' }, ...updates, { label: `About ${app.name}`, click: () => app.showAboutPanel() }]),
       ],
     },
   ];

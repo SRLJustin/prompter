@@ -17,6 +17,7 @@ const STATIC = {
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/panes.js': ['panes.js', 'text/javascript; charset=utf-8'],
   '/theme.js': ['theme.js', 'text/javascript; charset=utf-8'],
+  '/updates.js': ['updates.js', 'text/javascript; charset=utf-8'],
   '/app.css': ['app.css', 'text/css; charset=utf-8'],
   // Context menus: the core and one file per surface family (src/web/contextmenu/).
   ...Object.fromEntries(['menu', 'actions', 'sidebar', 'thread', 'composer', 'panes'].map(n => [`/contextmenu/${n}.js`, [`contextmenu/${n}.js`, 'text/javascript; charset=utf-8']])),

@@ -44,7 +44,7 @@ contextBridge.exposeInMainWorld('prompter', {
   openFolder: dir => invoke('prompter:open-folder', String(dir || '')),
   /** Open an http(s) or mailto link in the system browser / mail app. */
   openExternal: url => invoke('prompter:open-external', String(url || '')),
-  /** Menu commands (toggle-terminal, new-terminal, toggle-browser) sent by the app menu. */
+  /** Menu commands (toggle-terminal, new-terminal, toggle-browser, check-updates) sent by the app menu. */
   onCommand,
 
   menu: {
@@ -108,6 +108,20 @@ contextBridge.exposeInMainWorld('prompter', {
     } : null),
     /** Tab list updates: { tabs: [{ id, url, title, loading, canGoBack, canGoForward }], activeId, reveal } */
     onState: cb => subscribe('prompter:browser-state', cb),
+  },
+
+  /** Self-updater (docs/UPDATES.md). Every call resolves with the updater's public state. */
+  updates: {
+    state: () => invoke('prompter:updates', 'state'),
+    check: () => invoke('prompter:updates', 'check'),
+    install: () => invoke('prompter:updates', 'install'),
+    releaseNotes: () => invoke('prompter:updates', 'notes'),
+    dismiss: () => invoke('prompter:updates', 'dismiss'),
+    setPrefs: p => invoke('prompter:updates', 'prefs', { channel: p && p.channel != null ? String(p.channel) : undefined, autoCheck: p && p.autoCheck != null ? !!p.autoCheck : undefined }),
+    /** Saved encrypted in the data dir; never readable back. */
+    setToken: t => invoke('prompter:updates', 'setToken', String(t || '')),
+    clearToken: () => invoke('prompter:updates', 'clearToken'),
+    onState: cb => subscribe('prompter:update-state', cb),
   },
 
   terminal: {

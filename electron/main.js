@@ -6,7 +6,7 @@
 // touches the CLI's credentials. Also hosts the in-app browser pane (WebContentsViews), while
 // terminals run in the server's pseudo-terminals (node-pty).
 
-const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeImage, nativeTheme, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeImage, nativeTheme, safeStorage, session, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { createBrowserPane, isWebUrl, isLocalDevUrl } = require('./browserPane');
@@ -15,6 +15,7 @@ const { buildMenu } = require('./menu');
 const { importLoginPath } = require('./loginPath');
 const contextMenu = require('./contextMenu');
 const { createMcpBridge, smokeMcp } = require('./mcp-bridge');
+const { createUpdater } = require('./updater');
 const { isExecutable } = require('../src/server/files');
 
 const APP_ID = 'com.roe69.prompter';
@@ -26,6 +27,7 @@ let appOrigin = null;  // http://127.0.0.1:<port>
 let win = null;
 let pane = null;
 let appMenus = null;   // native edit menus for the app window (contextMenu.attachAppMenus)
+let updater = null;    // self-updater (electron/updater, docs/UPDATES.md)
 let quitting = false;
 
 // PROMPTER_DATA_DIR moves all app data (state, scratch folders, window state, browser profile)
@@ -264,6 +266,12 @@ function registerIpc() {
     }
     throw new Error('unknown dialog op');
   }));
+  // Self-updater (docs/UPDATES.md): state, check, install, release notes, channel/auto-check,
+  // GitHub token. The token is validated and encrypted in the main process and never returned.
+  ipcMain.handle('prompter:updates', guard((op, arg) => {
+    if (!updater) throw new Error('updater unavailable');
+    return updater.handle(String(op), op === 'setToken' ? String(arg || '') : arg && typeof arg === 'object' ? { channel: arg.channel == null ? undefined : String(arg.channel), autoCheck: arg.autoCheck == null ? undefined : !!arg.autoCheck } : undefined);
+  }));
 }
 
 function registerShutdown() {
@@ -301,14 +309,18 @@ function main() {
     }
     appOrigin = new URL(server.url).origin;
     lockDownSession();
+    updater = createUpdater({ app, dialog, shell, safeStorage, dataDir: app.getPath('userData'), send, getWindow: () => win, smoke: SMOKE });
     registerIpc();
     Menu.setApplicationMenu(buildMenu({
       send: name => send('prompter:command', name),
       openDataDir: () => openFolder(app.getPath('userData')).catch(() => {}),
+      // The page runs the check so its result shows as a toast / banner like a Settings check.
+      checkForUpdates: () => send('prompter:command', 'check-updates'),
     }));
     createWindow(state);
     app.on('activate', () => { if (!win) createWindow(state); });
     if (SMOKE) runSmoke();
+    else updater.start();
   });
 }
 

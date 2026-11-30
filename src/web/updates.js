@@ -1,0 +1,143 @@
+// Prompter self-updater UI (desktop only): the "update available" banner, the Updates section
+// in Settings, and the app menu's Check for Updates. The work happens in the main process
+// (electron/updater, docs/UPDATES.md); this file only shows its state and forwards clicks.
+// Uses app.js globals ($, esc, toast, icon, BRIDGE).
+'use strict';
+
+(() => {
+  const U = BRIDGE && BRIDGE.updates;
+  if (!U) { window.renderUpdatesSection = () => {}; return; }
+  let st = null;
+
+  const KIND = {
+    squirrel: 'Windows installer', 'win-other': 'unpacked Windows build', appimage: 'AppImage', deb: '.deb package', rpm: '.rpm package',
+    linux: 'unpacked Linux build (updates are downloaded from the release page)', mac: 'macOS app', 'mac-dmg': 'macOS app (opens the disk image to update)', source: 'running from source (use git pull)', unsupported: 'unsupported platform',
+  };
+  const CHANNELS = [['auto', 'Automatic: stable once one exists, pre-releases until then'], ['stable', 'Stable releases only'], ['prerelease', 'Pre-releases too']];
+  const pct = p => (p && p.total ? Math.min(100, Math.round(p.received / p.total * 100)) : 0);
+  const ago = t => { if (!t) return ''; const s = Math.round((Date.now() - t) / 1000); return s < 60 ? 'just now' : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : new Date(t).toLocaleString(); };
+
+  // ---------- banner ----------
+  const banner = document.createElement('div');
+  banner.id = 'updBanner';
+  banner.setAttribute('role', 'status');
+  banner.setAttribute('aria-live', 'polite');
+  document.body.appendChild(banner);
+
+  function renderBanner() {
+    const s = st, a = s && s.available;
+    let html = '';
+    if (s && s.enabled) {
+      const v = a ? esc(a.version) : '';
+      if (s.phase === 'available' && a && !s.dismissed) {
+        const self = !s.install || s.install.selfInstall;
+        html = `<div class="ut"><b>Prompter ${v} is available${a.prerelease ? ' <em>pre-release</em>' : ''}</b><small>You have ${esc(s.current)}</small></div>
+          <div class="ub"><button class="pill upd-go" data-upd="install">${icon('refresh')}${self ? 'Update' : 'Download'}</button><button class="linkbtn" data-upd="notes">Release notes</button><button class="linkbtn" data-upd="dismiss">Later</button></div>`;
+      } else if (s.phase === 'downloading') {
+        html = `<div class="ut"><b>Downloading Prompter ${v}…</b><small>${s.progress && s.progress.total ? pct(s.progress) + '%' : ''}</small></div><div class="ubar"><i style="width:${pct(s.progress)}%"></i></div>`;
+      } else if (s.phase === 'verifying') {
+        html = `<div class="ut"><b>Verifying Prompter ${v}…</b><small>checksum${navigator.userAgent.includes('Windows') ? ' and signature' : ''}</small></div>`;
+      } else if (s.phase === 'installing') {
+        html = `<div class="ut"><b>Installing Prompter ${v}…</b><small>Prompter restarts when it is done</small></div>`;
+      } else if (s.phase === 'ready') {
+        html = `<div class="ut"><b>Prompter ${v} disk image opened</b><small>Quit Prompter, then drag it to Applications</small></div><div class="ub"><button class="linkbtn" data-upd="dismiss">Dismiss</button></div>`;
+      } else if (s.phase === 'error') {
+        html = `<div class="ut"><b>Update failed</b><small>${esc(s.error || '')}</small></div><div class="ub">${a ? '<button class="pill" data-upd="install">Retry</button>' : ''}<button class="linkbtn" data-upd="dismiss">Dismiss</button></div>`;
+      }
+    }
+    banner.innerHTML = html;
+    banner.classList.toggle('on', !!html);
+  }
+
+  banner.addEventListener('click', async e => {
+    const b = e.target.closest('[data-upd]');
+    if (!b) return;
+    try {
+      if (b.dataset.upd === 'install') update(await U.install());
+      else if (b.dataset.upd === 'notes') await U.releaseNotes();
+      else if (b.dataset.upd === 'dismiss') update(await U.dismiss());
+    } catch (err) { toast(err.message || String(err)); }
+  });
+
+  // ---------- Settings > Updates ----------
+  function authLine(s) {
+    const a = s.auth || {};
+    const used = { token: 'your saved token', gh: 'your GitHub CLI login', anonymous: 'no sign-in' }[a.lastSource];
+    let now;
+    if (a.token) now = 'Saved token (encrypted in the data folder)';
+    else if (a.ghSignedIn) now = 'GitHub CLI login (<code>gh</code>)';
+    else if (a.ghInstalled) now = 'Anonymous: GitHub CLI installed but signed out (run <code>gh auth login</code>)';
+    else now = 'Anonymous (enough once the repository is public)';
+    return `${now}${used ? `<br><span class="note">The last check used ${used}.</span>` : ''}`;
+  }
+
+  function renderSection() {
+    const el = document.getElementById('updSection');
+    if (!el) return;
+    if (!st) { el.innerHTML = '<h4>Updates</h4><div class="note">Loading…</div>'; return; }
+    const s = st, a = s.auth || {}, lc = s.lastCheck;
+    // A state push mid-typing must not wipe a half-pasted token.
+    const typed = document.getElementById('updToken'), keep = typed ? typed.value : '', hadFocus = typed && document.activeElement === typed;
+    if (!s.enabled) { el.innerHTML = '<h4>Updates</h4><div class="note">Updates are turned off (PROMPTER_UPDATE_DISABLE=1).</div>'; return; }
+    const kind = s.install ? KIND[s.install.kind] || s.install.kind : '';
+    const tokenRow = a.token
+      ? `<div style="display:flex;gap:8px;align-items:center"><span class="note">A token is saved.</span><button class="linkbtn" id="updTokenClear">Remove token</button></div>`
+      : a.tokenStorage
+        ? `<div style="display:flex;gap:8px;align-items:center"><input class="fi" id="updToken" type="password" autocomplete="off" spellcheck="false" placeholder="github_pat_… (Contents: read on ${esc(s.repo)})" style="max-width:340px"><button class="pill" id="updTokenSave">Save token</button></div>`
+        : '<span class="note">No secure storage on this system for a token; use <code>gh auth login</code>.</span>';
+    el.innerHTML = `<h4>Updates <span>GitHub Releases of ${esc(s.repo)}${s.repoFrom === 'env' ? ' (PROMPTER_UPDATE_REPO)' : ''}</span></h4>
+      <div class="sgrid" style="margin-bottom:10px">
+        <label>Version</label><div>${esc(s.current)}${kind ? ` <span class="note">· ${esc(kind)}</span>` : ''}</div>
+        <label>Channel</label><select class="fi" id="updChannel" style="max-width:420px">${CHANNELS.map(([v, t]) => `<option value="${v}" ${s.channel === v ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
+        <label>Check automatically</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="updAuto" ${s.autoCheck ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>At startup and every 6 hours<br><span class="note">Prompter only tells you; it never installs without your click.</span></span></label>
+        <label>GitHub access</label><div>${authLine(s)}</div>
+        <label>GitHub token</label>${tokenRow}
+        <label>Last check</label><div class="${lc && !lc.ok ? 'note warn' : ''}">${lc ? `${esc(lc.message)} <span class="note">· ${esc(ago(lc.at))}${s.effectiveChannel ? ` · ${esc(s.effectiveChannel)} channel` : ''}</span>` : '<span class="note">Not checked yet</span>'}</div>
+      </div>
+      <div class="acctrow"><div class="note">A private repository needs read access: sign in with <code>gh auth login</code>, or paste a fine-grained token with Contents: read on ${esc(s.repo)}. The token is encrypted with the system keychain and only sent to api.github.com.</div><span class="sp"></span><button class="pill" id="updCheck">${icon('refresh')}${s.phase === 'checking' ? 'Checking…' : 'Check for updates'}</button></div>`;
+    const again = document.getElementById('updToken');
+    if (again && keep) { again.value = keep; if (hadFocus) again.focus(); }
+  }
+
+  const modal = document.getElementById('setModal');
+  modal.addEventListener('change', async e => {
+    try {
+      if (e.target.id === 'updChannel') { update(await U.setPrefs({ channel: e.target.value })); toast('Update channel saved'); }
+      else if (e.target.id === 'updAuto') { update(await U.setPrefs({ autoCheck: e.target.checked })); toast(e.target.checked ? 'Prompter checks for updates automatically' : 'Automatic update checks are off'); }
+    } catch (err) { toast(err.message || String(err)); }
+  });
+  modal.addEventListener('click', async e => {
+    try {
+      if (e.target.closest('#updCheck')) await manualCheck();
+      else if (e.target.closest('#updTokenSave')) {
+        const inp = document.getElementById('updToken');
+        const t = inp ? inp.value.trim() : '';
+        if (!t) return;
+        if (inp) inp.value = '';
+        const s = await U.setToken(t);
+        update(s); toast('Token saved'); reportCheck(s);
+      } else if (e.target.closest('#updTokenClear')) { update(await U.clearToken()); toast('Token removed'); }
+    } catch (err) { toast(err.message || String(err), { ms: 6000 }); }
+  });
+
+  function reportCheck(s) {
+    const lc = s && s.lastCheck;
+    if (!lc) return;
+    if (!lc.ok) toast(lc.message, { ms: 7000 });
+    else if (s.phase !== 'available') toast(`Prompter ${s.current} is up to date`);
+  }
+
+  async function manualCheck() {
+    if (st) { st.phase = 'checking'; renderSection(); }
+    const s = await U.check();
+    update(s);
+    reportCheck(s);
+  }
+
+  function update(s) { if (!s) return; st = s; renderBanner(); renderSection(); }
+
+  U.onState(update);
+  if (BRIDGE.onCommand) BRIDGE.onCommand(name => { if (name === 'check-updates') manualCheck().catch(err => toast(err.message || String(err))); });
+  window.renderUpdatesSection = () => { renderSection(); U.state().then(update, () => {}); };
+  U.state().then(update, () => {});
+})();
