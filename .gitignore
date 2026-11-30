@@ -1,0 +1,6 @@
+node_modules/
+out/
+dist/
+state.json
+*.log
+.DS_Store

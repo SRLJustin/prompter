@@ -1,0 +1,9 @@
+{
+  "name": "Claude Deck",
+  "short_name": "Deck",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#1d1c1a",
+  "theme_color": "#1d1c1a",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}
