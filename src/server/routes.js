@@ -33,7 +33,7 @@ function json(res, code, obj) { res.writeHead(code, { 'Content-Type': 'applicati
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let b = '';
-    req.on('data', c => { b += c; if (b.length > 5e6) req.destroy(); });
+    req.on('data', c => { b += c; if (b.length > 5e6) { reject(new Error('request body too large')); req.destroy(); } });
     req.on('end', () => { try { resolve(b ? JSON.parse(b) : {}); } catch (e) { reject(e); } });
     req.on('error', reject);
   });
