@@ -6,7 +6,10 @@ const fs = require('fs');
 const path = require('path');
 
 const DEFAULTS = () => ({ rateLimit: null, pins: [], pinnedAt: {}, archived: [], modelStatus: {}, prefs: {} });
-const DEFAULT_PREFS = { unpinAfterHours: 24, autoTrust: true };
+// theme: 'system' | 'dark' | 'light'. cacheWarn: what the cold-cache warning shows ('both' =
+// % of plan limit with $ in brackets, 'pct', 'usd', 'off'). confirmAboveTokens: ask for a second
+// Send when a cold reply re-sends at least this many tokens (0 = never ask).
+const DEFAULT_PREFS = { unpinAfterHours: 24, autoTrust: true, theme: 'dark', cacheWarn: 'both', confirmAboveTokens: 50000 };
 
 function createStore(dataDir) {
   const file = path.join(dataDir, 'state.json');
@@ -14,6 +17,9 @@ function createStore(dataDir) {
   try { state = Object.assign(state, JSON.parse(fs.readFileSync(file, 'utf8'))); } catch {}
   state.pinnedAt = state.pinnedAt || {};
   state.prefs = Object.assign({}, DEFAULT_PREFS, state.prefs || {});
+  // Older versions stored the CLI's raw rate-limit payloads (fractions and integers mixed);
+  // only the normalized { windows } shape is understood now.
+  if (state.rateLimit && !Array.isArray(state.rateLimit.windows)) state.rateLimit = null;
   for (const id of state.pins) if (!state.pinnedAt[id]) state.pinnedAt[id] = Date.now();
 
   function save() {
@@ -50,4 +56,4 @@ function createStore(dataDir) {
   return { get state() { return state; }, file, save, setListFlag, expirePins };
 }
 
-module.exports = { createStore };
+module.exports = { createStore, DEFAULT_PREFS };

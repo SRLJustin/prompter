@@ -15,8 +15,10 @@ test('stream parser maps CLI events to UI events', () => {
   const d = parse(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'hi' } } }));
   assert.deepStrictEqual(d.events, [{ type: 'delta', kind: 'text', text: 'hi' }]);
   assert.deepStrictEqual(parse('not json').events, []);
-  const rl = parse(JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { a: 1 } }));
-  assert.deepStrictEqual(rl.rateLimit, { a: 1 });
+  assert.strictEqual(parse(JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { a: 1 } })).rateLimit, null);
+  const rl = parse(JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { utilization: 0.31, unifiedWindows: { seven_day: { utilization: 0.31, resetsAt: 1796583600 } } } }));
+  assert.strictEqual(rl.rateLimit.windows[0].percent, 31); // fraction -> percent on ingest
+  assert.strictEqual(rl.rateLimit.windows[0].resetsAt, 1796583600e3);
 });
 
 test('help parser finds flags and marks managed ones', () => {
@@ -54,4 +56,30 @@ test('long system prompts go through a temp file that is removed afterwards', as
   removeTempFiles(built.tempFiles);
   await new Promise(r => setTimeout(r, 50));
   assert.ok(!fs.existsSync(built.tempFiles[0]));
+});
+
+test('get_usage limits normalize to 0..100 windows, scoped ones keyed by model', () => {
+  const { fromGetUsage, fromRateLimitEvent } = require('../src/server/providers/claude/limits');
+  const w = fromGetUsage({
+    seven_day: { utilization: 32, resets_at: '2026-12-06T19:00:00Z' },
+    limits: [
+      { kind: 'weekly_all', group: 'weekly', percent: 32, resets_at: '2026-12-06T19:00:00Z', scope: null, is_active: false },
+      { kind: 'weekly_scoped', group: 'weekly', percent: 56, resets_at: '2026-12-06T19:00:00Z', scope: { model: { id: null, display_name: 'Fable' } }, is_active: true },
+    ],
+  });
+  assert.strictEqual(w.length, 2);
+  assert.deepStrictEqual(w.map(x => [x.label, x.short, x.percent, x.scopeMatch, x.active]), [['Weekly', 'weekly', 32, null, false], ['Weekly · Fable', 'weekly Fable', 56, 'fable', true]]);
+  assert.strictEqual(w[0].resetsAt - w[0].startedAt, 7 * 86400e3);
+  // A utilization of exactly 1 means 100% from the event and 1% from get_usage; never confused.
+  assert.strictEqual(fromRateLimitEvent({ utilization: 1, rateLimitType: 'five_hour', resetsAt: 1 })[0].percent, 100);
+  assert.strictEqual(fromGetUsage({ five_hour: { utilization: 1, resets_at: null } })[0].percent, 1);
+  assert.strictEqual(fromGetUsage({ five_hour: { utilization: 1 } })[0].label, 'Session (5h)');
+});
+
+test('billing mode: only claude.ai logins on the first-party API are subscription-limited', () => {
+  const { billingMode } = require('../src/server/providers/claude/plan');
+  assert.strictEqual(billingMode({ authMethod: 'claude.ai', apiProvider: 'firstParty' }), 'subscription');
+  assert.strictEqual(billingMode({ authMethod: 'claude.ai', apiProvider: 'bedrock' }), 'api');
+  assert.strictEqual(billingMode({ authMethod: 'api_key', apiProvider: 'firstParty' }), 'api');
+  assert.strictEqual(billingMode(null), 'unknown');
 });

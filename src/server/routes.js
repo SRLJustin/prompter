@@ -155,6 +155,19 @@ function createRouter(ctx) {
     if (req.method === 'POST' && p === '/api/prefs') {
       const b = await readBody(req);
       if (b.autoTrust != null) store.state.prefs.autoTrust = !!b.autoTrust;
+      if (b.theme != null) {
+        if (!['system', 'dark', 'light'].includes(b.theme)) return json(res, 400, { error: 'theme must be system, dark or light' });
+        store.state.prefs.theme = b.theme;
+      }
+      if (b.cacheWarn != null) {
+        if (!['both', 'pct', 'usd', 'off'].includes(b.cacheWarn)) return json(res, 400, { error: 'cacheWarn must be both, pct, usd or off' });
+        store.state.prefs.cacheWarn = b.cacheWarn;
+      }
+      if (b.confirmAboveTokens != null) {
+        const n = Number(b.confirmAboveTokens);
+        if (!(Number.isFinite(n) && n >= 0 && n <= 1e8)) return json(res, 400, { error: 'token threshold must be 0 or more' });
+        store.state.prefs.confirmAboveTokens = Math.round(n);
+      }
       if (b.unpinAfterHours != null) {
         const h = Number(b.unpinAfterHours);
         if (!(h >= 0 && h <= 24 * 365)) return json(res, 400, { error: 'hours must be 0 or more' });
@@ -164,6 +177,7 @@ function createRouter(ctx) {
       return json(res, 200, store.state.prefs);
     }
     if (req.method === 'GET' && p === '/api/limits') return json(res, 200, { rateLimit: store.state.rateLimit });
+    if (req.method === 'GET' && p === '/api/plan') return lacks('plan') ? unsupported() : json(res, 200, await provider.plan(url.searchParams.has('refresh')));
     if (req.method === 'GET' && p === '/api/auth') return lacks('authStatus') ? unsupported() : json(res, 200, await provider.authStatus());
     if (req.method === 'GET' && p === '/api/prompts') return lacks('capturedPrompts') ? unsupported() : json(res, 200, provider.capturedPrompts());
     if (req.method === 'GET' && p === '/api/sessions') {

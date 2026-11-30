@@ -44,7 +44,7 @@ test('optional provider members that are missing answer 501, not 500', async () 
     ['POST', '/api/models/probe', { id: 'x' }], ['POST', '/api/settings', { text: '{}' }],
     ['GET', '/api/session/abcdefgh-1/cost'], ['GET', '/api/session/abcdefgh-1/prompt'],
     ['GET', '/api/session/abcdefgh-1/usage'], ['POST', '/api/session/abcdefgh-1/rename', { title: 't' }],
-    ['POST', '/api/session/abcdefgh-1/trash'], ['POST', '/api/term', { kind: 'agent' }],
+    ['POST', '/api/session/abcdefgh-1/trash'], ['POST', '/api/term', { kind: 'agent' }], ['GET', '/api/plan'],
   ]) {
     const r = await call(method, url, body);
     assert.strictEqual(r.status, 501, `${method} ${url} -> ${r.status}`);
@@ -60,4 +60,14 @@ test('session ids from the URL are validated before the provider looks them up',
   assert.strictEqual((await call('GET', '/api/session/abcdefgh-2')).status, 404);
   assert.strictEqual((await call('GET', '/api/session/abcdefgh-1')).status, 200);
   assert.strictEqual((await call('POST', '/api/send', { text: 'hi', sessionId: '--help' })).status, 400);
+});
+
+test('prefs validate theme, cache warning and token threshold', async () => {
+  const { call } = setup();
+  assert.strictEqual((await call('POST', '/api/prefs', { theme: 'neon' })).status, 400);
+  assert.strictEqual((await call('POST', '/api/prefs', { cacheWarn: 'loud' })).status, 400);
+  assert.strictEqual((await call('POST', '/api/prefs', { confirmAboveTokens: -5 })).status, 400);
+  const r = await call('POST', '/api/prefs', { theme: 'light', cacheWarn: 'pct', confirmAboveTokens: 0 });
+  assert.strictEqual(r.status, 200);
+  assert.deepStrictEqual([r.json.theme, r.json.cacheWarn, r.json.confirmAboveTokens], ['light', 'pct', 0]);
 });

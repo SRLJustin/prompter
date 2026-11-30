@@ -5,6 +5,8 @@
 // The parser also reports the session id, the slash command list and rate-limit info so the
 // server can track them without knowing the CLI's format.
 
+const { fromRateLimitEvent, snapshot } = require('./limits');
+
 function createTurnParser() {
   return function parseLine(line) {
     const out = { events: [] };
@@ -22,7 +24,8 @@ function createTurnParser() {
         else if (se.delta.type === 'thinking_delta') out.events.push({ type: 'delta', kind: 'thinking', text: se.delta.thinking });
       }
     } else if (ev.type === 'rate_limit_event' && ev.rate_limit_info) {
-      out.rateLimit = ev.rate_limit_info;
+      // Normalized here: this event's utilization is a 0..1 fraction, get_usage's is 0..100.
+      out.rateLimit = snapshot(fromRateLimitEvent(ev.rate_limit_info), 'rate_limit_event');
     } else if (ev.type === 'assistant' || ev.type === 'user') {
       if (ev.parent_tool_use_id) return out;
       out.events.push({ type: ev.type, message: ev.message });

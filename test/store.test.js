@@ -15,3 +15,15 @@ test('state persists in the data dir', () => {
   assert.strictEqual(again.state.prefs.autoTrust, true);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('old raw rate-limit payloads are dropped; prefs gain defaults', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-test-'));
+  fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ rateLimit: { utilization: 0.31 }, prefs: { autoTrust: false } }));
+  const s = createStore(dir);
+  assert.strictEqual(s.state.rateLimit, null);
+  assert.strictEqual(s.state.prefs.autoTrust, false);
+  assert.strictEqual(s.state.prefs.cacheWarn, 'both');
+  assert.strictEqual(s.state.prefs.confirmAboveTokens, 50000);
+  assert.strictEqual(s.state.prefs.theme, 'dark');
+  fs.rmSync(dir, { recursive: true, force: true });
+});

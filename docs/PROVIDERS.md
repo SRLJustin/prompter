@@ -71,6 +71,7 @@ The Claude provider sets all of these to `true`:
 | `costs` | API-equivalent cost display | `transcript().cost`, `sessionCost` |
 | `contextUsage` | Context usage ring | `sessionUsage` |
 | `rateLimits` | Plan usage bars | `rateLimit` from the turn parser, `sessionUsage` |
+| `planLimits` | Plan usage from the provider, and the cold-cache warning as "≈X% of your limit" | `plan` |
 | `instructions` | Instruction sets / system prompt choice | `buildTurn` options |
 | `capturedPrompts` | Captured system prompts | `capturedPrompts`, `sessionPrompt` |
 | `settingsFile` | Settings editor | `readSettings`, `saveSettings`, `setSettingKeys` |
@@ -147,7 +148,7 @@ Returns a parser for one turn. The server splits stdout into lines and calls it 
 | `events` | UI events to broadcast, in order (below). |
 | `sessionId` | The session id once the CLI reports it. For a new session the server pins it and marks it busy. |
 | `commands` | Slash commands the CLI supports in this mode (`GET /api/commands`). |
-| `rateLimit` | Plan usage info. Stored in `state.rateLimit` and shown in the sidebar. |
+| `rateLimit` | Plan usage: `{ windows: LimitWindow[], source }`, every `percent` on a 0..100 scale (convert fractions yourself; never mix scales in one field). Stored in `state.rateLimit` and shown in the sidebar. `LimitWindow` is documented in `src/server/providers/index.js`. |
 
 UI events:
 
@@ -183,6 +184,7 @@ Leave out what your CLI can't do and set the matching capability to `false`. A r
 | `probeModel(id)` | `POST /api/models/probe` | Queue an access check. Must go through the user's own CLI. |
 | `flags()` | `GET /api/flags` | CLI flags for the advanced options modal: `[{ flag, aliases, arg, description, takesValue, variadic, managed, blocked }]`. Flags with `blocked` are filtered out. |
 | `capturedPrompts()` | `GET /api/prompts` | Captured system prompts, with a `label` each. |
+| `plan(force)` | `GET /api/plan` | `{ billing: 'subscription' \| 'api' \| 'unknown', subscriptionType, limits: LimitWindow[], at }`. Each limit may carry `usdPerPercent`, the API-priced dollars that use 1% of it, calibrated from the user's own local history; leave it `null` until there is enough signal. `scopeMatch` names the model-id part a model-scoped window applies to. Must not make a model call. Cache it. |
 | `authStatus()` | `GET /api/auth` | `{ text, json }` from the CLI's own status command. Never read credential files to work this out. |
 | `readSettings()` | `GET /api/settings` | `{ path, text, json }` for the CLI's user settings file. |
 | `saveSettings(obj)` | `POST /api/settings` | Write the whole file (keep a backup next to it), return the new text. |

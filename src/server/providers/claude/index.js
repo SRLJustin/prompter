@@ -16,6 +16,8 @@ const { authStatus, AUTH_COMMANDS } = require('./auth');
 const { settingArgs, turnArgs, removeTempFiles, MODEL_RE } = require('./args');
 const { createTurnParser } = require('./stream');
 const { createModels } = require('./models');
+const { createPlan } = require('./plan');
+const limits = require('./limits');
 const { ensureTrusted } = require('./globalConfig');
 const settings = require('./settings');
 const { CONFIG_DIR } = require('./paths');
@@ -30,6 +32,7 @@ module.exports = {
   /** @returns {import('../index').Provider} */
   create(ctx) {
     const models = createModels(ctx.store);
+    const plan = createPlan(ctx.store);
     const usageCache = new Map(); // sessionId -> { mtimeMs, data }
 
     return {
@@ -40,7 +43,7 @@ module.exports = {
       capabilities: {
         terminal: true, models: true, modelProbe: true, costs: true, contextUsage: true, rateLimits: true,
         instructions: true, capturedPrompts: true, settingsFile: true, auth: true, advancedFlags: true,
-        effort: true, fastMode: true, permissionModes: true, folderTrust: true, rename: true, trash: true,
+        effort: true, fastMode: true, permissionModes: true, folderTrust: true, rename: true, trash: true, planLimits: true,
       },
 
       async detect() {
@@ -79,7 +82,7 @@ module.exports = {
         const usage = r.get_usage || null;
         const data = { context, usage: usage && { session: usage.session, subscription_type: usage.subscription_type, rate_limits: usage.rate_limits, behaviors: usage.behaviors } };
         if (context) usageCache.set(id, { mtimeMs: before.mtimeMs, data });
-        return { data, rateLimit: usage && usage.rate_limits ? usage.rate_limits : null };
+        return { data, rateLimit: usage ? limits.snapshot(limits.fromGetUsage(usage.rate_limits), 'get_usage') : null };
       },
       renameSession: (h, id, title) => transcripts.renameSession(h, id, title),
       trashSession: h => transcripts.trashSession(h, path.join(ctx.dataDir, 'trash')),
@@ -119,6 +122,8 @@ module.exports = {
       flags: () => getFlags(),
       capturedPrompts: () => capturedPrompts().map(x => ({ ...x, label: ENTRY_LABEL[x.entrypoint] || x.entrypoint })),
       authStatus,
+      // Plan windows (0..100) plus calibration from local transcripts; makes no model call.
+      plan: force => plan.plan(force),
 
       // ---- settings file
       readSettings() {
