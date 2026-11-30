@@ -24,16 +24,16 @@ Today Prompter supports one provider: **Claude Code** (the `claude` CLI). The se
 - **Settings**: account, Claude Code defaults written to `~/.claude/settings.json`, a full editor for that file, Prompter preferences.
 - **Cache warning** when the prompt cache expired or a switch would re-send the whole context.
 
-Shortcuts: Enter send, Shift+Enter newline, Esc stop, Ctrl+K new session, Ctrl+B toggle sidebar, Ctrl+` Chat / Terminal view, Ctrl+J terminal pane (not inside the session Terminal view, where Ctrl+J is the CLI's newline), Ctrl+Shift+` new terminal tab, Ctrl+Shift+B browser pane (desktop), `/` command suggestions. On macOS use Cmd.
+Shortcuts: Enter send, Shift+Enter newline, Esc stop, Ctrl+K new session, Ctrl+B toggle sidebar (Esc, Ctrl+K and Ctrl+B go to the program when a terminal has focus), Ctrl+` Chat / Terminal view, Ctrl+J terminal pane (not inside the session Terminal view, where Ctrl+J is the CLI's newline), Ctrl+Shift+` new terminal tab, Ctrl+Shift+B browser pane (desktop), `/` command suggestions. On macOS use Cmd.
 
 ## Requirements
 
 - The [Claude Code CLI](https://docs.claude.com/en/docs/claude-code) installed and signed in (`claude` works in your terminal).
-- Running from source: Node.js 18.17 or newer and npm. Building `node-pty` needs the usual native toolchain (Xcode command line tools on macOS, `build-essential` and Python on Linux, Visual Studio Build Tools on Windows).
+- Running from source: Node.js 22.12 or newer and npm (Electron 44 and its build tools need it; headless web mode alone, installed with `npm install --omit=dev`, runs on Node.js 18.17+). Building `node-pty` needs the usual native toolchain (Xcode command line tools on macOS, `build-essential` and Python on Linux, Visual Studio Build Tools on Windows).
 
 ## Install
 
-Download the installer for your platform (Windows, macOS, Linux) from the [Releases](https://github.com/roe69/prompter/releases) page and run it. Release builds are code-signed; see [docs/SIGNING.md](docs/SIGNING.md) for how signing is set up.
+Download the installer for your platform (Windows, macOS, Linux) from the [Releases](https://github.com/roe69/prompter/releases) page and run it. How the installers are built and code-signed is described in [docs/SIGNING.md](docs/SIGNING.md).
 
 Prompter finds the `claude` CLI on its own (see [Platforms](#platforms)). If it doesn't, set `CLAUDE_BIN` to the CLI's full path.
 
@@ -61,17 +61,17 @@ npm test         # unit tests (node --test)
 npm run rebuild  # rebuild node-pty for Electron (e.g. after switching Node or Electron versions)
 ```
 
-Packaging and signing scripts live in `package.json` and the release workflow; see [docs/SIGNING.md](docs/SIGNING.md).
+Packaging and code signing: see [docs/SIGNING.md](docs/SIGNING.md).
 
 ### Environment variables
 
 | Variable | Meaning |
 | --- | --- |
-| `PORT` | Port for web mode (default 4747, falls back to a free port when 4747 is taken and `PORT` isn't set). |
-| `PROMPTER_DATA_DIR` | Where Prompter keeps its state (web mode default `~/.prompter`; desktop default is the OS app-data folder). |
-| `PROMPTER_TOKEN` | Fixed launch token instead of a random one (scripts, testing). |
+| `PORT` | Web mode only: port (default 4747, falls back to a free port when 4747 is taken and `PORT` isn't set). The desktop app picks a random port once and reuses it. |
+| `PROMPTER_DATA_DIR` | Where Prompter keeps its state (web mode default `~/.prompter`; desktop default is the OS app-data folder, and the override also moves the window state and browser-pane profile). |
+| `PROMPTER_TOKEN` | Web mode only: fixed launch token instead of a random one (scripts, testing). The desktop app always generates its own. |
 | `CLAUDE_BIN` | Path or name of the `claude` executable. |
-| `CLAUDE_ARGS` | Extra flags passed to every chat turn. |
+| `CLAUDE_ARGS` | Extra flags added to every chat turn (split on spaces, no quoting). |
 
 API clients other than the browser can send the token in an `X-Prompter-Token` header.
 
@@ -88,7 +88,7 @@ Prompter is a local front end. It drives the CLI you already use, the same way y
 - **Your own login.** Sign-in and sign-out run the CLI's own `claude auth login` / `claude auth logout` in a terminal. The login flow and token storage stay entirely inside the CLI.
 - **Credentials are never touched.** Prompter never reads, copies, stores, proxies or transmits Claude credentials or OAuth tokens (`~/.claude/.credentials.json`, the OS keychain, or anything else).
 - **Local only, for you.** The server binds to `127.0.0.1`, checks the Host and Origin of every request, and requires a random per-launch token. It never routes requests for other users. Keep Prompter for your own use and don't share access to it.
-- **What it reads and writes.** Session transcripts under `~/.claude/projects`, captured system prompts in those transcripts, `~/.claude/settings.json` (only when you edit settings), and from `~/.claude.json` only the model price cache (read) and per-folder trust flags (written). Before editing `settings.json` or `.claude.json`, Prompter keeps the previous version next to the file as `*.prompter-backup`; the backups stay in the CLI's folder because those files can contain API keys.
+- **What it reads and writes.** Session transcripts under `~/.claude/projects` (read; rename appends the CLI's own title record, delete moves the file to Prompter's trash), captured system prompts in those transcripts, `~/.claude/settings.json` (read for the settings editor and default model, written only when you change settings), and from `~/.claude.json` it uses only the model price cache (read) and per-folder trust flags (written when auto-trust is on). With `CLAUDE_CONFIG_DIR` set, these paths follow it. Before editing `settings.json` or `.claude.json`, Prompter keeps the previous version next to the file as `*.prompter-backup`; the backups stay in the CLI's folder because those files can contain API keys.
 - **Your terms apply.** Use of Claude Code through Prompter is subject to Anthropic's terms for your account.
 
 **Costs are estimates.** Cost figures in Prompter are *API-equivalent* estimates: token usage from the transcripts priced with the CLI's own price data. On a subscription plan you aren't billed these amounts; they show what the same usage would cost at API prices.
@@ -107,7 +107,7 @@ Run options (model, effort, advanced flags, ...) are kept in the UI's local stor
 ## Notes
 
 - Chat turns use print mode (`claude -p`), whose built-in system prompt is the Agent SDK flavour. For the interactive CLI's exact prompt, pick "CLI (interactive)" under Instructions, or use the Terminal view.
-- Prompter strips `CLAUDE*` variables inherited from whatever launched it, so runs behave like a plain terminal.
+- Prompter strips `CLAUDE*` variables (except `CLAUDE_CONFIG_DIR`) inherited from whatever launched it, so runs behave like a plain terminal. Its own `PROMPTER_*` variables never reach the CLI or your shells.
 
 ## Documentation
 

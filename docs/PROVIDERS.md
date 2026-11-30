@@ -57,7 +57,7 @@ What `src/server/providers/<id>/index.js` exports.
 | `assistantName` | `string` | Input placeholder ("Message Claude..."). |
 | `cliName` | `string` | The command name, shown in the UI and used in "copy resume command". |
 | `capabilities` | `Object<string, boolean>` | Feature flags, sent to the UI in `/api/app`. |
-| `paths()` *(optional)* | `() => Object` | Paths shown in the UI, e.g. `{ configDir, settingsFile, settingsBackup }`. |
+| `paths()` *(optional)* | `() => Object` | Paths shown in the UI, e.g. `{ configDir, settingsFile, settingsBackup }`. Not in the JSDoc typedef yet; `/api/app` calls it when present. |
 
 ### Capability flags
 
@@ -88,7 +88,7 @@ Is the CLI installed? Served at `GET /api/provider/detect`. Resolve, don't rejec
 
 ### `isValidSessionId(id) => boolean`
 
-Strict validation of a session id. Route handlers call it before using an id from a URL or request body, so it is a security boundary: reject anything that could be a path or a flag.
+Strict validation of a session id. Most route handlers call it before using an id from a URL or request body (session actions, terminals), so it is a security boundary: reject anything that could be a path or a flag.
 
 ### `listSessions(limit) => Object[]`
 
@@ -96,7 +96,7 @@ Session metadata, newest first, at most `limit`. Each item is what `sessionMeta`
 
 ### `findSession(id) => handle | null`
 
-Locates a session. The handle is opaque to the server (the Claude provider uses the transcript's file path) and is passed back to the other session methods.
+Locates a session. `GET /api/session/<id>[/prompt|/usage|/cost]` passes the id from the URL straight to `findSession` without calling `isValidSessionId` first, so validate here too and return `null` for anything invalid (the Claude provider checks its id pattern before touching the file system). The handle is opaque to the server (the Claude provider uses the transcript's file path) and is passed back to the other session methods.
 
 ### `sessionMeta(handle) => Object`
 
@@ -118,7 +118,7 @@ Builds the process for one chat turn (`POST /api/send`). `opts` is the request b
 | --- | --- |
 | `text` | The user's message. |
 | `sessionId` | Session to resume, absent for a new session. |
-| `cwd` | Working folder. `__nofolder` has already been replaced with a fresh scratch folder. |
+| `cwd` | Working folder. `__nofolder` has already been replaced with a fresh scratch folder, and the server has checked that the folder exists. |
 | `model`, `effort`, `fast`, `permissionMode`, `outputStyle`, `agent`, `fallbackModel`, `maxBudgetUsd` | Message-bar and advanced options. |
 | `instructions`, `appendSystemPrompt` | Instruction set and extra instructions. |
 | `extraFlags`, `env` | Free-form CLI flags and environment variables from the advanced options. |
@@ -176,7 +176,7 @@ Leave out what your CLI can't do and set the matching capability to `false`.
 | `trustFolder(dir)` | `POST /api/term` | Mark a folder trusted before opening the interactive CLI there, when the user enabled auto-trust. Receives a real path. |
 | `scrubShellEnv(env)` | `POST /api/term` (shell tabs) | Remove variables that would confuse your CLI when the user types it in a plain shell. Called for every provider. |
 | `onAuthChanged()` | Terminal exit | A login / logout terminal finished: refresh account-dependent caches. |
-| `catalog(force)` | Server start, `GET /api/catalog` | CLI and account info for the UI. The Claude provider returns `models`, `permissionModes`, `efforts`, `outputStyles`, `agents`, `commands`, `subscriptionType`, `version` and an `accountKey` (a one-way hash used only to notice an account switch; no email is kept). Cache it. |
+| `catalog(force)` | Server start, `GET /api/catalog` | CLI and account info for the UI. The Claude provider returns, among others, `models`, `permissionModes`, `efforts`, `outputStyles`, `agents`, `commands`, `subscriptionType`, `version` and an `accountKey` (a one-way hash used only to notice an account switch; no email is kept). Cache it. |
 | `listModels({ recheck, probe })` | `GET /api/models` | Model picker list. |
 | `isValidModel(id)` | `POST /api/models/mark`, `/probe` | Strict model id validation. |
 | `markModelUnavailable(id, error)` | `POST /api/models/mark` | A reply failed because the model isn't available to this account. |

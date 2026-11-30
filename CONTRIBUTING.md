@@ -2,7 +2,7 @@
 
 Thanks for helping! Prompter is meant to be a front end for **any** coding-agent CLI. Only Claude Code is supported today, so:
 
-> **If you use Codex CLI, Gemini CLI, Aider, OpenCode, Goose, Cline, or any other agent CLI, please open a pull request adding a provider for it.** Partial providers are fine (chat turns and session history are enough to start). Improvements of any kind are welcome too: bug fixes, UI work, platform fixes, docs.
+> **If you use Codex CLI, Gemini CLI, Aider, OpenCode, Goose, Cline, or any other agent CLI, please open a pull request adding a provider for it.** Partial providers are fine (chat turns and session history are enough to start; see the caveat in [step 3](#3-register-it)). Improvements of any kind are welcome too: bug fixes, UI work, platform fixes, docs.
 
 Not sure where to start? Open an issue with the **New provider** template, or look at [Current limitations](docs/PROVIDERS.md#current-limitations): making the UI honour provider capabilities and adding a provider picker are the next steps toward multi-agent support.
 
@@ -17,7 +17,7 @@ These apply to every change, and to providers in particular:
 
 ## Development setup
 
-Requirements: Node.js 18.17+, npm, a native build toolchain for `node-pty` (Xcode command line tools on macOS, `build-essential` and Python on Linux, Visual Studio Build Tools on Windows), and the agent CLI you're working on, installed and signed in.
+Requirements: Node.js 22.12+ (Electron 44 and its build tools need it; web mode alone runs on 18.17+), npm, a native build toolchain for `node-pty` (Xcode command line tools on macOS, `build-essential` and Python on Linux, Visual Studio Build Tools on Windows), and the agent CLI you're working on, installed and signed in.
 
 ```bash
 git clone https://github.com/roe69/prompter.git
@@ -112,7 +112,8 @@ const ID_RE = /^[A-Za-z0-9-]{8,64}$/;
 // install folders, and handle Windows .exe / .cmd shims.
 function command(args) { return { file: process.platform === 'win32' ? 'acme.exe' : 'acme', args }; }
 
-// Don't leak Prompter's own variables (or a parent agent's) into the CLI.
+// Don't leak Prompter's own variables into the CLI. Also drop your CLI's own session variables
+// inherited from a parent session (claude/env.js does this for CLAUDE*).
 function cleanEnv(extra = {}) {
   const env = {};
   for (const [k, v] of Object.entries(process.env)) if (!k.startsWith('PROMPTER_')) env[k] = v;
@@ -223,6 +224,8 @@ module.exports = {
 ### 3. Register it
 
 Add `require('./acme')` to `MODULES` in `src/server/providers/index.js`. Routes currently use the first provider (`providers.default()`), so to try yours end to end, temporarily put it first in the list. Making the provider selectable in the UI is part of the multi-provider work; include it in your PR or open an issue to coordinate.
+
+Caveat: the UI still requests every feature, and several routes call optional members without checking that they exist (see [Current limitations](docs/PROVIDERS.md#current-limitations)). A partial provider such as the skeleton above answers HTTP 500 on endpoints like `/api/catalog`, `/api/models`, `/api/flags` and `/api/settings` until the routes and UI honour `capabilities`. Guarding those routes is a welcome part of a first provider PR.
 
 ### 4. Map the output carefully
 

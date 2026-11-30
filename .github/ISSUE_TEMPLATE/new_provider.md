@@ -6,7 +6,7 @@ labels: provider
 ---
 
 Prompter supports Claude Code today and welcomes providers for other agents. See
-[CONTRIBUTING.md](../../CONTRIBUTING.md#adding-a-provider) and [docs/PROVIDERS.md](../../docs/PROVIDERS.md).
+[CONTRIBUTING.md](https://github.com/roe69/prompter/blob/main/CONTRIBUTING.md#adding-a-provider) and [docs/PROVIDERS.md](https://github.com/roe69/prompter/blob/main/docs/PROVIDERS.md).
 
 **Agent CLI**
 

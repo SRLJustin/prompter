@@ -50,6 +50,7 @@ In headless web mode (`npm run web`, [`bin/web.js`](../bin/web.js)) the same ser
 | `POST /api/send`, `GET /api/run/<runId>` (SSE), `POST /api/stop/<runId>` | Chat turns. |
 | `GET /api/terms`, `POST /api/term`, `/api/term/<id>/<stream\|input\|resize\|kill>` | Terminals. |
 | `GET /api/catalog`, `/api/models`, `/api/flags`, `/api/commands`, `/api/prompts`, `/api/auth`, `/api/limits`, `/api/provider/detect` | Provider data for the UI. |
+| `POST /api/models/mark`, `/api/models/probe` | Remember a model as unavailable; queue an access check. |
 | `GET/POST /api/settings`, `GET/POST /api/prefs` | CLI settings file, Prompter preferences. |
 
 ## Providers (`src/server/providers/`)
@@ -60,8 +61,8 @@ The Claude Code provider (`providers/claude/`):
 
 | Module | Role |
 | --- | --- |
-| `bin.js` | Finds the user's `claude` (`CLAUDE_BIN`, `PATH`, common install folders). On Windows runs `claude.exe` directly, and for the npm `claude.cmd` shim either runs the native exe it points at or goes through `cmd.exe` with careful escaping (Node won't spawn `.cmd` files without a shell). |
-| `env.js` | Clean child environment: strips inherited `CLAUDE*` variables and Prompter's own `PROMPTER_*` ones. |
+| `bin.js` | Finds the user's `claude` (`CLAUDE_BIN`, `PATH`, common install folders). On Windows runs `claude.exe` directly; for the npm `claude.cmd` shim it runs the native exe the shim points at, or its JS entry point with `node`, and only if the shim can't be parsed goes through `cmd.exe` with careful escaping (Node won't spawn `.cmd` files without a shell). |
+| `env.js` | Clean child environment: strips inherited `CLAUDE*` variables (except `CLAUDE_CONFIG_DIR`), a few related ones (`ELECTRON_RUN_AS_NODE`, MCP tuning vars) and Prompter's own `PROMPTER_*` ones. |
 | `args.js` | Validated CLI arguments from UI options; long system prompts go through temp files removed after exit. |
 | `stream.js` | `stream-json` output to UI events. |
 | `control.js` | Short-lived `claude -p --input-format stream-json` process for control requests (`initialize` for the model catalog, `get_context_usage`, `get_usage`). Nothing is sent to the model. |
@@ -91,7 +92,7 @@ A single page with no build step: `index.html`, `app.js`, `panes.js`, `app.css`,
 | `windowState.js` | `<userData>/desktop.json`: window bounds, maximized state, server port. |
 | `loginPath.js` | Merges the login shell's `PATH` (macOS/Linux) so the CLI is found when launched from Finder or a launcher. Bounded by a timeout. |
 
-Packaging and code signing are configured in `package.json` and the release workflow; see [SIGNING.md](SIGNING.md).
+Packaging and code signing: see [SIGNING.md](SIGNING.md).
 
 ## Data dir
 
@@ -112,8 +113,8 @@ Threats: other local processes, and web pages open in any browser on the machine
 1. **Loopback only.** `start()` refuses any host other than `127.0.0.1` / `localhost`.
 2. **Host check.** The `Host` header must name this server and port (blocks DNS rebinding).
 3. **Origin and `Sec-Fetch-Site` checks.** Browser requests must come from the server's own origin. Other localhost ports are same-site for cookies, so `SameSite` alone isn't enough.
-4. **Per-launch token.** 32 random bytes per launch (or `PROMPTER_TOKEN`). The login link `/?token=...` sets an `HttpOnly; SameSite=Strict` cookie named per port and redirects to `/`, dropping the token from the URL. API clients can send `X-Prompter-Token`. Comparison is constant-time. Unauthorized API calls get 401; static assets without secrets are still served so the 401 page renders.
+4. **Per-launch token.** 32 random bytes per launch (in web mode `PROMPTER_TOKEN` can fix it). The login link `/?token=...` sets an `HttpOnly; SameSite=Strict` cookie named per port and redirects to `/`, dropping the token from the URL. API clients can send `X-Prompter-Token`. Comparison is constant-time. Unauthorized API calls get 401; static assets without secrets are still served so the 401 page renders.
 5. **CSP and headers.** `default-src 'self'`, no inline scripts, no remote images, `frame-ancestors 'none'`, `nosniff`, `no-referrer`, `X-Frame-Options: DENY`.
-6. **Input validation.** Session ids, model ids, permission modes, env var names and free-form flags are validated before anything is spawned; processes are spawned without a shell (except the escaped `cmd.exe` path for npm shims on Windows).
+6. **Input validation.** Session ids, model ids, permission modes, env var names and free-form flags are validated before anything is spawned; the agent CLI is spawned without a shell (except the escaped `cmd.exe` fallback for npm shims on Windows). The terminal pane runs the user's shell on purpose, and the desktop app runs the login shell once at startup to read its `PATH`.
 7. **Electron.** The app window is sandboxed and context-isolated without Node; every IPC call is checked to come from the app page in the main window; navigation away from the app and `<webview>` are blocked; only notification and clipboard permissions are granted. `shell.openPath` only receives directories, `shell.openExternal` only http(s) and mailto links. Browser-pane pages live in a separate profile and can't reach the app's cookie or token.
 8. **Credentials.** Prompter never reads the CLI's credentials file or keychain entries; sign-in runs the CLI's own commands in a terminal. Provider environments never receive `PROMPTER_*` variables.
