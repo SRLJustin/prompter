@@ -114,6 +114,8 @@ jobs:
       contents: read
       id-token: write
     strategy:
+      # one platform failing (e.g. a hosted runner that won't start) must not cancel the others
+      fail-fast: false
       matrix:
         include:
           # x64 on RoeLite's win-build VM, as installer-src does.
@@ -241,6 +243,8 @@ jobs:
     # Bounds a wedged BUILD, not queue time: an offline runner leaves the job queued.
     timeout-minutes: 30
     strategy:
+      # one platform failing (e.g. a hosted runner that won't start) must not cancel the others
+      fail-fast: false
       matrix:
         include:
           # installer-src builds x64 on RoeLite's Intel Mac mini, an org runner that cannot serve
@@ -336,13 +340,15 @@ jobs:
     runs-on: ${{ fromJSON(matrix.runner) }}
     timeout-minutes: 30
     strategy:
+      # one platform failing (e.g. a hosted runner that won't start) must not cancel the others
+      fail-fast: false
       matrix:
         include:
           # node-pty has no Linux prebuilds: npm ci's postinstall (scripts/rebuild-native.js)
           # compiles it against Electron on each runner, so each arch builds natively.
           - arch: universal
             electron_arch: x64
-            runner: ${{ vars.PROMPTER_HOSTED_RUNNERS == '1' && '"ubuntu-24.04"' || '["self-hosted", "Linux", "X64"]' }}
+            runner: ${{ vars.PROMPTER_HOSTED_RUNNERS == '1' && '"ubuntu-24.04"' || '["self-hosted","linux-build"]' }}
             selfhosted: ${{ vars.PROMPTER_HOSTED_RUNNERS != '1' }}
             suffix: ''
           - arch: arm64

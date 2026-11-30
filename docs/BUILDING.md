@@ -55,7 +55,7 @@ The labels are the same as installer-src's:
 | Windows arm64 | `windows-11-vs2026-arm` (GitHub-hosted; `windows-11-arm` in `build-exe.yml`, as in installer-src) |
 | macOS x64 | `macos-15-intel` (GitHub-hosted) by default. Set `PROMPTER_MAC_X64_SELFHOSTED=1` to use installer-src's `["self-hosted", "macOS", "X64"]` (`macOS` in `build-dmg.yml`). |
 | macOS arm64 | `macos-15` |
-| Linux x64 | `["self-hosted", "Linux", "X64"]` (`[self-hosted, linux-build]` in `build-linux.yml`) |
+| Linux x64 | `[self-hosted, linux-build]` |
 | Linux arm64 | `ubuntu-24.04-arm` |
 
 **Runners registered to roe69/prompter:** `portainer-prompter` (`[self-hosted, linux-build]`) and
@@ -63,8 +63,13 @@ The labels are the same as installer-src's:
 and an organization runner cannot serve a repository under the personal account roe69. Without a matching
 runner, a job stays queued and never fails. Two cases follow from this:
 
-- **Linux x64** uses `["self-hosted", "Linux", "X64"]`. Every self-hosted runner gets the `Linux` and `X64`
-  labels automatically, so `portainer-prompter` serves this job.
+- **Linux x64** uses `[self-hosted, linux-build]`. Our runners are registered without GitHub's default
+  labels (no `Linux`/`X64`), so a job asking for `["self-hosted", "Linux", "X64"]` would never start here.
+- **GitHub-hosted jobs** (arm64 and macOS) bill the repository owner's account. If GitHub reports "recent
+  account payments have failed or your spending limit needs to be increased", those jobs never start;
+  fix billing for the owner account (Settings -> Billing & plans). The matrix has `fail-fast: false`, so
+  the self-hosted Windows x64 and Linux x64 builds still finish, but no release is published until every
+  platform builds.
 - **macOS x64** has no self-hosted runner for this repo. installer-src's Intel Mac mini is an
   organization runner, and Remote Login is off on it, so it cannot be registered here yet. The job therefore
   defaults to GitHub's `macos-15-intel`. After a Mac mini runner is registered to `roe69/prompter`, set the
