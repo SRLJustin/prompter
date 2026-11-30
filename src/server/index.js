@@ -23,7 +23,7 @@ function defaultDataDir() { return path.join(os.homedir(), '.prompter'); }
  * @param {Object} [o]
  * @param {string} [o.host]           Loopback only ('127.0.0.1' default).
  * @param {number} [o.port]           0 picks a free port.
- * @param {string} [o.dataDir]        Writable dir for state, scratch folders, backups, trash.
+ * @param {string} [o.dataDir]        Writable dir for state, scratch folders and trash.
  * @param {string} [o.token]          Per-launch secret; generated when omitted.
  * @param {Object} [o.platformHooks]  { desktop?: boolean, openPath?(dir) } from the desktop shell.
  * @returns {Promise<{ url: string, loginUrl: string, port: number, token: string, close: () => Promise<void> }>}

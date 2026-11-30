@@ -50,7 +50,7 @@ module.exports = {
           resolve({ installed: !err, path: l.path, version: String(stdout || '').trim() || null, error: err ? String(err.message || err) : null });
         }));
       },
-      paths() { return { configDir: CONFIG_DIR, settingsFile: settings.SETTINGS_FILE }; },
+      paths() { return { configDir: CONFIG_DIR, settingsFile: settings.SETTINGS_FILE, settingsBackup: settings.BACKUP_FILE }; },
 
       // ---- sessions
       isValidSessionId: id => transcripts.ID_RE.test(String(id || '')),
@@ -100,7 +100,7 @@ module.exports = {
         }
         return { command: bin.commandFor(args), env: cleanEnv({ ...extraEnv, TERM: 'xterm-256color', COLORTERM: 'truecolor' }), displayArgs, authChange: kind === 'login' || kind === 'logout' };
       },
-      trustFolder: dir => ensureTrusted(dir, path.join(ctx.dataDir, 'backups')),
+      trustFolder: dir => ensureTrusted(dir),
       onAuthChanged() { getCatalog(true).catch(() => {}); },
 
       // ---- catalog, models, flags
@@ -119,7 +119,7 @@ module.exports = {
         return { path: settings.SETTINGS_FILE, text, json: parsed };
       },
       saveSettings(obj) {
-        const text = settings.writeSettings(obj, path.join(ctx.dataDir, 'backups'));
+        const text = settings.writeSettings(obj);
         invalidateCatalog(); // catalog reflects settings (default model, mode, style)
         return text;
       },

@@ -57,7 +57,8 @@ Prompter's own state lives in its data dir (`~/.prompter` in web mode, the OS ap
 - `state.json`: pins, archive, preferences, model checks, plan usage.
 - `scratch/`: folders for "No folder" sessions.
 - `trash/`: transcripts you delete (move a file back to restore it).
-- `backups/`: the previous `settings.json` / `.claude.json` before Prompter edits them.
+
+Before Prompter edits `~/.claude/settings.json` or `~/.claude.json`, it keeps the previous version next to the file (`*.prompter-backup`). These backups stay in the CLI's own folder because those files can contain API keys.
 
 Run options (model, effort, advanced flags…) are kept in the UI's local storage.
 
