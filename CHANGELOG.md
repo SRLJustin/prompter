@@ -14,6 +14,8 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 ### Fixed
 
 - Plan usage no longer mixes the CLI's two scales (a 0..1 fraction per turn, integer percent from `get_usage`); both are stored as 0..100.
+- Plan calibration counts a reply copied into a forked transcript once, and model-scoped windows match their family from display names like "Opus 4.5" as well as "Fable".
+- Light theme: orange text (warnings, tags, checks) uses a darker shade for readable contrast; dark-theme placeholders use RoeLite's #c8c8c8.
 
 ## [0.1.0]
 

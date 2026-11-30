@@ -1328,7 +1328,8 @@ const confirmThreshold = () => S.prefs?.confirmAboveTokens ?? 50000;
 // "187.51k" (tokens / 1000, two decimals); plain number under 1000.
 const fmtTokens = n => n >= 1000 ? (n / 1000).toFixed(2) + 'k' : String(n);
 // Limit shares are tiny per reply, so small values keep more decimals.
-const fmtPct = x => x < 0.001 ? '<0.001%' : x < 1 ? x.toFixed(3) + '%' : x < 10 ? x.toFixed(1) + '%' : Math.round(x) + '%';
+// Thresholds compare the rounded value, so 0.9996 shows "1.0%" rather than "1.000%".
+const fmtPct = x => !(x >= 0.001) ? '<0.001%' : +x.toFixed(3) < 1 ? x.toFixed(3) + '%' : +x.toFixed(1) < 10 ? x.toFixed(1) + '%' : Math.round(x) + '%';
 // "≈X% of your weekly Fable limit ($cold) instead of Y% ($warm)"; dollars only for API accounts,
 // when the user picked $, or while the plan windows are still calibrating.
 function coldCostText(c) {
