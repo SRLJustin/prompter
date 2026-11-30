@@ -1,9 +1,9 @@
 {
-  "name": "Claude Deck",
-  "short_name": "Deck",
+  "name": "Prompter",
+  "short_name": "Prompter",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#1d1c1a",
-  "theme_color": "#1d1c1a",
+  "background_color": "#1b1d23",
+  "theme_color": "#1b1d23",
   "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
 }

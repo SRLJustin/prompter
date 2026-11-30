@@ -1,4 +1,5 @@
-// Claude Deck front end. Talks to server.js, which runs the real `claude` CLI.
+// Prompter front end. Talks to the local Prompter server (src/server), which runs the user's
+// own agent CLI (Claude Code today). Provider details come from /api/app.
 'use strict';
 
 // ============================================================ utils
@@ -9,19 +10,39 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
 };
+// One-time migration of browser storage from the prototype's deck.* keys to prompter.*.
+try {
+  for (const k of Object.keys(localStorage)) {
+    if (!k.startsWith('deck.')) continue;
+    const nk = 'prompter.' + k.slice(5);
+    if (localStorage.getItem(nk) === null) localStorage.setItem(nk, localStorage.getItem(k));
+    localStorage.removeItem(k);
+  }
+} catch {}
 function toast(t) { const el = $('#toast'); el.textContent = t; el.classList.add('on'); clearTimeout(el._t); el._t = setTimeout(() => el.classList.remove('on'), 1800); }
 async function copyText(t, what) { try { await navigator.clipboard.writeText(t); toast(what ? `Copied ${what}` : 'Copied'); } catch { prompt('Copy:', t); } }
 const fmtK = n => n == null ? '?' : n >= 1e6 ? (n / 1e6).toFixed(n % 1e6 ? 1 : 0) + 'M' : n >= 1000 ? Math.round(n / 1000) + 'k' : String(n);
 const money = n => n == null ? '' : '$' + (n < 1 ? n.toFixed(3) : n.toFixed(2));
 function ago(ms) { const s = (Date.now() - ms) / 1000; if (s < 60) return 'now'; if (s < 3600) return Math.floor(s / 60) + 'm'; if (s < 86400) return Math.floor(s / 3600) + 'h'; if (s < 604800) return Math.floor(s / 86400) + 'd'; return Math.floor(s / 604800) + 'w'; }
 function dur(ms) { const m = Math.round(Math.abs(ms) / 60000); return m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${Math.floor(m / 1440)}d ${Math.floor((m % 1440) / 60)}h`; }
-const base = p => String(p || '').split('/').filter(Boolean).pop() || p;
-const tilde = p => String(p || '').replace(/^\/home\/[^/]+/, '~');
-const isDeckScratch = p => String(p || '').includes('/.claude-deck/scratch/');
-const isScratch = p => String(p || '').includes('/scratch-workspaces/') || isDeckScratch(p);
+// Server-provided app info (/api/app): name, paths, provider capabilities.
+let APP = null;
+const PROV = () => (APP && APP.providers.find(p => p.id === APP.defaultProvider)) || { id: 'claude', displayName: 'Claude Code', assistantName: 'Claude', cliName: 'claude', capabilities: {} };
+const slashed = p => String(p || '').replace(/\\/g, '/');
+const base = p => slashed(p).split('/').filter(Boolean).pop() || p;
+const tilde = p => {
+  const s = String(p || ''), h = APP && APP.paths.home;
+  if (h && (s === h || s.startsWith(h + APP.paths.sep))) return '~' + s.slice(h.length);
+  return s.replace(/^\/home\/[^/]+/, '~');
+};
+// Prompter's own "No folder" scratch dirs, and the desktop app's scratch workspaces.
+const isOwnScratch = p => !!(APP && p && slashed(p).startsWith(slashed(APP.paths.scratchRoot) + '/'));
+const isScratch = p => slashed(p).includes('/scratch-workspaces/') || isOwnScratch(p);
 const NOFOLDER = '__nofolder';
-async function getJSON(u) { const r = await fetch(u); const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.error || r.status); return d; }
-async function postJSON(u, body) { const r = await fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }); const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.error || r.status); return d; }
+// The server answers 401 when this browser has no valid launch cookie (e.g. Prompter restarted).
+function authLost(r) { if (r.status === 401 && !document.body.classList.contains('authlost')) { document.body.classList.add('authlost'); toast('Signed out of Prompter: reopen the link Prompter printed, or restart it'); } }
+async function getJSON(u) { const r = await fetch(u); authLost(r); const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.error || r.status); return d; }
+async function postJSON(u, body) { const r = await fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }); authLost(r); const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.error || r.status); return d; }
 
 const IC = {
   terminal: '<path d="M4 17l6-5-6-5M12 19h8"/>', file: '<path d="M14 3H6a2 2 0 00-2 2v14a2 2 0 002 2h12a2 2 0 002-2V9z"/><path d="M14 3v6h6"/>',
@@ -47,8 +68,8 @@ const DEFAULT_CFG = {
   instrNew: '__default', instrSess: {}, instrApplied: {}, customText: '', append: '',
   closedGroups: [], lastSeen: {}, unread: [], newCwd: '', collapsed: false, lastSession: null,
 };
-const CFG = Object.assign(JSON.parse(JSON.stringify(DEFAULT_CFG)), store.get('deck.v4', {}));
-const saveCfg = () => store.set('deck.v4', CFG);
+const CFG = Object.assign(JSON.parse(JSON.stringify(DEFAULT_CFG)), store.get('prompter.v4', {}));
+const saveCfg = () => store.set('prompter.v4', CFG);
 
 const S = {
   sessions: [], current: null, cwd: null, meta: null, view: 'chat',
@@ -60,7 +81,7 @@ const S = {
 
 // ============================================================ data loading
 async function loadSessions() { try { S.sessions = await getJSON('/api/sessions'); } catch { return; } if (!S.renaming && !$('#cmenu').classList.contains('on')) renderList(); if (!S.current && !$('#setup')?.matches(':hover')) renderSetup(); }
-async function loadCatalog(refresh) { try { S.catalog = await getJSON('/api/catalog' + (refresh ? '?refresh' : '')); store.set('deck.catalogCache', { ...S.catalog, commands: [] }); } catch {} syncPills(); renderAccount(); }
+async function loadCatalog(refresh) { try { S.catalog = await getJSON('/api/catalog' + (refresh ? '?refresh' : '')); store.set('prompter.catalogCache', { ...S.catalog, commands: [] }); } catch {} syncPills(); renderAccount(); }
 async function loadPrompts() { if (!S.prompts) { try { S.prompts = await getJSON('/api/prompts'); } catch { S.prompts = []; } } return S.prompts; }
 async function loadPrintCmds() { try { S.printCmds = await getJSON('/api/commands'); } catch {} }
 async function loadLimits() { try { S.limits = (await getJSON('/api/limits')).rateLimit; } catch {} renderLimits(); }
@@ -104,7 +125,7 @@ function renderList() {
   const rest = all.filter(s => !s.pinned && !s.archived);
   const groups = new Map();
   for (const s of rest) {
-    const key = s.cwd && !isScratch(s.cwd) ? s.cwd : isDeckScratch(s.cwd) ? '__nofolder' : (s.cwd ? '__scratch' : '__none');
+    const key = s.cwd && !isScratch(s.cwd) ? s.cwd : isOwnScratch(s.cwd) ? '__nofolder' : (s.cwd ? '__scratch' : '__none');
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(s);
   }
@@ -201,11 +222,11 @@ $('#cmenu').addEventListener('click', async e => {
       case 'openfolder': await postJSON(`/api/session/${id}/open-folder`); break;
       case 'newhere': newSession(s.cwd && !isScratch(s.cwd) ? s.cwd : null); break;
       case 'trash':
-        if (!confirm(`Delete “${s.title}”?\n\nThe transcript moves to ~/.claude/deck-trash, so it disappears from Claude Code and the desktop app. Move the file back to restore it.`)) return;
+        if (!confirm(`Delete “${s.title}”?\n\nThe transcript moves to Prompter’s trash folder (${APP ? APP.paths.trash : 'trash'}), so it disappears from Claude Code and the desktop app. Move the file back to restore it.`)) return;
         await postJSON(`/api/session/${id}/trash`);
         S.sessions = S.sessions.filter(z => z.id !== id);
         if (S.current === id) newSession();
-        renderList(); toast('Moved to Deck trash'); break;
+        renderList(); toast('Moved to Prompter trash'); break;
     }
   } catch (err) { toast(err.message); }
 });
@@ -216,7 +237,7 @@ async function finishRename(id, value) {
   if (!s || !t || t === s.title) { renderList(); return; }
   try { await postJSON(`/api/session/${id}/rename`, { title: t }); s.title = t; toast('Renamed'); } catch (e) { toast(e.message); }
   renderList();
-  if (S.current === id) document.title = `${t} · Claude Deck`;
+  if (S.current === id) document.title = `${t} · Prompter`;
 }
 
 // ---------- sidebar footer: view toggle, limits, account ----------
@@ -548,7 +569,7 @@ async function openSession(id) {
   if (S.current !== id) return;
   S.cwd = data.meta.cwd; S.meta = data.meta;
   S.cost = data.cost || null; S.costMap = data.cost?.perReply || null; S.costSeen = new Set(); S.turnCost = null;
-  document.title = `${data.meta.title} · Claude Deck`;
+  document.title = `${data.meta.title} · Prompter`;
   for (const m of data.messages) addMessage(m);
   flushTurnCost();
   closeAssistant();
@@ -566,7 +587,7 @@ function newSession(cwd) {
   S.current = null; S.cwd = null; S.meta = null; S.cost = null; S.costMap = null; S.toolEls.clear(); S.seen.clear(); S.live = null; S.ctx = null;
   if (cwd) { CFG.newCwd = cwd; saveCfg(); }
   document.body.classList.add('home');
-  document.title = 'Claude Deck';
+  document.title = 'Prompter';
   thread().innerHTML = '';
   renderList(); setBusy(false); setCtx(null); syncPills(); updateCache();
   if (S.view === 'term') setView('chat');
@@ -636,7 +657,7 @@ RENDER.folderMenu = () => {
   } else {
     const known = [...new Set(S.sessions.map(s => s.cwd).filter(c => c && !isScratch(c)))];
     const q = (m.querySelector('#folderIn')?.value || '').toLowerCase();
-    m.innerHTML = `<div class="mh">Folder for the new session</div><button class="mi ${CFG.newCwd === NOFOLDER ? 'cur' : ''}" data-cwd="${NOFOLDER}">${icon('check', 'i check')}<span class="mt"><b>No folder</b><small>A fresh scratch folder in ~/.claude-deck/scratch</small></span></button><div class="mrow"><input class="fi mono" id="folderIn" placeholder="/path/to/project · Enter" value="${esc(q ? m.querySelector('#folderIn').value : '')}"></div><div id="folderList"></div>`;
+    m.innerHTML = `<div class="mh">Folder for the new session</div><button class="mi ${CFG.newCwd === NOFOLDER ? 'cur' : ''}" data-cwd="${NOFOLDER}">${icon('check', 'i check')}<span class="mt"><b>No folder</b><small>A fresh scratch folder in ${esc(APP ? tilde(APP.paths.scratchRoot) : 'Prompter’s data folder')}</small></span></button><div class="mrow"><input class="fi mono" id="folderIn" placeholder="/path/to/project · Enter" value="${esc(q ? m.querySelector('#folderIn').value : '')}"></div><div id="folderList"></div>`;
     const draw = () => {
       const qq = $('#folderIn').value.toLowerCase();
       $('#folderList').innerHTML = known.filter(c => !qq || c.toLowerCase().includes(qq)).slice(0, 12).map(c =>
@@ -663,7 +684,7 @@ $('#folderMenu').addEventListener('click', async e => {
 });
 
 // ---------- instructions ----------
-const ORIGIN = { 'claude-desktop': 'desktop app', 'sdk-cli': 'Deck / CLI print mode', cli: 'CLI' };
+const ORIGIN = { 'claude-desktop': 'desktop app', 'sdk-cli': 'Prompter / CLI print mode', cli: 'CLI' };
 function curInstr() { return S.current ? (CFG.instrSess[S.current] || '__recorded') : (CFG.instrNew || '__default'); }
 function instrOptions() {
   const caps = new Set((S.prompts || []).map(p => p.entrypoint));
@@ -759,7 +780,7 @@ function prettyModel(v) {
   const m = findModel(v);
   return (m ? m.label : String(v)) + (/\[1m\]$/.test(v) ? ' 1M' : '');
 }
-// A preferred model (Deck's pick, else settings.json) is usable when the account offers it and
+// A preferred model (Prompter's pick, else settings.json) is usable when the account offers it and
 // it hasn't failed an access check or a reply. If not, use the newest usable model of the same
 // family, else the CLI's recommended default, else the newest usable model.
 function isUsable(v) {
@@ -804,7 +825,7 @@ function modelRow(m, cur, isDefault) {
 let modelPoll = null;
 async function loadModels(opts = {}) {
   const q = opts.recheck ? '?recheck' : opts.probe ? '?probe' : '';
-  try { S.models = await getJSON('/api/models' + q); store.set('deck.modelsCache', S.models); } catch { return; }
+  try { S.models = await getJSON('/api/models' + q); store.set('prompter.modelsCache', S.models); } catch { return; }
   migrateModelCfg(); syncPills();
   if (menuOpen('modelMenu')) RENDER.modelMenu(true);
   if ($('#advModal').classList.contains('on')) renderAdvanced();
@@ -1103,7 +1124,7 @@ function renderSettings() {
   const a = S.auth?.json;
   $('#setBody').innerHTML = `
     <section><h4>Account</h4><div class="acctrow"><div><b>${esc(a?.email || 'Not signed in')}</b><div class="note">${esc([cat.subscriptionType, a?.authMethod, a?.loginExpiresAt ? 'login valid until ' + new Date(a.loginExpiresAt).toLocaleDateString() : ''].filter(Boolean).join(' · '))}</div></div><span class="sp"></span><button class="pill" data-acct="login">${icon('login')}Sign in / switch</button><button class="pill" data-acct="logout">${icon('logout')}Sign out</button></div></section>
-    <section><h4>Claude Code defaults <span>saved to ${esc(tilde(st.path))}, used by the CLI, desktop app and Deck</span></h4>
+    <section><h4>Claude Code defaults <span>saved to ${esc(tilde(st.path))}, used by the CLI, desktop app and Prompter</span></h4>
       <div class="sgrid">
         <label>Default model</label>${sel('model', j.model, modelOpts)}
         <label>Default permission mode</label>${sel('permissions.defaultMode', j.permissions?.defaultMode, modes)}
@@ -1113,12 +1134,12 @@ function renderSettings() {
       </div>
       ${j.model ? `<div class="note ${S.models?.settingsModelOffered === false ? 'warn' : ''}" style="margin-top:8px">Your settings pick <code>${esc(j.model)}</code> as the default model${S.models?.settingsModelOffered === false ? ', which your account doesn’t offer. The CLI lists it only because of this setting' : ''}. Choose “CLI default” or a model your account has.</div>` : ''}
     </section>
-    <section><h4>settings.json <span>full file; a backup is kept as settings.json.deck-backup</span></h4><textarea class="fi mono" id="setText" rows="16" spellcheck="false">${esc(st.text)}</textarea>
+    <section><h4>settings.json <span>full file; a backup of the previous version is kept in Prompter’s backups folder</span></h4><textarea class="fi mono" id="setText" rows="16" spellcheck="false">${esc(st.text)}</textarea>
       <div style="display:flex;gap:8px;margin-top:8px;align-items:center"><span class="note" id="setMsg"></span><span class="sp"></span><button class="linkbtn" id="setRevert">Revert</button><button class="pill" id="setSave">Save file</button></div></section>
-    <section><h4>Deck</h4>
-      <div class="sgrid" style="margin-bottom:10px"><label>Terminal folder trust</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="autoTrust" ${S.prefs?.autoTrust !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Treat folders you open from Deck as trusted, so the terminal doesn’t ask again<br><span class="note">Same as answering “Yes, I trust this folder” in the CLI. Chat already runs there without asking.</span></span></label></div>
+    <section><h4>Prompter</h4>
+      <div class="sgrid" style="margin-bottom:10px"><label>Terminal folder trust</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="autoTrust" ${S.prefs?.autoTrust !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Treat folders you open from Prompter as trusted, so the terminal doesn’t ask again<br><span class="note">Same as answering “Yes, I trust this folder” in the CLI. Chat already runs there without asking.</span></span></label></div>
       <div class="sgrid" style="margin-bottom:10px"><label>Unpin sessions after</label><div style="display:flex;gap:8px;align-items:center"><input class="fi" id="unpinHours" type="number" min="0" step="1" style="width:110px" value="${esc(S.prefs?.unpinAfterHours ?? 24)}"><span class="note">hours without activity (0 = never)</span></div></div>
-      <div class="acctrow"><div class="note">Deck’s own state (pins, archive, model checks, usage) is in ${esc('claude-deck/state.json')}. Run options live in this browser.</div><span class="sp"></span><button class="pill" id="setRecheck">${icon('refresh')}Check model access</button></div></section>`;
+      <div class="acctrow"><div class="note">Prompter’s own state (pins, archive, model checks, usage) is in ${esc(APP ? tilde(APP.paths.state) : 'state.json')}. Run options live in this window.</div><span class="sp"></span><button class="pill" id="setRecheck">${icon('refresh')}Check model access</button></div></section>`;
 }
 async function saveSetting(key, raw) {
   let v = raw;
@@ -1131,7 +1152,7 @@ async function saveSetting(key, raw) {
 }
 $('#setModal').addEventListener('change', async e => {
   if (e.target.id === 'autoTrust') {
-    try { S.prefs = await postJSON('/api/prefs', { autoTrust: e.target.checked }); toast(S.prefs.autoTrust ? 'Deck folders open trusted in the terminal' : 'The terminal will ask about new folders'); }
+    try { S.prefs = await postJSON('/api/prefs', { autoTrust: e.target.checked }); toast(S.prefs.autoTrust ? 'Prompter folders open trusted in the terminal' : 'The terminal will ask about new folders'); }
     catch (err) { toast(err.message); }
     return;
   }
@@ -1178,7 +1199,7 @@ async function showPrompt(id) {
 }
 
 // ---------- context usage ----------
-const CAT_COLORS = { system_prompt: '#d97757', system_tools: '#8c877b', system_tools_deferred: '#5e5a4f', custom_agents: '#6a9fd4', memory_files: '#c9a227', skills: '#b07cc6', messages: '#5cb87a', mcp_tools: '#3fa7a3', autocompact_buffer: '#4a4844' };
+const CAT_COLORS = { system_prompt: '#6d78ee', system_tools: '#8c877b', system_tools_deferred: '#5e5a4f', custom_agents: '#6a9fd4', memory_files: '#c9a227', skills: '#b07cc6', messages: '#5cb87a', mcp_tools: '#3fa7a3', autocompact_buffer: '#4a4844' };
 function setCtx(c) {
   const b = $('#ctxBtn');
   if (!c || !S.current) { b.style.display = 'none'; return; }
@@ -1368,7 +1389,7 @@ function attachRun(runId, fromHistory) {
         setBusy(false); closeAssistant();
         if (ev.sessionId) S.current = ev.sessionId;
         afterTurn();
-        if (document.hidden) { try { if (Notification.permission === 'granted') new Notification('Claude Deck', { body: 'Reply finished: ' + (S.meta?.title || 'session'), icon: '/icon.svg' }); } catch {} }
+        if (document.hidden) { try { if (Notification.permission === 'granted') new Notification('Prompter', { body: 'Reply finished: ' + (S.meta?.title || 'session'), icon: '/icon.svg' }); } catch {} }
         return;
     }
   };
@@ -1377,7 +1398,7 @@ function attachRun(runId, fromHistory) {
 async function afterTurn() {
   await loadSessions();
   const m = S.sessions.find(x => x.id === S.current);
-  if (m) { S.meta = m; S.cwd = m.cwd; document.title = `${m.title} · Claude Deck`; }
+  if (m) { S.meta = m; S.cwd = m.cwd; document.title = `${m.title} · Prompter`; }
   markSeen(S.current);
   loadPrintCmds(); loadLimits(); updateCache(); syncPills();
   setTimeout(() => loadContext(S.current, true), 300);
@@ -1438,7 +1459,7 @@ const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(
 function ensureXterm() {
   if (S.xterm) return S.xterm;
   const t = new Terminal({ fontFamily: '"JetBrains Mono", ui-monospace, Menlo, Consolas, monospace', fontSize: 13, cursorBlink: true, scrollback: 5000,
-    theme: { background: cssVar('--code'), foreground: cssVar('--codeText'), cursor: cssVar('--accent'), selectionBackground: '#d9775755' } });
+    theme: { background: cssVar('--code'), foreground: cssVar('--codeText'), cursor: cssVar('--accent'), selectionBackground: '#6d78ee55' } });
   const fit = new FitAddon.FitAddon(); t.loadAddon(fit); t.open($('#termHost'));
   let chain = Promise.resolve(), pending = '';
   t.onData(data => {
@@ -1502,6 +1523,13 @@ async function killTerm() { if (!S.term || S.term.done) return; await postJSON(`
 $('#termRestart').onclick = async () => { const k = S.term?.kind || 'claude'; await killTerm(); S.term = null; openTerminal({ kind: k }); };
 $('#termKill').onclick = () => killTerm();
 
+// Provider-specific labels, so the UI doesn't hardcode one agent.
+function applyProvider() {
+  const p = PROV();
+  $('#input').placeholder = `Message ${p.assistantName}…  ( / for commands )`;
+  const sub = $('#heroSub'); if (sub) sub.innerHTML = `New session · runs your own <code>${esc(p.cliName)}</code> CLI (${esc(p.displayName)})`;
+}
+
 // ============================================================ keyboard + init
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
@@ -1517,9 +1545,11 @@ document.addEventListener('keydown', e => {
 window.addEventListener('resize', () => { if (S.view === 'term' && S.doFit) S.doFit(); });
 
 (async function init() {
+  try { APP = await getJSON('/api/app'); } catch {}
+  applyProvider();
   // Draw with the last known model list and catalog so labels don't change once they load.
-  S.models = store.get('deck.modelsCache', null);
-  S.catalog = store.get('deck.catalogCache', null);
+  S.models = store.get('prompter.modelsCache', null);
+  S.catalog = store.get('prompter.catalogCache', null);
   syncPills(); renderLimits(); renderAccount();
   await loadSessions();
   const hash = location.hash.slice(1);

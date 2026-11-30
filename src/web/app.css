@@ -1,8 +1,9 @@
+/* Prompter UI styles. Neutral palette; accent is indigo. */
 :root {
-  --bg: #faf9f5; --surface: #ffffff; --side: #f3f1ea; --hover: #ebe8df; --active: #e4e0d5;
-  --text: #29261b; --text2: #5e5a4f; --muted: #8c877b; --border: #e3dfd4; --border2: #d3cec2;
-  --accent: #c96442; --accent2: #b4552f; --accentSoft: #f5e3da; --onAccent: #fff;
-  --code: #f4f2ec; --codeText: #29261b; --userBg: #f0ede4;
+  --bg: #f7f8fa; --surface: #ffffff; --side: #eff1f5; --hover: #e6e9ef; --active: #dde1e9;
+  --text: #1c2030; --text2: #4f5566; --muted: #868c9c; --border: #e1e4ea; --border2: #cfd4dd;
+  --accent: #4f5bd5; --accent2: #3f49b8; --accentSoft: #e3e6fb; --onAccent: #fff;
+  --code: #f2f4f7; --codeText: #1c2030; --userBg: #eceff4;
   --ok: #3b8f5a; --warn: #c58a12; --err: #c0392b; --addBg: #e6f4ea; --addFg: #1e6b39; --delBg: #fbe9e7; --delFg: #a1281d;
   --shadow: 0 1px 2px rgba(0,0,0,.04), 0 8px 24px rgba(0,0,0,.08);
   --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
@@ -11,10 +12,10 @@
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #262624; --surface: #30302e; --side: #1f1e1d; --hover: #2b2a28; --active: #363532;
-    --text: #ece9e1; --text2: #c3bfb5; --muted: #8f8b81; --border: #3a3936; --border2: #4a4844;
-    --accent: #d97757; --accent2: #e08a6c; --accentSoft: #43302a; --onAccent: #1f1e1d;
-    --code: #1f1e1d; --codeText: #e6e2d9; --userBg: #141413;
+    --bg: #1b1d23; --surface: #23262e; --side: #16181d; --hover: #262a33; --active: #2e323c;
+    --text: #e7e9ee; --text2: #b9bdc8; --muted: #8a90a0; --border: #30343e; --border2: #3e4350;
+    --accent: #8c95f2; --accent2: #a3abf5; --accentSoft: #2c3052; --onAccent: #14162b;
+    --code: #16181d; --codeText: #e1e4ea; --userBg: #121419;
     --ok: #5cb87a; --warn: #e0a930; --err: #e06c5f; --addBg: #1f3326; --addFg: #8fd6a4; --delBg: #3d2321; --delFg: #f0a198;
     --shadow: 0 1px 2px rgba(0,0,0,.3), 0 10px 28px rgba(0,0,0,.35);
     color-scheme: dark;
