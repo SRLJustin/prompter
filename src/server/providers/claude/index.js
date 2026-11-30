@@ -107,7 +107,7 @@ module.exports = {
       catalog: force => getCatalog(force),
       listModels: q => models.listModels(q),
       isValidModel: id => MODEL_RE.test(String(id || '')),
-      markModelUnavailable: (id, error) => models.markUnavailable(id, error),
+      markModelUnavailable: (id, error) => models.markUnavailable(String(id).replace(/\[1m\]$/, ''), error), // [1m] = 1M-context variant of the same model
       probeModel: id => models.queueProbe(id),
       flags: () => getFlags(),
       capturedPrompts: () => capturedPrompts().map(x => ({ ...x, label: ENTRY_LABEL[x.entrypoint] || x.entrypoint })),

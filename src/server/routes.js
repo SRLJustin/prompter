@@ -77,7 +77,7 @@ function createRouter(ctx) {
     if (req.method === 'POST' && p === '/api/models/mark') {
       // A reply failed because the model isn't available: remember it so the UI falls back next time.
       const b = await readBody(req);
-      const id = String(b.id || '').replace(/\[1m\]$/, '');
+      const id = String(b.id || '');
       if (!provider.isValidModel(id)) return json(res, 400, { error: 'bad model' });
       provider.markModelUnavailable(id, b.error);
       return json(res, 200, { ok: true });
