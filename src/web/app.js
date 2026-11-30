@@ -38,6 +38,13 @@ const tilde = p => {
 // Prompter's own "No folder" scratch dirs, and the desktop app's scratch workspaces.
 const isOwnScratch = p => !!(APP && p && slashed(p).startsWith(slashed(APP.paths.scratchRoot) + '/'));
 const isScratch = p => slashed(p).includes('/scratch-workspaces/') || isOwnScratch(p);
+// A shell command that resumes a session in its folder. Windows gets PowerShell syntax (its default
+// terminal shell; `;` and '' quoting), elsewhere POSIX single quotes so $ and ` stay literal.
+function resumeCommand(cwd, id) {
+  const cli = PROV().cliName, dir = cwd || '.';
+  if (APP && APP.platform === 'win32') return `cd '${dir.replace(/'/g, "''")}'; ${cli} --resume ${id}`;
+  return `cd '${dir.replace(/'/g, "'\\''")}' && ${cli} --resume ${id}`;
+}
 const NOFOLDER = '__nofolder';
 // The server answers 401 when this browser has no valid launch cookie (e.g. Prompter restarted).
 function authLost(r) { if (r.status === 401 && !document.body.classList.contains('authlost')) { document.body.classList.add('authlost'); toast('Signed out of Prompter: reopen the link Prompter printed, or restart it'); } }
@@ -216,7 +223,7 @@ $('#cmenu').addEventListener('click', async e => {
       case 'archive':
         await postJSON(`/api/session/${id}/archive`, { on: !s.archived }); s.archived = !s.archived; if (s.archived) s.pinned = false;
         renderList(); toast(s.archived ? 'Archived' : 'Unarchived'); break;
-      case 'copyresume': copyText(`cd ${JSON.stringify(s.cwd || '.')} && claude --resume ${id}`, 'resume command'); break;
+      case 'copyresume': copyText(resumeCommand(s.cwd, id), 'resume command'); break;
       case 'copyid': copyText(id, 'session ID'); break;
       case 'copypath': copyText(s.cwd, 'path'); break;
       case 'openfolder': await postJSON(`/api/session/${id}/open-folder`); break;
@@ -678,7 +685,7 @@ $('#folderMenu').addEventListener('click', async e => {
     if (a.dataset.act === 'copy') copyText(S.cwd, 'path');
     if (a.dataset.act === 'openfolder') await postJSON(`/api/session/${S.current}/open-folder`);
     if (a.dataset.act === 'terminal') openTerminal();
-    if (a.dataset.act === 'copyresume') copyText(`cd ${JSON.stringify(S.cwd || '.')} && claude --resume ${S.current}`, 'resume command');
+    if (a.dataset.act === 'copyresume') copyText(resumeCommand(S.cwd, S.current), 'resume command');
     if (a.dataset.act === 'newhere') newSession(S.cwd && !isScratch(S.cwd) ? S.cwd : null);
   } catch (err) { toast(err.message); }
 });
