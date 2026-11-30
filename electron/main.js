@@ -36,7 +36,9 @@ else if (SMOKE) {
   app.setPath('userData', tmp);
 }
 
-if (!app.requestSingleInstanceLock()) {
+if (require('./squirrel').handleSquirrelEvent(app)) {
+  // Windows installer event: shortcuts are being created/removed; the app quits on its own.
+} else if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', () => {
