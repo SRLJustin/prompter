@@ -236,6 +236,15 @@ test('install: package commands, AppImage staging path, bundle path', () => {
   assert.deepStrictEqual(install.packageInstallArgv('rpm', '/x.rpm', n => n === 'rpm' ? '/usr/bin/rpm' : null), ['/usr/bin/rpm', '-U', '--replacepkgs', '/x.rpm']);
   assert.strictEqual(install.packageInstallArgv('deb', '/x.deb', () => null), null);
   assert.throws(() => install.packageInstallArgv('deb', 'relative.deb', find));
+  // Root-run tools come from the system folders, not from $PATH.
+  const orig = process.env.PATH;
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-path-'));
+  try {
+    fs.writeFileSync(path.join(d, 'apt-get'), '#!/bin/sh\n', { mode: 0o755 });
+    process.env.PATH = d;
+    const argv = install.packageInstallArgv('deb', '/x.deb');
+    assert.ok(!argv || !argv[0].startsWith(d), 'a PATH entry must not supply the root-run package manager');
+  } finally { process.env.PATH = orig; fs.rmSync(d, { recursive: true, force: true }); }
   assert.strictEqual(install.appImageStagingPath('/home/u/Apps/Prompter.AppImage', 42), '/home/u/Apps/.Prompter.AppImage.update-42');
   assert.strictEqual(install.macBundle('/Applications/Prompter.app/Contents/MacOS/Prompter'), '/Applications/Prompter.app');
   assert.strictEqual(install.macBundle('/usr/bin/prompter'), null);
@@ -252,6 +261,20 @@ test('install: AppImage replacement is an atomic rename in the same folder', asy
   assert.strictEqual(fs.readFileSync(target, 'utf8'), 'new');
   if (process.platform !== 'win32') assert.strictEqual(fs.statSync(target).mode & 0o777, 0o755);
   assert.deepStrictEqual(fs.readdirSync(d).sort(), ['Prompter.AppImage', 'new.bin']);
+});
+
+test('install: $APPIMAGE is only trusted when Prompter runs from inside $APPDIR', async () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-ai-'));
+  const img = path.join(d, 'Prompter.AppImage');
+  fs.writeFileSync(img, 'x');
+  try {
+    const ok = await install.detectInstall({ platform: 'linux', execPath: '/tmp/.mount_PrXYZ/prompter', env: { APPIMAGE: img, APPDIR: '/tmp/.mount_PrXYZ', PATH: '' } });
+    assert.deepStrictEqual(ok, { kind: 'appimage', detail: { file: img } });
+    const spoofed = await install.detectInstall({ platform: 'linux', execPath: '/opt/Prompter/prompter', env: { APPIMAGE: img, APPDIR: '/tmp/.mount_PrXYZ', PATH: '' } });
+    assert.notStrictEqual(spoofed.kind, 'appimage');
+    const noDir = await install.detectInstall({ platform: 'linux', execPath: '/tmp/.mount_PrXYZ/prompter', env: { APPIMAGE: img, PATH: '' } });
+    assert.notStrictEqual(noDir.kind, 'appimage');
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
 });
 
 test('config: update repo from env, then build, then default', () => {

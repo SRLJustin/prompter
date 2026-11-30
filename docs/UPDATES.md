@@ -117,7 +117,7 @@ write access to the repository.
 | --- | --- |
 | Windows, installed by Setup (Squirrel, `Update.exe` next to `app-<version>\`) | Downloads `squirrel-<arch>-RELEASES` and the full `squirrel-<arch>-Prompter-<version>-full.nupkg`. Checks them against `sha256sums.txt`, and checks the RELEASES SHA-1 and size. Writes a local feed folder (`RELEASES` plus the `.nupkg` under its own name) and runs `Update.exe --update=<folder>`. After Prompter exits, Electron's relauncher runs `Update.exe --processStart Prompter.exe`, which starts the new version. If the release has no Squirrel files for this arch, Prompter falls back to the Setup exe. |
 | Windows, anything else | Downloads and verifies `PrompterInstaller[-arm64].exe`, then runs it once Prompter has exited. Squirrel's Setup installs the update and starts it. |
-| Linux AppImage (`$APPIMAGE` set) | Downloads `PrompterInstaller[-arm64].AppImage` and copies it to a hidden file in the same folder. It sets mode 755, calls `fsync`, and then `rename()`s it over the old file, which is atomic. Prompter then relaunches. If the folder is read-only, you get an error asking you to replace the file yourself. |
+| Linux AppImage (`$APPIMAGE` set, and Prompter running from inside `$APPDIR`) | Downloads `PrompterInstaller[-arm64].AppImage` and copies it to a hidden file in the same folder. It sets mode 755, calls `fsync`, and then `rename()`s it over the old file, which is atomic. Prompter then relaunches. If the folder is read-only, you get an error asking you to replace the file yourself. |
 | Linux `.deb` / `.rpm` (`dpkg-query -S` or `rpm -qf` owns the executable) | Downloads and verifies the matching package. A dialog shows the exact command. After you confirm, Prompter runs `pkexec apt-get install -y --no-install-recommends <file>`, or falls back to `dpkg -i`. For RPM it runs `pkexec dnf install -y <file>`, or falls back to `zypper` or `rpm -U`. Prompter relaunches on success. A dismissed polkit dialog (exit 126/127) is reported as "not granted". |
 | Linux, other (unpacked tree) | **Download** opens the release page. |
 | macOS `.app` in a writable folder | Downloads and verifies `PrompterInstaller[-arm64].dmg` and asks you to confirm. Then a detached `/bin/sh` helper takes the PID, DMG and bundle path as arguments and waits for Prompter to quit. It attaches the DMG with `hdiutil` (`-nobrowse -readonly`) and copies the new app next to the old one with `ditto`. It swaps the two with `mv` (restoring the old app if the swap fails), detaches the DMG, clears quarantine and opens the new app. If any step fails, it opens the DMG instead. The helper logs to `<data dir>/updater/download/install-update.log`. |
@@ -155,6 +155,9 @@ packages at build time (`remoteReleases`), so they are not built.
   macOS each ask again in a native dialog.
 - `gh`, PowerShell, `pkexec`, the package managers and the macOS helper all get argument
   arrays. User-controlled values are never put into a shell string.
+- `pkexec` and the package managers it runs as root are looked up in `/usr/bin`, `/bin`,
+  `/usr/sbin` and `/sbin` only, never in `$PATH`, so a user-writable folder can't put its own
+  `apt-get` behind the administrator prompt.
 - The renderer reaches the updater only through `window.prompter.updates` (IPC
   `prompter:updates`). As with every other channel, the main process accepts it only from
   Prompter's own page and checks its arguments again.

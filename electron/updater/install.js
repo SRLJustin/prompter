@@ -25,9 +25,14 @@ function run(cmd, args, opts = {}) {
   });
 }
 
+// Where programs that run as root (pkexec and the package managers it runs) are looked up. Not
+// $PATH: a user-writable folder on it (~/.local/bin) could otherwise put its own "apt-get"
+// behind the administrator prompt.
+const SYSTEM_DIRS = ['/usr/bin', '/bin', '/usr/sbin', '/sbin'];
+
 /** Find an executable on PATH (or the usual system dirs). Linux/macOS only. */
 function which(name, env = process.env) {
-  const dirs = [...String(env.PATH || '').split(path.delimiter), '/usr/bin', '/bin', '/usr/sbin', '/sbin'];
+  const dirs = [...String(env.PATH || '').split(path.delimiter), ...SYSTEM_DIRS];
   for (const d of dirs) {
     if (!d || !path.isAbsolute(d)) continue;
     const p = path.join(d, name);
@@ -65,7 +70,12 @@ async function detectInstall({ platform = process.platform, execPath = process.e
     return { kind: 'mac', detail: { bundle } };
   }
   if (platform === 'linux') {
-    if (env.APPIMAGE && path.isAbsolute(env.APPIMAGE) && fs.existsSync(env.APPIMAGE)) return { kind: 'appimage', detail: { file: env.APPIMAGE } };
+    // $APPIMAGE is set by the AppImage runtime, which also mounts the image at $APPDIR and runs
+    // us from inside it. Both must agree before the file it names is overwritten.
+    if (env.APPIMAGE && path.isAbsolute(env.APPIMAGE) && env.APPDIR && path.isAbsolute(env.APPDIR)
+      && execPath.startsWith(env.APPDIR.replace(/\/+$/, '') + '/')) {
+      try { if (fs.statSync(env.APPIMAGE).isFile()) return { kind: 'appimage', detail: { file: env.APPIMAGE } }; } catch {}
+    }
     let real = execPath;
     try { real = fs.realpathSync(execPath); } catch {}
     const dpkg = which('dpkg-query', env);
@@ -89,12 +99,17 @@ function canSelfInstall(kind) {
 
 // ---------- Linux packages ----------
 
+/** An executable in the system folders only (for anything run as root). */
+function whichSystem(name) {
+  return which(name, { PATH: SYSTEM_DIRS.join(path.delimiter) });
+}
+
 /**
  * The argv (without pkexec) that installs a downloaded package, or null if no tool is found.
  * @param {'deb'|'rpm'} kind
- * @param {(name: string) => string|null} find - which()
+ * @param {(name: string) => string|null} find - whichSystem()
  */
-function packageInstallArgv(kind, file, find = which) {
+function packageInstallArgv(kind, file, find = whichSystem) {
   if (!path.isAbsolute(file)) throw new Error('package path must be absolute');
   if (kind === 'deb') {
     const apt = find('apt-get');
@@ -115,7 +130,7 @@ function packageInstallArgv(kind, file, find = which) {
 
 /** Run argv as root through pkexec (one graphical PolicyKit prompt). */
 function pkexec(argv) {
-  const pk = which('pkexec');
+  const pk = whichSystem('pkexec');
   if (!pk) return Promise.reject(new Error('pkexec is not installed, so Prompter cannot ask for administrator rights. Install the downloaded package yourself.'));
   return new Promise((resolve, reject) => {
     const child = spawn(pk, argv, { stdio: ['ignore', 'ignore', 'pipe'] });
@@ -142,7 +157,9 @@ function appImageStagingPath(target, pid = process.pid) {
 async function replaceAppImage(src, target) {
   const tmp = appImageStagingPath(target);
   try {
-    await fs.promises.copyFile(src, tmp);
+    // EXCL: never write through a file or link already at the staging name.
+    await fs.promises.rm(tmp, { force: true });
+    await fs.promises.copyFile(src, tmp, fs.constants.COPYFILE_EXCL);
     await fs.promises.chmod(tmp, 0o755);
     const fh = await fs.promises.open(tmp, 'r+');
     try { await fh.sync(); } finally { await fh.close(); }
@@ -209,4 +226,4 @@ function squirrelApply(updateExe, feedDir) {
   });
 }
 
-module.exports = { which, macBundle, squirrelUpdateExe, detectInstall, assetKind, canSelfInstall, packageInstallArgv, pkexec, appImageStagingPath, replaceAppImage, MAC_HELPER, startMacHelper, squirrelApply };
+module.exports = { which, whichSystem, macBundle, squirrelUpdateExe, detectInstall, assetKind, canSelfInstall, packageInstallArgv, pkexec, appImageStagingPath, replaceAppImage, MAC_HELPER, startMacHelper, squirrelApply };
