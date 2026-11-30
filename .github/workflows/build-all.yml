@@ -72,9 +72,10 @@ jobs:
         run: |
           set -euo pipefail
           ls -lh
-          # 6 targets: 2 Windows setups, 2 DMGs + 2 zips, 2x AppImage/deb/rpm.
+          # 6 targets, 12 installers: 2 Windows setups, 2 DMGs + 2 zips, 2x AppImage/deb/rpm.
+          # Keep in step with scripts/stage-artifacts.js and the guard in prune-releases.yml.
           count=$(ls | wc -l)
-          if [ "$count" -ne 14 ]; then echo "::error::expected 14 installers, got $count"; exit 1; fi
+          if [ "$count" -ne 12 ]; then echo "::error::expected 12 installers, got $count"; exit 1; fi
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 

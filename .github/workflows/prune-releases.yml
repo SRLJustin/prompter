@@ -1,6 +1,6 @@
 name: Prune old releases
 
-# Every release carries ~14 installers (well over 1GB), and only the newest few are ever
+# Every release carries 12 installers (well over 1GB), and only the newest few are ever
 # downloaded. This deletes the ASSETS of published releases below the newest KEEP (by version);
 # the releases, their notes and tags stay as history. Drafts and pre-releases are never touched.
 #
@@ -58,8 +58,8 @@ jobs:
           newest_tag="${rows[0]%%$'\t'*}"
           count=$(gh api "repos/$REPO/releases/tags/$newest_tag" --jq '[.assets[].name] | length')
           has_sums=$(gh api "repos/$REPO/releases/tags/$newest_tag" --jq '[.assets[].name] | index("SHA256SUMS.txt") != null')
-          if [ "$count" -lt 15 ] || [ "$has_sums" != "true" ]; then
-            echo "::error::$newest_tag has $count asset(s) (expected 15 incl. SHA256SUMS.txt); refusing to prune behind it."
+          if [ "$count" -lt 13 ] || [ "$has_sums" != "true" ]; then
+            echo "::error::$newest_tag has $count asset(s) (expected 13 incl. SHA256SUMS.txt); refusing to prune behind it."
             exit 1
           fi
 
