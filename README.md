@@ -23,6 +23,7 @@ Today Prompter supports one provider: **Claude Code** (the `claude` CLI). The se
 - **New session**: pick a folder (or **No folder**, which makes a scratch folder) and an instruction set before the first message.
 - **Message bar**: folder, instructions (CLI default, captured system prompts, custom, extra instructions), context usage ring, API-equivalent cost, permission mode, model picker (account models, favourites, effort, fast mode, 1M context) and advanced options (fallback order, agent, output style, spend cap, env vars, tool lists, MCP, every other CLI flag, live command preview).
 - **Settings**: account, Claude Code defaults written to `~/.claude/settings.json`, a full editor for that file, Prompter preferences.
+- **Updates** (desktop app): checks GitHub Releases at startup and every 6 hours, and shows a banner when a new version is out. It installs only when you click Update, after checking the SHA-256 (and on Windows, the code signature). While the repository is private, sign in with `gh auth login` or save a token in Settings. See [docs/UPDATES.md](docs/UPDATES.md).
 - **Cache warning** when the prompt cache expired or a switch would re-send the whole context.
 
 Shortcuts: Enter send, Shift+Enter newline, Esc stop, Ctrl+K new session, Ctrl+B toggle sidebar (Esc, Ctrl+K and Ctrl+B go to the program when a terminal has focus), Ctrl+` Chat / Terminal view, Ctrl+J terminal pane (not inside the session Terminal view, where Ctrl+J is the CLI's newline), Ctrl+Shift+` new terminal tab, Ctrl+Shift+B browser pane (desktop), `/` command suggestions. On macOS use Cmd.
@@ -88,6 +89,8 @@ npm run package:linux:x64  # on Linux: unpacked app only, in dist/linux-unpacked
 | `PROMPTER_TOKEN` | Web mode only: fixed launch token instead of a random one (scripts, testing). The desktop app always generates its own. |
 | `CLAUDE_BIN` | Path or name of the `claude` executable. |
 | `CLAUDE_ARGS` | Extra flags added to every chat turn (split on spaces, no quoting). |
+| `PROMPTER_UPDATE_REPO` | Desktop app: `owner/repo` to take updates from (default: the repository the build was released to, `roe69/prompter`). |
+| `PROMPTER_UPDATE_DISABLE` | Desktop app: `1` turns the updater off. |
 
 API clients other than the browser can send the token in an `X-Prompter-Token` header.
 
@@ -131,6 +134,7 @@ Run options (model, effort, advanced flags, ...) are kept in the UI's local stor
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): server, providers, web UI, Electron shell, security model.
 - [docs/PROVIDERS.md](docs/PROVIDERS.md): provider interface reference.
 - [docs/MCP.md](docs/MCP.md): the built-in MCP server (tools, injection, security).
+- [docs/UPDATES.md](docs/UPDATES.md): the self-updater (channels, private-repo access, verification, per-platform install).
 - [CHANGELOG.md](CHANGELOG.md)
 
 ## License

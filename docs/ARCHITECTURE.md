@@ -95,11 +95,12 @@ A single page with no build step: `index.html`, `theme.js`, `app.js`, `panes.js`
 | Module | Role |
 | --- | --- |
 | `main.js` | Single-instance lock; imports the login shell's `PATH`; starts the server with `dataDir = app.getPath('userData')` and `platformHooks: { desktop: true, openPath }`; reuses one random port across launches (local storage is per origin); locks down permissions; creates the window and loads the one-time login URL; registers IPC; shuts the server down before quitting. `--smoke` runs a self-test and prints a JSON report. |
-| `preload.js` | Exposes `window.prompter` through `contextBridge`: `appInfo`, `openFolder`, `openExternal`, `onCommand`, `menu.*`, `inspect`, `clipboard.*`, `shell.*`, `dialog.*`, `browser.*`, `terminal.*`. No raw `ipcRenderer`. |
+| `preload.js` | Exposes `window.prompter` through `contextBridge`: `appInfo`, `openFolder`, `openExternal`, `onCommand`, `menu.*`, `inspect`, `clipboard.*`, `shell.*`, `dialog.*`, `browser.*`, `updates.*`, `terminal.*`. No raw `ipcRenderer`. |
 | `contextMenu.js` | Native context menus: validated renderer items for menus over the browser pane, and the edit menu (spelling, roles, field extras) for editable fields. |
 | `browserPane.js` | Browser pane tabs as `WebContentsView`s over the pane area, in their own session partition (`persist:prompter-browser`), sandboxed, no preload, minimal permissions, at most 30 tabs. Builds the native right-click menu for pages and keeps the last 20 closed tabs for Reopen. |
 | `mcp-bridge.js` | Browser-pane side of the built-in MCP server: open, navigate, read (isolated world) and capture tabs, passed to the server as `platformHooks.browser`. Also the MCP part of `--smoke`. |
-| `menu.js` | App menu with pane commands (accelerators shown, handled by the page so web mode behaves the same) and help links. |
+| `menu.js` | App menu with pane commands (accelerators shown, handled by the page so web mode behaves the same), Check for Updates… and help links. |
+| `updater/` | Self-updater (see [UPDATES.md](UPDATES.md)). It checks GitHub Releases with a saved token, the `gh` login or no credentials. It verifies SHA-256 (and on Windows, Authenticode) and installs through Squirrel, an AppImage swap, `pkexec`, or a macOS helper. The renderer reaches it as `window.prompter.updates` over the `prompter:updates` IPC channel, and its UI is `src/web/updates.js`. |
 | `windowState.js` | `<userData>/desktop.json`: window bounds, maximized state, server port. |
 | `loginPath.js` | Merges the login shell's `PATH` (macOS/Linux) so the CLI is found when launched from Finder or a launcher. Bounded by a timeout. |
 
@@ -113,7 +114,7 @@ Packaging and code signing: see [SIGNING.md](SIGNING.md).
 | Web | `~/.prompter` |
 | Either | `PROMPTER_DATA_DIR` overrides |
 
-Contents: `state.json`, `scratch/`, `trash/<provider>/...`, and in the desktop app `desktop.json` plus Chromium profile data (including the browser pane's `Partitions/prompter-browser`). Nothing writable lives in the app bundle, which is read-only when packaged (asar).
+Contents: `state.json`, `scratch/`, `trash/<provider>/...`, and in the desktop app `desktop.json`, `updater/` (settings, the encrypted GitHub token, the current download) plus Chromium profile data (including the browser pane's `Partitions/prompter-browser`). Nothing writable lives in the app bundle, which is read-only when packaged (asar).
 
 The CLI's own files stay where the CLI keeps them. Backups of `settings.json` and `.claude.json` are written next to the originals (`*.prompter-backup`), not into the data dir, because those files can hold API keys.
 

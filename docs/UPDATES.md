@@ -1,0 +1,169 @@
+# Updates
+
+The desktop app updates itself from the GitHub Releases of `roe69/prompter`. The same code
+works while the repository is private (for the owner and anyone given read access) and after
+it goes public (for everyone, without signing in). No code change is needed when it goes
+public.
+
+The code is in `electron/updater/`. Its rules (picking assets, comparing versions, parsing
+checksums, handling auth on redirects) are pure functions tested by `test/updater.test.js`.
+
+## What the user sees
+
+- Prompter checks about 30 seconds after startup and then every 6 hours. **Settings > Updates >
+  Check automatically** turns this off. **Check for updates** in Settings and **Check for
+  Updates…** in the app menu (the Prompter menu on macOS, Help elsewhere) run a check at any
+  time.
+- When a newer version exists, a banner says **Prompter X.Y.Z is available**, with
+  **Update**, **Release notes** and **Later**. Nothing is downloaded or installed until you
+  click **Update**. **Later** hides the banner for that version until you restart Prompter or check again by hand.
+- During an update the banner shows download progress, then verifying, then installing.
+  Errors are shown in plain words. **Retry** tries again.
+- **Settings > Updates** shows:
+  - the installed version and how it was installed
+  - the channel
+  - automatic checks on or off
+  - where GitHub access comes from (saved token, GitHub CLI, or anonymous)
+  - a field to save or remove a token
+  - the result of the last check
+
+## Channels
+
+| Setting | Offers |
+| --- | --- |
+| Automatic (default) | Stable releases once the repository has at least one. Until then, pre-releases. |
+| Stable | Only releases with **Set as a pre-release** unticked and no `-suffix` in the tag. |
+| Pre-release | The highest version of any kind. |
+
+`build-all.yml` publishes every build as a pre-release, so today every release is a
+pre-release. With a plain "Stable" default, nobody would be offered anything. The Automatic
+default switches to stable releases by itself once you publish the first one: untick **Set as
+a pre-release** on GitHub.
+
+Versions compare by Semantic Versioning against `app.getVersion()`. Tags may have a leading
+`v`. Drafts and tags that are not semantic versions are ignored. The highest version wins, not
+the newest by date.
+
+## Where updates come from
+
+1. `PROMPTER_UPDATE_REPO=owner/repo` in the environment, for example to test against a fork.
+2. `prompterUpdateRepo` in the packaged `package.json`. `build-all.yml` sets this in each build
+   job to the repository it publishes to (`PROMPTER_RELEASE_REPO`, or by default the repository
+   it runs in).
+3. `roe69/prompter`.
+
+`PROMPTER_UPDATE_DISABLE=1` turns the updater off.
+
+The updater uses the REST API only:
+
+- `GET https://api.github.com/repos/{repo}/releases?per_page=50` lists the releases.
+- `GET https://api.github.com/repos/{repo}/releases/assets/{id}` with
+  `Accept: application/octet-stream` downloads an asset. GitHub answers with a redirect to a
+  pre-signed URL on `*.githubusercontent.com`.
+
+## Private and public repositories
+
+Credentials are tried in this order. If one is rejected (401, 403, or 404), the next one is
+tried:
+
+1. **A token saved in Settings.** It is encrypted with Electron `safeStorage` (Keychain on
+   macOS, DPAPI on Windows, the Secret Service keyring on Linux) and stored in
+   `<data dir>/updater/github-token.bin`. If Linux has no keyring, safeStorage would only use a
+   built-in key, so Prompter refuses to save the token and points you to `gh` instead.
+2. **The GitHub CLI login.** Prompter runs `gh auth token --hostname github.com` with an
+   argument array, never through a shell. This only works when `gh` is installed and signed in.
+3. **Anonymous.** This works once the repository is public. It is limited to 60 API requests an
+   hour per IP address, which is plenty for one check every 6 hours.
+
+A private repository returns 404 to anyone without access. If the anonymous request gets a 404,
+the UI says: "Sign in to GitHub (gh auth login) or add a token in Settings to receive updates".
+If a signed-in source gets a 404, the UI says that account can't see the repository.
+
+### Giving someone access while the repository is private
+
+1. Give their GitHub account read access to `roe69/prompter`: **Settings > Collaborators**, or
+   a team with Read.
+2. They do one of these:
+   - Run `gh auth login` and sign in with that account. Nothing else is needed.
+   - Create a **fine-grained personal access token** with **Resource owner** `roe69`,
+     **Repository access** `roe69/prompter` only, and **Repository permissions > Contents:
+     Read-only**. Then paste it into **Settings > Updates > GitHub token**. A classic token
+     with the `repo` scope also works, but it grants much more than needed.
+
+When the repository goes public, these users keep working, and everyone else gets updates
+anonymously.
+
+## Integrity
+
+Every download goes to `<data dir>/updater/download/`, which is emptied before each update. It
+is checked before anything is run:
+
+- **SHA-256** against the release's `sha256sums.txt`. File names are matched exactly. If a
+  release has no checksum file, no entry for the file, or a different digest, the update fails
+  and nothing is installed. The size must also match the size the API reports.
+- **Windows Authenticode.** `Get-AuthenticodeSignature` must report `Valid`, with `CN` or `O`
+  equal to `Roelof Solutions Pty Ltd`. This applies to the Setup exe, or for a Squirrel update
+  to `Prompter.exe` inside the `.nupkg`. PowerShell gets the path through an environment
+  variable, not the command line.
+
+The checksum file comes from the same release as the installer. It protects against corrupt or
+swapped downloads, not against someone who can publish releases to the repository. On Windows,
+the signature check covers that case. On macOS and Linux, the releases are only as trusted as
+write access to the repository.
+
+## Installing, per platform
+
+| Install | How it updates |
+| --- | --- |
+| Windows, installed by Setup (Squirrel, `Update.exe` next to `app-<version>\`) | Downloads `squirrel-<arch>-RELEASES` and the full `squirrel-<arch>-Prompter-<version>-full.nupkg`. Checks them against `sha256sums.txt`, and checks the RELEASES SHA-1 and size. Writes a local feed folder (`RELEASES` plus the `.nupkg` under its own name) and runs `Update.exe --update=<folder>`. After Prompter exits, Electron's relauncher runs `Update.exe --processStart Prompter.exe`, which starts the new version. If the release has no Squirrel files for this arch, Prompter falls back to the Setup exe. |
+| Windows, anything else | Downloads and verifies `PrompterInstaller[-arm64].exe`, then runs it once Prompter has exited. Squirrel's Setup installs the update and starts it. |
+| Linux AppImage (`$APPIMAGE` set) | Downloads `PrompterInstaller[-arm64].AppImage` and copies it to a hidden file in the same folder. It sets mode 755, calls `fsync`, and then `rename()`s it over the old file, which is atomic. Prompter then relaunches. If the folder is read-only, you get an error asking you to replace the file yourself. |
+| Linux `.deb` / `.rpm` (`dpkg-query -S` or `rpm -qf` owns the executable) | Downloads and verifies the matching package. A dialog shows the exact command. After you confirm, Prompter runs `pkexec apt-get install -y --no-install-recommends <file>`, or falls back to `dpkg -i`. For RPM it runs `pkexec dnf install -y <file>`, or falls back to `zypper` or `rpm -U`. Prompter relaunches on success. A dismissed polkit dialog (exit 126/127) is reported as "not granted". |
+| Linux, other (unpacked tree) | **Download** opens the release page. |
+| macOS `.app` in a writable folder | Downloads and verifies `PrompterInstaller[-arm64].dmg` and asks you to confirm. Then a detached `/bin/sh` helper takes the PID, DMG and bundle path as arguments and waits for Prompter to quit. It attaches the DMG with `hdiutil` (`-nobrowse -readonly`) and copies the new app next to the old one with `ditto`. It swaps the two with `mv` (restoring the old app if the swap fails), detaches the DMG, clears quarantine and opens the new app. If any step fails, it opens the DMG instead. The helper logs to `<data dir>/updater/download/install-update.log`. |
+| macOS, read-only or translocated app (for example run from the DMG or Downloads) | Opens the verified DMG and asks you to drag Prompter to Applications. |
+| Running from source | Checks and shows the banner. **Download** opens the release page. Update with `git pull`. |
+
+macOS uses this helper because the app is not signed with a Developer ID, and Squirrel.Mac
+requires one. Replacing the bundle in place keeps its location, Dock entry and permissions.
+Falling back to the DMG means a failed swap never leaves you without a working app.
+
+## Release assets the updater needs
+
+`build-all.yml` (`package` job) publishes these into each release, and the updater uses these
+exact names:
+
+- `PrompterInstaller.exe`, `PrompterInstaller-arm64.exe`
+- `squirrel-x64-RELEASES`, `squirrel-arm64-RELEASES`
+- `squirrel-x64-Prompter-<version>-full.nupkg`, `squirrel-arm64-Prompter-<version>-full.nupkg`
+  (Forge's Squirrel maker output, renamed per arch because both arches use the same names)
+- `PrompterInstaller[-arm64].dmg`, `.AppImage`, `.deb`, `.rpm`
+- `sha256sums.txt`, which covers all of the above
+
+The build makes full packages only. Squirrel delta packages would need the previous release's
+packages at build time (`remoteReleases`), so they are not built.
+
+## Security notes
+
+- Tokens are only ever sent to `https://api.github.com` on the default port. The
+  `Authorization` header is added to each request separately, based on its URL. It is never
+  copied to the next hop of a redirect, so the pre-signed download host never sees it. Only
+  HTTPS redirects are followed, at most 5.
+- Tokens are never logged, never returned to the page (the UI only sees "a token is saved"),
+  and checked against GitHub's token formats before they are stored.
+- Nothing is installed without a click. Administrator rights on Linux and replacing the app on
+  macOS each ask again in a native dialog.
+- `gh`, PowerShell, `pkexec`, the package managers and the macOS helper all get argument
+  arrays. User-controlled values are never put into a shell string.
+- The renderer reaches the updater only through `window.prompter.updates` (IPC
+  `prompter:updates`). As with every other channel, the main process accepts it only from
+  Prompter's own page and checks its arguments again.
+
+## Testing
+
+- `npm test` runs `test/updater.test.js`. It covers semver order, channel picking, asset names
+  against `build-all.yml`, RELEASES and checksum parsing, auth stripping on redirects, error
+  messages, the signature subject rule, the token store, the `gh` argv, the package-manager
+  argv and AppImage replacement.
+- To try it against a fork, set `PROMPTER_UPDATE_REPO=you/prompter-fork` and publish a
+  pre-release there with the asset names above.
