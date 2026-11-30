@@ -1,0 +1,345 @@
+'use strict';
+// Prompter's self-updater (main process). See docs/UPDATES.md.
+//
+// Checks GitHub Releases of the update repository (config.js) 30 s after startup and every 6 h
+// while "Check automatically" is on, and when the user asks (Settings, app menu). Finding an
+// update only shows a banner; nothing is downloaded or installed until the user clicks Update.
+// Every download is checked against the release's sha256sums.txt (and on Windows against our
+// Authenticode signature) before it is run; anything missing or different fails closed.
+
+const fs = require('fs');
+const path = require('path');
+const { resolveRepo, disabled } = require('./config');
+const { createTokenStore, ghToken, ghInstalled } = require('./auth');
+const github = require('./github');
+const http = require('./http');
+const { pickRelease, CHANNELS } = require('./releases');
+const assets = require('./assets');
+const { expectedSha256, sameDigest } = require('./checksums');
+const verify = require('./verify');
+const install = require('./install');
+
+const FIRST_CHECK_MS = 30 * 1000;
+const EVERY_MS = 6 * 3600 * 1000;
+const DEFAULTS = { channel: 'auto', autoCheck: true, lastCheck: null };
+
+function createUpdater({ app, dialog, shell, safeStorage, dataDir, send, getWindow, smoke = false }) {
+  const dir = path.join(dataDir, 'updater');
+  const settingsFile = path.join(dir, 'settings.json');
+  const tokens = createTokenStore(dir, safeStorage);
+  const { repo, from: repoFrom } = resolveRepo();
+  const off = disabled() || smoke;
+  const userAgent = `Prompter-Updater/${app.getVersion()} (${process.platform}; ${process.arch})`;
+
+  let settings = { ...DEFAULTS };
+  try { settings = { ...DEFAULTS, ...JSON.parse(fs.readFileSync(settingsFile, 'utf8')) }; } catch {}
+  if (!CHANNELS.includes(settings.channel)) settings.channel = 'auto';
+
+  let installInfo = null;   // { kind, detail }
+  let gh = { installed: null, signedIn: null, at: 0 };
+  const state = { phase: 'idle', available: null, release: null, effectiveChannel: null, progress: null, error: null, dismissedVersion: null, authSource: null };
+  let timers = [];
+  let checking = null;
+
+  function saveSettings() {
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(settingsFile + '.tmp', JSON.stringify(settings, null, 2));
+      fs.renameSync(settingsFile + '.tmp', settingsFile);
+    } catch {}
+  }
+
+  function publicState() {
+    return {
+      enabled: !off,
+      current: app.getVersion(),
+      repo, repoFrom,
+      channel: settings.channel,
+      effectiveChannel: state.effectiveChannel,
+      autoCheck: settings.autoCheck,
+      lastCheck: settings.lastCheck,
+      auth: { token: tokens.has(), tokenStorage: tokens.encryptionAvailable(), ghInstalled: gh.installed, ghSignedIn: gh.signedIn, lastSource: state.authSource },
+      install: installInfo ? { kind: installInfo.kind, selfInstall: install.canSelfInstall(installInfo.kind) } : null,
+      phase: state.phase,
+      available: state.available,
+      dismissed: !!(state.available && state.dismissedVersion === state.available.version),
+      progress: state.progress,
+      error: state.error,
+    };
+  }
+  let lastEmit = 0;
+  function emit(throttle) {
+    const now = Date.now();
+    if (throttle && now - lastEmit < 200) return;
+    lastEmit = now;
+    send('prompter:update-state', publicState());
+  }
+
+  async function detect() {
+    if (!installInfo) installInfo = await install.detectInstall({ packaged: app.isPackaged });
+    return installInfo;
+  }
+
+  async function refreshGh(force) {
+    if (!force && Date.now() - gh.at < 60000) return;
+    const [installed, token] = await Promise.all([ghInstalled(), ghToken()]);
+    gh = { installed, signedIn: !!token, at: Date.now() };
+  }
+
+  /** Credential sources in order of preference; tokens stay in memory only for this call. */
+  async function credentials() {
+    const out = [];
+    const t = tokens.load();
+    if (t) out.push({ source: 'token', token: t });
+    const g = await ghToken();
+    gh = { installed: g ? true : gh.installed, signedIn: !!g, at: Date.now() };
+    if (g) out.push({ source: 'gh', token: g });
+    out.push({ source: 'anonymous', token: null });
+    return out;
+  }
+
+  async function fetchReleases() {
+    const errors = [];
+    for (const cred of await credentials()) {
+      try {
+        const releases = await github.listReleases(repo, { token: cred.token, userAgent });
+        return { releases, cred };
+      } catch (e) {
+        const c = github.classifyError(e, cred.source, repo);
+        errors.push({ ...c, source: cred.source });
+        if (!c.tryNext) break;
+      }
+    }
+    // The most useful explanation: what a signed-in source said, else the anonymous one.
+    const best = errors.find(e => e.source !== 'anonymous') || errors[0];
+    throw Object.assign(new Error(best ? best.message : 'Update check failed'), { code: best && best.code });
+  }
+
+  function check({ manual = false } = {}) {
+    if (off) return Promise.resolve(publicState());
+    if (['downloading', 'verifying', 'installing'].includes(state.phase)) return Promise.resolve(publicState());
+    if (checking) return checking;
+    checking = (async () => {
+      state.phase = 'checking'; emit();
+      try {
+        await detect();
+        const { releases, cred } = await fetchReleases();
+        state.authSource = cred.source;
+        const pick = pickRelease(releases, { channel: settings.channel, current: app.getVersion() });
+        state.effectiveChannel = pick.channel;
+        if (pick.newer) {
+          const r = pick.latest.release;
+          state.release = r;
+          state.available = { version: pick.latest.version, name: r.name || pick.latest.version, prerelease: !!r.prerelease, notesUrl: r.html_url, publishedAt: r.published_at, body: String(r.body || '').slice(0, 4000) };
+          state.phase = 'available';
+          if (manual) state.dismissedVersion = null;
+          settings.lastCheck = { at: Date.now(), ok: true, message: `Prompter ${pick.latest.version} is available`, latest: pick.latest.version };
+        } else {
+          state.available = null; state.release = null;
+          state.phase = 'none';
+          settings.lastCheck = { at: Date.now(), ok: true, message: `Up to date (${app.getVersion()})`, latest: pick.latest ? pick.latest.version : null };
+        }
+        state.error = null;
+      } catch (e) {
+        state.phase = state.available ? 'available' : 'idle';
+        settings.lastCheck = { at: Date.now(), ok: false, message: e.message, code: e.code || 'error' };
+        console.warn('[updater] check failed:', e.message);
+      }
+      saveSettings();
+      emit();
+      return publicState();
+    })().finally(() => { checking = null; });
+    return checking;
+  }
+
+  function schedule() {
+    for (const t of timers) clearTimeout(t), clearInterval(t);
+    timers = [];
+    if (off || !settings.autoCheck) return;
+    const a = setTimeout(() => check().catch(() => {}), FIRST_CHECK_MS);
+    const b = setInterval(() => check().catch(() => {}), EVERY_MS);
+    a.unref && a.unref(); b.unref && b.unref();
+    timers = [a, b];
+  }
+
+  // ---------- download + verify ----------
+
+  async function fetchAsset(cred, asset, dest, onProgress) {
+    await http.download(github.assetUrl(repo, asset.id), dest, {
+      token: cred.token, headers: github.assetHeaders(userAgent), maxBytes: (asset.size || 0) + 1024 * 1024,
+      onProgress,
+    });
+    const size = fs.statSync(dest).size;
+    if (asset.size && size !== asset.size) throw new Error(`${asset.name} downloaded with the wrong size`);
+  }
+
+  async function fetchText(cred, asset) {
+    if (asset.size > 1024 * 1024) throw new Error(`${asset.name} is unexpectedly large`);
+    return http.getText(github.assetUrl(repo, asset.id), { token: cred.token, headers: github.assetHeaders(userAgent), limit: 1024 * 1024 });
+  }
+
+  async function checkSha256(file, sums, name) {
+    const want = expectedSha256(sums, name);
+    const got = await verify.sha256File(file);
+    if (!sameDigest(got, want)) throw new Error(`${name} does not match the release's checksum. It was not installed.`);
+  }
+
+  async function checkSignature(file, opts) {
+    const sig = await verify.authenticode(file, opts);
+    const ok = verify.signatureAcceptable(sig);
+    if (!ok.ok) throw new Error(`The downloaded update is not signed by ${verify.SIGNER} (${ok.reason}). It was not installed.`);
+  }
+
+  /** The credential source that worked for the last check (tokens re-read, never cached). */
+  async function credentialFor(source) {
+    const all = await credentials();
+    return all.find(c => c.source === source) || all[all.length - 1];
+  }
+
+  async function confirm(message, detail, ok) {
+    const w = getWindow();
+    const r = await dialog.showMessageBox(w || undefined, { type: 'question', buttons: [ok, 'Cancel'], defaultId: 0, cancelId: 1, message, detail, noLink: true });
+    return r.response === 0;
+  }
+
+  async function installUpdate() {
+    if (off || !state.release || !state.available) throw new Error('No update to install');
+    if (['downloading', 'verifying', 'installing'].includes(state.phase)) return publicState();
+    const info = await detect();
+    const release = state.release;
+    const version = state.available.version;
+    if (!install.canSelfInstall(info.kind)) {
+      // A tarball, an unpacked tree, running from source: the release page is the way.
+      openNotes();
+      return publicState();
+    }
+    const work = path.join(dir, 'download');
+    try {
+      fs.rmSync(work, { recursive: true, force: true });
+      fs.mkdirSync(work, { recursive: true });
+      state.phase = 'downloading'; state.error = null; state.progress = { received: 0, total: 0 }; emit();
+      const cred = await credentialFor(state.authSource || 'anonymous');
+      const sel = assets.selectAssets(release, { platform: process.platform, arch: process.arch, kind: install.assetKind(info.kind) });
+      if (!sel.checksum) throw new Error(`Release ${version} has no ${assets.CHECKSUM_ASSET}, so its downloads can't be verified. Not installing.`);
+      const sums = await fetchText(cred, sel.checksum);
+      const progress = total => (received) => { state.progress = { received, total }; emit(true); };
+
+      // Windows + Squirrel feed in the release: let Update.exe apply the full package.
+      if (info.kind === 'squirrel' && sel.squirrelReleases) {
+        const relText = await fetchText(cred, sel.squirrelReleases);
+        const relFile = path.join(work, 'RELEASES.download');
+        fs.writeFileSync(relFile, relText);
+        await checkSha256(relFile, sums, sel.squirrelReleases.name);
+        const full = assets.pickSquirrelFull(assets.parseSquirrelReleases(relText));
+        const pkgAsset = full && assets.assetByName(release, assets.squirrelAssetName(process.arch, full.file));
+        if (pkgAsset) {
+          const feed = path.join(work, 'feed');
+          fs.mkdirSync(feed);
+          const pkg = path.join(feed, full.file);
+          await fetchAsset(cred, pkgAsset, pkg, progress(pkgAsset.size));
+          state.phase = 'verifying'; emit();
+          await checkSha256(pkg, sums, pkgAsset.name);
+          if ((await verify.sha1File(pkg)) !== full.sha1 || fs.statSync(pkg).size !== full.size) throw new Error('The update package does not match its RELEASES entry. It was not installed.');
+          await checkSignature(pkg, { zipEntry: `lib/net45/${path.basename(process.execPath)}`, tmpDir: work });
+          fs.writeFileSync(path.join(feed, 'RELEASES'), `${full.sha1} ${full.file} ${full.size}`);
+          state.phase = 'installing'; emit();
+          await install.squirrelApply(info.detail.updateExe, feed);
+          app.relaunch({ execPath: info.detail.updateExe, args: ['--processStart', path.basename(process.execPath)] });
+          app.quit();
+          return publicState();
+        }
+        // No package for this arch: fall through to the Setup exe.
+      }
+
+      if (!sel.installer) throw new Error(`Release ${version} has no ${sel.wanted || 'installer for this platform'}.`);
+      const file = path.join(work, sel.installer.name);
+      await fetchAsset(cred, sel.installer, file, progress(sel.installer.size));
+      state.phase = 'verifying'; emit();
+      await checkSha256(file, sums, sel.installer.name);
+
+      if (process.platform === 'win32') {
+        await checkSignature(file, {});
+        state.phase = 'installing'; emit();
+        // Setup runs once this process has exited (Electron's relauncher waits for it), installs
+        // next to the current version and starts the new one.
+        app.relaunch({ execPath: file, args: [] });
+        app.quit();
+      } else if (info.kind === 'appimage') {
+        state.phase = 'installing'; emit();
+        await install.replaceAppImage(file, info.detail.file);
+        fs.rmSync(file, { force: true });
+        app.relaunch({ execPath: info.detail.file, args: [] });
+        app.quit();
+      } else if (info.kind === 'deb' || info.kind === 'rpm') {
+        const argv = install.packageInstallArgv(info.kind, file);
+        if (!argv) throw new Error(`No package manager found to install ${sel.installer.name}.`);
+        const ok = await confirm(`Install Prompter ${version}?`, `Prompter will ask for administrator rights to run:\n\npkexec ${argv.join(' ')}\n\nand then restart.`, 'Install');
+        if (!ok) { state.phase = 'available'; state.progress = null; emit(); return publicState(); }
+        state.phase = 'installing'; emit();
+        await install.pkexec(argv);
+        app.relaunch();
+        app.quit();
+      } else if (info.kind === 'mac') {
+        const ok = await confirm(`Install Prompter ${version}?`, `Prompter will quit, replace ${info.detail.bundle} with the new version and open it again.`, 'Install and Restart');
+        if (!ok) { state.phase = 'available'; state.progress = null; emit(); return publicState(); }
+        state.phase = 'installing'; emit();
+        install.startMacHelper({ dir: work, dmg: file, bundle: info.detail.bundle });
+        app.quit();
+      } else if (info.kind === 'mac-dmg') {
+        const err = await shell.openPath(file);
+        if (err) throw new Error(err);
+        state.phase = 'ready'; state.progress = null; emit();
+        await dialog.showMessageBox(getWindow() || undefined, { type: 'info', message: 'Drag Prompter to Applications', detail: `The verified Prompter ${version} disk image is open. Quit Prompter, then drag Prompter into Applications and replace the old copy.` });
+      }
+      return publicState();
+    } catch (e) {
+      state.phase = 'error'; state.error = e.message; state.progress = null;
+      console.warn('[updater] install failed:', e.message);
+      emit();
+      return publicState();
+    }
+  }
+
+  function openNotes() {
+    const url = state.available && state.available.notesUrl;
+    if (typeof url === 'string' && /^https:\/\/github\.com\//.test(url)) shell.openExternal(url);
+  }
+
+  async function handle(op, arg) {
+    switch (op) {
+      case 'state': await Promise.all([detect(), refreshGh(false)]); return publicState();
+      case 'check': return check({ manual: true });
+      case 'install': return installUpdate();
+      case 'notes': openNotes(); return publicState();
+      case 'dismiss':
+        if (state.available) state.dismissedVersion = state.available.version;
+        if (state.phase === 'error') state.phase = state.available ? 'available' : 'idle';
+        emit(); return publicState();
+      case 'prefs': {
+        const p = arg && typeof arg === 'object' ? arg : {};
+        let recheck = false;
+        if (p.channel != null) {
+          if (!CHANNELS.includes(p.channel)) throw new Error('Unknown channel');
+          recheck = p.channel !== settings.channel;
+          settings.channel = p.channel;
+        }
+        if (p.autoCheck != null) settings.autoCheck = !!p.autoCheck;
+        saveSettings(); schedule();
+        if (recheck) check().catch(() => {});
+        emit(); return publicState();
+      }
+      case 'setToken': tokens.save(arg); emit(); return check({ manual: true });
+      case 'clearToken': tokens.clear(); emit(); return publicState();
+      default: throw new Error('unknown updates op');
+    }
+  }
+
+  return {
+    start() { schedule(); },
+    check: () => check({ manual: true }),
+    handle,
+    state: publicState,
+  };
+}
+
+module.exports = { createUpdater };
