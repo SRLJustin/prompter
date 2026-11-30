@@ -22,9 +22,11 @@ const timer = setTimeout(() => { console.error(`[smoke] timed out after ${TIMEOU
 child.on('error', e => { console.error(`[smoke] could not start ${exe}: ${e.message}`); process.exit(1); });
 child.on('close', code => {
   clearTimeout(timer);
-  const line = out.split(/\r?\n/).find(l => l.startsWith('PROMPTER_SMOKE '));
-  if (!line) { console.error(`[smoke] no PROMPTER_SMOKE report (exit ${code})`); process.exit(1); }
-  const r = JSON.parse(line.slice('PROMPTER_SMOKE '.length));
+  // Match anywhere in a line: an AppImage run with APPIMAGE_EXTRACT_AND_RUN=1 writes its file
+  // listing to the same stdout, and the report can land mid-line.
+  const m = out.match(/PROMPTER_SMOKE (\{.*\})\r?$/m);
+  if (!m) { console.error(`[smoke] no PROMPTER_SMOKE report (exit ${code})`); process.exit(1); }
+  const r = JSON.parse(m[1]);
   const ui = r.ui || {};
   const checks = {
     'UI loaded': ui.title === 'Prompter',
