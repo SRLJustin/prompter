@@ -21,7 +21,11 @@ function createRuns({ store, activeBySession }) {
   /** @param {import('./providers').Provider} provider @param {import('./providers').TurnSpec} spec */
   function start(provider, { sessionId, cwd }, spec) {
     const runId = crypto.randomUUID();
-    const proc = spawn(spec.command.file, spec.command.args, { cwd: spec.cwd, env: spec.env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, windowsVerbatimArguments: !!spec.command.verbatim });
+    let cleaned = false;
+    const cleanup = () => { if (!cleaned && spec.cleanup) { cleaned = true; try { spec.cleanup(); } catch {} } };
+    let proc;
+    try { proc = spawn(spec.command.file, spec.command.args, { cwd: spec.cwd, env: spec.env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, windowsVerbatimArguments: !!spec.command.verbatim }); }
+    catch (e) { cleanup(); throw e; }
     const run = { proc, events: [], clients: new Set(), done: false, sessionId, cwd, provider: provider.id };
     runs.set(runId, run);
     if (sessionId) activeBySession.set(sessionId, runId);
@@ -51,6 +55,7 @@ function createRuns({ store, activeBySession }) {
     proc.stderr.on('data', c => { stderr += c.toString('utf8'); if (stderr.length > 20000) stderr = stderr.slice(-20000); });
     proc.on('error', err => broadcast(run, { type: 'error', text: String(err) }));
     proc.on('close', code => {
+      cleanup();
       if (code !== 0 && stderr.trim()) broadcast(run, { type: 'error', text: stderr.trim().slice(-4000) });
       broadcast(run, { type: 'end', code, sessionId: run.sessionId });
       run.done = true;

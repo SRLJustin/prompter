@@ -193,8 +193,8 @@ function createRouter(ctx) {
       let termId;
       try {
         termId = terms.start({ command: spec.command, env: spec.env, cwd, cols: body.cols, rows: body.rows, sessionId: isAgent ? body.sessionId : null, kind: body.kind,
-          onExit: () => { if (spec.authChange && provider.onAuthChanged) provider.onAuthChanged(); } });
-      } catch (e) { return json(res, 500, { error: e.message }); }
+          onExit: () => { if (spec.cleanup) spec.cleanup(); if (spec.authChange && provider.onAuthChanged) provider.onAuthChanged(); } });
+      } catch (e) { if (spec.cleanup) spec.cleanup(); return json(res, 500, { error: e.message }); }
       return json(res, 200, { cwd: body.cwd, termId, args: spec.displayArgs });
     }
     if (seg[1] === 'api' && seg[2] === 'term' && seg[3]) {

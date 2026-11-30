@@ -43,3 +43,15 @@ test('registry exposes the Claude provider with capabilities', () => {
   assert.strictEqual(p.capabilities.terminal, true);
   assert.strictEqual(p.isValidSessionId('../etc'), false);
 });
+
+test('long system prompts go through a temp file that is removed afterwards', async () => {
+  const fs = require('fs');
+  const { settingArgs, removeTempFiles } = require('../src/server/providers/claude/args');
+  const built = await settingArgs({ instructions: { mode: 'custom', text: 'x'.repeat(100001) } });
+  assert.strictEqual(built.tempFiles.length, 1);
+  assert.ok(built.args.includes('--system-prompt-file'));
+  assert.ok(fs.existsSync(built.tempFiles[0]));
+  removeTempFiles(built.tempFiles);
+  await new Promise(r => setTimeout(r, 50));
+  assert.ok(!fs.existsSync(built.tempFiles[0]));
+});

@@ -32,6 +32,7 @@
  * @property {string} cwd
  * @property {string} input                Written to stdin, then stdin is closed.
  * @property {string[]} displayArgs        Args shown to the user (long values shortened).
+ * @property {() => void} [cleanup]       Called once the process has exited (e.g. remove temp files).
  */
 
 /**
@@ -62,7 +63,7 @@
  * @property {(h:any) => string} [trashSession]             Returns where the transcript went.
  * @property {(opts:Object) => Promise<TurnSpec>} buildTurn
  * @property {() => (line:string) => ParsedLine} createTurnParser
- * @property {(o:{kind?:string, sessionId?:string, cwd?:string, opts:Object}) => Promise<{command:Command, env:Object, displayArgs:string[]|null, authChange?:boolean}>} [buildTerminal]
+ * @property {(o:{kind?:string, sessionId?:string, cwd?:string, opts:Object}) => Promise<{command:Command, env:Object, displayArgs:string[]|null, authChange?:boolean, cleanup?:() => void}>} [buildTerminal]
  * @property {(dir:string) => boolean} [trustFolder]
  * @property {() => void} [onAuthChanged]
  * @property {(force?:boolean) => Promise<Object>} [catalog]

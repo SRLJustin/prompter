@@ -21,10 +21,11 @@ const EXTRA_ARGS = (process.env.CLAUDE_ARGS || '').split(' ').filter(Boolean);
 
 // Long prompts go through a file: command lines have length limits (about 32k on Windows), and
 // the cmd.exe fallback launcher can't carry newlines at all.
-function promptArg(text) {
+function promptArg(text, tempFiles) {
   if (Buffer.byteLength(text) > 100000 || (process.platform === 'win32' && Buffer.byteLength(text) > 8000) || (argsMustBeSingleLine() && /[\r\n]/.test(text))) {
     const f = path.join(os.tmpdir(), `prompter-sysprompt-${crypto.randomUUID()}.txt`);
     fs.writeFileSync(f, text, { mode: 0o600 });
+    tempFiles.push(f); // removed when the CLI process exits (see removeTempFiles)
     return ['--system-prompt-file', f];
   }
   return ['--system-prompt', text];
@@ -32,7 +33,7 @@ function promptArg(text) {
 
 // Settings shared by chat turns (print mode) and the interactive terminal.
 async function settingArgs(o) {
-  const args = [];
+  const args = [], tempFiles = [];
   const isNew = !o.sessionId;
   if (o.sessionId) { if (!ID_RE.test(o.sessionId)) throw new Error('bad session id'); args.push('--resume', o.sessionId); }
   if (o.model) { if (!MODEL_RE.test(o.model)) throw new Error('bad model name'); args.push('--model', o.model); }
@@ -72,7 +73,7 @@ async function settingArgs(o) {
       if (!text.trim()) throw new Error('custom instructions are empty');
     } else if (ins.mode !== 'fresh') throw new Error('bad instructions mode');
     if (!isNew) snapshotOff = true;
-    if (text != null) args.push(...promptArg(text));
+    if (text != null) args.push(...promptArg(text, tempFiles));
   }
   if (o.appendSystemPrompt) {
     const extra = String(o.appendSystemPrompt);
@@ -98,13 +99,15 @@ async function settingArgs(o) {
   if (o.env && typeof o.env === 'object') {
     for (const [k, v] of Object.entries(o.env)) { if (!ENV_RE.test(k)) throw new Error('bad env var name: ' + k); env[k] = String(v); }
   }
-  return { args, env };
+  return { args, env, tempFiles };
 }
 
 async function turnArgs(o) {
   const base = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', ...EXTRA_ARGS];
   const built = await settingArgs(o);
-  return { args: [...base, ...built.args], env: built.env };
+  return { args: [...base, ...built.args], env: built.env, tempFiles: built.tempFiles };
 }
 
-module.exports = { settingArgs, turnArgs, MODEL_RE };
+function removeTempFiles(files) { for (const f of files || []) fs.unlink(f, () => {}); }
+
+module.exports = { settingArgs, turnArgs, removeTempFiles, MODEL_RE };

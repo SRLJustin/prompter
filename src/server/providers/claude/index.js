@@ -13,7 +13,7 @@ const { capturedPrompts, sessionPrompt, ENTRY_LABEL } = require('./prompts');
 const { claudeControl, getCatalog, invalidateCatalog } = require('./control');
 const { getFlags } = require('./flags');
 const { authStatus, AUTH_COMMANDS } = require('./auth');
-const { settingArgs, turnArgs, MODEL_RE } = require('./args');
+const { settingArgs, turnArgs, removeTempFiles, MODEL_RE } = require('./args');
 const { createTurnParser } = require('./stream');
 const { createModels } = require('./models');
 const { ensureTrusted } = require('./globalConfig');
@@ -84,21 +84,25 @@ module.exports = {
       // ---- chat turns
       async buildTurn(opts) {
         const built = await turnArgs(opts);
-        return { command: bin.commandFor(built.args), env: cleanEnv(built.env), cwd: opts.cwd || os.homedir(), input: opts.text, displayArgs: shortArgs(built.args) };
+        let command;
+        try { command = bin.commandFor(built.args); } catch (e) { removeTempFiles(built.tempFiles); throw e; }
+        return { command, env: cleanEnv(built.env), cwd: opts.cwd || os.homedir(), input: opts.text, displayArgs: shortArgs(built.args), cleanup: () => removeTempFiles(built.tempFiles) };
       },
       createTurnParser,
 
       // ---- interactive terminal
       async buildTerminal({ kind, sessionId, opts }) {
-        let args, extraEnv = {}, displayArgs = null;
+        let args, extraEnv = {}, displayArgs = null, tempFiles = [];
         if (kind && kind !== 'claude') {
           if (!AUTH_COMMANDS[kind]) throw new Error('unknown terminal kind');
           args = AUTH_COMMANDS[kind];
         } else {
           const built = await settingArgs({ ...opts, sessionId });
-          args = built.args; extraEnv = built.env; displayArgs = shortArgs(args);
+          args = built.args; extraEnv = built.env; displayArgs = shortArgs(args); tempFiles = built.tempFiles;
         }
-        return { command: bin.commandFor(args), env: cleanEnv({ ...extraEnv, TERM: 'xterm-256color', COLORTERM: 'truecolor' }), displayArgs, authChange: kind === 'login' || kind === 'logout' };
+        let command;
+        try { command = bin.commandFor(args); } catch (e) { removeTempFiles(tempFiles); throw e; }
+        return { command, cleanup: () => removeTempFiles(tempFiles), env: cleanEnv({ ...extraEnv, TERM: 'xterm-256color', COLORTERM: 'truecolor' }), displayArgs, authChange: kind === 'login' || kind === 'logout' };
       },
       trustFolder: dir => ensureTrusted(dir),
       onAuthChanged() { getCatalog(true).catch(() => {}); },
