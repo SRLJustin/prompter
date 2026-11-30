@@ -26,5 +26,6 @@ test('token via cookie or header', () => {
   assert.strictEqual(gate.authorized(req({ 'x-prompter-token': 'wrong' })), false);
   assert.strictEqual(gate.authorized(req({ cookie: 'a=b; prompter_token_5000=secret-token' })), true);
   assert.strictEqual(gate.authorized(req({ cookie: 'prompter_token_5001=secret-token' })), false);
+  assert.strictEqual(gate.authorized(req({ cookie: 'prompter_token_5000=%zz' })), false);
   assert.match(gate.setCookieHeader(), /HttpOnly; SameSite=Strict/);
 });

@@ -27,7 +27,9 @@ function createGate({ token, port }) {
     const header = req.headers.cookie || '';
     for (const part of header.split(';')) {
       const i = part.indexOf('=');
-      if (i > 0 && part.slice(0, i).trim() === cookieName) return decodeURIComponent(part.slice(i + 1).trim());
+      if (i > 0 && part.slice(0, i).trim() === cookieName) {
+        try { return decodeURIComponent(part.slice(i + 1).trim()); } catch { return null; } // malformed: treat as missing
+      }
     }
     return null;
   }
