@@ -28,7 +28,7 @@ Terminal tools only reach shells opened through `terminal_open` / `terminal_run`
 1. Prompter's server serves MCP over Streamable HTTP at `POST http://127.0.0.1:<port>/mcp` (JSON responses only; `GET` answers 405, since the server never sends requests or notifications of its own).
 2. For every chat turn (`claude -p ...`) and every Terminal view (`claude [--resume <id>]`), the server creates a **grant**: a fresh random token tied to that process's working folder. Sign-in and sign-out terminals get none.
 3. The provider adds the server to the command line. The Claude Code provider writes `{"mcpServers":{"prompter":{"type":"http","url":"http://127.0.0.1:<port>/mcp","headers":{"X-Prompter-Token":"<grant token>"}}}}` to a temp file (mode 0600) and passes `--mcp-config=<file>`. It does **not** pass `--strict-mcp-config`, so the user's own MCP servers keep working.
-4. When the process exits, the temp file is deleted and the grant is revoked; the token stops working.
+4. When the process exits, the temp file is deleted and the grant is revoked; the token stops working. Files still in use when Prompter quits are deleted on exit; any left behind by a crash (their tokens died with that Prompter) are swept after 24 hours, the next time a run starts.
 
 The command preview in the UI shows the `--mcp-config=<file>` argument, never the token.
 

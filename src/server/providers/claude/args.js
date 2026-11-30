@@ -33,13 +33,38 @@ function envAllowed(name) {
 const MODES = ['default', 'acceptEdits', 'bypassPermissions', 'plan', 'auto', 'dontAsk'];
 const EXTRA_ARGS = (process.env.CLAUDE_ARGS || '').split(' ').filter(Boolean);
 
+// Temp files handed to running CLIs. Each is removed when its CLI exits (removeTempFiles); the
+// ones still here when Prompter itself exits are removed then, and files left behind by a crash
+// or kill are swept the next time one is written (they only held a token that died with it).
+const liveTempFiles = new Set();
+const STALE_MS = 24 * 3600 * 1000;
+let swept = false;
+function sweepStale() {
+  if (swept) return;
+  swept = true;
+  try {
+    const dir = os.tmpdir();
+    for (const n of fs.readdirSync(dir)) {
+      if (!/^prompter-(mcp-[0-9a-f-]{36}\.json|sysprompt-[0-9a-f-]{36}\.txt)$/.test(n)) continue;
+      const f = path.join(dir, n);
+      try { const st = fs.lstatSync(f); if (st.isFile() && Date.now() - st.mtimeMs > STALE_MS) fs.unlinkSync(f); } catch {}
+    }
+  } catch {}
+}
+function writeTemp(f, data, tempFiles) {
+  sweepStale();
+  fs.writeFileSync(f, data, { mode: 0o600, flag: 'wx' }); // wx: never through an existing file or link
+  liveTempFiles.add(f);
+  tempFiles.push(f);
+}
+process.once('exit', () => { for (const f of liveTempFiles) { try { fs.unlinkSync(f); } catch {} } });
+
 // Long prompts go through a file: command lines have length limits (about 32k on Windows), and
 // the cmd.exe fallback launcher can't carry newlines at all.
 function promptArg(text, tempFiles) {
   if (Buffer.byteLength(text) > 100000 || (process.platform === 'win32' && Buffer.byteLength(text) > 8000) || (argsMustBeSingleLine() && /[\r\n%]/.test(text))) {
     const f = path.join(os.tmpdir(), `prompter-sysprompt-${crypto.randomUUID()}.txt`);
-    fs.writeFileSync(f, text, { mode: 0o600 });
-    tempFiles.push(f); // removed when the CLI process exits (see removeTempFiles)
+    writeTemp(f, text, tempFiles); // removed when the CLI process exits (see removeTempFiles)
     return ['--system-prompt-file', f];
   }
   return ['--system-prompt', text];
@@ -58,8 +83,7 @@ function mcpConfigArgs(servers, tempFiles) {
   }
   if (!Object.keys(out).length) return [];
   const f = path.join(os.tmpdir(), `prompter-mcp-${crypto.randomUUID()}.json`);
-  fs.writeFileSync(f, JSON.stringify({ mcpServers: out }), { mode: 0o600 });
-  tempFiles.push(f);
+  writeTemp(f, JSON.stringify({ mcpServers: out }), tempFiles);
   // "=" form: --mcp-config is variadic and must not swallow the next argument.
   return [`--mcp-config=${f}`];
 }
@@ -155,6 +179,6 @@ async function turnArgs(o, extras) {
   return { args: [...base, ...built.args], env: built.env, tempFiles: built.tempFiles };
 }
 
-function removeTempFiles(files) { for (const f of files || []) fs.unlink(f, () => {}); }
+function removeTempFiles(files) { for (const f of files || []) { liveTempFiles.delete(f); fs.unlink(f, () => {}); } }
 
 module.exports = { settingArgs, turnArgs, removeTempFiles, envAllowed, mcpConfigArgs, MODEL_RE, NAME_RE };
