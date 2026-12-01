@@ -373,9 +373,10 @@ function runSmoke() {
           app: await fetch('/api/app').then(r => r.json()).then(j => j.terminal),
         };
         window.prompter.terminal.newTab();
-        await sleep(1500);
-        out.terminal = { open: document.body.classList.contains('dockopen'), tabs: document.querySelectorAll('#dockTabs .ptab').length,
-          text: [...document.querySelectorAll('#dockHost .xterm-rows')].map(e => e.textContent).join('').trim().length > 0 };
+        // Hosted CI runners can take several seconds to print the first prompt: poll, do not guess.
+        const termText = () => [...document.querySelectorAll('#dockHost .xterm-rows')].map(e => e.textContent).join('').trim().length > 0;
+        for (let i = 0; i < 40 && !termText(); i++) await sleep(250);
+        out.terminal = { open: document.body.classList.contains('dockopen'), tabs: document.querySelectorAll('#dockTabs .ptab').length, text: termText() };
         await window.prompter.browser.open('http://127.0.0.1:${dev.address().port}/');
         await sleep(1500);
         const st = await window.prompter.browser.list();
