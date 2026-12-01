@@ -1,0 +1,296 @@
+/* Prompter colour themes.
+ *
+ * This is the only stylesheet that contains colour values. app.css uses the tokens below and
+ * nothing else, so a theme is one block here plus one entry in theme.js (THEMES).
+ *
+ * theme.js sets <html data-theme="<id>" data-mode="dark|light"> before first paint: data-theme
+ * is the Theme setting, data-mode the resolved variant (the Mode setting for themes with both
+ * variants, the theme's only variant otherwise). The same attributes on any element scope a
+ * theme's core tokens to that element, which is how the Settings theme cards preview themes.
+ *
+ * Every theme block must define every token in the "required" list of docs/THEMES.md. Tokens
+ * in the "derived" block below are computed from them and may be overridden per theme.
+ * test/themes.test.js checks both rules and that theme.js agrees with the window colours here.
+ */
+
+/* ---------- theme-independent tokens ---------- */
+:root {
+  --pr-radius-xs: 5px; --pr-radius-sm: 8px; --pr-radius: 12px; --pr-radius-lg: 20px; --pr-radius-pill: 9999px;
+  --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --sans: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --serif: "Source Serif 4", "Iowan Old Style", Georgia, serif;
+  /* alpha masks only use the alpha channel, so this is not a theme colour */
+  --fadeMask: linear-gradient(#000 70%, transparent);
+}
+
+/* ---------- derived tokens (computed from each theme's core tokens; overridable) ----------
+   Calm interaction states: neutral text-tinted hover/active, accent only as small marks. */
+:root {
+  --hover: color-mix(in srgb, var(--text) 4.5%, transparent);
+  --active: color-mix(in srgb, var(--text) 7.5%, transparent);
+  --accentSoft: color-mix(in srgb, var(--accent) 14%, transparent);
+  --userBg: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  --userBorder: color-mix(in srgb, var(--accent) 16%, transparent);
+  --selection: color-mix(in srgb, var(--accent) 24%, transparent);
+  --focus: 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent);
+  --addBg: color-mix(in srgb, var(--ok) 13%, transparent);
+  --delBg: color-mix(in srgb, var(--err) 13%, transparent);
+  --glass: color-mix(in srgb, var(--raised) 94%, transparent);
+  --link: var(--accentText); --linkHover: var(--accent);
+  --toastHover: color-mix(in srgb, var(--toastFg) 12%, transparent);
+  --paneHi: color-mix(in srgb, var(--text) 3%, transparent);
+  --term-bg: var(--code); --term-fg: var(--codeText); --term-cursor: var(--accent); --term-selection: var(--selection);
+  --logoCard: var(--accent); --logoInk: var(--logoBg);
+}
+
+/* ========== RoeLite (dark only) ==========
+   roelite-net's design tokens: warm black/brown surfaces, parchment text, gold (#ff9f09 family)
+   for actions, selection, focus and links. RoeLite orange appears only where roelite-net uses
+   its accent sparingly: syntax keywords and one context-usage category. Also the fallback when
+   no theme attribute is set (theme.js always sets one). */
+:root:not([data-theme]), [data-theme="roelite"] {
+  color-scheme: dark;
+  --bg: #000000; --bg2: #0a0807;
+  --bg-grad: linear-gradient(180deg, #000000 0%, #0a0807 50%, #000000 100%);
+  --side: #0a0807; --surface: #1c1610; --inset: #14100c; --raised: #241c14;
+  --glass: rgba(20, 16, 12, .85); --overlay: rgba(0, 0, 0, .75);
+  --text: #e4e4ce; --text2: #b8a87a; --muted: #9a8c5c; --placeholder: #9a8c5c;
+  --border: rgba(228, 228, 206, .075); --border2: rgba(228, 228, 206, .14);
+  --accent: #ff9f09; --accent2: #ffb02b; --onAccent: #1a1008; --accentText: #ffc14f;
+  --gold: #ff9f09; --gold2: #ffc14f; --goldText: #ffd486;
+  --link: #ffd486; --linkHover: #ffc14f;
+  --code: #0d0804; --codeText: #e8d5a3; --codeBar: #15100b;
+  --ok: #22c55e; --warn: #ffc107; --err: #f08068; --info: #b8c8d4; --onErr: #2a0a04;
+  --addFg: #86d9a0; --delFg: #f5a898;
+  --shadow-sm: 0 2px 8px rgba(0, 0, 0, .4);
+  --shadow: 0 4px 16px rgba(0, 0, 0, .5), inset 0 1px 0 rgba(255, 255, 255, .05);
+  --shadow-lg: 0 8px 32px rgba(0, 0, 0, .6), inset 0 1px 0 rgba(255, 255, 255, .05);
+  --toastBg: #ffd486; --toastFg: #1a1008;
+  --logoBg: #1c1610;
+  --syn-keyword: #ff8c1a; --syn-string: #a8c97a; --syn-number: #ffc14f; --syn-title: #ffd486; --syn-comment: #9a8c5c;
+  --syn-type: #ffa366; --syn-attr: #f0c27a; --syn-variable: #e8d5a3; --syn-meta: #b8c8d4; --syn-regexp: #e6a86b; --syn-symbol: #d9a6ff;
+  --term-black: #1c1610; --term-red: #f08068; --term-green: #a8c97a; --term-yellow: #ffc14f; --term-blue: #8fb3d9; --term-magenta: #d9a6c9; --term-cyan: #8ccfc0; --term-white: #e4e4ce;
+  --term-bright-black: #6b5a40; --term-bright-red: #ff9f8a; --term-bright-green: #c3e09a; --term-bright-yellow: #ffd486; --term-bright-blue: #b0cdee; --term-bright-magenta: #f0c2e0; --term-bright-cyan: #b0e6da; --term-bright-white: #fff6e3;
+  --cat-system-prompt: #ff9f09; --cat-system-tools: #8b7b5a; --cat-system-tools-deferred: #5a4a3a; --cat-custom-agents: #8fb3d9; --cat-memory-files: #ffd486;
+  --cat-skills: #d9a6c9; --cat-messages: #ff6b35; --cat-mcp-tools: #8ccfc0; --cat-autocompact-buffer: #3d2817;
+}
+
+/* ========== Claude, dark ==========
+   The original Claude Deck palette: warm greys, cream text, Claude orange accent. */
+[data-theme="claude"][data-mode="dark"] {
+  color-scheme: dark;
+  --bg: #262624; --bg2: #262624; --bg-grad: none;
+  --side: #1f1e1d; --surface: #30302e; --inset: #2b2a28; --raised: #363532;
+  --overlay: rgba(20, 20, 19, .6);
+  --text: #ece9e1; --text2: #c3bfb5; --muted: #8f8b81; --placeholder: #8f8b81;
+  --border: #3a3936; --border2: #4a4844;
+  --hover: #2b2a28; --active: #363532;
+  --accent: #d97757; --accent2: #e08a6c; --onAccent: #1f1e1d; --accentText: #e08a6c;
+  --accentSoft: #43302a; --userBg: #141413; --userBorder: #3a3936;
+  --gold: #d97757; --gold2: #e08a6c; --goldText: #ece9e1;
+  --code: #1f1e1d; --codeText: #e6e2d9; --codeBar: #1a1918;
+  --ok: #5cb87a; --warn: #e0a930; --err: #e06c5f; --info: #a3b5c2; --onErr: #1f1e1d;
+  --addBg: #1f3326; --addFg: #8fd6a4; --delBg: #3d2321; --delFg: #f0a198;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, .3);
+  --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 10px 28px rgba(0, 0, 0, .35);
+  --shadow-lg: 0 2px 6px rgba(0, 0, 0, .35), 0 16px 40px rgba(0, 0, 0, .45);
+  --toastBg: #ece9e1; --toastFg: #1f1e1d;
+  --logoBg: #1f1e1d;
+  --syn-keyword: #d97757; --syn-string: #9fc08a; --syn-number: #e0a930; --syn-title: #e6c07b; --syn-comment: #8f8b81;
+  --syn-type: #e08a6c; --syn-attr: #d4a76a; --syn-variable: #e6e2d9; --syn-meta: #a3b5c2; --syn-regexp: #d9a07a; --syn-symbol: #c8a2d8;
+  --term-black: #30302e; --term-red: #e06c5f; --term-green: #5cb87a; --term-yellow: #e0a930; --term-blue: #7fa7d1; --term-magenta: #c8a2d8; --term-cyan: #7cc4b8; --term-white: #ece9e1;
+  --term-bright-black: #8f8b81; --term-bright-red: #f08a7e; --term-bright-green: #8fd6a4; --term-bright-yellow: #f0c060; --term-bright-blue: #a3c4e8; --term-bright-magenta: #dcbde8; --term-bright-cyan: #a3dcd2; --term-bright-white: #faf9f5;
+  --cat-system-prompt: #d97757; --cat-system-tools: #8f8b81; --cat-system-tools-deferred: #4a4844; --cat-custom-agents: #7fa7d1; --cat-memory-files: #e0a930;
+  --cat-skills: #c8a2d8; --cat-messages: #e08a6c; --cat-mcp-tools: #7cc4b8; --cat-autocompact-buffer: #3a3936;
+}
+
+/* ========== Claude, light ========== */
+[data-theme="claude"][data-mode="light"] {
+  color-scheme: light;
+  --bg: #faf9f5; --bg2: #faf9f5; --bg-grad: none;
+  --side: #f3f1ea; --surface: #ffffff; --inset: #f6f4ee; --raised: #ffffff;
+  --overlay: rgba(41, 38, 27, .35);
+  --text: #29261b; --text2: #5e5a4f; --muted: #75705f; --placeholder: #8c877b;
+  --border: #e3dfd4; --border2: #d3cec2;
+  --hover: #ebe8df; --active: #e4e0d5;
+  --accent: #c96442; --accent2: #b4552f; --onAccent: #ffffff; --accentText: #a8502c;
+  --accentSoft: #f5e3da; --userBg: #f0ede4; --userBorder: #e3dfd4;
+  --gold: #c96442; --gold2: #b4552f; --goldText: #29261b;
+  --code: #f4f2ec; --codeText: #29261b; --codeBar: #ece9e1;
+  --ok: #3b8f5a; --warn: #a8740a; --err: #c0392b; --info: #4f6b7d; --onErr: #ffffff;
+  --addBg: #e6f4ea; --addFg: #1e6b39; --delBg: #fbe9e7; --delFg: #a1281d;
+  --shadow-sm: 0 1px 3px rgba(41, 38, 27, .10);
+  --shadow: 0 1px 2px rgba(41, 38, 27, .04), 0 8px 24px rgba(41, 38, 27, .08);
+  --shadow-lg: 0 2px 6px rgba(41, 38, 27, .06), 0 16px 40px rgba(41, 38, 27, .14);
+  --toastBg: #29261b; --toastFg: #faf9f5;
+  --logoBg: #1f1e1c;
+  --syn-keyword: #b4552f; --syn-string: #3f7a3a; --syn-number: #9a6a00; --syn-title: #8a5a12; --syn-comment: #8c877b;
+  --syn-type: #c96442; --syn-attr: #8a5a12; --syn-variable: #29261b; --syn-meta: #4f6b7d; --syn-regexp: #9a4a17; --syn-symbol: #7a4a99;
+  --term-black: #29261b; --term-red: #c0392b; --term-green: #3b8f5a; --term-yellow: #9a6a00; --term-blue: #2f5f8a; --term-magenta: #8a3f7a; --term-cyan: #2a7a6e; --term-white: #d3cec2;
+  --term-bright-black: #8c877b; --term-bright-red: #c96442; --term-bright-green: #4d9f63; --term-bright-yellow: #c58a12; --term-bright-blue: #3f76a8; --term-bright-magenta: #a8559a; --term-bright-cyan: #35917f; --term-bright-white: #faf9f5;
+  --cat-system-prompt: #c96442; --cat-system-tools: #a39e90; --cat-system-tools-deferred: #d3cec2; --cat-custom-agents: #5f8bb8; --cat-memory-files: #c58a12;
+  --cat-skills: #a86ea0; --cat-messages: #e08a6c; --cat-mcp-tools: #3fa08f; --cat-autocompact-buffer: #e3dfd4;
+}
+
+/* ========== Midnight (dark only): cool neutral greys, blue accent ========== */
+[data-theme="midnight"] {
+  color-scheme: dark;
+  --bg: #0e1117; --bg2: #0e1117; --bg-grad: none;
+  --side: #0b0e13; --surface: #161b22; --inset: #12161d; --raised: #1c222b;
+  --overlay: rgba(5, 7, 10, .65);
+  --text: #e6edf3; --text2: #b1bac4; --muted: #8b949e; --placeholder: #6e7681;
+  --border: #222933; --border2: #303842;
+  --accent: #5b9cf6; --accent2: #79b0ff; --onAccent: #0b0e13; --accentText: #79b0ff;
+  --gold: #8fb8ff; --gold2: #b6d0ff; --goldText: #c9d8f5;
+  --code: #0d1117; --codeText: #dce3ea; --codeBar: #121821;
+  --ok: #3fb950; --warn: #d29922; --err: #f85149; --info: #79c0ff; --onErr: #0b0e13;
+  --addFg: #7ee2a8; --delFg: #ffa198;
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, .4);
+  --shadow: 0 4px 16px rgba(0, 0, 0, .45);
+  --shadow-lg: 0 8px 32px rgba(0, 0, 0, .55);
+  --toastBg: #e6edf3; --toastFg: #0b0e13;
+  --logoBg: #1c222b;
+  --syn-keyword: #82aaff; --syn-string: #a5d6a7; --syn-number: #f0b37e; --syn-title: #c3a6ff; --syn-comment: #6b7686;
+  --syn-type: #7dcfff; --syn-attr: #9ab8ff; --syn-variable: #dce3ea; --syn-meta: #8b949e; --syn-regexp: #f0a6c0; --syn-symbol: #c3a6ff;
+  --term-black: #1c222b; --term-red: #f47067; --term-green: #57c785; --term-yellow: #e0b450; --term-blue: #6cb6ff; --term-magenta: #c39aff; --term-cyan: #56c8d8; --term-white: #c9d1d9;
+  --term-bright-black: #6e7681; --term-bright-red: #ff938a; --term-bright-green: #7ee2a8; --term-bright-yellow: #f2cc60; --term-bright-blue: #96d0ff; --term-bright-magenta: #dcbdfb; --term-bright-cyan: #8ae0ec; --term-bright-white: #f0f6fc;
+  --cat-system-prompt: #5b9cf6; --cat-system-tools: #6e7681; --cat-system-tools-deferred: #3a424d; --cat-custom-agents: #c39aff; --cat-memory-files: #e0b450;
+  --cat-skills: #f0a6c0; --cat-messages: #56c8d8; --cat-mcp-tools: #57c785; --cat-autocompact-buffer: #222933;
+}
+
+/* ========== Paper (light only): clean neutral white, ink-blue accent, charcoal highlights ========== */
+[data-theme="paper"] {
+  color-scheme: light;
+  --bg: #f7f7f5; --bg2: #f7f7f5; --bg-grad: none;
+  --side: #efefec; --surface: #ffffff; --inset: #f5f5f3; --raised: #ffffff;
+  --overlay: rgba(31, 35, 40, .3);
+  --text: #1f2328; --text2: #4b5159; --muted: #646b75; --placeholder: #8a9099;
+  --border: #e2e3e5; --border2: #cfd2d6;
+  --accent: #1f4e8c; --accent2: #173d70; --onAccent: #ffffff; --accentText: #1f4e8c;
+  --gold: #3d4652; --gold2: #5a6470; --goldText: #2b323b;
+  --code: #f6f7f8; --codeText: #1f2328; --codeBar: #eef0f2;
+  --ok: #1a7f37; --warn: #9a6700; --err: #c42b1c; --info: #4b6a88; --onErr: #ffffff;
+  --addBg: #e8f5ec; --addFg: #116329; --delBg: #fdecea; --delFg: #a0111f;
+  --shadow-sm: 0 1px 3px rgba(31, 35, 40, .08);
+  --shadow: 0 1px 2px rgba(31, 35, 40, .04), 0 8px 24px rgba(31, 35, 40, .07);
+  --shadow-lg: 0 2px 6px rgba(31, 35, 40, .06), 0 16px 40px rgba(31, 35, 40, .12);
+  --toastBg: #1f2328; --toastFg: #ffffff;
+  --logoBg: #1f2328;
+  --syn-keyword: #1f4e8c; --syn-string: #116329; --syn-number: #953800; --syn-title: #6639ba; --syn-comment: #6e7781;
+  --syn-type: #0550ae; --syn-attr: #0a3069; --syn-variable: #1f2328; --syn-meta: #57606a; --syn-regexp: #8a4600; --syn-symbol: #6639ba;
+  --term-black: #1f2328; --term-red: #c42b1c; --term-green: #1a7f37; --term-yellow: #8a6100; --term-blue: #1f4e8c; --term-magenta: #8250df; --term-cyan: #1b7c83; --term-white: #d0d7de;
+  --term-bright-black: #646b75; --term-bright-red: #d1453b; --term-bright-green: #2a9147; --term-bright-yellow: #9a6700; --term-bright-blue: #2f6fbf; --term-bright-magenta: #9a6bea; --term-bright-cyan: #3192aa; --term-bright-white: #f6f8fa;
+  --cat-system-prompt: #1f4e8c; --cat-system-tools: #8a9099; --cat-system-tools-deferred: #d0d7de; --cat-custom-agents: #8250df; --cat-memory-files: #9a6700;
+  --cat-skills: #bf3989; --cat-messages: #2f6fbf; --cat-mcp-tools: #1b7c83; --cat-autocompact-buffer: #e2e3e5;
+}
+
+/* ========== High contrast (dark only): black, white text, strong borders, yellow accent ==========
+   Body text 21:1, muted text and borders at least 7:1 / 3:1 on every surface (WCAG AAA text,
+   AA non-text). Keyboard focus is a solid 2px ring. */
+[data-theme="contrast"] {
+  color-scheme: dark;
+  --bg: #000000; --bg2: #000000; --bg-grad: none;
+  --side: #000000; --surface: #0a0a0a; --inset: #000000; --raised: #141414;
+  --glass: #0a0a0a; --overlay: rgba(0, 0, 0, .8);
+  --text: #ffffff; --text2: #ebebeb; --muted: #c8c8c8; --placeholder: #b4b4b4;
+  --border: #8a8a8a; --border2: #d0d0d0;
+  --hover: #262626; --active: #333333;
+  --accent: #ffd60a; --accent2: #ffe45c; --onAccent: #000000; --accentText: #ffd60a;
+  --accentSoft: rgba(255, 214, 10, .18); --userBg: #141414; --userBorder: #d0d0d0;
+  --selection: rgba(255, 214, 10, .4);
+  --focus: 0 0 0 2px #ffd60a;
+  --gold: #5ce1ff; --gold2: #8ae8ff; --goldText: #8ae8ff;
+  --link: #8ae8ff; --linkHover: #ffd60a;
+  --code: #000000; --codeText: #ffffff; --codeBar: #141414;
+  --ok: #5be37d; --warn: #ffb347; --err: #ff7b7b; --info: #8ae8ff; --onErr: #000000;
+  --addBg: rgba(91, 227, 125, .2); --addFg: #8dffaa; --delBg: rgba(255, 123, 123, .22); --delFg: #ffb0b0;
+  --shadow-sm: none; --shadow: none; --shadow-lg: 0 0 0 1px #d0d0d0;
+  --toastBg: #ffffff; --toastFg: #000000;
+  --logoBg: #000000; --logoInk: #000000;
+  --syn-keyword: #ffd60a; --syn-string: #8dffaa; --syn-number: #ffb347; --syn-title: #8ae8ff; --syn-comment: #c8c8c8;
+  --syn-type: #ff9de2; --syn-attr: #ffe45c; --syn-variable: #ffffff; --syn-meta: #c8c8c8; --syn-regexp: #ffb0b0; --syn-symbol: #d4b0ff;
+  --term-bg: #000000; --term-fg: #ffffff;
+  --term-black: #000000; --term-red: #ff7b7b; --term-green: #5be37d; --term-yellow: #ffd60a; --term-blue: #7ab8ff; --term-magenta: #ff9de2; --term-cyan: #5ce1ff; --term-white: #e0e0e0;
+  --term-bright-black: #a0a0a0; --term-bright-red: #ffb0b0; --term-bright-green: #8dffaa; --term-bright-yellow: #ffe45c; --term-bright-blue: #a8d0ff; --term-bright-magenta: #ffc2ee; --term-bright-cyan: #8ae8ff; --term-bright-white: #ffffff;
+  --cat-system-prompt: #ffd60a; --cat-system-tools: #a0a0a0; --cat-system-tools-deferred: #5a5a5a; --cat-custom-agents: #7ab8ff; --cat-memory-files: #ffb347;
+  --cat-skills: #ff9de2; --cat-messages: #5ce1ff; --cat-mcp-tools: #5be37d; --cat-autocompact-buffer: #333333;
+}
+
+/* ========== Nord (dark only): the Nord palette (nordtheme.com), frost-blue accent ========== */
+[data-theme="nord"] {
+  color-scheme: dark;
+  --bg: #2e3440; --bg2: #2e3440; --bg-grad: none;
+  --side: #292e39; --surface: #3b4252; --inset: #333a47; --raised: #434c5e;
+  --overlay: rgba(36, 41, 51, .6);
+  --text: #eceff4; --text2: #d8dee9; --muted: #a3acbd; --placeholder: #8892a6;
+  --border: #434c5e; --border2: #4c566a;
+  --accent: #88c0d0; --accent2: #8fbcbb; --onAccent: #2e3440; --accentText: #88c0d0;
+  --gold: #ebcb8b; --gold2: #f0d9a8; --goldText: #ebcb8b;
+  --link: #88c0d0; --linkHover: #8fbcbb;
+  --code: #292e39; --codeText: #d8dee9; --codeBar: #2b303c;
+  --ok: #a3be8c; --warn: #ebcb8b; --err: #bf616a; --info: #81a1c1; --onErr: #eceff4;
+  --addFg: #a3be8c; --delFg: #d08770;
+  --shadow-sm: 0 1px 3px rgba(20, 23, 29, .35);
+  --shadow: 0 4px 16px rgba(20, 23, 29, .4);
+  --shadow-lg: 0 8px 32px rgba(20, 23, 29, .5);
+  --toastBg: #eceff4; --toastFg: #2e3440;
+  --logoBg: #3b4252;
+  --syn-keyword: #81a1c1; --syn-string: #a3be8c; --syn-number: #b48ead; --syn-title: #88c0d0; --syn-comment: #8892a6;
+  --syn-type: #8fbcbb; --syn-attr: #8fbcbb; --syn-variable: #d8dee9; --syn-meta: #5e81ac; --syn-regexp: #ebcb8b; --syn-symbol: #b48ead;
+  --term-black: #3b4252; --term-red: #bf616a; --term-green: #a3be8c; --term-yellow: #ebcb8b; --term-blue: #81a1c1; --term-magenta: #b48ead; --term-cyan: #88c0d0; --term-white: #e5e9f0;
+  --term-bright-black: #4c566a; --term-bright-red: #d08770; --term-bright-green: #b5cfa0; --term-bright-yellow: #f0d9a8; --term-bright-blue: #9bb5d1; --term-bright-magenta: #c6a7c0; --term-bright-cyan: #8fbcbb; --term-bright-white: #eceff4;
+  --cat-system-prompt: #88c0d0; --cat-system-tools: #616e88; --cat-system-tools-deferred: #4c566a; --cat-custom-agents: #b48ead; --cat-memory-files: #ebcb8b;
+  --cat-skills: #d08770; --cat-messages: #81a1c1; --cat-mcp-tools: #a3be8c; --cat-autocompact-buffer: #434c5e;
+}
+
+/* ========== Solarized, dark (ethanschoonover.com/solarized), blue accent, yellow highlights ========== */
+[data-theme="solarized"][data-mode="dark"] {
+  color-scheme: dark;
+  --bg: #002b36; --bg2: #002b36; --bg-grad: none;
+  --side: #00252e; --surface: #073642; --inset: #04313c; --raised: #0b3d4a;
+  --overlay: rgba(0, 20, 26, .6);
+  --text: #eee8d5; --text2: #93a1a1; --muted: #839496; --placeholder: #657b83;
+  --border: #0f4553; --border2: #1d5563;
+  --accent: #268bd2; --accent2: #4ba0dc; --onAccent: #fdf6e3; --accentText: #4ba0dc;
+  --gold: #b58900; --gold2: #d0a020; --goldText: #d0a020;
+  --code: #00212a; --codeText: #93a1a1; --codeBar: #002731;
+  --ok: #859900; --warn: #b58900; --err: #dc322f; --info: #2aa198; --onErr: #fdf6e3;
+  --addFg: #a4b82c; --delFg: #f06a66;
+  --shadow-sm: 0 1px 3px rgba(0, 16, 20, .4);
+  --shadow: 0 4px 16px rgba(0, 16, 20, .45);
+  --shadow-lg: 0 8px 32px rgba(0, 16, 20, .55);
+  --toastBg: #eee8d5; --toastFg: #002b36;
+  --logoBg: #073642;
+  --syn-keyword: #859900; --syn-string: #2aa198; --syn-number: #d33682; --syn-title: #268bd2; --syn-comment: #657b83;
+  --syn-type: #b58900; --syn-attr: #b58900; --syn-variable: #93a1a1; --syn-meta: #cb4b16; --syn-regexp: #dc322f; --syn-symbol: #6c71c4;
+  --term-black: #073642; --term-red: #dc322f; --term-green: #859900; --term-yellow: #b58900; --term-blue: #268bd2; --term-magenta: #d33682; --term-cyan: #2aa198; --term-white: #eee8d5;
+  --term-bright-black: #586e75; --term-bright-red: #cb4b16; --term-bright-green: #a4b82c; --term-bright-yellow: #d0a020; --term-bright-blue: #4ba0dc; --term-bright-magenta: #6c71c4; --term-bright-cyan: #4fbdb3; --term-bright-white: #fdf6e3;
+  --cat-system-prompt: #268bd2; --cat-system-tools: #586e75; --cat-system-tools-deferred: #1d5563; --cat-custom-agents: #6c71c4; --cat-memory-files: #b58900;
+  --cat-skills: #d33682; --cat-messages: #2aa198; --cat-mcp-tools: #859900; --cat-autocompact-buffer: #0f4553;
+}
+
+/* ========== Solarized, light ========== */
+[data-theme="solarized"][data-mode="light"] {
+  color-scheme: light;
+  --bg: #fdf6e3; --bg2: #fdf6e3; --bg-grad: none;
+  --side: #f5eed9; --surface: #fffbef; --inset: #f7f0dc; --raised: #fffbef;
+  --overlay: rgba(0, 43, 54, .25);
+  --text: #073642; --text2: #3f5a62; --muted: #586e75; --placeholder: #839496;
+  --border: #e6dfc8; --border2: #d6cfb6;
+  --accent: #268bd2; --accent2: #1f74b0; --onAccent: #fdf6e3; --accentText: #1f6fa8;
+  --gold: #b58900; --gold2: #946f00; --goldText: #7a5c00;
+  --code: #f7f0dc; --codeText: #3f5a62; --codeBar: #eee8d5;
+  --ok: #6b7a00; --warn: #946f00; --err: #c3291f; --info: #1f8079; --onErr: #fdf6e3;
+  --addFg: #5a6800; --delFg: #b02a1c;
+  --shadow-sm: 0 1px 3px rgba(7, 54, 66, .1);
+  --shadow: 0 1px 2px rgba(7, 54, 66, .05), 0 8px 24px rgba(7, 54, 66, .08);
+  --shadow-lg: 0 2px 6px rgba(7, 54, 66, .06), 0 16px 40px rgba(7, 54, 66, .14);
+  --toastBg: #073642; --toastFg: #fdf6e3;
+  --logoBg: #073642;
+  --syn-keyword: #6b7a00; --syn-string: #1f8079; --syn-number: #b02a6f; --syn-title: #1f6fa8; --syn-comment: #839496;
+  --syn-type: #946f00; --syn-attr: #946f00; --syn-variable: #3f5a62; --syn-meta: #b5400f; --syn-regexp: #c3291f; --syn-symbol: #5a5fb0;
+  --term-black: #073642; --term-red: #dc322f; --term-green: #859900; --term-yellow: #b58900; --term-blue: #268bd2; --term-magenta: #d33682; --term-cyan: #2aa198; --term-white: #eee8d5;
+  --term-bright-black: #586e75; --term-bright-red: #cb4b16; --term-bright-green: #6b7a00; --term-bright-yellow: #946f00; --term-bright-blue: #1f6fa8; --term-bright-magenta: #6c71c4; --term-bright-cyan: #1f8079; --term-bright-white: #fdf6e3;
+  --cat-system-prompt: #268bd2; --cat-system-tools: #93a1a1; --cat-system-tools-deferred: #d6cfb6; --cat-custom-agents: #6c71c4; --cat-memory-files: #b58900;
+  --cat-skills: #d33682; --cat-messages: #2aa198; --cat-mcp-tools: #859900; --cat-autocompact-buffer: #e6dfc8;
+}

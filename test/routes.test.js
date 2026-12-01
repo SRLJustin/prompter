@@ -65,9 +65,11 @@ test('session ids from the URL are validated before the provider looks them up',
 test('prefs validate theme, cache warning and token threshold', async () => {
   const { call } = setup();
   assert.strictEqual((await call('POST', '/api/prefs', { theme: 'neon' })).status, 400);
+  assert.strictEqual((await call('POST', '/api/prefs', { theme: 'constructor' })).status, 400);
+  assert.strictEqual((await call('POST', '/api/prefs', { mode: 'dim' })).status, 400);
   assert.strictEqual((await call('POST', '/api/prefs', { cacheWarn: 'loud' })).status, 400);
   assert.strictEqual((await call('POST', '/api/prefs', { confirmAboveTokens: -5 })).status, 400);
-  const r = await call('POST', '/api/prefs', { theme: 'light', cacheWarn: 'pct', confirmAboveTokens: 0 });
+  const r = await call('POST', '/api/prefs', { theme: 'claude', mode: 'light', cacheWarn: 'pct', confirmAboveTokens: 0 });
   assert.strictEqual(r.status, 200);
-  assert.deepStrictEqual([r.json.theme, r.json.cacheWarn, r.json.confirmAboveTokens], ['light', 'pct', 0]);
+  assert.deepStrictEqual([r.json.theme, r.json.mode, r.json.cacheWarn, r.json.confirmAboveTokens], ['claude', 'light', 'pct', 0]);
 });

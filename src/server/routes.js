@@ -9,6 +9,7 @@ const { ptyBackend } = require('./pty');
 const { resolveVendor } = require('./vendor');
 const { defaultShell, shellCwd } = require('./shell');
 const files = require('./files');
+const { THEMES, MODES } = require('../web/theme');
 
 const STATIC = {
   '/icon.svg': ['icon.svg', 'image/svg+xml'],
@@ -19,6 +20,7 @@ const STATIC = {
   '/theme.js': ['theme.js', 'text/javascript; charset=utf-8'],
   '/updates.js': ['updates.js', 'text/javascript; charset=utf-8'],
   '/app.css': ['app.css', 'text/css; charset=utf-8'],
+  '/themes.css': ['themes.css', 'text/css; charset=utf-8'],
   // Context menus: the core and one file per surface family (src/web/contextmenu/).
   ...Object.fromEntries(['menu', 'actions', 'sidebar', 'thread', 'composer', 'panes'].map(n => [`/contextmenu/${n}.js`, [`contextmenu/${n}.js`, 'text/javascript; charset=utf-8']])),
 };
@@ -262,10 +264,10 @@ function createRouter(ctx) {
     if (req.method === 'POST' && p === '/api/prefs') {
       const b = await readBody(req);
       if (b.autoTrust != null) store.state.prefs.autoTrust = !!b.autoTrust;
-      if (b.theme != null) {
-        if (!['system', 'dark', 'light'].includes(b.theme)) return json(res, 400, { error: 'theme must be system, dark or light' });
-        store.state.prefs.theme = b.theme;
-      }
+      if (b.theme != null && !Object.hasOwn(THEMES, b.theme)) return json(res, 400, { error: `theme must be one of ${Object.keys(THEMES).join(', ')}` });
+      if (b.mode != null && !MODES.includes(b.mode)) return json(res, 400, { error: 'mode must be system, dark or light' });
+      if (b.theme != null) store.state.prefs.theme = b.theme;
+      if (b.mode != null) store.state.prefs.mode = b.mode;
       if (b.cacheWarn != null) {
         if (!['both', 'pct', 'usd', 'off'].includes(b.cacheWarn)) return json(res, 400, { error: 'cacheWarn must be both, pct, usd or off' });
         store.state.prefs.cacheWarn = b.cacheWarn;

@@ -33,6 +33,8 @@ const REQUIRED = [
   'src/web/app.js',
   'src/web/updates.js',
   'src/web/app.css',
+  'src/web/themes.css',
+  'src/web/theme.js',
   'src/web/icon.svg',
   'node_modules/node-pty/package.json',
   'node_modules/node-pty/lib/index.js',

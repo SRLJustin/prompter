@@ -155,7 +155,7 @@ async function loadPlan(refresh) {
   renderLimits(); updateCache();
 }
 // Server prefs win over this window's cached choice (theme.js), so all windows agree.
-function applyThemePref() { if (S.prefs?.theme) setTheme(S.prefs.theme); }
+function applyThemePref() { if (S.prefs) setAppearance({ theme: S.prefs.theme, mode: S.prefs.mode }); }
 async function loadPrefs() { try { S.prefs = await getJSON('/api/prefs'); } catch {} applyThemePref(); updateCache(); }
 async function loadAuth() { try { S.auth = await getJSON('/api/auth'); } catch {} renderAccount(); }
 
@@ -1195,7 +1195,8 @@ function renderSettings() {
     <section><h4>settings.json <span>full file; a backup of the previous version is kept next to it as settings.json.prompter-backup</span></h4><textarea class="fi mono" id="setText" data-ctx-field="settingsText" rows="16" spellcheck="false">${esc(st.text)}</textarea>
       <div style="display:flex;gap:8px;margin-top:8px;align-items:center"><span class="note" id="setMsg"></span><span class="sp"></span><button class="linkbtn" id="setRevert">Revert</button><button class="pill" id="setSave">Save file</button></div></section>
     <section><h4>Prompter</h4>
-      <div class="sgrid" style="margin-bottom:10px"><label>Appearance</label><div class="seg" id="themeSeg" style="max-width:280px">${[['system', 'System'], ['dark', 'Dark'], ['light', 'Light']].map(([v, t]) => `<button data-theme="${v}" class="${themePref() === v ? 'on' : ''}">${t}</button>`).join('')}</div>
+      <div class="sgrid" style="margin-bottom:10px"><label>Theme</label>${themePicker()}
+        <label>Mode</label><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><div class="seg" id="modeSeg" style="width:240px">${[['system', 'System'], ['dark', 'Dark'], ['light', 'Light']].map(([v, t]) => `<button data-modepick="${v}">${t}</button>`).join('')}</div><span class="note" id="modeNote"></span></div>
         <label>Cache warning shows</label><select class="fi" id="cacheWarn" style="max-width:340px">${[['both', '% of plan limit with $ in brackets'], ['pct', '% of plan limit only'], ['usd', '$ (API prices) only'], ['off', 'Off (no warning)']].map(([v, t]) => `<option value="${v}" ${warnMode() === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
         <label>Ask before sending when over</label><div style="display:flex;gap:8px;align-items:center"><input class="fi" id="confirmTokens" type="number" min="0" step="10000" style="width:130px" value="${esc(confirmThreshold())}"><span class="note">uncached tokens (0 = never ask)</span></div></div>
       <div class="sgrid" style="margin-bottom:10px"><label>Terminal folder trust</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="autoTrust" ${S.prefs?.autoTrust !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Treat folders you open from Prompter as trusted, so the terminal doesn’t ask again<br><span class="note">Same as answering “Yes, I trust this folder” in the CLI. Chat already runs there without asking.</span></span></label></div>
@@ -1204,6 +1205,33 @@ function renderSettings() {
       <div class="acctrow"><div class="note">Prompter’s own state (pins, archive, model checks, usage) is in ${esc(APP ? tilde(APP.paths.state) : 'state.json')}. Run options live in this window.</div><span class="sp"></span><button class="pill" id="setRecheck">${icon('refresh')}Check model access</button></div></section>
     ${BRIDGE?.updates ? '<section id="updSection"></section>' : ''}`;
   if (window.renderUpdatesSection) window.renderUpdatesSection();
+  syncAppearanceUI();
+}
+// Theme cards preview each theme in its own colours: data-theme/data-mode on the swatch scope
+// that theme's tokens (themes.css) to it.
+const systemDark = () => !window.matchMedia || matchMedia('(prefers-color-scheme: dark)').matches;
+function themePicker() {
+  return `<div class="tpick" id="themePick" role="radiogroup" aria-label="Theme">${Object.entries(THEMES).map(([id, t]) => {
+    const v = themeVariants(id);
+    return `<button class="tcard" role="radio" data-pick="${id}" title="${esc(t.note)}"><span class="tsw" data-theme="${id}" data-mode="${resolveVariant(id, appearance().mode, systemDark())}"><span class="s"><i></i><i></i></span><i class="a"></i><i class="g"></i></span><b>${esc(t.label)}</b><small>${v.length > 1 ? 'Dark and light' : v[0] === 'dark' ? 'Dark only' : 'Light only'}</small></button>`;
+  }).join('')}</div>`;
+}
+function syncAppearanceUI() {
+  const a = appearance(), v = themeVariants(a.theme), single = v.length === 1;
+  $$('#themePick [data-pick]').forEach(b => {
+    const on = b.dataset.pick === a.theme;
+    b.classList.toggle('on', on); b.setAttribute('aria-checked', on ? 'true' : 'false');
+    b.querySelector('.tsw').dataset.mode = resolveVariant(b.dataset.pick, a.mode, systemDark());
+  });
+  $$('#modeSeg [data-modepick]').forEach(b => { b.classList.toggle('on', single ? b.dataset.modepick === v[0] : b.dataset.modepick === a.mode); b.disabled = single; });
+  const note = $('#modeNote');
+  if (note) note.textContent = single ? `${THEMES[a.theme].label} has only a ${v[0]} variant` : 'System follows your OS setting';
+}
+window.addEventListener('prompter-theme', () => { if ($('#themePick')) syncAppearanceUI(); });
+async function saveAppearance(change) {
+  setAppearance(change);
+  syncAppearanceUI();
+  try { S.prefs = await postJSON('/api/prefs', change); } catch (err) { toast(err.message); }
 }
 async function saveSetting(key, raw) {
   let v = raw;
@@ -1238,13 +1266,10 @@ $('#setModal').addEventListener('change', async e => {
   const t = e.target.closest('[data-set]'); if (t) saveSetting(t.dataset.set, t.value);
 });
 $('#setModal').addEventListener('click', async e => {
-  const th = e.target.closest('#themeSeg [data-theme]');
-  if (th) {
-    setTheme(th.dataset.theme);
-    $$('#themeSeg [data-theme]').forEach(b => b.classList.toggle('on', b === th));
-    try { S.prefs = await postJSON('/api/prefs', { theme: th.dataset.theme }); } catch (err) { toast(err.message); }
-    return;
-  }
+  const pick = e.target.closest('#themePick [data-pick]');
+  if (pick) { saveAppearance({ theme: pick.dataset.pick }); return; }
+  const mode = e.target.closest('#modeSeg [data-modepick]');
+  if (mode && !mode.disabled) { saveAppearance({ mode: mode.dataset.modepick }); return; }
   const acct = e.target.closest('[data-acct]');
   if (acct) { $('#setModal').classList.remove('on'); if (acct.dataset.acct === 'login') openTerminal({ kind: 'login', label: 'claude auth login' }); else confirmDialog(CMSignOutConfirm()).then(ok => { if (ok) openTerminal({ kind: 'logout', label: `${PROV().cliName} auth logout` }); }); return; }
   if (e.target.closest('#setRevert')) { $('#setText').value = S.settings.text; $('#setMsg').textContent = 'Reverted'; return; }
@@ -1578,12 +1603,26 @@ $('#viewSeg').addEventListener('click', e => {
   if (b.dataset.v === 'term') { if (S.term && !S.term.done && (S.term.sessionId === S.current || S.term.kind !== 'claude')) setView('term'); else openTerminal(); }
   else { setView('chat'); if (S.current && S.term?.sessionId === S.current) openSession(S.current); }
 });
-const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
-// xterm takes colours as values, not CSS; read them from the theme tokens (app.css --term-*).
+// A theme token as a plain rgba() string. Tokens may be color-mix() or var() chains, which
+// xterm can't parse, so let the browser resolve the colour and read the pixel back.
+const tokenColor = (() => {
+  let probe, ctx;
+  return name => {
+    if (!probe) {
+      probe = document.createElement('span'); probe.style.display = 'none'; document.body.appendChild(probe);
+      const c = document.createElement('canvas'); c.width = c.height = 1; ctx = c.getContext('2d', { willReadFrequently: true });
+    }
+    probe.style.color = `var(${name})`;
+    ctx.clearRect(0, 0, 1, 1); ctx.fillStyle = getComputedStyle(probe).color; ctx.fillRect(0, 0, 1, 1);
+    const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
+    return `rgba(${r}, ${g}, ${b}, ${+(a / 255).toFixed(3)})`;
+  };
+})();
+// xterm takes colours as values, not CSS; read them from the theme tokens (themes.css --term-*).
 const ANSI = ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white'];
 function xtermTheme() {
-  const t = { background: cssVar('--term-bg'), foreground: cssVar('--term-fg'), cursor: cssVar('--accent'), cursorAccent: cssVar('--term-bg'), selectionBackground: cssVar('--selection') };
-  for (const c of ANSI) { t[c] = cssVar('--term-' + c); t['bright' + c[0].toUpperCase() + c.slice(1)] = cssVar('--term-bright-' + c); }
+  const t = { background: tokenColor('--term-bg'), foreground: tokenColor('--term-fg'), cursor: tokenColor('--term-cursor'), cursorAccent: tokenColor('--term-bg'), selectionBackground: tokenColor('--term-selection') };
+  for (const c of ANSI) { t[c] = tokenColor('--term-' + c); t['bright' + c[0].toUpperCase() + c.slice(1)] = tokenColor('--term-bright-' + c); }
   return t;
 }
 window.addEventListener('prompter-theme', () => { if (S.xterm) S.xterm.options.theme = xtermTheme(); });

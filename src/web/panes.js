@@ -4,7 +4,7 @@
 //  - Browser pane (right): desktop app only. The page is a native Electron view that the main
 //    process lays over #browserHost; this file draws the tabs and URL bar and reports where the
 //    view should sit.
-// Uses helpers from app.js ($, $$, esc, toast, store, postJSON, getJSON, base, tilde, S, CFG, cssVar, xtermTheme).
+// Uses helpers from app.js ($, $$, esc, toast, store, postJSON, getJSON, base, tilde, S, CFG, xtermTheme).
 'use strict';
 
 (() => {

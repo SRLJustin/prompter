@@ -44,6 +44,8 @@ contextBridge.exposeInMainWorld('prompter', {
   openFolder: dir => invoke('prompter:open-folder', String(dir || '')),
   /** Open an http(s) or mailto link in the system browser / mail app. */
   openExternal: url => invoke('prompter:open-external', String(url || '')),
+  /** Match the native window background and title bar to the Theme and Mode settings. */
+  setTheme: a => invoke('prompter:theme', { theme: String((a && a.theme) || ''), mode: String((a && a.mode) || '') }),
   /** Menu commands (toggle-terminal, new-terminal, toggle-browser, check-updates) sent by the app menu. */
   onCommand,
 

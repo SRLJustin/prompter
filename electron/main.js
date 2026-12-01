@@ -17,6 +17,7 @@ const contextMenu = require('./contextMenu');
 const { createMcpBridge, smokeMcp } = require('./mcp-bridge');
 const { createUpdater } = require('./updater');
 const { isExecutable } = require('../src/server/files');
+const themes = require('../src/web/theme');
 
 const APP_ID = 'com.roe69.prompter';
 const ROOT = path.join(__dirname, '..');
@@ -154,13 +155,26 @@ function lockDownSession() {
   ses.setPermissionCheckHandler((_wc, permission, origin) => allowed.has(permission) && isAppUrl(origin + '/'));
 }
 
-// Paint the window in the UI's own background before the page loads, so there's no flash.
-// Matches the Appearance setting (System / Dark / Light; dark by default) and app.css tokens.
-function windowBackground() {
-  const pref = (server && server.prefs && server.prefs().theme) || 'dark';
-  const light = pref === 'light' || (pref === 'system' && !nativeTheme.shouldUseDarkColors);
-  return light ? '#faf9f5' : '#0a0807';
+// Paint the window in the UI's own background before the page loads, so there's no flash, and
+// give the native title bar (Windows, macOS) the theme's dark or light look. Follows the Theme
+// and Mode settings (src/web/theme.js); the page calls setTheme again whenever they change.
+// nativeTheme.themeSource also drives the page's prefers-color-scheme, so it stays 'system'
+// whenever the Mode is System for a theme with both variants (otherwise System could never flip).
+let appearance = null;
+function applyAppearance(a) {
+  const prefs = (server && server.prefs && server.prefs()) || {};
+  const theme = a && Object.hasOwn(themes.THEMES, a.theme) ? a.theme : Object.hasOwn(themes.THEMES, prefs.theme) ? prefs.theme : themes.THEME_DEFAULT;
+  const mode = a && themes.MODES.includes(a.mode) ? a.mode : themes.MODES.includes(prefs.mode) ? prefs.mode : themes.MODE_DEFAULT;
+  appearance = { theme, mode };
+  const both = themes.themeVariants(theme).length > 1;
+  nativeTheme.themeSource = 'system';
+  const variant = themes.resolveVariant(theme, mode, nativeTheme.shouldUseDarkColors);
+  if (!(both && mode === 'system')) nativeTheme.themeSource = variant;
+  const bg = themes.themeBackground(theme, variant);
+  if (win && !win.isDestroyed()) win.setBackgroundColor(bg);
+  return bg;
 }
+function windowBackground() { return applyAppearance(appearance); }
 
 function createWindow(state) {
   const bounds = state.windowBounds({ width: 1320, height: 860 });
@@ -208,6 +222,7 @@ function registerIpc() {
     name: app.getName(), version: app.getVersion(), electron: process.versions.electron, chrome: process.versions.chrome,
     platform: process.platform, arch: process.arch, dataDir: app.getPath('userData'), devTools: devAllowed(),
   })));
+  ipcMain.handle('prompter:theme', guard(a => { applyAppearance(a && typeof a === 'object' ? { theme: String(a.theme || ''), mode: String(a.mode || '') } : null); }));
   ipcMain.handle('prompter:open-folder', guard(dir => openFolder(dir)));
   ipcMain.handle('prompter:open-external', guard(url => openExternal(String(url))));
   ipcMain.handle('prompter:browser', guard((op, a, b) => {
