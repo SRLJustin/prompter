@@ -1,22 +1,16 @@
 ---
 name: Feature request
-about: Suggest an improvement or a new feature
+about: Suggest something Prompter could do
 title: "[Feature] "
 labels: enhancement
 ---
 
-**What problem would this solve?**
+**What you want to do**
 
-<!-- Describe the situation and what's missing or awkward today. -->
+**How you do it today, if at all**
 
-**What would you like to happen?**
+**Which agent CLI this is for** (Claude Code, or another one such as Codex CLI, Gemini CLI or Aider):
 
-**Alternatives you've considered**
+**OS this is for** (Windows, Linux, macOS, all):
 
-**Which agent CLI(s) does this concern?**
-
-<!-- Claude Code, or another agent? Features specific to one CLI usually belong in its provider. -->
-
-**Would you like to work on it?**
-
-- [ ] Yes, I'd like to open a PR for this.
+**Would you like to open a pull request for it?** (yes / no)

@@ -1,10 +1,21 @@
 # Contributing to Prompter
 
-Thanks for helping! Prompter is meant to be a front end for **any** coding-agent CLI. Only Claude Code is supported today, so:
+Bug reports, feature requests and pull requests are welcome. To just use
+Prompter, see the [README](README.md).
 
-> **If you use Codex CLI, Gemini CLI, Aider, OpenCode, Goose, Cline, or any other agent CLI, please open a pull request adding a provider for it.** Partial providers are fine (chat turns and session history are enough to start; see the caveat in [step 3](#3-register-it)). Improvements of any kind are welcome too: bug fixes, UI work, platform fixes, docs.
-
-Not sure where to start? Open an issue with the **New provider** template, or look at [Current limitations](docs/PROVIDERS.md#current-limitations): making the UI honour provider capabilities and adding a provider picker are the next steps toward multi-agent support.
+- Bugs and ideas: [open an issue](https://github.com/roe69/prompter/issues/new/choose)
+  with your OS, the Prompter version, `claude --version`, what you did and what
+  you expected.
+- Fixes: fork, branch, and open a pull request against `main`. Keep a change
+  small and say how you tested it.
+- **Other agent CLIs:** Prompter is meant to be a front end for any coding-agent
+  CLI, and only Claude Code is supported today. If you use **Codex CLI, Gemini
+  CLI, Aider, OpenCode, Goose or Cline**, a pull request adding a provider for
+  it is very welcome. Partial providers are fine; see
+  [Adding a provider](#adding-a-provider) and the **New provider** issue
+  template. Making the UI honour provider capabilities and adding a provider
+  picker are the next steps toward multi-agent support
+  ([Current limitations](docs/PROVIDERS.md#current-limitations)).
 
 ## Ground rules
 
@@ -15,21 +26,25 @@ These apply to every change, and to providers in particular:
 - Everything runs **locally, for the one user of the machine**. The server binds to `127.0.0.1` and requires the per-launch token; don't weaken that.
 - Prompter isn't affiliated with Anthropic or any other agent vendor. Don't use their logos or branding in the UI.
 
-## Development setup
+## Build from source
 
-Requirements: Node.js 22.12+ (Electron 44 and its build tools need it; web mode alone runs on 18.17+), npm, on Linux a native build toolchain for `node-pty` (`build-essential` and Python; macOS and Windows use its prebuilt binaries), and the agent CLI you're working on, installed and signed in.
+Needs Node.js 22.12 or newer and npm (Electron 44 and its build tools need it;
+headless web mode alone, installed with `npm install --omit=dev`, runs on
+Node.js 18.17+). On Linux, `node-pty` is compiled during install, which needs
+`build-essential` and Python; macOS and Windows use its prebuilt binaries. You
+also need the agent CLI you work on, installed and signed in.
 
-```bash
+```sh
 git clone https://github.com/roe69/prompter.git
 cd prompter
-npm install        # also rebuilds node-pty for Electron (scripts/rebuild-native.js)
+npm install        # dependencies, node-pty rebuilt for Electron, git hooks enabled
 npm start          # desktop app
-npm run web        # headless web mode: prints a sign-in link
-npm run smoke      # desktop self-test: starts, opens a terminal and a browser tab, prints JSON, quits
-npm run check      # syntax-check every JS file
-npm test           # unit tests (node --test, files in test/)
-npm run rebuild    # rebuild node-pty for Electron after switching Node or Electron versions
+npm run web        # headless web mode: prints http://127.0.0.1:4747/?token=...
 ```
+
+Web mode is for development: open the printed link in any browser (it signs that
+browser in with an HttpOnly cookie; the token changes every launch). Everything
+except the browser pane works there.
 
 Tips:
 
@@ -37,37 +52,104 @@ Tips:
 - `PROMPTER_TOKEN=dev npm run web` gives a stable sign-in link while you iterate on the server.
 - The UI has no build step: edit `src/web/*` and reload the window (Ctrl/Cmd+R in the desktop app).
 - Server changes need a restart (`npm start` / `npm run web` again).
-- `npm install --omit=dev` installs only what web mode needs (no Electron).
+- `npm run rebuild` rebuilds node-pty for Electron after you switch Node or Electron versions.
+
+### Environment variables
+
+| Variable | Meaning |
+| --- | --- |
+| `PORT` | Web mode only: port (default 4747, falls back to a free port when 4747 is taken and `PORT` isn't set). The desktop app picks a random port once and reuses it. |
+| `PROMPTER_DATA_DIR` | Where Prompter keeps its state (web mode default `~/.prompter`; desktop default is the OS app-data folder, and the override also moves the window state and browser-pane profile). |
+| `PROMPTER_TOKEN` | Web mode only: fixed launch token instead of a random one. The desktop app always generates its own. |
+| `CLAUDE_BIN` | Path or name of the `claude` executable. |
+| `CLAUDE_ARGS` | Extra flags added to every chat turn (split on spaces, no quoting). |
+| `PROMPTER_UPDATE_REPO` | Desktop app: `owner/repo` to take updates from (default `roe69/prompter`). |
+| `PROMPTER_UPDATE_DISABLE` | Desktop app: `1` turns the updater off. |
+| `PROMPTER_NO_SANDBOX` | Linux: `1` or `0` forces Chromium's sandbox off or on (see [docs/BUILDING.md](docs/BUILDING.md#linux-sandbox)). |
+
+API clients other than the browser can send the token in an `X-Prompter-Token`
+header. Prompter strips `CLAUDE*` variables (except `CLAUDE_CONFIG_DIR`)
+inherited from whatever launched it, and its own `PROMPTER_*` variables never
+reach the CLI or your shells.
+
+### Platform notes
+
+- **Windows**: finds `claude.exe` (native installer) or the npm `claude.cmd`
+  shim. Terminals use `node-pty` (ConPTY); shells are PowerShell 7 (`pwsh`)
+  when installed, else Windows PowerShell.
+- **macOS / Linux**: terminals use `node-pty`; web mode falls back to a small
+  Python bridge (`python3`) when `node-pty` isn't available. Shells are your
+  `$SHELL` (a login shell on macOS). The desktop app imports your login shell's
+  `PATH` at startup, so the CLI is found even when Prompter is started from
+  Finder or a desktop launcher.
+- Chat turns use print mode (`claude -p`), whose built-in system prompt is the
+  Agent SDK flavour. For the interactive CLI's exact prompt, pick "CLI
+  (interactive)" under Instructions, or use the Terminal view.
+
+## Run the tests
+
+```sh
+npm run check      # syntax-checks every JS file
+npm test           # unit tests (node --test, files in test/)
+npm run smoke      # desktop self-test: starts, opens a terminal and a browser tab, prints JSON, quits
+```
+
+CI runs `npm run check` and `npm test` on every push to `main` before it builds
+anything, and the pre-push hook runs them locally first (see below).
+
+## Git hooks
+
+`npm install` points git at the repo's hooks (`scripts/setup-hooks.js`, the
+`prepare` script). To do it by hand: `git config core.hooksPath .githooks`.
+
+| Hook | What it does |
+| --- | --- |
+| `pre-commit` | Rejects added lines with non-ASCII characters (em dashes, curly quotes, ellipsis, emoji, arrows, ...), their HTML-entity, backslash-escape or percent-encoded spellings, mojibake and AI credit lines. |
+| `commit-msg` | The same checks for the commit message, including `Co-Authored-By:` or "Generated with" lines that credit an AI tool. |
+| `pre-push` | Runs `npm run check && npm test` when the pushed commits touch `src/`, `electron/`, `test/`, `bin/`, `scripts/`, `forge.config.js` or `package*.json`. |
+
+Source files stay plain ASCII. A glyph the UI really needs is built from its
+code point; the UI keeps them in one table, `GL` in
+[`src/web/helpers.js`](src/web/helpers.js) (for example `GL.dot`, `GL.warn`).
+For a commit that genuinely needs typography in a doc,
+`ALLOW_UNICODE=1 git commit ...` relaxes the typography rules for that commit
+(AI credit lines stay blocked).
 
 ## Project layout
 
-```
-bin/web.js                      headless web mode entry point
-electron/main.js                desktop app: starts the server, window, menu, IPC, shutdown, --smoke
-electron/preload.js             window.prompter bridge (contextBridge, no raw IPC)
-electron/browserPane.js         browser pane (WebContentsView tabs, separate profile)
-electron/mcp-bridge.js          browser-pane side of the built-in MCP server
-electron/menu.js                app menu
-electron/windowState.js         window bounds and server port (desktop.json)
-electron/loginPath.js           imports the login shell's PATH on macOS/Linux
-src/server/index.js             start({ host, port, dataDir, token, platformHooks })
-src/server/routes.js            HTTP API, static files, CSP
-src/server/security.js          Host/Origin checks, launch token
-src/server/runs.js              chat turns (SSE)
-src/server/terminals.js, pty.js interactive terminals (node-pty, or ptybridge.py in web mode)
-src/server/shell.js             the user's shell for the terminal pane
-src/server/store.js             state.json in the data dir
-src/server/mcp/                 built-in MCP server (/mcp): protocol, tools, per-run grants
-src/server/vendor.js            serves front-end libraries from node_modules (no CDNs)
-src/server/providers/index.js   provider registry and interface (JSDoc)
-src/server/providers/claude/    the Claude Code provider (reference implementation)
-src/web/                        the UI (app.js; panes.js for the terminal and browser panes)
-scripts/                        check.js, rebuild-native.js
-test/                           unit tests
-docs/                           ARCHITECTURE.md, PROVIDERS.md, MCP.md, SIGNING.md
-```
+| Path | What |
+| --- | --- |
+| `bin/web.js` | Headless web mode entry point. |
+| `electron/main.js` | Desktop app: starts the server, window, menu, IPC, shutdown, `--smoke`. |
+| `electron/preload.js` | The `window.prompter` bridge (contextBridge, no raw IPC). |
+| `electron/browserPane.js`, `mcp-bridge.js` | Browser pane (WebContentsView tabs, separate profile) and its side of the MCP server. |
+| `electron/menu.js`, `tray.js`, `contextMenu.js` | App menu, tray icon, native context menus. |
+| `electron/windowState.js`, `loginPath.js`, `squirrel.js` | Window bounds and port, login-shell `PATH`, Windows installer events. |
+| `electron/updater/` | Self-updater: release lookup, channels, checksum and signature checks, per-platform install. |
+| `src/server/index.js` | `start({ host, port, dataDir, token, platformHooks })`. |
+| `src/server/routes.js`, `security.js` | HTTP API, static files, CSP; Host/Origin checks and the launch token. |
+| `src/server/runs.js` | Chat turns, streamed over SSE. |
+| `src/server/terminals.js`, `pty.js`, `shell.js` | Interactive terminals (node-pty, or `ptybridge.py` in web mode) and the user's shell. |
+| `src/server/store.js`, `scratch.js` | `state.json` in the data dir; scratch folders for "No folder" sessions. |
+| `src/server/mcp/` | Built-in MCP server (`/mcp`): protocol, tools, per-run grants. |
+| `src/server/vendor.js` | Serves front-end libraries from `node_modules` (no CDNs). |
+| `src/server/providers/index.js` | Provider registry and interface (JSDoc, the source of truth). |
+| `src/server/providers/claude/` | The Claude Code provider, the reference implementation. |
+| `src/web/` | The UI, plain JS: `app.js`, `panes.js` (terminal and browser panes), `contextmenu/`, `theme.js` and `themes.css`, `helpers.js`. |
+| `scripts/` | `check.js`, `rebuild-native.js`, `setup-hooks.js`, packaging and signing helpers. |
+| `test/` | Unit tests (`node:test`). |
+| `.githooks/` | The git hooks above. |
+| `docs/` | Design docs, listed below. |
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the pieces fit together.
+Docs to read first:
+
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): server, providers, web UI, Electron shell, security model.
+- [docs/PROVIDERS.md](docs/PROVIDERS.md): the provider interface reference.
+- [docs/MCP.md](docs/MCP.md): the built-in MCP server.
+- [docs/UPDATES.md](docs/UPDATES.md): the self-updater.
+- [docs/THEMES.md](docs/THEMES.md): colour themes and their tokens.
+- [docs/CONTEXT-MENUS.md](docs/CONTEXT-MENUS.md): the context menu system.
+- [docs/BUILDING.md](docs/BUILDING.md) and [docs/SIGNING.md](docs/SIGNING.md): packaging, CI and code signing.
 
 ## Coding style
 
@@ -79,6 +161,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the pieces fit together
 - Writable data goes in the data dir (`ctx.dataDir`), never next to the code.
 - Validate every value that reaches a command line or file path.
 - Commits: focused, with a clear imperative subject ("Add Gemini CLI provider"), and a body explaining why when it isn't obvious.
+- Commits and all added text are plain ASCII, with no AI co-author or "generated with" lines; the git hooks check this.
 
 ## Adding a provider
 
@@ -254,15 +337,42 @@ Before opening a PR, check what applies:
 - [ ] No credential or token files are read, copied, logged or sent; the CLI is unmodified.
 - [ ] Docs updated (README features, `docs/PROVIDERS.md` if the interface changed, `CHANGELOG.md` under *Unreleased*).
 
+## Building installers and releasing
+
+Local builds are always unsigned; details in [docs/BUILDING.md](docs/BUILDING.md).
+
+```sh
+npm run make:win:x64       # on Windows: Squirrel setup .exe in out/make/
+npm run make:mac:arm64     # on macOS: .dmg in out/make/
+npm run build:linux:x64    # on Linux: AppImage, deb and rpm in dist/ (rpm needs rpmbuild)
+npm run package:linux:x64  # on Linux: unpacked app only, in dist/linux-unpacked/
+```
+
+Releases come from the **Build All Installers** workflow (`.github/workflows/build-all.yml`):
+
+- **Prerelease on every push to `main`** (not docs-only): it is published as
+  `v<next>-pre<run>` and offered to the in-app **Prerelease** update channel.
+- **Stable release on a `v*` tag**: set `version` in `package.json` (plain
+  `x.y.z`), commit to `main`, then
+  `git tag v<version> && git push origin v<version>`. The release is marked
+  latest and offered to everyone.
+
+Each release carries the Windows, macOS and Linux installers for x64 and arm64,
+the Squirrel update feeds and `sha256sums.txt`. Only the maintainer can push
+tags and run the signing jobs.
+
 ## Pull requests
 
 - One topic per PR. Fill in the PR template.
 - Describe how you tested, on which OS, with which CLI version.
-- UI changes: include a screenshot.
+- UI changes: include a screenshot. Never include real session titles, paths
+  or account details; use a throwaway `PROMPTER_DATA_DIR` and demo data.
+- Update `CHANGELOG.md` under *Unreleased*.
 - Be patient and kind in review; this is a small project.
 
 ## Reporting bugs and security issues
 
-Use the bug report template. Include the OS, Prompter version, the CLI and its version, and what you saw. **Never paste tokens, credentials, or the contents of `~/.claude/.credentials.json` or similar files** into issues or logs.
-
-If you find a security problem (for example a way for another process or website to drive the local server), please don't open a public issue with exploit details; contact the maintainer privately through GitHub first.
+Use the bug report template. **Never paste tokens, credentials, the Prompter
+sign-in link, or the contents of `~/.claude/.credentials.json` or similar
+files** into issues or logs. Security problems go through
+[SECURITY.md](SECURITY.md), not public issues.
