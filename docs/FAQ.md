@@ -18,14 +18,20 @@ used here only to name the CLI that Prompter works with.
   over a local web server, so there is no port anything could connect to. The
   only way in from outside is the built-in MCP server's socket, which is local
   and per user (a file only your account can open, or a named pipe on
-  Windows) and also needs a token. Apart from the CLI's own traffic, pages you
-  open in the browser pane and the update check against GitHub, Prompter
-  itself sends nothing anywhere.
+  Windows) and also needs a token. Apart from the CLI's own traffic, the
+  `git` and `gh` commands the Git view runs, pages you open in the browser
+  pane and the update check against GitHub, Prompter itself sends only one
+  thing: in the Git view it fetches GitHub profile pictures
+  (`github.com/<login>.png`) for the accounts `gh` is signed in to and for
+  GitHub noreply commit emails. They are cached for a day in the data folder.
+  The back end fetches them and hands them to the window as inline images,
+  because the window itself is not allowed to load anything remote.
 - **What it reads and writes:** session transcripts under `~/.claude/projects`,
   `~/.claude/settings.json` (written only when you change a setting, with a
   `*.prompter-backup` copy first), and from `~/.claude.json` only the model
   price cache and per-folder trust flags. Its own state (pins, archive,
-  preferences) lives in its data folder: `%APPDATA%\Prompter` on Windows,
+  preferences, Git view favourites, cached profile pictures) lives in its data
+  folder: `%APPDATA%\Prompter` on Windows,
   `~/.config/Prompter` on Linux, `~/Library/Application Support/Prompter` on
   macOS.
 

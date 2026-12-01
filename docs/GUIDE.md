@@ -36,24 +36,26 @@ the npm version. If it does not, set `CLAUDE_BIN` to the CLI's full path.
 
 ## Features
 
+- **Instruction sets**: choose the system prompt each session runs with, or
+  write your own. See [Instructions](#instructions).
+- **Git view** (Ctrl+Shift+G): a GitHub Desktop-style home for your
+  repositories, in the same window. See [Git view](#git-view).
 - **Chat view** with live streaming, tool calls with diffs, todo lists and
-  highlighted code. Sessions use the CLI's own system prompt, settings,
-  `CLAUDE.md`, plugins, hooks and login.
+  highlighted code. Sessions use the CLI's own settings, `CLAUDE.md`, plugins,
+  hooks and login.
 - **Terminal view**: the interactive CLI in a real terminal, so every slash
   command (`/login`, `/model`, `/config`, ...) works. Switch with Ctrl+`.
-- **Sessions sidebar**: every Claude Code session from `~/.claude/projects`,
-  grouped by folder, with pinned and archived groups, search, drag to reorder,
-  rename, export and delete (to a trash folder you can restore from).
 - **Cost per conversation**: what each conversation and each reply would cost
   at API prices, priced with the CLI's own price data and broken down by model.
 - **Plan usage limits in percent**: the 5-hour and weekly limits of your
   Claude plan as bars in the sidebar, and on subscription plans the share of
   your limit each conversation used.
+- **Sessions sidebar**: every Claude Code session from `~/.claude/projects`,
+  grouped by folder, with pinned and archived groups, search, drag to reorder,
+  rename, export and delete (to a trash folder you can restore from).
 - **Model picker**: the models your account offers, favourites, effort, fast
   mode and the 1M context window, plus advanced options for every other CLI
   flag with a live command preview.
-- **Instruction sets**: start a session with the CLI default prompt, a captured
-  system prompt, your own prompt or extra instructions.
 - **Context and cache**: a context usage ring, and a warning before a message
   would re-send the whole conversation because the prompt cache expired.
 - **Terminal pane** (Ctrl+J): tabs of your own shell in the session's folder.
@@ -62,18 +64,12 @@ the npm version. If it does not, set `CLAUDE_BIN` to the CLI's full path.
 - **Built-in MCP server**: the agent can open, read and screenshot pages in the
   browser pane, run commands in a terminal you can watch and send you a
   notification. Turn it off in Settings. See [docs/MCP.md](MCP.md).
-- **Themes**: RoeLite (warm black and gold, the default), Claude, Midnight,
+- **Themes**: RoeLite (near-black and gold, the default), Claude, Midnight,
   Paper, High contrast, Nord and Solarized, in dark and light. See
   [docs/THEMES.md](THEMES.md).
 - **Settings editor** for `~/.claude/settings.json`, with a backup before every
   change.
 - **Automatic updates** with checksum (and on Windows, signature) checks.
-- **Git view** (Ctrl+Shift+G): a GitHub Desktop-style home for your
-  repositories. Favourites, changes with per-file and per-hunk staging,
-  commit history, branches, pull, push, pull requests and GitHub Actions runs
-  with logs. Switch GitHub accounts (`gh auth switch`) and the commit
-  identity per repository. Prompter only runs `git` and `gh`; it never reads
-  your tokens.
 
 ## How to use
 
@@ -81,7 +77,8 @@ the npm version. If it does not, set `CLAUDE_BIN` to the CLI's full path.
    account. If it says "Not signed in", click it and choose **Sign in**; that
    runs the CLI's own `claude auth login`.
 2. Click **New Session**, choose a folder (or **No folder** for a scratch
-   folder), pick a model and instructions, and type your message. Enter sends,
+   folder), pick a model and [instructions](#instructions), and type your
+   message. Enter sends,
    Shift+Enter adds a new line, Esc stops the reply.
 3. Pick up any older session from the sidebar. Right-click it for more:
    open it in the terminal, pin, rename, archive, copy the resume command,
@@ -91,8 +88,69 @@ the npm version. If it does not, set `CLAUDE_BIN` to the CLI's full path.
 5. Need the full CLI? Press Ctrl+` for the terminal view of the same session.
 
 Shortcuts: Ctrl+K new session, Ctrl+B sidebar, Ctrl+` chat or terminal view,
-Ctrl+J terminal pane, Ctrl+Shift+B browser pane, `/` slash commands. On macOS
-use Cmd.
+Ctrl+J terminal pane, Ctrl+Shift+B browser pane, Ctrl+Shift+G Git view, `/`
+slash commands. On macOS use Cmd.
+
+## Instructions
+
+The **Instructions** button under the message box picks the system prompt a
+session runs with. It applies to the chat and the terminal view.
+
+![The Instructions menu open under the message box](screenshot-instructions.png)
+
+- **CLI default** (new sessions) or **Session default** (an existing session):
+  Claude Code's normal prompt, or whatever the session started with.
+- **Claude Code CLI** and **Claude desktop app**: the exact system prompt the
+  CLI recorded in your most recent session from that app. These show up once
+  you have such a session. Click the eye icon to read the prompt, its blocks
+  and the tools it offered the model.
+- **Custom**: write your own system prompt. It replaces Claude Code's.
+- **Add extra instructions**: text added at the end of whichever prompt you
+  picked (the CLI's `--append-system-prompt`).
+
+The choice for new sessions is remembered. In an open session you can switch
+at any time: the new instructions apply from your next reply, and switching
+means the whole conversation is re-read once instead of coming from the prompt
+cache (the cache warning says so before you send).
+
+## Git view
+
+Press Ctrl+Shift+G, or click **Git** at the top of the sidebar footer, to
+switch between prompting and Git. In a session whose folder is a repository,
+the **Open in Git view** button next to the pane toggles opens it there.
+
+![The Git view: repository list with favourites, changed files, a diff and the commit box](screenshot-git.png)
+
+- **Repositories**: found next to the folders your sessions use, plus any you
+  add. Filter by name or `owner/repo`. Click a repository's icon (in the list
+  or the toolbar) to make it a favourite: favourites get a gold icon and are
+  listed first under **Favourites** as `owner/repo`. The toolbar's repository
+  menu has a **Switch to** section with your favourites and the repositories
+  you opened last.
+- **Changes**: stage per file or per hunk, discard, ignore, and commit with a
+  summary and description (Ctrl+Enter commits). Lists with thousands of
+  changed files stay fast. Up and Down move through files and commits.
+- **History, branches and pull requests**: commit history with unpushed
+  commits marked, create, switch, merge and delete branches, and check out a
+  pull request. Fetch, Pull and Push share one split button.
+- **Actions**: GitHub Actions runs with their jobs and logs; re-run or cancel.
+- **Live updates**: while the Git view is open and the window is visible, the
+  open repository is watched. Edits, commits, staging, branch switches and
+  fetches show up within a fraction of a second, including ones made by an
+  agent or in a terminal. Only that repository is watched, and folders git
+  ignores are skipped. If a repository is too big to watch in full (more than
+  5000 folders on Linux), Prompter checks it every few seconds instead.
+- **Fast switching**: a repository you opened before shows at once, and
+  hovering one in the list starts loading it. Prompter's own git reads never
+  take git's lock, so they don't get in the way of an agent's git commands.
+- **Commit identity**: the name and email row sits above the commit summary.
+  Click it to see the GitHub account `gh` uses (switch accounts, or add one
+  with `gh auth login` in a terminal), and to
+  set the name and email for this repository or for all repositories.
+  A repository with its own identity offers **Use global** to drop it.
+
+Prompter only runs `git` and `gh`; it never reads your tokens. GitHub profile
+pictures are the one extra request, see the [FAQ](FAQ.md#privacy-and-security).
 
 ## Updates
 

@@ -9,9 +9,19 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 - Prompter is one self-contained Electron app: no local HTTP server and no browser "web mode". The UI loads from the app's own `app://prompter/` protocol with a strict CSP (`connect-src 'none'`) and reaches the back end over IPC (`window.prompter.api` / `window.prompter.stream`), handled in the main process by the same route code through an in-process dispatcher. Nothing listens on TCP; the per-launch token cookie, Host / Origin checks and the saved port are gone. `npm run web`, `bin/web.js` and the Python terminal fallback are removed.
 - The built-in MCP server moved from HTTP to a local per-user socket (a 0600 Unix domain socket, or a named pipe on Windows) that the agent CLI reaches through a stdio bridge, `prompter --mcp`, authenticated with a per-run token as before.
 - Browser storage (model picker, sidebar state and other UI choices) is copied once from the old `http://127.0.0.1:<port>` origin, so it survives the move.
+- Git view: the commit identity (name and email) sits above the commit summary instead of behind a toolbar button. Its popover shows the GitHub account `gh` uses with its profile picture, lets you switch or add accounts, and saves the name and email for this repository or all repositories (Save only lights up when something changed).
+- Git view toolbar: smaller buttons, and Fetch / Pull / Push is one split button.
+- Dropdown buttons close their menu when clicked again, everywhere in the app.
+- Sidebar footer: the Prompting / Git switch always comes first, and the plan usage bars are hidden in the Git view.
+- RoeLite theme: higher contrast, with neutral near-black surfaces instead of brown ones and clearly stepped layers.
+- Releases: only the newest pre-release is kept (publishing one deletes the others and their tags), and only the 3 newest releases keep their downloads.
 
 ### Added
 
+- Git view updates live: while it is open and the window is visible, the open repository is watched, so edits, commits, staging, branch switches and fetches (including an agent's or a terminal's) show up within a fraction of a second. Polling stays as a fallback.
+- Git view favourites: click a repository's icon in the list or the toolbar. Favourites get a gold icon and are listed first as `owner/repo`; the filter matches `owner/repo` too. The repository menu has a Switch to section with favourites and recently opened repositories.
+- Git view: a repository with its own commit identity offers Use global to go back to the global one.
+- GitHub profile pictures in the Git view's account list and commit box, fetched by the app and cached for a day (see the FAQ).
 - `app_*` MCP tools for Prompter's own window: `app_state`, `app_screenshot`, `app_dom`, `app_click`, `app_type`, `app_key`, `app_navigate`, `app_reload` and `app_logs`. They are on by default, behind the existing Built-in tools setting.
 - `prompter --mcp`: register Prompter's MCP server with any MCP client (Claude Code: `claude mcp add prompter -- prompter --mcp`). It replaces web mode as the way agents and CI smoke tests look at and fix the UI. See docs/MCP.md.
 
@@ -28,6 +38,10 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ### Fixed
 
+- Git view speed: switching back to a repository is instant, hovering one in the list starts loading it, and lists with thousands of changed files stay fast. Its git reads no longer take git's lock, so they never collide with an agent's git commands.
+- Git view: loading shows spinners, and no panel stays stuck on "Loading".
+- The message box keeps its controls on one row: the folder and instruction labels shorten instead of pushing Send onto a second line.
+- Sidebar category headers highlight on hover like the rows under them.
 - Plan usage no longer mixes the CLI's two scales (a 0..1 fraction per turn, integer percent from `get_usage`); both are stored as 0..100.
 - Plan calibration counts a reply copied into a forked transcript once, and model-scoped windows match their family from display names like "Opus 4.5" as well as "Fable".
 - Light theme: orange text (warnings, tags, checks) uses a darker shade for readable contrast; dark-theme placeholders use RoeLite's #c8c8c8.

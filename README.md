@@ -6,12 +6,14 @@
 [![Platforms: Windows, macOS, Linux](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-555)](#download)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-**Prompting and Git in one desktop app.** Prompter gives your AI coding agent a
-proper window: chat with it, drop into its terminal, see what every
-conversation costs, then review and push the result in a Git view that feels
-like GitHub Desktop. Free and open source, for Windows, Linux and macOS.
+**Claude Code and Git in one desktop app, with instructions you control.**
+Pick the system prompt each session runs with: Claude Code's default, one
+captured from another Claude app, or your own. Chat with the agent or drop into
+its terminal, see what every conversation costs, then press Ctrl+Shift+G to
+review, commit and push in a Git view that updates live as the agent works.
+Free and open source, for Windows, Linux and macOS.
 
-![Prompter: sessions sidebar, a chat with an edit diff, cost and usage bars](docs/screenshot.png)
+![Prompter's chat view: sessions sidebar, a chat with an edit diff, cost and plan usage bars](docs/screenshot.png)
 
 ## Download
 
@@ -30,11 +32,25 @@ Prompter and choose **Open**. More install help is in the [guide](docs/GUIDE.md#
 
 ## What you get
 
-- **Chat and terminal views** of the same session. Switch any time.
-- **Every session in one sidebar**, grouped by folder. Pin, search and drag to reorder.
+- **Your own instructions.** The Instructions picker under the message box
+  sets the system prompt per session: Claude Code's default, a prompt captured
+  from the CLI or the Claude desktop app, or one you write. Add extra
+  instructions on top of any of them, and view any captured prompt in full.
+  Works in chat and terminal, and can change mid-session.
+
+  ![The Instructions menu open under the message box, listing the CLI default, captured prompts, Custom and extra instructions](docs/screenshot-instructions.png)
+
+- **Prompting and Git in one app.** Ctrl+Shift+G switches to the Git view:
+  repositories with favourites, changes with per-file and per-hunk staging,
+  history, branches, pull requests and Actions runs. It updates live while an
+  agent or a terminal changes the repository, and switches GitHub accounts and
+  commit identities in a click.
+
+  ![The Git view: repository list with favourites, changed files, a diff and the commit box](docs/screenshot-git.png)
+
+- **Chat and terminal views** of the same session. Switch any time with Ctrl+`.
 - **Cost of every conversation**, and how much of your plan limit it used.
-- **Git view** (Ctrl+Shift+G): repositories, changes, history, branches,
-  pull requests and Actions runs. Switch GitHub accounts in a click.
+- **Every session in one sidebar**, grouped by folder. Pin, search and drag to reorder.
 - **Browser and terminal panes** next to the chat, for your dev server and shell.
 - **Built-in MCP server**, so the agent can use those panes too, and any AI
   agent can look at and drive Prompter itself (`prompter --mcp`, see [MCP](docs/MCP.md)).

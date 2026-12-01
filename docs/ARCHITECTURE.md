@@ -41,7 +41,7 @@ Prompter is one self-contained Electron app. There is no server: the back end (`
 | `scratch.js` | Fresh `<dataDir>/scratch/scratch-<date>-<hex>` folders for "No folder" sessions. |
 | `files.js` | Open / reveal / open-in-editor for the context menus (`/api/open`), path metadata (`/api/paths/stat`). Never launches executables; nothing goes through a shell. |
 | `mcp/` | The built-in MCP server ([MCP.md](MCP.md)): `protocol.js` (JSON-RPC), `socket.js` (the local socket, its authentication and the endpoint file), `client.js` (socket client for the bridge and tests), `index.js` (per-process grants, the app token, UI event stream), `tools.js` (browser, terminal and notify tools), `appTools.js` (`app_*` tools for Prompter's own window). |
-| `git/` | The Git view: `git` / `gh` calls (`service.js`, `run.js`), output parsers, its `/api/git/*` routes and read-only git MCP tools. |
+| `git/` | The Git view: `git` / `gh` calls (`service.js`, `run.js`), output parsers, its `/api/git/*` routes and read-only git MCP tools. Every git call passes `--no-optional-locks`, so reads never take `index.lock` and can't collide with an agent's git commands. `status` returns a signature, and when the caller already has that one only `{ unchanged }` comes back. `watch.js` watches the open repository (git dir plus working tree, skipping folders git ignores; on Linux one inotify watch per folder, up to 5000, then `partial`) and coalesces events into change notices; `service.subscribe` shares one watcher per repository and stops it when the last subscriber leaves. `service.avatar` fetches GitHub profile pictures (`github.com/<login>.png`, cached a day in `<dataDir>/avatars/`) and returns them as `data:` URLs, since the page's CSP blocks remote images. |
 | `vendor.js` | Maps `/vendor/*` to the UI's libraries (marked, DOMPurify, highlight.js, xterm, fonts) in `node_modules` through an allowlist, so the app works offline and loads no code from CDNs. |
 
 `activeBySession` (a `Map` shared by runs, terminals and routes) records which session is busy with a chat turn or an open terminal, so two processes never write to one session.
@@ -60,6 +60,7 @@ The window calls these over IPC (`window.prompter.api(method, path, body)`, and 
 | `GET /api/mcp/events` (stream) | Terminal tabs, notifications and `app_*` input toasts the built-in MCP server sends to the UI. |
 | `GET /api/mcp/info` | For Settings: whether the MCP socket is listening (or why not) and the exact `prompter --mcp` command for this install, plus a `claude mcp add` line. |
 | `/api/git/*` | The Git view (reads GET, changes POST). |
+| `GET /api/git/watch?repo=` (stream) | Change notices for one repository: `{ ready, partial }` once watching, then `{ kinds, paths }` per burst. The Git view holds it only for the open repository, while the view is open and the window visible, and falls back to polling (every 60 s, or every few seconds when the watch is partial). |
 | `GET /api/terms`, `POST /api/term`, `/api/term/<id>/<stream\|input\|resize\|kill\|info\|signal>` | Terminals. |
 | `GET /api/catalog`, `/api/models`, `/api/flags`, `/api/commands`, `/api/prompts`, `/api/auth`, `/api/limits`, `/api/plan`, `/api/provider/detect` | Provider data for the UI. `/api/limits` is the last plan usage seen; `/api/plan` asks the provider for current windows plus their "$ per 1%" calibration (no model call, cached 2 min). |
 | `POST /api/models/mark`, `/api/models/probe` | Remember a model as unavailable; queue an access check. |
@@ -98,6 +99,7 @@ A single page with no build step: `index.html`, `theme.js`, `transport.js`, `app
 - `agent.js`: `window.PrompterAgent.state()` / `.navigate()`, used by the `app_state` and `app_navigate` MCP tools.
 - `contextmenu/`: right-click menus for every surface, one DOM menu component plus native menus where the DOM can't reach. See [CONTEXT-MENUS.md](CONTEXT-MENUS.md).
 - `panes.js`: the terminal pane and the browser pane's tab strip and URL bar (it reports where the native view should sit).
+- `git.js`: the Git view. Keeps the last 16 repositories' state so switching back draws at once, pre-loads a repository's status on hover, renders the changed-files list virtualised, and refreshes from the `/api/git/watch` stream.
 
 ## Desktop app (`electron/`)
 
@@ -121,7 +123,7 @@ Packaging and code signing: see [SIGNING.md](SIGNING.md).
 
 `app.getPath('userData')` (e.g. `%APPDATA%\Prompter`, `~/Library/Application Support/Prompter`, `~/.config/Prompter`); `PROMPTER_DATA_DIR` overrides it.
 
-Contents: `state.json`, `scratch/`, `trash/<provider>/...`, `desktop.json`, `mcp-endpoint.json` and `run/mcp.sock` (in a 0700 folder) while the app runs (see [MCP.md](MCP.md)), `updater/` (settings, the encrypted GitHub token, the current download) plus Chromium profile data (including the browser pane's `Partitions/prompter-browser`). Nothing writable lives in the app bundle, which is read-only when packaged (asar).
+Contents: `state.json`, `git.json` (Git view repositories, roots and favourites), `avatars/` (GitHub profile pictures, kept a day), `scratch/`, `trash/<provider>/...`, `desktop.json`, `mcp-endpoint.json` and `run/mcp.sock` (in a 0700 folder) while the app runs (see [MCP.md](MCP.md)), `updater/` (settings, the encrypted GitHub token, the current download) plus Chromium profile data (including the browser pane's `Partitions/prompter-browser`). Nothing writable lives in the app bundle, which is read-only when packaged (asar).
 
 The CLI's own files stay where the CLI keeps them. Backups of `settings.json` and `.claude.json` are written next to the originals (`*.prompter-backup`), not into the data dir, because those files can hold API keys.
 

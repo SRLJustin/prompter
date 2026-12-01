@@ -6,7 +6,8 @@ contains no colour values. `test/themes.test.js` enforces this.
 
 ## Settings
 
-- **Theme**: RoeLite (default), Claude, Midnight, Paper, High contrast, Nord, Solarized.
+- **Theme**: RoeLite (default: neutral near-black surfaces, parchment text and gold, with clearly
+  stepped layers for contrast), Claude, Midnight, Paper, High contrast, Nord, Solarized.
 - **Mode**: System / Dark / Light. Only themes with both variants (Claude, Solarized) use it; the
   others have one variant and Settings shows the Mode switch as fixed to it.
 

@@ -378,7 +378,9 @@ Releases come from the **Build All Installers** workflow (`.github/workflows/bui
 
 Each release carries the Windows, macOS and Linux installers for x64 and arm64,
 the Squirrel update feeds and `sha256sums.txt`. Only the maintainer can push
-tags and run the signing jobs.
+tags and run the signing jobs. Only one pre-release is kept at a time, and only
+the 3 newest releases keep their files (`prune-releases.yml`, see
+[docs/BUILDING.md](docs/BUILDING.md)).
 
 ## Pull requests
 
