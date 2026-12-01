@@ -47,8 +47,8 @@
  * Plan-limit window, always on a 0..100 scale (providers convert fractions on ingest).
  * @typedef {Object} LimitWindow
  * @property {string} key
- * @property {string} label            Sidebar label, e.g. "Weekly · Fable".
- * @property {string} short            In-sentence label, e.g. "weekly Fable" ("…of your weekly Fable limit").
+ * @property {string} label            Sidebar label, e.g. "Weekly - Fable".
+ * @property {string} short            In-sentence label, e.g. "weekly Fable" ("...of your weekly Fable limit").
  * @property {number} percent          0..100.
  * @property {number|null} resetsAt    Epoch ms.
  * @property {number|null} startedAt   Epoch ms.
@@ -75,7 +75,7 @@
  * @typedef {Object} Provider
  * @property {string} id
  * @property {string} displayName          e.g. "Claude Code".
- * @property {string} assistantName        e.g. "Claude" (used in "Message Claude…").
+ * @property {string} assistantName        e.g. "Claude" (used in "Message Claude...").
  * @property {string} cliName              e.g. "claude".
  * @property {Object<string,boolean>} capabilities  Feature flags the UI reads from /api/app.
  * @property {() => Promise<{installed:boolean, path?:string, version?:string, error?:string}>} detect

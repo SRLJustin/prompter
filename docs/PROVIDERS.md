@@ -53,7 +53,7 @@ What `src/server/providers/<id>/index.js` exports.
 | Member | Type | Used for |
 | --- | --- | --- |
 | `id` | `string` | Same as the module id. |
-| `displayName` | `string` | Shown in the UI ("New session · runs your own `claude` CLI (Claude Code)"). |
+| `displayName` | `string` | Shown in the UI ("New session - runs your own `claude` CLI (Claude Code)"). |
 | `assistantName` | `string` | Input placeholder ("Message Claude..."). |
 | `cliName` | `string` | The command name, shown in the UI and used in "copy resume command". |
 | `capabilities` | `Object<string, boolean>` | Feature flags, sent to the UI in `/api/app`. |
@@ -71,7 +71,7 @@ The Claude provider sets all of these to `true`:
 | `costs` | API-equivalent cost display | `transcript().cost`, `sessionCost` |
 | `contextUsage` | Context usage ring | `sessionUsage` |
 | `rateLimits` | Plan usage bars | `rateLimit` from the turn parser, `sessionUsage` |
-| `planLimits` | Plan usage from the provider, and the cold-cache warning as "≈X% of your limit" | `plan` |
+| `planLimits` | Plan usage from the provider, and the cold-cache warning as "~X% of your limit" | `plan` |
 | `instructions` | Instruction sets / system prompt choice | `buildTurn` options |
 | `capturedPrompts` | Captured system prompts | `capturedPrompts`, `sessionPrompt` |
 | `settingsFile` | Settings editor | `readSettings`, `saveSettings`, `setSettingKeys` |

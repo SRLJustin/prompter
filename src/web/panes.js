@@ -57,7 +57,7 @@
   }
 
   function renderDockTabs() {
-    $('#dockTabs').innerHTML = D.tabs.map(t => `<div class="ptab ${t === D.active ? 'on' : ''} ${t.done ? 'dead' : ''}" data-id="${t.key}" tabindex="${t === D.active ? 0 : -1}" title="${esc(t.cwd || '')}"><span class="pt">${esc(t.customTitle || t.title)}</span><span class="px" data-x="1" title="Close (ends the shell)">✕</span></div>`).join('');
+    $('#dockTabs').innerHTML = D.tabs.map(t => `<div class="ptab ${t === D.active ? 'on' : ''} ${t.done ? 'dead' : ''}" data-id="${t.key}" tabindex="${t === D.active ? 0 : -1}" title="${esc(t.cwd || '')}"><span class="pt">${esc(t.customTitle || t.title)}</span><span class="px" data-x="1" title="Close (ends the shell)">${GL.cross}</span></div>`).join('');
     $('#dockToggle').classList.toggle('on', document.body.classList.contains('dockopen'));
   }
 
@@ -79,7 +79,7 @@
     xterm.loadAddon(fit);
     xterm.open(el);
     // Pane shortcuts must not also reach the shell (Ctrl+J is a newline: it would run the line).
-    const t = { key: 'd' + (++D.seq), termId, el, xterm, fit, cwd, shell: shell || 'shell', done: false, lastOutputAt: 0, title: `${shell || 'shell'}${cwd ? ' · ' + base(cwd) : ''}` };
+    const t = { key: 'd' + (++D.seq), termId, el, xterm, fit, cwd, shell: shell || 'shell', done: false, lastOutputAt: 0, title: `${shell || 'shell'}${cwd ? ` ${GL.dot} ` + base(cwd) : ''}` };
     // Ctrl+Shift+C / V copy and paste (handled by the context-menu module, loaded later).
     xterm.attachCustomKeyEventHandler(ev => !isPaneShortcut(ev) && !(window.CMTermKey && window.CMTermKey(ev, t)));
     // Keystrokes are posted in order; anything typed while a post is in flight is batched.
@@ -267,7 +267,7 @@
     $('#browserTabs').innerHTML = B.tabs.map(t => {
       let label = t.title || '';
       if (!label) { try { label = new URL(t.url).host || t.url; } catch { label = t.url || 'New tab'; } }
-      return `<div class="ptab ${t.id === B.activeId ? 'on' : ''}" data-id="${t.id}" title="${esc(t.url || '')}">${t.loading ? '<span class="spin"></span>' : ''}<span class="pt">${esc(label || 'New tab')}</span><span class="px" data-x="1" title="Close tab">✕</span></div>`;
+      return `<div class="ptab ${t.id === B.activeId ? 'on' : ''}" data-id="${t.id}" title="${esc(t.url || '')}">${t.loading ? '<span class="spin"></span>' : ''}<span class="pt">${esc(label || 'New tab')}</span><span class="px" data-x="1" title="Close tab">${GL.cross}</span></div>`;
     }).join('');
     const a = activeBrowserTab();
     $('#browserBack').disabled = !a || !a.canGoBack;

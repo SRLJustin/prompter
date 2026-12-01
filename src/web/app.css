@@ -591,7 +591,7 @@ body.home #composer .wrap { max-width: calc(900px + 2 * var(--gutter)); }
 .thinking > .body { display: none; margin: 0; padding: 4px 14px 12px 34px; border: 0; white-space: pre-wrap; font: 14px/1.6 var(--sans); color: var(--text2); max-height: 420px; overflow-y: auto; font-style: normal; }
 .thinking.open > .body { display: block; }
 .thinking.live .tico svg { animation: rot 2.4s linear infinite; }
-.thinking.live .tlabel::after { content: '…'; }
+.thinking.live .tlabel::after { content: '...'; }
 
 /* ---------- side panes: terminal (bottom) and browser (right, desktop app) ---------- */
 #paneToggles { position: absolute; top: 10px; right: 12px; z-index: 5; display: flex; gap: 2px; }

@@ -68,7 +68,7 @@ test('get_usage limits normalize to 0..100 windows, scoped ones keyed by model',
     ],
   });
   assert.strictEqual(w.length, 2);
-  assert.deepStrictEqual(w.map(x => [x.label, x.short, x.percent, x.scopeMatch, x.active]), [['Weekly', 'weekly', 32, null, false], ['Weekly · Fable', 'weekly Fable', 56, 'fable', true]]);
+  assert.deepStrictEqual(w.map(x => [x.label, x.short, x.percent, x.scopeMatch, x.active]), [['Weekly', 'weekly', 32, null, false], [`Weekly ${String.fromCharCode(0xB7)} Fable`, 'weekly Fable', 56, 'fable', true]]);
   assert.strictEqual(w[0].resetsAt - w[0].startedAt, 7 * 86400e3);
   // A utilization of exactly 1 means 100% from the event and 1% from get_usage; never confused.
   assert.strictEqual(fromRateLimitEvent({ utilization: 1, rateLimitType: 'five_hour', resetsAt: 1 })[0].percent, 100);

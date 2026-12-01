@@ -124,7 +124,7 @@ test('assets: selection picks the platform asset and reports what is missing', (
 });
 
 test('assets: Squirrel RELEASES parsing', () => {
-  const text = '﻿2F1A9B5A0C7B1E0D3E2F1A9B5A0C7B1E0D3E2F1A Prompter-0.1.0-full.nupkg 123456\r\n'
+  const text = String.fromCharCode(0xFEFF) + '2F1A9B5A0C7B1E0D3E2F1A9B5A0C7B1E0D3E2F1A Prompter-0.1.0-full.nupkg 123456\r\n'
     + 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA Prompter-0.2.0-delta.nupkg 99\n'
     + 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb Prompter-0.2.0-full.nupkg 222\n'
     + 'cccccccccccccccccccccccccccccccccccccccc ../evil-full.nupkg 1\n';

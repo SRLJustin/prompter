@@ -36,7 +36,7 @@ function createTray({ root, appName, getWindow, showWindow, send, quit }) {
   const menu = Menu.buildFromTemplate([
     { label: `Show ${appName}`, click: showWindow },
     { label: 'New Session', click: () => { showWindow(); send('new-session'); } },
-    { label: 'Check for Updates…', click: () => { showWindow(); send('check-updates'); } },
+    { label: 'Check for Updates...', click: () => { showWindow(); send('check-updates'); } },
     { type: 'separator' },
     { label: `Quit ${appName}`, click: quit },
   ]);

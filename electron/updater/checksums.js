@@ -4,11 +4,12 @@
 // so a release without a checksum for the file being installed fails closed.
 
 const LINE = /^([0-9a-fA-F]{64}) [ *](.+)$/;
+const stripBom = s => (s.charCodeAt(0) === 0xFEFF ? s.slice(1) : s);
 
 /** @returns {Map<string, string>} file name -> lowercase hex digest */
 function parseSha256Sums(text) {
   const out = new Map();
-  for (const raw of String(text || '').replace(/^﻿/, '').split(/\r?\n/)) {
+  for (const raw of stripBom(String(text || '')).split(/\r?\n/)) {
     const line = raw.trimEnd();
     if (!line) continue;
     const m = LINE.exec(line);

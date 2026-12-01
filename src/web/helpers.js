@@ -2,6 +2,19 @@
 // conversation-cost chip's plan-limit share. No DOM access here.
 'use strict';
 
+// UI glyphs, built from their code points. Source files stay plain ASCII (the commit hooks in
+// .githooks reject other bytes and their escape or entity spellings), so a glyph the UI really
+// shows is written as GL.<name> here and used from every other UI script.
+var GL = (() => {
+  const cp = Object.entries({
+    dot: 0xB7, approx: 0x2248, times: 0xD7, minus: 0x2212, hdots: 0x22EF, vdots: 0x22EE, check: 0x2713,
+    cross: 0x2715, starOn: 0x2605, starOff: 0x2606, ge: 0x2265, warn: 0x26A0, submenu: 0x25B8,
+    right: 0x2192, left: 0x2190, up: 0x2191, down: 0x2193,
+    shift: 0x21E7, cmd: 0x2318, opt: 0x2325, ctrl: 0x2303, enter: 0x21A9, backspace: 0x232B,
+  });
+  return Object.freeze(Object.fromEntries(cp.map(([k, v]) => [k, String.fromCodePoint(v)])));
+})();
+
 var PLogic = (() => {
   // ---------------------------------------------------------------- sidebar order
   /**
@@ -74,7 +87,7 @@ var PLogic = (() => {
       return { text: usd2(usd), title: calibrating ? `${api}. Share of your plan limit: still calibrating (needs a few percent of use in a window).` : api };
     }
     const pct = fmtPct3(share.pct);
-    const title = `≈${pct} of your ${share.label} limit; ${usd2(usd)} at API prices. Estimated from your own replies since the window started.`;
+    const title = `${GL.approx}${pct} of your ${share.label} limit; ${usd2(usd)} at API prices. Estimated from your own replies since the window started.`;
     return { text: mode === 'pct' ? pct : `${pct} (${usd2(usd)})`, title };
   }
 

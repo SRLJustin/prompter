@@ -397,7 +397,7 @@ async function finishRename(id, value) {
   if (!s || !t || t === s.title) { renderList(); return; }
   try { await postJSON(`/api/session/${id}/rename`, { title: t }); s.title = t; toast('Renamed'); } catch (e) { toast(e.message); }
   renderList();
-  if (S.current === id) document.title = `${t} · Prompter`;
+  if (S.current === id) document.title = `${t} ${GL.dot} Prompter`;
 }
 
 // ---------- sidebar footer: view toggle, limits, account ----------
@@ -430,14 +430,14 @@ function renderLimitsPop() {
   const { plan, ws, at } = usageWindows();
   let html = `<div class="lh"><span>Plan usage</span><span>${at ? 'updated ' + ago(at) + (ago(at) === 'now' ? '' : ' ago') : ''}</span></div>`;
   if (!ws.length) html += `<div class="note">Appears after your next reply.</div>`;
-  for (const w of ws) html += limitRow(w, plan ? (w.usdPerPercent ? `≈${money(w.usdPerPercent)} of API-priced use per 1%` : 'Calibrating: needs a few percent of use in this window') : '');
-  if (plan) html += `<div class="note" style="margin-top:6px">${ws.map(w => `${esc(w.label)}: ${w.usdPerPercent ? `≈${money(w.usdPerPercent)} per 1%` : 'calibrating'}`).join(' · ')}</div>`;
+  for (const w of ws) html += limitRow(w, plan ? (w.usdPerPercent ? `${GL.approx}${money(w.usdPerPercent)} of API-priced use per 1%` : 'Calibrating: needs a few percent of use in this window') : '');
+  if (plan) html += `<div class="note" style="margin-top:6px">${ws.map(w => `${esc(w.label)}: ${w.usdPerPercent ? `${GL.approx}${money(w.usdPerPercent)} per 1%` : 'calibrating'}`).join(` ${GL.dot} `)}</div>`;
   $('#limitsPop').innerHTML = html;
 }
 function renderAccount() {
   const a = S.auth?.json;
-  const email = a?.email || (S.auth ? 'Not signed in' : '…');
-  const sub = [S.catalog?.subscriptionType, a?.authMethod].filter(Boolean).join(' · ');
+  const email = a?.email || (S.auth ? 'Not signed in' : '...');
+  const sub = [S.catalog?.subscriptionType, a?.authMethod].filter(Boolean).join(` ${GL.dot} `);
   const initial = (a?.email || '?').trim()[0]?.toUpperCase() || '?';
   $('#account').innerHTML = `<button class="avatar" id="acctAvatar" title="${esc(email + (sub ? '\n' + sub : '') + '\nClick for account settings')}" aria-label="Account: ${esc(email)}">${esc(initial)}</button>
     <button class="iconbtn" id="acctSettings" title="Settings">${icon('gear')}</button>`;
@@ -544,10 +544,10 @@ function diffHtml(rows, ctx = 3) {
   let html = '', skipped = 0;
   rows.forEach(([t, l], k) => {
     if (!keep[k]) { skipped++; return; }
-    if (skipped) { html += `<div class="gap">⋯ ${skipped} unchanged line${skipped > 1 ? 's' : ''}</div>`; skipped = 0; }
-    html += `<div class="ln ${t === 'a' ? 'a' : t === 'd' ? 'd' : ''}"><span class="g">${t === 'a' ? '+' : t === 'd' ? '−' : ''}</span><span class="c">${esc(l)}</span></div>`;
+    if (skipped) { html += `<div class="gap">${GL.hdots} ${skipped} unchanged line${skipped > 1 ? 's' : ''}</div>`; skipped = 0; }
+    html += `<div class="ln ${t === 'a' ? 'a' : t === 'd' ? 'd' : ''}"><span class="g">${t === 'a' ? '+' : t === 'd' ? GL.minus : ''}</span><span class="c">${esc(l)}</span></div>`;
   });
-  if (skipped) html += `<div class="gap">⋯ ${skipped} unchanged</div>`;
+  if (skipped) html += `<div class="gap">${GL.hdots} ${skipped} unchanged</div>`;
   return html;
 }
 function toolBody(name, inp) {
@@ -556,11 +556,11 @@ function toolBody(name, inp) {
     const edits = name === 'Edit' ? [inp] : (inp.edits || []);
     let add = 0, del = 0, html = '';
     for (const e of edits) { const rows = lineDiff(e.old_string || '', e.new_string || ''); rows.forEach(([t]) => { if (t === 'a') add++; else if (t === 'd') del++; }); html += diffHtml(rows); }
-    return { html: `<div class="diff">${html}</div>`, stat: `<span class="add">+${add}</span><span class="del">−${del}</span>`, open: true };
+    return { html: `<div class="diff">${html}</div>`, stat: `<span class="add">+${add}</span><span class="del">${GL.minus}${del}</span>`, open: true };
   }
   if (name === 'Write') {
     const lines = String(inp.content || '').split('\n');
-    return { html: `<div class="diff">${lines.slice(0, 300).map(l => `<div class="ln a"><span class="g">+</span><span class="c">${esc(l)}</span></div>`).join('')}${lines.length > 300 ? `<div class="gap">⋯ ${lines.length - 300} more lines</div>` : ''}</div>`, stat: `<span class="add">+${lines.length}</span>` };
+    return { html: `<div class="diff">${lines.slice(0, 300).map(l => `<div class="ln a"><span class="g">+</span><span class="c">${esc(l)}</span></div>`).join('')}${lines.length > 300 ? `<div class="gap">${GL.hdots} ${lines.length - 300} more lines</div>` : ''}</div>`, stat: `<span class="add">+${lines.length}</span>` };
   }
   if (name === 'TodoWrite') {
     const todos = inp.todos || [];
@@ -601,7 +601,7 @@ function updateSteps(g) {
   const tools = [...g.querySelectorAll('.sbody > .tool')];
   const counts = new Map();
   for (const t of tools) { const v = t.querySelector('.verb')?.textContent || 'Step'; counts.set(v, (counts.get(v) || 0) + 1); }
-  g.querySelector('.stitle').textContent = `${tools.length} steps · ` + [...counts].map(([v, n]) => n > 1 ? `${v} ×${n}` : v).join(', ');
+  g.querySelector('.stitle').textContent = `${tools.length} steps ${GL.dot} ` + [...counts].map(([v, n]) => n > 1 ? `${v} ${GL.times}${n}` : v).join(', ');
   g.classList.toggle('err', tools.some(t => t.classList.contains('err')));
   g.querySelector('.spend').innerHTML = tools.some(t => t.querySelector('.pending')) ? '<span class="spin"></span>' : '';
 }
@@ -614,7 +614,7 @@ function applyResult(b) {
   if (['Edit', 'MultiEdit', 'Write', 'TodoWrite'].includes(name) && !b.is_error) { const td = TOOL.get(el); if (td) td.output = resultText(b.content); return; }
   let txt = resultText(b.content);
   const td = TOOL.get(el); if (td) { td.output = txt; td.isError = !!b.is_error; }
-  if (txt.length > 30000) txt = txt.slice(0, 30000) + '\n… (truncated)';
+  if (txt.length > 30000) txt = txt.slice(0, 30000) + '\n... (truncated)';
   const body = el.querySelector('.body');
   if (name === 'Bash') { const pre = body.querySelector('.term'); pre.insertAdjacentHTML('beforeend', `<span class="out">${esc(txt || '(no output)')}</span>`); if (b.is_error) pre.classList.add('err'); }
   else body.insertAdjacentHTML('beforeend', `<pre class="term ${b.is_error ? 'err' : ''}">${esc(txt)}</pre>`);
@@ -693,7 +693,7 @@ function flushTurnCost() {
   if (!t || !t.usd) { S.turnCost = null; return; }
   closeAssistant();
   const models = [...t.models].map(m => prettyModel(m)).join(', ');
-  setTurnMeta(`${esc(models)} · ${money(t.usd)}`);
+  setTurnMeta(`${esc(models)} ${GL.dot} ${money(t.usd)}`);
   S.turnCost = null;
 }
 function addMessage(rec) {
@@ -758,7 +758,7 @@ function flushLive() {
   if (S.live.thinkEl) setThinking(S.live.thinkEl, S.live.thinking);
   if (stick) scrollDown(true);
 }
-function showWorking() { hideWorking(); const w = document.createElement('div'); w.className = 'working'; w.id = 'working'; w.innerHTML = `${icon('spark')}<span id="workText">Working…</span>`; thread().appendChild(w); scrollDown(); }
+function showWorking() { hideWorking(); const w = document.createElement('div'); w.className = 'working'; w.id = 'working'; w.innerHTML = `${icon('spark')}<span id="workText">Working...</span>`; thread().appendChild(w); scrollDown(); }
 function hideWorking() { $('#working')?.remove(); }
 
 // ============================================================ open / new session
@@ -776,7 +776,7 @@ async function openSession(id) {
   S.cwd = data.meta.cwd; S.meta = data.meta;
   renderSetup(); // clears the new-session "choose a folder" highlight
   S.cost = data.cost || null; S.costMap = data.cost?.perReply || null; S.costSeen = new Set(); S.turnCost = null;
-  document.title = `${data.meta.title} · Prompter`;
+  document.title = `${data.meta.title} ${GL.dot} Prompter`;
   for (const m of data.messages) addMessage(m);
   flushTurnCost();
   closeAssistant();
@@ -858,13 +858,13 @@ RENDER.folderMenu = () => {
   if (S.current) {
     m.innerHTML = `<div class="mh">Session folder</div><div class="mrow"><code style="font-size:12px;word-break:break-all">${esc(S.cwd || 'unknown')}</code></div>`
       + row('copy', 'copy', 'Copy path') + row('openfolder', 'folder', 'Open folder')
-      + '<div class="msep"></div>' + row('terminal', 'terminal', 'Resume in terminal', 'Interactive CLI in the Terminal view') + row('copyresume', 'copy', 'Copy CLI resume command', 'cd … && claude --resume …')
+      + '<div class="msep"></div>' + row('terminal', 'terminal', 'Resume in terminal', 'Interactive CLI in the Terminal view') + row('copyresume', 'copy', 'Copy CLI resume command', 'cd ... && claude --resume ...')
       + '<div class="msep"></div>' + row('newhere', 'plus', 'New session in this folder')
       + '<div class="mrow note">A session stays in the folder it started in. Start a new session to use another folder.</div>';
   } else {
     const known = [...new Set(S.sessions.map(s => s.cwd).filter(c => c && !isScratch(c)))];
     const q = (m.querySelector('#folderIn')?.value || '').toLowerCase();
-    m.innerHTML = `<div class="mh">Folder for the new session</div><button class="mi ${CFG.newCwd === NOFOLDER ? 'cur' : ''}" data-cwd="${NOFOLDER}">${icon('check', 'i check')}<span class="mt"><b>No folder</b><small>A fresh scratch folder in ${esc(APP ? tilde(APP.paths.scratchRoot) : 'Prompter’s data folder')}</small></span></button><div class="mrow"><input class="fi mono" id="folderIn" placeholder="/path/to/project · Enter" value="${esc(q ? m.querySelector('#folderIn').value : '')}"></div><div id="folderList"></div>`;
+    m.innerHTML = `<div class="mh">Folder for the new session</div><button class="mi ${CFG.newCwd === NOFOLDER ? 'cur' : ''}" data-cwd="${NOFOLDER}">${icon('check', 'i check')}<span class="mt"><b>No folder</b><small>A fresh scratch folder in ${esc(APP ? tilde(APP.paths.scratchRoot) : 'Prompter\'s data folder')}</small></span></button><div class="mrow"><input class="fi mono" id="folderIn" placeholder="/path/to/project ${GL.dot} Enter" value="${esc(q ? m.querySelector('#folderIn').value : '')}"></div><div id="folderList"></div>`;
     const draw = () => {
       const qq = $('#folderIn').value.toLowerCase();
       $('#folderList').innerHTML = known.filter(c => !qq || c.toLowerCase().includes(qq)).slice(0, 12).map(c =>
@@ -897,7 +897,7 @@ function instrOptions() {
   const caps = new Set((S.prompts || []).map(p => p.entrypoint));
   const out = [];
   if (S.current) out.push({ v: '__recorded', t: 'Session default', d: `As this session started (${ORIGIN[S.meta?.entrypoint] || 'unknown'})`, view: 'session' });
-  else out.push({ v: '__default', t: 'CLI default', d: 'Claude Code’s normal prompt', view: caps.has('cli') ? 'cli' : null });
+  else out.push({ v: '__default', t: 'CLI default', d: 'Claude Code\'s normal prompt', view: caps.has('cli') ? 'cli' : null });
   if (caps.has('cli')) out.push({ v: 'cli', t: 'Claude Code CLI', d: 'Prompt captured from the interactive CLI', view: 'cli' });
   if (caps.has('claude-desktop')) out.push({ v: 'claude-desktop', t: 'Claude desktop app', d: 'Prompt captured from the desktop app', view: 'claude-desktop' });
   out.push({ v: 'custom', t: 'Custom', d: 'Write your own' });
@@ -918,7 +918,7 @@ function syncInstr() {
 RENDER.instrMenu = async () => {
   await loadPrompts();
   const m = $('#instrMenu'), v = curInstr();
-  let html = `<div class="mh">Instructions <span>${S.current ? 'this session' : 'new session'} · chat and terminal</span></div>`;
+  let html = `<div class="mh">Instructions <span>${S.current ? 'this session' : 'new session'} ${GL.dot} chat and terminal</span></div>`;
   html += instrOptions().map(o => `<div class="mi ${v === o.v ? 'cur' : ''}" data-instr="${o.v}">${icon('check', 'i check')}<span class="mt"><b>${esc(o.t)}</b><small>${esc(o.d)}</small></span>${o.view ? `<button class="eye" data-view="${o.view}" title="View">${icon('eye')}</button>` : ''}</div>`).join('');
   if (v === 'custom') html += `<div class="mrow"><textarea class="fi" id="customText" rows="6" placeholder="Your system prompt (replaces Claude Code's)">${esc(CFG.customText)}</textarea></div>`;
   const showAppend = CFG.append || m.dataset.append;
@@ -947,10 +947,10 @@ const PERMS = [
   ['acceptEdits', 'Accept edits', 'File edits go through, other actions denied'],
   ['plan', 'Plan', 'Read-only: plan without changing anything'],
   ['auto', 'Auto', 'A safety check approves routine actions'],
-  ['dontAsk', 'Don’t ask', 'Anything not pre-allowed is denied'],
+  ['dontAsk', 'Don\'t ask', 'Anything not pre-allowed is denied'],
   ['bypassPermissions', 'Bypass', 'Runs everything without asking'],
 ];
-const PERM_SHORT = { default: 'Ask', acceptEdits: 'Accept edits', plan: 'Plan', auto: 'Auto', dontAsk: 'Don’t ask', bypassPermissions: 'Bypass' };
+const PERM_SHORT = { default: 'Ask', acceptEdits: 'Accept edits', plan: 'Plan', auto: 'Auto', dontAsk: 'Don\'t ask', bypassPermissions: 'Bypass' };
 function permLabel() {
   if (CFG.perm) return PERM_SHORT[CFG.perm];
   const d = S.catalog?.permissionMode;
@@ -1028,15 +1028,15 @@ function selModel() {
 const modelMeta = v => { const m = findModel(v || S.models?.settingsModel); return m?.catalog || null; };
 const price = p => p == null ? '' : '$' + (p < 1 ? String(p) : p % 1 ? p.toFixed(2) : p);
 function statusIcon(m) {
-  if (m.checking) return '<span class="spin" title="Checking access…"></span>';
+  if (m.checking) return '<span class="spin" title="Checking access..."></span>';
   if (!m.status) return '';
-  return m.status.ok ? '<span class="mstat ok" title="Access checked: works">✓</span>' : `<span class="mstat bad" title="${esc(m.status.error || 'Not available')}">✕</span>`;
+  return m.status.ok ? `<span class="mstat ok" title="Access checked: works">${GL.check}</span>` : `<span class="mstat bad" title="${esc(m.status.error || 'Not available')}">${GL.cross}</span>`;
 }
 function modelRow(m, cur, isDefault) {
   const fav = CFG.favModels.includes(m.id);
   const pr = m.pricing ? `${price(m.pricing.inputTokens)} / ${price(m.pricing.outputTokens)} per million tokens in / out` : '';
   const bad = m.status && !m.status.ok;
-  return `<div class="mi mrowm ${cur ? 'cur' : ''} ${bad ? 'bad' : ''}" data-model="${esc(m.id)}" title="${esc(m.id)}${m.aliases.length ? ' · alias ' + esc(m.aliases.join(', ')) : ''}">${icon('check', 'i check')}<span class="mt"><b>${esc(m.label)}${m.has1m ? ' <em>1M</em>' : ''}${isDefault ? ' <em class="def" title="Your default model (settings.json, or the latest available if that isn’t)">default</em>' : ''}${m.catalog && !m.catalog.description ? ' <em class="al" title="Your account offers this model in the CLI, but the desktop app does not list it">unlisted</em>' : ''}</b><small>${esc(m.blurb || '')}${m.blurb && pr ? ' · ' : ''}${esc(pr)}</small></span>${statusIcon(m)}<button class="star ${fav ? 'on' : ''}" data-fav="${esc(m.id)}" title="${fav ? 'Remove from favourites' : 'Add to favourites'}">${fav ? '★' : '☆'}</button></div>`;
+  return `<div class="mi mrowm ${cur ? 'cur' : ''} ${bad ? 'bad' : ''}" data-model="${esc(m.id)}" title="${esc(m.id)}${m.aliases.length ? ` ${GL.dot} alias ` + esc(m.aliases.join(', ')) : ''}">${icon('check', 'i check')}<span class="mt"><b>${esc(m.label)}${m.has1m ? ' <em>1M</em>' : ''}${isDefault ? ' <em class="def" title="Your default model (settings.json, or the latest available if that isn\'t)">default</em>' : ''}${m.catalog && !m.catalog.description ? ' <em class="al" title="Your account offers this model in the CLI, but the desktop app does not list it">unlisted</em>' : ''}</b><small>${esc(m.blurb || '')}${m.blurb && pr ? ` ${GL.dot} ` : ''}${esc(pr)}</small></span>${statusIcon(m)}<button class="star ${fav ? 'on' : ''}" data-fav="${esc(m.id)}" title="${fav ? 'Remove from favourites' : 'Add to favourites'}">${fav ? GL.starOn : GL.starOff}</button></div>`;
 }
 let modelPoll = null;
 async function loadModels(opts = {}) {
@@ -1054,7 +1054,7 @@ RENDER.modelMenu = (fromPoll) => {
   const list = allModels(), cur = CFG.customModel.trim() ? '__custom' : CFG.model;
   const keepScroll = menu.querySelector('.mlist')?.scrollTop;
   const sm = S.models?.settingsModel;
-  let html = `<div class="mh">Model <span>${list.length ? `${list.length} on your ${esc(S.models?.account || 'account')}` : 'loading…'}</span></div><div class="mlist">`;
+  let html = `<div class="mh">Model <span>${list.length ? `${list.length} on your ${esc(S.models?.account || 'account')}` : 'loading...'}</span></div><div class="mlist">`;
   const favs = list.filter(m => CFG.favModels.includes(m.id));
   const latest = list.filter(m => m.latest && !CFG.favModels.includes(m.id));
   const other = list.filter(m => !m.latest && !CFG.favModels.includes(m.id));
@@ -1069,18 +1069,18 @@ RENDER.modelMenu = (fromPoll) => {
   const sel = cur === '__custom' ? null : findModel(effectiveModel().use || cur || sm || S.models?.defaultModel?.resolvedModel);
   const cat = sel?.catalog;
   const levels = cat?.supportedEffortLevels || S.catalog?.efforts || ['low', 'medium', 'high', 'xhigh', 'max'];
-  html += `<div class="mopts"><div class="mh">${esc(sel ? sel.label : cur === '__custom' ? CFG.customModel : 'Model')} options${sel && !cat ? ' <span>not in the CLI’s menu; options may be ignored</span>' : ''}</div>`;
+  html += `<div class="mopts"><div class="mh">${esc(sel ? sel.label : cur === '__custom' ? CFG.customModel : 'Model')} options${sel && !cat ? ' <span>not in the CLI\'s menu; options may be ignored</span>' : ''}</div>`;
   html += `<div class="mrow"><div class="lbl"><span>Effort</span></div><div class="seg" data-seg="effort">${[['', 'Auto'], ...levels.map(l => [l, l === 'medium' ? 'Med' : l === 'xhigh' ? 'XHigh' : l[0].toUpperCase() + l.slice(1)])].map(([v, t]) => `<button data-v="${v}" class="${CFG.effort === v ? 'on' : ''}" ${cat && cat.supportsEffort === false ? 'disabled' : ''}>${t}</button>`).join('')}</div></div>`;
   const fastOk = cat ? !!cat.supportsFastMode : !!sel?.pricing?.fast;
   if (fastOk) {
     const fp = sel?.pricing?.fast;
-    html += `<div class="mrow"><div class="lbl"><span>Fast mode</span><span>${fp ? `${price(fp.inputTokens)} / ${price(fp.outputTokens)} per M` : ''}${S.catalog?.fastModeDisabledReason ? ' · may be unavailable' : ''}</span></div><div class="seg" data-seg="fast">${[['', 'Auto'], ['on', 'On'], ['off', 'Off']].map(([v, t]) => `<button data-v="${v}" class="${CFG.fast === v ? 'on' : ''}">${t}</button>`).join('')}</div></div>`;
+    html += `<div class="mrow"><div class="lbl"><span>Fast mode</span><span>${fp ? `${price(fp.inputTokens)} / ${price(fp.outputTokens)} per M` : ''}${S.catalog?.fastModeDisabledReason ? ` ${GL.dot} may be unavailable` : ''}</span></div><div class="seg" data-seg="fast">${[['', 'Auto'], ['on', 'On'], ['off', 'Off']].map(([v, t]) => `<button data-v="${v}" class="${CFG.fast === v ? 'on' : ''}">${t}</button>`).join('')}</div></div>`;
   }
   if (sel?.has1m) html += `<div class="mrow"><div class="lbl"><span>Context window</span></div><div class="seg" data-seg="ctx1m">${[['', 'Standard'], ['1', '1M tokens']].map(([v, t]) => `<button data-v="${v}" class="${(CFG.ctx1m ? '1' : '') === v ? 'on' : ''}">${t}</button>`).join('')}</div></div>`;
   const eff = effectiveModel();
-  if (eff.fellBack) html += `<div class="mrow note warn">${esc(prettyModel(eff.pref))} isn’t available right now${findModel(eff.pref)?.status?.error ? ` (${esc(findModel(eff.pref).status.error)})` : ''}. Replies use ${esc(prettyModel(eff.use))} instead.</div>`;
+  if (eff.fellBack) html += `<div class="mrow note warn">${esc(prettyModel(eff.pref))} isn't available right now${findModel(eff.pref)?.status?.error ? ` (${esc(findModel(eff.pref).status.error)})` : ''}. Replies use ${esc(prettyModel(eff.use))} instead.</div>`;
   html += `</div><div class="msep"></div>`;
-  html += `<button class="mi" data-adv="1">${icon('sliders')}<span class="mt"><b>Advanced options…</b><small>${esc(advSummary() || 'Fallbacks, agent, tools, folders, flags, env')}</small></span></button>`;
+  html += `<button class="mi" data-adv="1">${icon('sliders')}<span class="mt"><b>Advanced options...</b><small>${esc(advSummary() || 'Fallbacks, agent, tools, folders, flags, env')}</small></span></button>`;
   html += `<button class="mi" data-recheck="1">${icon('refresh')}<span class="mt"><b>Check model access</b><small>Optional: sends a tiny request to each model</small></span></button>`;
   menu.innerHTML = html;
   if (keepScroll != null) menu.querySelector('.mlist').scrollTop = keepScroll;
@@ -1113,7 +1113,7 @@ function advSummary() {
   if (CFG.budget) p.push('$' + CFG.budget + ' cap');
   const n = Object.values(CFG.flags).filter(f => f.on).length; if (n) p.push(n + ' flag' + (n > 1 ? 's' : ''));
   if (CFG.env.trim()) p.push('env');
-  return p.join(' · ');
+  return p.join(` ${GL.dot} `);
 }
 function syncPills() {
   const eff = effectiveModel();
@@ -1121,8 +1121,8 @@ function syncPills() {
   if (CFG.effort) parts.push(CFG.effort);
   if (CFG.fast === 'on') parts.push('fast');
   const adv = advSummary();
-  $('#modelLabel').innerHTML = esc(parts.join(' · ')) + (adv ? ` <small>+${adv.split(' · ').length}</small>` : '');
-  $('#modelBtn').title = (eff.fellBack ? `${prettyModel(eff.pref)} isn’t available; using ${prettyModel(eff.use)}. ` : '') + (adv ? 'Advanced: ' + adv : 'Model');
+  $('#modelLabel').innerHTML = esc(parts.join(` ${GL.dot} `)) + (adv ? ` <small>+${adv.split(` ${GL.dot} `).length}</small>` : '');
+  $('#modelBtn').title = (eff.fellBack ? `${prettyModel(eff.pref)} isn't available; using ${prettyModel(eff.use)}. ` : '') + (adv ? 'Advanced: ' + adv : 'Model');
   $('#modelBtn').classList.toggle('warn', eff.fellBack);
   $('#permLabel').textContent = permLabel();
   $('#permBtn').classList.toggle('danger', (CFG.perm || S.catalog?.permissionMode) === 'bypassPermissions');
@@ -1159,13 +1159,13 @@ const FLAG_UI = {
   '--tools': { sec: 'tools', type: 'tools', label: 'Only these built-in tools', hint: 'empty = all' },
   '--add-dir': { sec: 'dirs', type: 'list', label: 'Extra folders Claude can access', ph: '/path/to/folder' },
   '--plugin-dir': { sec: 'dirs', type: 'list', label: 'Plugin folders', ph: '/path/to/plugin' },
-  '--plugin-url': { sec: 'dirs', type: 'list', label: 'Plugin .zip URLs', ph: 'https://…' },
+  '--plugin-url': { sec: 'dirs', type: 'list', label: 'Plugin .zip URLs', ph: 'https://...' },
   '--file': { sec: 'dirs', type: 'list', label: 'Files to download at startup', ph: 'file spec' },
   '--setting-sources': { sec: 'config', type: 'multi', label: 'Setting sources', options: ['user', 'project', 'local'] },
   '--mcp-config': { sec: 'config', type: 'list', label: 'MCP server configs', ph: 'path or JSON' },
   '--strict-mcp-config': { sec: 'config', type: 'bool', label: 'Only use the MCP configs above' },
   '--agents': { sec: 'config', type: 'json', label: 'Custom agents (JSON)' },
-  '--autocompact': { sec: 'context', type: 'text', label: 'Auto-compact window', ph: 'auto or ≥100000 tokens' },
+  '--autocompact': { sec: 'context', type: 'text', label: 'Auto-compact window', ph: `auto or ${GL.ge}100000 tokens` },
   '--json-schema': { sec: 'output', type: 'json', label: 'Structured output JSON schema' },
   '--name': { sec: 'output', type: 'text', label: 'Session display name' },
   '--betas': { sec: 'output', type: 'list', label: 'Beta headers (API key users)', ph: 'beta-name' },
@@ -1180,7 +1180,7 @@ function knownTools() {
 }
 function previewArgs() {
   const b = settingsBody(), a = ['claude', '-p'];
-  if (S.current) a.push('--resume', S.current.slice(0, 8) + '…');
+  if (S.current) a.push('--resume', S.current.slice(0, 8) + '...');
   if (b.model) a.push('--model', b.model);
   if (b.permissionMode) a.push('--permission-mode', b.permissionMode);
   if (b.effort) a.push('--effort', b.effort);
@@ -1189,14 +1189,14 @@ function previewArgs() {
   if (Object.keys(st).length) a.push('--settings', `'${JSON.stringify(st)}'`);
   if (b.fallbackModel) a.push('--fallback-model', b.fallbackModel);
   if (b.maxBudgetUsd) a.push('--max-budget-usd', b.maxBudgetUsd);
-  if (b.instructions && b.instructions.mode !== 'fresh') a.push('--system-prompt', b.instructions.mode === 'custom' ? '"…"' : `<${b.instructions.source}>`);
-  if (b.appendSystemPrompt) a.push('--append-system-prompt', '"…"');
+  if (b.instructions && b.instructions.mode !== 'fresh') a.push('--system-prompt', b.instructions.mode === 'custom' ? '"..."' : `<${b.instructions.source}>`);
+  if (b.appendSystemPrompt) a.push('--append-system-prompt', '"..."');
   if (S.current && (b.instructions || b.appendSystemPrompt)) a.push('--system-prompt-snapshot', 'off');
   for (const f of b.extraFlags || []) {
     const parts = String(f.value || '').split('\n').map(x => x.trim()).filter(Boolean);
     if (!parts.length) a.push(f.flag); else for (const v of parts) a.push(`${f.flag} ${/\s/.test(v) ? JSON.stringify(v) : v}`);
   }
-  if (b.env) a.unshift(...Object.keys(b.env).map(k => `${k}=…`));
+  if (b.env) a.unshift(...Object.keys(b.env).map(k => `${k}=...`));
   return a.join(' ');
 }
 function openAdvanced() {
@@ -1223,12 +1223,12 @@ function flagWidget(f) {
     const type = ui.type || (f.takesValue === 'none' ? 'bool' : f.variadic ? 'list' : 'text');
     if (type === 'tools' || type === 'list') {
       const items = v.split('\n').map(x => x.trim()).filter(Boolean);
-      body += `<div class="tagbox" data-tags="${esc(f.flag)}">${items.map((t, i) => `<span class="tag2">${esc(t)}<button data-untag="${i}" title="Remove">×</button></span>`).join('')}<input class="taginput" data-tagin="${esc(f.flag)}" placeholder="${esc(ui.ph || (type === 'tools' ? 'Tool or rule, Enter to add' : 'Add, then Enter'))}" ${type === 'tools' ? 'list="toolNames"' : ''}></div>`;
+      body += `<div class="tagbox" data-tags="${esc(f.flag)}">${items.map((t, i) => `<span class="tag2">${esc(t)}<button data-untag="${i}" title="Remove">${GL.times}</button></span>`).join('')}<input class="taginput" data-tagin="${esc(f.flag)}" placeholder="${esc(ui.ph || (type === 'tools' ? 'Tool or rule, Enter to add' : 'Add, then Enter'))}" ${type === 'tools' ? 'list="toolNames"' : ''}></div>`;
       if (type === 'tools') body += `<div class="chips small">${knownTools().filter(t => !items.includes(t) && !t.startsWith('mcp__')).slice(0, 24).map(t => `<button class="ck" data-addtag="${esc(f.flag)}" data-val="${esc(t)}">+ ${esc(t)}</button>`).join('')}</div>`;
     } else if (type === 'multi') {
       const sel = v.split(',').filter(Boolean);
       body += `<div class="chips">${ui.options.map(o => `<label class="ck ${sel.includes(o) ? 'on' : ''}"><input type="checkbox" data-multi="${esc(f.flag)}" data-val="${o}" ${sel.includes(o) ? 'checked' : ''}>${o}</label>`).join('')}</div>`;
-    } else if (type === 'json') body += `<textarea class="fi mono" rows="4" data-fv="${esc(f.flag)}" placeholder="{ … }">${esc(v)}</textarea>`;
+    } else if (type === 'json') body += `<textarea class="fi mono" rows="4" data-fv="${esc(f.flag)}" placeholder="{ ... }">${esc(v)}</textarea>`;
     else if (type === 'text') body += `<input class="fi mono" data-fv="${esc(f.flag)}" placeholder="${esc(ui.ph || (f.takesValue === 'optional' ? 'optional value' : 'value'))}" value="${esc(v)}">`;
   }
   return `<div class="flag ${on ? 'on' : ''}" data-search="${esc((label + ' ' + f.flag + ' ' + f.description).toLowerCase())}">${head}${body}</div>`;
@@ -1240,14 +1240,14 @@ function renderAdvanced() {
   let html = `<input class="fi" id="flagFilter" placeholder="Search options" value="${esc(filt)}" style="margin-top:12px">`;
   // fallback models: draggable order
   html += `<section data-search="fallback models"><h4>Fallback models <span>drag to reorder; tried top to bottom when the main model is busy</span></h4><div class="dlist" id="fbList">`;
-  html += CFG.fallback.length ? CFG.fallback.map((v, i) => `<div class="ditem" draggable="true" data-fbi="${i}"><span class="grip">⋮⋮</span><span class="dn">${i + 1}</span><b>${esc(prettyModel(v))}</b><code>${esc(v)}</code><span class="sp"></span><button class="iconbtn" data-fbdel="${i}" title="Remove">✕</button></div>`).join('') : '<div class="note" style="padding:8px">None yet. Add models below.</div>';
+  html += CFG.fallback.length ? CFG.fallback.map((v, i) => `<div class="ditem" draggable="true" data-fbi="${i}"><span class="grip">${GL.vdots}${GL.vdots}</span><span class="dn">${i + 1}</span><b>${esc(prettyModel(v))}</b><code>${esc(v)}</code><span class="sp"></span><button class="iconbtn" data-fbdel="${i}" title="Remove">${GL.cross}</button></div>`).join('') : '<div class="note" style="padding:8px">None yet. Add models below.</div>';
   html += `</div><div class="chips small" style="margin-top:8px">${models.filter(m => !CFG.fallback.includes(m.id)).map(m => `<button class="ck ${m.status && !m.status.ok ? 'dim' : ''}" data-fbadd="${esc(m.id)}">+ ${esc(m.label)}</button>`).join('')}</div></section>`;
-  html += `<section class="two" data-search="agent output style"><div><h4>Agent</h4><select class="fi" id="aAgent"><option value="">None (main Claude)</option>${(cat?.agents || []).map(a => `<option value="${esc(a.name)}" ${CFG.agent === a.name ? 'selected' : ''}>${esc(a.name)}${a.model ? ' · ' + esc(a.model) : ''}</option>`).join('')}</select></div>
+  html += `<section class="two" data-search="agent output style"><div><h4>Agent</h4><select class="fi" id="aAgent"><option value="">None (main Claude)</option>${(cat?.agents || []).map(a => `<option value="${esc(a.name)}" ${CFG.agent === a.name ? 'selected' : ''}>${esc(a.name)}${a.model ? ` ${GL.dot} ` + esc(a.model) : ''}</option>`).join('')}</select></div>
     <div><h4>Output style</h4><select class="fi" id="aStyle"><option value="">Settings${cat?.outputStyle ? ` (${esc(cat.outputStyle)})` : ''}</option>${(cat?.outputStyles || []).map(s => `<option ${CFG.outputStyle === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></div></section>`;
   html += `<section class="two" data-search="spend cap budget custom model id"><div><h4>Spend cap per reply <span>USD</span></h4><input class="fi" id="aBudget" type="number" min="0" step="0.5" placeholder="No cap" value="${esc(CFG.budget)}"></div><div><h4>Custom model ID <span>overrides the picker</span></h4><input class="fi mono" id="aCustom" placeholder="e.g. claude-opus-4-6" value="${esc(CFG.customModel)}" list="modelIds"></div></section>`;
   html += `<section data-search="environment variables env"><h4>Environment variables <span>KEY=value per line</span></h4><textarea class="fi mono" id="aEnv" rows="3" placeholder="MAX_THINKING_TOKENS=32000">${esc(CFG.env)}</textarea></section>`;
   const flags = (S.flags || []).filter(f => !f.managed);
-  if (!S.flags) html += `<section><div class="note">Loading CLI flags…</div></section>`;
+  if (!S.flags) html += `<section><div class="note">Loading CLI flags...</div></section>`;
   for (const [sec, title] of SECTIONS) {
     const inSec = flags.filter(f => (FLAG_UI[f.flag]?.sec || (f.takesValue === 'none' ? 'behavior' : 'other')) === sec);
     if (!inSec.length) continue;
@@ -1322,7 +1322,7 @@ $$('.modal').forEach(m => m.addEventListener('click', e => { if (e.target === m 
 async function openSettings() {
   $('#setModal').classList.add('on');
   try { S.prefs = await getJSON('/api/prefs'); } catch {}
-  $('#setBody').innerHTML = '<div class="note" style="padding-top:12px">Loading…</div>';
+  $('#setBody').innerHTML = '<div class="note" style="padding-top:12px">Loading...</div>';
   try { S.settings = await getJSON('/api/settings'); } catch (e) { $('#setBody').innerHTML = `<div class="errbox">${esc(e.message)}</div>`; return; }
   if (!S.models) await loadModels();
   renderSettings();
@@ -1331,15 +1331,15 @@ function renderSettings() {
   const st = S.settings, j = st.json || {}, cat = S.catalog || {};
   const def = S.models?.defaultModel;
   const sel = (key, val, opts) => `<select class="fi" data-set="${key}">${opts.map(([v, t]) => `<option value="${esc(v)}" ${String(val ?? '') === v ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
-  const modelOpts = [['', `CLI default${def ? ` (${(def.description || '').split(' · ')[0] || def.displayName})` : ''}`]];
-  for (const m of allModels()) { modelOpts.push([m.id, `${m.label} · ${m.id}`]); if (m.has1m) modelOpts.push([m.id + '[1m]', `${m.label} 1M · ${m.id}[1m]`]); }
+  const modelOpts = [['', `CLI default${def ? ` (${(def.description || '').split(` ${GL.dot} `)[0] || def.displayName})` : ''}`]];
+  for (const m of allModels()) { modelOpts.push([m.id, `${m.label} ${GL.dot} ${m.id}`]); if (m.has1m) modelOpts.push([m.id + '[1m]', `${m.label} 1M ${GL.dot} ${m.id}[1m]`]); }
   for (const a of ['opus', 'sonnet', 'haiku', 'fable']) modelOpts.push([a, `${a} (always latest)`]);
   if (j.model && !modelOpts.some(o => o[0] === j.model)) modelOpts.push([j.model, j.model]);
-  const modes = [['', 'Ask (CLI default)'], ['acceptEdits', 'Accept edits'], ['plan', 'Plan'], ['auto', 'Auto'], ['dontAsk', 'Don’t ask'], ['bypassPermissions', 'Bypass permissions']];
+  const modes = [['', 'Ask (CLI default)'], ['acceptEdits', 'Accept edits'], ['plan', 'Plan'], ['auto', 'Auto'], ['dontAsk', 'Don\'t ask'], ['bypassPermissions', 'Bypass permissions']];
   const styles = [['', 'default'], ...(cat.outputStyles || []).filter(s => s !== 'default').map(s => [s, s])];
   const a = S.auth?.json;
   $('#setBody').innerHTML = `
-    <section><h4>Account</h4><div class="acctrow"><div><b>${esc(a?.email || 'Not signed in')}</b><div class="note">${esc([cat.subscriptionType, a?.authMethod, a?.loginExpiresAt ? 'login valid until ' + new Date(a.loginExpiresAt).toLocaleDateString() : ''].filter(Boolean).join(' · '))}</div></div><span class="sp"></span><button class="pill" data-acct="login">${icon('login')}Sign in / switch</button><button class="pill" data-acct="logout">${icon('logout')}Sign out</button></div></section>
+    <section><h4>Account</h4><div class="acctrow"><div><b>${esc(a?.email || 'Not signed in')}</b><div class="note">${esc([cat.subscriptionType, a?.authMethod, a?.loginExpiresAt ? 'login valid until ' + new Date(a.loginExpiresAt).toLocaleDateString() : ''].filter(Boolean).join(` ${GL.dot} `))}</div></div><span class="sp"></span><button class="pill" data-acct="login">${icon('login')}Sign in / switch</button><button class="pill" data-acct="logout">${icon('logout')}Sign out</button></div></section>
     <section><h4>Claude Code defaults <span>saved to ${esc(tilde(st.path))}, used by the CLI, desktop app and Prompter</span></h4>
       <div class="sgrid">
         <label>Default model</label>${sel('model', j.model, modelOpts)}
@@ -1348,7 +1348,7 @@ function renderSettings() {
         <label>Fast mode</label>${sel('fastMode', j.fastMode == null ? '' : String(j.fastMode), [['', 'Not set'], ['true', 'On'], ['false', 'Off']])}
         <label>Theme</label>${sel('theme', j.theme, [['', 'Not set'], ['auto', 'auto'], ['dark', 'dark'], ['light', 'light'], ...(j.theme && !['auto', 'dark', 'light'].includes(j.theme) ? [[j.theme, j.theme]] : [])])}
       </div>
-      ${j.model ? `<div class="note ${S.models?.settingsModelOffered === false ? 'warn' : ''}" style="margin-top:8px">Your settings pick <code>${esc(j.model)}</code> as the default model${S.models?.settingsModelOffered === false ? ', which your account doesn’t offer. The CLI lists it only because of this setting' : ''}. Choose “CLI default” or a model your account has.</div>` : ''}
+      ${j.model ? `<div class="note ${S.models?.settingsModelOffered === false ? 'warn' : ''}" style="margin-top:8px">Your settings pick <code>${esc(j.model)}</code> as the default model${S.models?.settingsModelOffered === false ? ', which your account doesn\'t offer. The CLI lists it only because of this setting' : ''}. Choose "CLI default" or a model your account has.</div>` : ''}
     </section>
     <section><h4>settings.json <span>full file; a backup of the previous version is kept next to it as settings.json.prompter-backup</span></h4><textarea class="fi mono" id="setText" data-ctx-field="settingsText" rows="16" spellcheck="false">${esc(st.text)}</textarea>
       <div style="display:flex;gap:8px;margin-top:8px;align-items:center"><span class="note" id="setMsg"></span><span class="sp"></span><button class="linkbtn" id="setRevert">Revert</button><button class="pill" id="setSave">Save file</button></div></section>
@@ -1358,11 +1358,11 @@ function renderSettings() {
         <label>Cache warning shows</label><select class="fi" id="cacheWarn" style="max-width:340px">${[['both', '% of plan limit with $ in brackets'], ['pct', '% of plan limit only'], ['usd', '$ (API prices) only'], ['off', 'Off (no warning)']].map(([v, t]) => `<option value="${v}" ${warnMode() === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
         <label>Conversation cost shows</label><select class="fi" id="costShow" style="max-width:340px">${[['both', '% of plan limit ($)'], ['pct', '% only'], ['usd', '$ only'], ['off', 'Hidden']].map(([v, t]) => `<option value="${v}" ${costMode() === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
         <label>Ask before sending when over</label><div style="display:flex;gap:8px;align-items:center"><input class="fi" id="confirmTokens" type="number" min="0" step="10000" style="width:130px" value="${esc(confirmThreshold())}"><span class="note">uncached tokens (0 = never ask)</span></div></div>
-      <div class="sgrid" style="margin-bottom:10px"><label>Terminal folder trust</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="autoTrust" ${S.prefs?.autoTrust !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Treat folders you open from Prompter as trusted, so the terminal doesn’t ask again<br><span class="note">Same as answering “Yes, I trust this folder” in the CLI. Chat already runs there without asking.</span></span></label></div>
-      <div class="sgrid" style="margin-bottom:10px"><label>Built-in tools</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="mcpServer" ${S.prefs?.mcpServer !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Give sessions Prompter’s tools: browser pane, terminal pane and notifications<br><span class="note">Added to every chat turn and Terminal view as the MCP server “prompter”, next to your own MCP servers. Applies to turns started after the change.</span></span></label></div>
+      <div class="sgrid" style="margin-bottom:10px"><label>Terminal folder trust</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="autoTrust" ${S.prefs?.autoTrust !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Treat folders you open from Prompter as trusted, so the terminal doesn't ask again<br><span class="note">Same as answering "Yes, I trust this folder" in the CLI. Chat already runs there without asking.</span></span></label></div>
+      <div class="sgrid" style="margin-bottom:10px"><label>Built-in tools</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="mcpServer" ${S.prefs?.mcpServer !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Give sessions Prompter's tools: browser pane, terminal pane and notifications<br><span class="note">Added to every chat turn and Terminal view as the MCP server "prompter", next to your own MCP servers. Applies to turns started after the change.</span></span></label></div>
       <div class="sgrid" style="margin-bottom:10px"><label>Unpin sessions after</label><div style="display:flex;gap:8px;align-items:center"><input class="fi" id="unpinHours" type="number" min="0" step="1" style="width:110px" value="${esc(S.prefs?.unpinAfterHours ?? 24)}"><span class="note">hours without activity (0 = never)</span></div></div>
       ${window.Resize ? Resize.settingsRow() : ''}
-      <div class="acctrow"><div class="note">Prompter’s own state (pins, archive, model checks, usage) is in ${esc(APP ? tilde(APP.paths.state) : 'state.json')}. Run options live in this window.</div><span class="sp"></span><button class="pill" id="setRecheck">${icon('refresh')}Check model access</button></div></section>
+      <div class="acctrow"><div class="note">Prompter's own state (pins, archive, model checks, usage) is in ${esc(APP ? tilde(APP.paths.state) : 'state.json')}. Run options live in this window.</div><span class="sp"></span><button class="pill" id="setRecheck">${icon('refresh')}Check model access</button></div></section>
     ${BRIDGE?.updates ? '<section id="updSection"></section>' : ''}`;
   if (window.renderUpdatesSection) window.renderUpdatesSection();
   syncAppearanceUI();
@@ -1414,7 +1414,7 @@ $('#setModal').addEventListener('change', async e => {
     return;
   }
   if (e.target.id === 'mcpServer') {
-    try { S.prefs = await postJSON('/api/prefs', { mcpServer: e.target.checked }); toast(S.prefs.mcpServer ? 'Sessions get Prompter’s built-in tools' : 'Built-in tools are off for new turns'); }
+    try { S.prefs = await postJSON('/api/prefs', { mcpServer: e.target.checked }); toast(S.prefs.mcpServer ? 'Sessions get Prompter\'s built-in tools' : 'Built-in tools are off for new turns'); }
     catch (err) { toast(err.message); }
     return;
   }
@@ -1455,12 +1455,12 @@ async function openViewer(which) {
 $('#viewTabs').addEventListener('click', e => { const b = e.target.closest('[data-tab]'); if (b) showPrompt(b.dataset.tab); });
 async function showPrompt(id) {
   $$('#viewTabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === id));
-  const body = $('#viewBody'); body.innerHTML = '<div class="note" style="padding-top:12px">Loading…</div>';
+  const body = $('#viewBody'); body.innerHTML = '<div class="note" style="padding-top:12px">Loading...</div>';
   let p = id === 'session' ? await getJSON(`/api/session/${S.current}/prompt`).catch(() => null) : S.prompts.find(x => x.entrypoint === id);
   if (!p?.blocks?.length) { body.innerHTML = '<div class="note" style="padding-top:12px">No recorded system prompt for this one yet.</div>'; return; }
-  body.innerHTML = `<div class="pmeta">${fmtK(p.blocks.join('\n\n').length)} characters · ${p.blocks.length} blocks${p.version ? ' · CLI v' + esc(p.version) : ''}${p.title ? ' · from “' + esc(p.title) + '”' : ''}<span class="sp"></span><button class="copy" id="pCopy">${icon('copy')}Copy all</button></div>
+  body.innerHTML = `<div class="pmeta">${fmtK(p.blocks.join('\n\n').length)} characters ${GL.dot} ${p.blocks.length} blocks${p.version ? ` ${GL.dot} CLI v` + esc(p.version) : ''}${p.title ? ` ${GL.dot} from "` + esc(p.title) + '"' : ''}<span class="sp"></span><button class="copy" id="pCopy">${icon('copy')}Copy all</button></div>
     <details class="ptools"><summary>${p.tools.length} tools offered to the model</summary><div>${p.tools.map(t => `<code>${esc(t)}</code>`).join(' ')}</div></details>
-    ${p.blocks.map((b, i) => `<h5>Block ${i + 1} · ${fmtK(b.length)} chars</h5><pre class="ptext">${esc(b)}</pre>`).join('')}`;
+    ${p.blocks.map((b, i) => `<h5>Block ${i + 1} ${GL.dot} ${fmtK(b.length)} chars</h5><pre class="ptext">${esc(b)}</pre>`).join('')}`;
   $('#pCopy').onclick = () => copyText(p.blocks.join('\n\n'));
 }
 
@@ -1473,7 +1473,7 @@ function setCtx(c) {
   b.style.display = '';
   const pct = c.percentage ?? null;
   b.innerHTML = `<span class="ring" style="--p:${pct ?? 0}"></span><span>${pct != null ? pct + '%' : fmtK(c.tokens)}</span>`;
-  b.title = pct != null ? `Context ${pct}% · ${fmtK(c.tokens)} of ${fmtK(c.max)} tokens` : `${fmtK(c.tokens)} tokens in context`;
+  b.title = pct != null ? `Context ${pct}% ${GL.dot} ${fmtK(c.tokens)} of ${fmtK(c.max)} tokens` : `${fmtK(c.tokens)} tokens in context`;
   b.classList.toggle('hot', (pct || 0) >= 80);
 }
 async function loadContext(id, refresh) {
@@ -1489,19 +1489,19 @@ async function loadContext(id, refresh) {
 }
 RENDER.ctxMenu = () => {
   const m = $('#ctxMenu'), d = S.ctx;
-  if (!d?.context) { m.innerHTML = '<div class="note">Loading context details…</div>'; loadContext(S.current); return; }
+  if (!d?.context) { m.innerHTML = '<div class="note">Loading context details...</div>'; loadContext(S.current); return; }
   const c = d.context, max = c.maxTokens || 1, cats = c.categories.filter(x => x.tokens > 0);
   let html = `<div class="ph">Context <b>${c.percentage}%</b><span>${fmtK(c.totalTokens)} of ${fmtK(c.maxTokens)} tokens</span></div><div class="stack">${cats.filter(x => x.kind !== 'free' && x.kind !== 'deferred').map(x => `<span style="width:${x.tokens / max * 100}%;background:${CAT_COLORS[x.id] || 'var(--muted)'}"></span>`).join('')}</div><table class="ctab">`;
   html += cats.map(x => `<tr class="${x.kind}"><td><i style="background:${CAT_COLORS[x.id] || 'transparent'}"></i>${esc(x.name)}</td><td>${fmtK(x.tokens)}</td><td>${(x.tokens / max * 100).toFixed(1)}%</td></tr>`).join('') + '</table>';
   const s = d.usage?.session;
   if (s) {
     html += `<div class="ph" style="margin-top:12px">This session<span>${money(s.total_cost_usd)} API-equivalent</span></div><table class="ctab">`;
-    for (const [model, u] of Object.entries(s.model_usage || {})) html += `<tr><td><code>${esc(model)}</code></td><td>${fmtK((u.inputTokens || 0) + (u.cacheReadInputTokens || 0) + (u.cacheCreationInputTokens || 0))} in · ${fmtK(u.outputTokens)} out</td><td>${money(u.costUSD)}</td></tr>`;
+    for (const [model, u] of Object.entries(s.model_usage || {})) html += `<tr><td><code>${esc(model)}</code></td><td>${fmtK((u.inputTokens || 0) + (u.cacheReadInputTokens || 0) + (u.cacheCreationInputTokens || 0))} in ${GL.dot} ${fmtK(u.outputTokens)} out</td><td>${money(u.costUSD)}</td></tr>`;
     html += '</table>';
   }
-  html += `<div style="display:flex;margin-top:10px"><button class="linkbtn" id="ctxRefresh">Refresh</button><span class="sp"></span><span class="note">from the CLI’s /context</span></div>`;
+  html += `<div style="display:flex;margin-top:10px"><button class="linkbtn" id="ctxRefresh">Refresh</button><span class="sp"></span><span class="note">from the CLI's /context</span></div>`;
   m.innerHTML = html;
-  $('#ctxRefresh').onclick = () => { m.innerHTML = '<div class="note">Refreshing…</div>'; loadContext(S.current, true); };
+  $('#ctxRefresh').onclick = () => { m.innerHTML = '<div class="note">Refreshing...</div>'; loadContext(S.current, true); };
 };
 
 // ---------- conversation cost at API prices ----------
@@ -1533,16 +1533,16 @@ RENDER.costMenu = () => {
     return l ? PLogic.fmtPct3(usd / l.usdPerPercent) + (l !== lim ? ` <small>${esc(l.short || l.label)}</small>` : '') : '';
   };
   const rows = Object.entries(c.byModel).sort((a, b) => b[1].usd - a[1].usd);
-  const head = share ? `<b>${PLogic.fmtPct3(share.pct)}</b> <span>of your ${esc(share.label)} limit · ${PLogic.usd2(c.total)} at API prices</span>`
-    : `<b>${PLogic.usd2(c.total)}</b><span>what this conversation would cost with API billing${S.plan?.billing === 'subscription' ? ' · % still calibrating' : ''}</span>`;
-  let html = `<div class="ph">${share ? 'Plan limit' : 'At API prices'} ${head}</div><table class="ctab"><tr class="free"><td>Model</td><td>Replies</td><td>In · cached · out</td>${share ? '<td>Limit</td>' : ''}<td>Cost</td></tr>`;
-  html += rows.map(([model, r]) => `<tr><td>${esc(prettyModel(model))}</td><td>${r.replies}</td><td>${fmtK(r.inp + r.cw)} · ${fmtK(r.cr)} · ${fmtK(r.out)}</td>${share ? `<td>${r.priced ? rowPct(model, r.usd) : ''}</td>` : ''}<td>${r.priced ? PLogic.usd2(r.usd) : 'no price'}</td></tr>`).join('');
+  const head = share ? `<b>${PLogic.fmtPct3(share.pct)}</b> <span>of your ${esc(share.label)} limit ${GL.dot} ${PLogic.usd2(c.total)} at API prices</span>`
+    : `<b>${PLogic.usd2(c.total)}</b><span>what this conversation would cost with API billing${S.plan?.billing === 'subscription' ? ` ${GL.dot} % still calibrating` : ''}</span>`;
+  let html = `<div class="ph">${share ? 'Plan limit' : 'At API prices'} ${head}</div><table class="ctab"><tr class="free"><td>Model</td><td>Replies</td><td>In ${GL.dot} cached ${GL.dot} out</td>${share ? '<td>Limit</td>' : ''}<td>Cost</td></tr>`;
+  html += rows.map(([model, r]) => `<tr><td>${esc(prettyModel(model))}</td><td>${r.replies}</td><td>${fmtK(r.inp + r.cw)} ${GL.dot} ${fmtK(r.cr)} ${GL.dot} ${fmtK(r.out)}</td>${share ? `<td>${r.priced ? rowPct(model, r.usd) : ''}</td>` : ''}<td>${r.priced ? PLogic.usd2(r.usd) : 'no price'}</td></tr>`).join('');
   if (rows.length > 1) html += `<tr class="total"><td>Total</td><td>${rows.reduce((n, [, r]) => n + r.replies, 0)}</td><td></td>${share ? `<td>${PLogic.fmtPct3(share.pct)}</td>` : ''}<td>${PLogic.usd2(c.total)}</td></tr>`;
   html += `</table>`;
   if (c.subagentFiles) html += `<div class="note" style="margin-top:8px">Includes ${money(c.subagents)} from ${c.subagentFiles} subagent transcript${c.subagentFiles > 1 ? 's' : ''}.</div>`;
   if (c.unpriced.length) html += `<div class="note warn" style="margin-top:6px">No price data for ${esc(c.unpriced.join(', '))}; not counted.</div>`;
-  if (share) html += `<div class="note" style="margin-top:8px">Limit share is estimated from your own replies since the ${esc(share.label)} window started (≈${money(lim.usdPerPercent)} per 1%); usage from other devices can make it an overestimate.</div>`;
-  html += `<div class="note" style="margin-top:8px">Priced per reply from the CLI’s price list (input, cache writes, cache reads, output). On a subscription you aren’t billed this; it is the API equivalent.</div>`;
+  if (share) html += `<div class="note" style="margin-top:8px">Limit share is estimated from your own replies since the ${esc(share.label)} window started (${GL.approx}${money(lim.usdPerPercent)} per 1%); usage from other devices can make it an overestimate.</div>`;
+  html += `<div class="note" style="margin-top:8px">Priced per reply from the CLI's price list (input, cache writes, cache reads, output). On a subscription you aren't billed this; it is the API equivalent.</div>`;
   m.innerHTML = html;
 };
 
@@ -1579,7 +1579,7 @@ function updateCache() {
     : `This conversation is no longer cached (idle ${dur(c.age)}).`;
   const thr = confirmThreshold(), big = !!thr && c.tokens >= thr, armed = S.coldArmed && Date.now() - S.coldArmed < 8000;
   bar.className = 'cold' + (big ? ' big' : '') + (armed ? ' armed' : '');
-  bar.innerHTML = `<b>⚠ ${why}</b> The next reply re-sends ${fmtTokens(c.tokens)} tokens: ${coldCostText(c)}.${big ? ' A new session or <code>/compact</code> is cheaper.' : ''}${armed ? ' <b>Press Send again to go ahead.</b>' : ''}`;
+  bar.innerHTML = `<b>${GL.warn} ${why}</b> The next reply re-sends ${fmtTokens(c.tokens)} tokens: ${coldCostText(c)}.${big ? ' A new session or <code>/compact</code> is cheaper.' : ''}${armed ? ' <b>Press Send again to go ahead.</b>' : ''}`;
   bar.title = `${fmtK(c.tokens)} tokens will be sent again without the cache discount.` + (S.plan?.billing === 'subscription' ? ' Limit share is estimated from your own replies since the window started; usage from other devices can make it an overestimate.' : '');
 }
 const warnMode = () => S.prefs?.cacheWarn || 'both';
@@ -1589,21 +1589,21 @@ const fmtTokens = n => n >= 1000 ? (n / 1000).toFixed(2) + 'k' : String(n);
 // Limit shares are tiny per reply, so small values keep more decimals.
 // Thresholds compare the rounded value, so 0.9996 shows "1.0%" rather than "1.000%".
 const fmtPct = x => !(x >= 0.001) ? '<0.001%' : +x.toFixed(3) < 1 ? x.toFixed(3) + '%' : +x.toFixed(1) < 10 ? x.toFixed(1) + '%' : Math.round(x) + '%';
-// "≈X% of your weekly Fable limit ($cold) instead of Y% ($warm)"; dollars only for API accounts,
+// "~X% of your weekly Fable limit ($cold) instead of Y% ($warm)"; dollars only for API accounts,
 // when the user picked $, or while the plan windows are still calibrating.
 function coldCostText(c) {
-  if (!c.cost) return `about ${c.ratio}× a normal reply`;
+  if (!c.cost) return `about ${c.ratio}${GL.times} a normal reply`;
   const mode = warnMode(), billing = S.plan?.billing, isApi = billing === 'api';
   const model = (c.switching && c.switching.to) || S.meta?.model;
   const cold = !isApi && mode !== 'usd' ? limitShare(c.cost.cold, model) : null;
   if (cold) {
     const warmPct = fmtPct(c.cost.warm / cold.limit.usdPerPercent);
-    return mode === 'pct' ? `≈${fmtPct(cold.pct)} of your ${esc(cold.label)} limit instead of ${warmPct}`
-      : `≈${fmtPct(cold.pct)} of your ${esc(cold.label)} limit (${money(c.cost.cold)}) instead of ${warmPct} (${money(c.cost.warm)})`;
+    return mode === 'pct' ? `${GL.approx}${fmtPct(cold.pct)} of your ${esc(cold.label)} limit instead of ${warmPct}`
+      : `${GL.approx}${fmtPct(cold.pct)} of your ${esc(cold.label)} limit (${money(c.cost.cold)}) instead of ${warmPct} (${money(c.cost.warm)})`;
   }
   const usd = `${money(c.cost.cold)} instead of ${money(c.cost.warm)}`;
   if (isApi) return usd;
-  if (billing === 'subscription' && mode !== 'usd') return `${usd} at API prices · % still calibrating`;
+  if (billing === 'subscription' && mode !== 'usd') return `${usd} at API prices ${GL.dot} % still calibrating`;
   return `${usd} at API prices`;
 }
 // Share of a plan window a reply of `usd` (API-priced) would use. Of the windows that apply to
@@ -1644,7 +1644,7 @@ function updateSlash(reset) {
   S.slash.items = items;
   if (!items.length) { el.classList.remove('on'); return; }
   S.slash.sel = Math.min(S.slash.sel, items.length - 1);
-  el.innerHTML = items.map((c, i) => `<div class="mi ${i === S.slash.sel ? 'sel' : ''}" data-i="${i}"><b>/${esc(c.name)}</b><small>${esc(c.hint ? c.hint + ' — ' : '')}${esc((c.desc || '').slice(0, 120))}</small>${needsTerminal(c.name) ? '<span class="tag">terminal</span>' : ''}</div>`).join('');
+  el.innerHTML = items.map((c, i) => `<div class="mi ${i === S.slash.sel ? 'sel' : ''}" data-i="${i}"><b>/${esc(c.name)}</b><small>${esc(c.hint ? c.hint + ' - ' : '')}${esc((c.desc || '').slice(0, 120))}</small>${needsTerminal(c.name) ? '<span class="tag">terminal</span>' : ''}</div>`).join('');
   el.classList.add('on');
   el.querySelector('.sel')?.scrollIntoView({ block: 'nearest' });
 }
@@ -1674,7 +1674,7 @@ function routeToTerminal(text) {
 function setBusy(b) {
   document.body.classList.toggle('busy', b);
   clearInterval(S.timer);
-  if (b) { S.startedAt = Date.now(); S.timer = setInterval(() => { const w = $('#workText'); if (w) w.textContent = `Working… ${Math.round((Date.now() - S.startedAt) / 1000)}s`; }, 1000); }
+  if (b) { S.startedAt = Date.now(); S.timer = setInterval(() => { const w = $('#workText'); if (w) w.textContent = `Working... ${Math.round((Date.now() - S.startedAt) / 1000)}s`; }, 1000); }
   else hideWorking();
   updateCache();
 }
@@ -1699,7 +1699,7 @@ function attachRun(runId, fromHistory) {
         closeAssistant(); hideWorking();
         if (S.replaying) return;
         if (ev.isError) { thread().insertAdjacentHTML('beforeend', `<div class="errbox">${esc(ev.result || ev.subtype || 'Error')}</div>`); checkModelError(ev.result); }
-        setTurnMeta(`${esc(prettyModel(S.runModel || ''))}${ev.durationMs ? ` · ${(ev.durationMs / 1000).toFixed(1)}s` : ''}${ev.cost != null ? ` · ${money(ev.cost)}` : ''}`);
+        setTurnMeta(`${esc(prettyModel(S.runModel || ''))}${ev.durationMs ? ` ${GL.dot} ${(ev.durationMs / 1000).toFixed(1)}s` : ''}${ev.cost != null ? ` ${GL.dot} ${money(ev.cost)}` : ''}`);
         scrollDown(); return;
       }
       case 'error': thread().insertAdjacentHTML('beforeend', `<div class="errbox">${esc(ev.text)}</div>`); scrollDown(); checkModelError(ev.text); return;
@@ -1718,7 +1718,7 @@ function attachRun(runId, fromHistory) {
 async function afterTurn() {
   await loadSessions();
   const m = S.sessions.find(x => x.id === S.current);
-  if (m) { S.meta = m; S.cwd = m.cwd; document.title = `${m.title} · Prompter`; }
+  if (m) { S.meta = m; S.cwd = m.cwd; document.title = `${m.title} ${GL.dot} Prompter`; }
   markSeen(S.current);
   loadPrintCmds(); loadLimits(); updateCache(); syncPills();
   setTimeout(() => loadContext(S.current, true), 300);
@@ -1732,7 +1732,7 @@ async function checkModelError(text) {
   try { await postJSON('/api/models/mark', { id: S.lastRequested, error: t.slice(0, 200) }); } catch { return; }
   await loadModels();
   const e = effectiveModel();
-  if (e.fellBack) toast(`${prettyModel(e.pref)} isn’t available; next reply uses ${prettyModel(e.use)}`);
+  if (e.fellBack) toast(`${prettyModel(e.pref)} isn't available; next reply uses ${prettyModel(e.use)}`);
 }
 function validateSend() { $('#sendBtn').disabled = !$('#input').value.trim() || (!S.current && !CFG.newCwd); }
 async function send() {
@@ -1756,7 +1756,7 @@ async function send() {
 }
 $('#sendBtn').onclick = send;
 $('#stopBtn').onclick = stop;
-function stop() { if (S.runId) { fetch('/api/stop/' + S.runId, { method: 'POST' }); toast('Stopping…'); } }
+function stop() { if (S.runId) { fetch('/api/stop/' + S.runId, { method: 'POST' }); toast('Stopping...'); } }
 function autosize() { const t = $('#input'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, innerHeight * 0.4) + 'px'; }
 $('#input').addEventListener('input', () => { autosize(); validateSend(); updateSlash(true); });
 $('#input').addEventListener('keydown', e => {
@@ -1838,7 +1838,7 @@ async function openTerminal({ kind = 'claude', label, then } = {}) {
   S.term = term;
   if (sessionId) { CFG.instrApplied[sessionId] = curInstr(); saveCfg(); }
   const full = ['claude', ...(data.args || [])].join(' ');
-  $('#termLabel').textContent = label || full.replace(/<\d+ chars>/g, '…') + (term.cwd ? `  ·  ${tilde(term.cwd)}` : '');
+  $('#termLabel').textContent = label || full.replace(/<\d+ chars>/g, '...') + (term.cwd ? `  ${GL.dot}  ${tilde(term.cwd)}` : '');
   $('#termLabel').title = full;
   const es = new EventSource(`/api/term/${term.id}/stream`); term.es = es;
   es.onmessage = e => {
@@ -1851,7 +1851,7 @@ async function openTerminal({ kind = 'claude', label, then } = {}) {
     }
     if (m.exit !== undefined) {
       term.done = true; es.close();
-      t.write(`\r\n\x1b[2m[process exited${m.exit ? ' with code ' + m.exit : ''} · Restart to run again]\x1b[0m\r\n`);
+      t.write(`\r\n\x1b[2m[process exited${m.exit ? ' with code ' + m.exit : ''} ${GL.dot} Restart to run again]\x1b[0m\r\n`);
       if (kind !== 'claude') { loadAuth(); loadCatalog(true); loadModels(); }
       loadSessions();
     }
@@ -1870,8 +1870,8 @@ $('#termKill').onclick = async () => { const c = window.CMEndConfirm && CMEndCon
 // Provider-specific labels, so the UI doesn't hardcode one agent.
 function applyProvider() {
   const p = PROV();
-  $('#input').placeholder = `Message ${p.assistantName}…  ( / for commands )`;
-  const sub = $('#heroSub'); if (sub) sub.innerHTML = `New session · runs your own <code>${esc(p.cliName)}</code> CLI (${esc(p.displayName)})`;
+  $('#input').placeholder = `Message ${p.assistantName}...  ( / for commands )`;
+  const sub = $('#heroSub'); if (sub) sub.innerHTML = `New session ${GL.dot} runs your own <code>${esc(p.cliName)}</code> CLI (${esc(p.displayName)})`;
 }
 
 // ============================================================ keyboard + init

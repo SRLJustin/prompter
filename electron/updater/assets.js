@@ -16,6 +16,7 @@
 
 const CHECKSUM_ASSET = 'sha256sums.txt';
 const LINUX_EXT = { appimage: 'AppImage', deb: 'deb', rpm: 'rpm', tarball: 'tar.gz' };
+const stripBom = s => (s.charCodeAt(0) === 0xFEFF ? s.slice(1) : s);
 
 function archSuffix(arch) {
   if (arch === 'x64') return '';
@@ -48,7 +49,7 @@ function squirrelAssetName(arch, file) {
  */
 function parseSquirrelReleases(text) {
   const out = [];
-  for (const raw of String(text || '').replace(/^﻿/, '').split(/\r?\n/)) {
+  for (const raw of stripBom(String(text || '')).split(/\r?\n/)) {
     const m = /^([0-9a-fA-F]{40})\s+([A-Za-z0-9._+-]+\.nupkg)\s+(\d+)\s*$/.exec(raw.trim());
     if (m) out.push({ sha1: m[1].toUpperCase(), file: m[2], size: Number(m[3]) });
   }

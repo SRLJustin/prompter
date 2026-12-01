@@ -41,7 +41,7 @@ function createTokenStore(dir, safeStorage) {
     },
     save(token) {
       const t = String(token || '').trim();
-      if (!validToken(t)) throw new Error('That does not look like a GitHub token (ghp_… or github_pat_…).');
+      if (!validToken(t)) throw new Error('That does not look like a GitHub token (ghp_... or github_pat_...).');
       if (!encryptionAvailable()) throw new Error('This system has no secure storage for the token (no keyring). Use gh auth login instead.');
       fs.mkdirSync(dir, { recursive: true });
       const tmp = file + '.tmp';

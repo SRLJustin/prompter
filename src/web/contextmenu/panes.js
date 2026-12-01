@@ -17,7 +17,7 @@
     let t = ''; try { t = await readClipboard(); } catch { throw new Error('Clipboard is not readable here; use your paste shortcut'); }
     if (!t) return;
     const n = t.replace(/\n$/, '').split('\n').length;
-    if (shell && n > 1 && !(await confirmDialog({ title: `Paste ${n} lines?`, body: 'In a shell, each line may run as a command.', code: t.length > 600 ? t.slice(0, 600) + '\n…' : t, ok: 'Paste' }))) return;
+    if (shell && n > 1 && !(await confirmDialog({ title: `Paste ${n} lines?`, body: 'In a shell, each line may run as a command.', code: t.length > 600 ? t.slice(0, 600) + '\n...' : t, ok: 'Paste' }))) return;
     xterm.paste(t);
     xterm.focus();
   }
@@ -35,7 +35,7 @@
       { id: 'clear', label: 'Clear scrollback', run: () => xterm.clear() },
       CM.sep(),
       { id: 'ask', label: `Ask ${A()} about selection`, icon: 'spark', visible: !!sel, run: () => CMA.quoteIntoComposer(sel, 'code', 'console') },
-      { id: 'search', label: `Search the web for “${CMA.short(sel)}”`, icon: 'search', visible: !!sel && sel.length <= 500 && !!CMA.searchUrl(sel), run: () => CMA.openUrl(CMA.searchUrl(sel)) },
+      { id: 'search', label: `Search the web for "${CMA.short(sel)}"`, icon: 'search', visible: !!sel && sel.length <= 500 && !!CMA.searchUrl(sel), run: () => CMA.openUrl(CMA.searchUrl(sel)) },
     ];
   }
   // Ctrl+Shift+C / Ctrl+Shift+V in terminals (macOS keeps Cmd+C / Cmd+V). Returns true if handled.
@@ -49,7 +49,7 @@
   };
 
   // ---------------------------------------------------------------- S26 session terminal
-  const endItem = () => ({ id: 'end', label: 'End process…', icon: 'trash', danger: true, visible: !!(S.term && !S.term.done), confirm: () => window.CMEndConfirm && CMEndConfirm(), run: () => killTerm() });
+  const endItem = () => ({ id: 'end', label: 'End process...', icon: 'trash', danger: true, visible: !!(S.term && !S.term.done), confirm: () => window.CMEndConfirm && CMEndConfirm(), run: () => killTerm() });
   const restartItem = () => ({ id: 'restart', label: 'Restart', icon: 'refresh', visible: !!S.term, run: () => $('#termRestart').click() });
   CM.register('termbar', {
     priority: 60, match: t => t.closest('#termBar'), label: 'Terminal',
@@ -98,7 +98,7 @@
       { id: 'samedir', label: 'New terminal in same folder', icon: 'plus', visible: !!t.cwd, run: async () => P().newShell((await P().info(t).catch(() => null))?.cwd || t.cwd) },
       { id: 'dup', label: 'Duplicate tab', icon: 'copy', run: () => P().newShell(t.cwd) },
       CM.sep(),
-      { id: 'rename', label: 'Rename tab…', icon: 'rename', run: () => P().rename(t) },
+      { id: 'rename', label: 'Rename tab...', icon: 'rename', run: () => P().rename(t) },
       { id: 'left', label: 'Move left', enabled: i > 0, run: () => P().move(t, -1) },
       { id: 'right', label: 'Move right', enabled: i < tabs.length - 1, run: () => P().move(t, 1) },
       CM.sep(),
@@ -107,7 +107,7 @@
       { id: 'ask', label: `Ask ${A()} about last output`, icon: 'spark', run: () => CMA.quoteIntoComposer(lastLines(t.xterm), 'code', 'console') },
       CM.sep(),
       { id: 'int', label: 'Interrupt (Ctrl+C)', visible: !t.done, run: () => postJSON(`/api/term/${t.termId}/signal`, { signal: 'SIGINT' }) },
-      { id: 'kill', label: 'Kill process…', icon: 'trash', danger: true, visible: !t.done, confirm: async () => ({ title: 'Kill this terminal?', body: `Force-quits ${(await busy(t)) || t.shell} and everything it started (SIGKILL).`, ok: 'Kill', danger: true }), run: () => postJSON(`/api/term/${t.termId}/signal`, { signal: 'SIGKILL' }) },
+      { id: 'kill', label: 'Kill process...', icon: 'trash', danger: true, visible: !t.done, confirm: async () => ({ title: 'Kill this terminal?', body: `Force-quits ${(await busy(t)) || t.shell} and everything it started (SIGKILL).`, ok: 'Kill', danger: true }), run: () => postJSON(`/api/term/${t.termId}/signal`, { signal: 'SIGKILL' }) },
       { id: 'close', label: 'Close tab', icon: 'trash', confirm: () => closeConfirm([t]), run: () => P().close(t) },
       { id: 'others', label: 'Close other tabs', visible: others.length > 0, confirm: () => closeConfirm(others), run: () => closeMany(others) },
       { id: 'toright', label: 'Close tabs to the right', visible: right.length > 0, confirm: () => closeConfirm(right), run: () => closeMany(right) },
@@ -129,11 +129,11 @@
     build: ctx => {
       const t = P().tabs().find(x => x.el === ctx.el); if (!t) return [];
       return [...surfaceItems(t.xterm, { alive: !t.done, shell: true }), CM.sep(),
-        { id: 'rename', label: 'Rename tab…', icon: 'rename', run: () => P().rename(t) },
+        { id: 'rename', label: 'Rename tab...', icon: 'rename', run: () => P().rename(t) },
         { id: 'cwd', label: 'Copy current folder', icon: 'copy', visible: !!t.cwd, run: async () => copyText((await P().info(t).catch(() => null))?.cwd || t.cwd, 'folder') },
         { id: 'here', label: 'New terminal here', icon: 'plus', run: async () => P().newShell((await P().info(t).catch(() => null))?.cwd || t.cwd) },
         { id: 'int', label: 'Interrupt (Ctrl+C)', visible: !t.done, run: () => postJSON(`/api/term/${t.termId}/signal`, { signal: 'SIGINT' }) },
-        { id: 'kill', label: 'Kill process…', icon: 'trash', danger: true, visible: !t.done, confirm: { title: 'Kill this terminal?', body: 'Force-quits the shell and everything it started (SIGKILL).', ok: 'Kill', danger: true }, run: () => postJSON(`/api/term/${t.termId}/signal`, { signal: 'SIGKILL' }) },
+        { id: 'kill', label: 'Kill process...', icon: 'trash', danger: true, visible: !t.done, confirm: { title: 'Kill this terminal?', body: 'Force-quits the shell and everything it started (SIGKILL).', ok: 'Kill', danger: true }, run: () => postJSON(`/api/term/${t.termId}/signal`, { signal: 'SIGKILL' }) },
         { id: 'restart', label: 'Restart shell', icon: 'refresh', confirm: () => closeConfirm([t]), run: () => P().restart(t) },
         { id: 'close', label: 'Close tab', icon: 'trash', confirm: () => closeConfirm([t]), run: () => P().close(t) }];
     },
@@ -221,9 +221,9 @@
       { id: 'md', label: 'Copy as Markdown link', icon: 'copy', enabled: !!a && CMA.isWeb(a.url || ''), run: () => copyText(mdLink(a), 'Markdown link') },
     ];
   });
-  // "Ask Claude about…" from a page's native menu: quote it with a source line.
+  // "Ask Claude about..." from a page's native menu: quote it with a source line.
   bridge.browser.onAsk(({ text, url, title }) => {
-    const src = url && CMA.isWeb(url) ? `\n\n— from [${(title || url).replace(/[[\]]/g, '')}](${url})` : '';
+    const src = url && CMA.isWeb(url) ? `\n\nSource: [${(title || url).replace(/[[\]]/g, '')}](${url})` : '';
     CMA.quoteIntoComposer(String(text || '') + src, /^\[.*\]\(.*\)$/.test(String(text)) ? 'raw' : 'quote');
   });
 })();

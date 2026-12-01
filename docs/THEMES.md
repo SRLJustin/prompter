@@ -57,7 +57,7 @@ Use only colours that belong to the new theme. Don't reach into another theme's 
 | Toast | `--toastBg`, `--toastFg` | the toast at the bottom |
 | Logo | `--logoBg` | the inline brand logo's square (its cards use `--logoCard`, default `--accent`) |
 | Syntax | `--syn-keyword`, `--syn-string`, `--syn-number`, `--syn-title`, `--syn-comment`, `--syn-type`, `--syn-attr`, `--syn-variable`, `--syn-meta`, `--syn-regexp`, `--syn-symbol` | highlight.js classes in code blocks |
-| Terminal | `--term-black` … `--term-white`, `--term-bright-black` … `--term-bright-white` (16) | the xterm ANSI palette (terminal view and terminal pane) |
+| Terminal | `--term-black` ... `--term-white`, `--term-bright-black` ... `--term-bright-white` (16) | the xterm ANSI palette (terminal view and terminal pane) |
 | Context usage | `--cat-system-prompt`, `--cat-system-tools`, `--cat-system-tools-deferred`, `--cat-custom-agents`, `--cat-memory-files`, `--cat-skills`, `--cat-messages`, `--cat-mcp-tools`, `--cat-autocompact-buffer` | the context popover's bar and legend |
 
 ## Derived tokens

@@ -8,6 +8,7 @@
 // nothing downstream ever has to guess the scale or mixes the two.
 
 const WINDOW_MS = { weekly: 7 * 86400e3, session: 5 * 3600e3 };
+const DOT = String.fromCharCode(0xB7); // middle dot; source files stay ASCII (see .githooks)
 const isFive = k => /five|session/.test(String(k || ''));
 const groupOf = (group, kind) => (group === 'weekly' || group === 'session') ? group : isFive(group) || isFive(kind) ? 'session' : 'weekly';
 // Model family a scope names: display_name "Fable" or "Opus 4.5" -> "fable"/"opus"; an id
@@ -20,8 +21,8 @@ function makeWindow({ key, group, percent, resetsAt, scopeModel = null, active =
   const scope = scopeModel ? String(scopeModel) : null;
   return {
     key, group: g,
-    label: (g === 'session' ? 'Session (5h)' : 'Weekly') + (scope ? ` · ${scope}` : ''),
-    // Used inside sentences: "≈0.4% of your weekly Fable limit".
+    label: (g === 'session' ? 'Session (5h)' : 'Weekly') + (scope ? ` ${DOT} ${scope}` : ''),
+    // Used inside sentences: "~0.4% of your weekly Fable limit".
     short: (g === 'session' ? '5-hour' : 'weekly') + (scope ? ` ${scope}` : ''),
     percent: Math.max(0, Number(percent) || 0),
     resetsAt, startedAt: resetsAt ? resetsAt - WINDOW_MS[g] : null,

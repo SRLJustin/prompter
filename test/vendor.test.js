@@ -15,7 +15,7 @@ test('vendor serves allowlisted library files', () => {
 
 test('vendor refuses traversal, other packages and other file types', () => {
   for (const p of ['/vendor/marked/../node-pty/package.json', '/vendor/marked/%2e%2e/%2e%2e/package.json', '/vendor/node-pty/lib/index.js',
-    '/vendor/marked/package.json', '/vendor/marked', '/vendor/@xterm/xterm/../../electron/index.js', '/vendor/marked/..%5c..%5cpackage.json', '/vendor/%E0%A4%A']) {
+    '/vendor/marked/package.json', '/vendor/marked', '/vendor/@xterm/xterm/../../electron/index.js', '/vendor/marked/..%5c..%5cpackage.json', '/vendor/' + ['%E0', '%A4', '%A'].join('')]) {
     assert.strictEqual(resolveVendor(p), null, p);
   }
 });

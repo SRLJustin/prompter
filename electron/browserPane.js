@@ -135,7 +135,7 @@ function createBrowserPane({ window, isAppUrl, prefs = () => ({}), devAllowed = 
     return isWebUrl(base) ? base + encodeURIComponent(String(q).slice(0, 500)) : null;
   }
   const ask = payload => { if (!window.isDestroyed()) host().send('prompter:browser-ask', payload); };
-  const short = (s, n = 28) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n) + '…' : s; };
+  const short = (s, n = 28) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n) + '...' : s; };
   const sep = { type: 'separator' };
   const tryOpen = (url, o) => { try { open(url, o); } catch {} };
 
@@ -160,7 +160,7 @@ function createBrowserPane({ window, isAppUrl, prefs = () => ({}), devAllowed = 
       const web = isWebUrl(p.srcURL);
       sections.push([
         ...(web ? [{ label: 'Open image in new tab', click: () => tryOpen(p.srcURL) }] : []),
-        { label: 'Save image as…', click: () => wc.downloadURL(p.srcURL) },
+        { label: 'Save image as...', click: () => wc.downloadURL(p.srcURL) },
         { label: 'Copy image', click: () => wc.copyImageAt(p.x, p.y) },
         ...(web ? [{ label: 'Copy image address', click: () => clipboard.writeText(p.srcURL) }] : []),
       ]);
@@ -168,7 +168,7 @@ function createBrowserPane({ window, isAppUrl, prefs = () => ({}), devAllowed = 
       sections.push([
         { label: 'Open media in new tab', click: () => tryOpen(p.srcURL) },
         { label: 'Copy media address', click: () => clipboard.writeText(p.srcURL) },
-        { label: 'Save media as…', click: () => wc.downloadURL(p.srcURL) },
+        { label: 'Save media as...', click: () => wc.downloadURL(p.srcURL) },
       ]);
     }
     const sel = String(p.selectionText || '').trim();
@@ -176,7 +176,7 @@ function createBrowserPane({ window, isAppUrl, prefs = () => ({}), devAllowed = 
       const su = sel.length <= 500 ? searchUrl(sel) : null;
       sections.push([
         { label: 'Copy', accelerator: 'CmdOrCtrl+C', registerAccelerator: false, click: () => wc.copy() },
-        ...(su ? [{ label: `Search the web for “${short(sel)}”`, click: () => tryOpen(su) }] : []),
+        ...(su ? [{ label: `Search the web for "${short(sel)}"`, click: () => tryOpen(su) }] : []),
         { label: 'Ask Claude about selection', click: () => ask({ text: sel, url: wc.getURL(), title: wc.getTitle() }) },
       ]);
     }
@@ -187,8 +187,8 @@ function createBrowserPane({ window, isAppUrl, prefs = () => ({}), devAllowed = 
       { label: 'Forward', accelerator: 'Alt+Right', registerAccelerator: false, enabled: nh.canGoForward(), click: () => nh.goForward() },
       { label: 'Reload', accelerator: 'CmdOrCtrl+R', registerAccelerator: false, click: () => wc.reload() },
       sep,
-      { label: 'Save page as…', click: () => savePage(wc) },
-      { label: 'Print…', click: () => wc.print() },
+      { label: 'Save page as...', click: () => savePage(wc) },
+      { label: 'Print...', click: () => wc.print() },
       sep,
       ...(isWebUrl(url) ? [{ label: 'Open page in default browser', click: () => shell.openExternal(url) }] : []),
       { label: 'Copy page URL', enabled: !!url, click: () => clipboard.writeText(url) },

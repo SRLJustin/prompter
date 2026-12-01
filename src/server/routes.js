@@ -252,7 +252,7 @@ function createRouter(ctx) {
         if (!['trash', 'settings', 'settingsBackup', 'dataDir'].includes(b.special)) return json(res, 400, { error: 'unknown special path' });
         abs = specialPath(b.special);
       } else abs = files.resolveUserPath(String(b.path || ''), b.cwd);
-      if (!abs) return json(res, 400, { error: 'path must be absolute, ~/…, or relative to a session folder' });
+      if (!abs) return json(res, 400, { error: 'path must be absolute, ~/..., or relative to a session folder' });
       const line = Number.isInteger(b.line) && b.line > 0 ? b.line : null, col = Number.isInteger(b.col) && b.col > 0 ? b.col : null;
       try { return json(res, 200, await openTarget(abs, mode, line, col)); }
       catch (e) { return json(res, e.status || 500, { error: e.message }); }

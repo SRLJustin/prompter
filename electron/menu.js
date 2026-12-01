@@ -12,7 +12,7 @@ function buildMenu({ send, openDataDir, checkForUpdates }) {
   const isMac = process.platform === 'darwin';
   const cmd = (label, accelerator, name) => ({ label, accelerator, registerAccelerator: false, click: () => send(name) });
 
-  const updates = checkForUpdates ? [{ label: 'Check for Updates…', click: () => checkForUpdates() }] : [];
+  const updates = checkForUpdates ? [{ label: 'Check for Updates...', click: () => checkForUpdates() }] : [];
 
   const template = [
     // macOS: the standard app menu, with Check for Updates under About as Mac apps put it.

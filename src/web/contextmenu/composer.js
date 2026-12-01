@@ -15,7 +15,7 @@
     const all = slashList();
     const top = [...all].sort((a, b) => (use[b.name] || 0) - (use[a.name] || 0) || a.name.localeCompare(b.name)).slice(0, 12);
     return [...top.map(c => ({ id: c.name, label: '/' + c.name, sub: (c.desc || '').slice(0, 60), run: () => { inp().value = '/' + c.name + ' '; inp().focus(); autosize(); validateSend(); } })),
-      CM.sep(), { id: 'all', label: 'All commands…', run: () => { inp().value = '/'; inp().focus(); autosize(); validateSend(); updateSlash(true); } }];
+      CM.sep(), { id: 'all', label: 'All commands...', run: () => { inp().value = '/'; inp().focus(); autosize(); validateSend(); updateSlash(true); } }];
   }
   const curCwd = () => (S.current ? S.cwd : CFG.newCwd !== NOFOLDER ? CFG.newCwd : null);
   function mention(p) {
@@ -36,8 +36,8 @@
     const v = inp().value;
     return [
       { id: 'slash', label: 'Insert slash command', icon: 'list', enabled: !!(S.catalog?.commands?.length || slashList().length), submenu: slashItems },
-      { id: 'file', label: 'Attach file…', icon: 'file', electronOnly: true, run: () => attach('file') },
-      { id: 'folder', label: 'Attach folder…', icon: 'folder', electronOnly: true, run: () => attach('folder') },
+      { id: 'file', label: 'Attach file...', icon: 'file', electronOnly: true, run: () => attach('file') },
+      { id: 'folder', label: 'Attach folder...', icon: 'folder', electronOnly: true, run: () => attach('folder') },
       { id: 'clipq', label: 'Insert clipboard as quote', icon: 'copy', run: () => fromClipboard('quote') },
       { id: 'clipc', label: 'Insert clipboard as code block', icon: 'copy', run: () => fromClipboard('code') },
       CM.sep(),
@@ -74,7 +74,7 @@
       { id: 'ctx1m', type: 'checkbox', label: '1M context', visible: !!sel?.has1m, checked: !!CFG.ctx1m, run: () => { CFG.ctx1m = !CFG.ctx1m; saveCfg(); syncPills(); updateCache(); } },
       CM.sep(),
       { id: 'reset', label: 'Reset to settings default', visible: !!(CFG.model || CFG.customModel), run: () => { CFG.model = ''; CFG.customModel = ''; saveCfg(); syncPills(); updateCache(); } },
-      { id: 'adv', label: 'Advanced options…', icon: 'sliders', run: () => openAdvanced() },
+      { id: 'adv', label: 'Advanced options...', icon: 'sliders', run: () => openAdvanced() },
       { id: 'copy', label: 'Copy model ID', icon: 'copy', visible: !!(selModel() || sel), run: () => copyText(selModel() || sel.id, 'model ID') },
       { id: 'check', label: 'Check model access', icon: 'refresh', visible: caps().modelProbe !== false, run: () => { loadModels({ recheck: true }); toast('Checking models in the background'); } },
     ];
@@ -92,8 +92,8 @@
     return [
       { id: 'open', label: 'Open instructions menu', icon: 'list', run: openDrop('instrMenu') },
       CM.sep(), ...instrRadio(), CM.sep(),
-      { id: 'view', label: 'View instructions…', icon: 'eye', visible: caps().capturedPrompts !== false, run: () => openViewer(o?.view || (S.current ? 'session' : 'cli')) },
-      { id: 'append', label: 'Edit extra instructions…', icon: 'edit', run: () => { $('#instrMenu').dataset.append = '1'; toggleMenu('instrMenu', true); setTimeout(() => $('#appendText')?.focus(), 50); } },
+      { id: 'view', label: 'View instructions...', icon: 'eye', visible: caps().capturedPrompts !== false, run: () => openViewer(o?.view || (S.current ? 'session' : 'cli')) },
+      { id: 'append', label: 'Edit extra instructions...', icon: 'edit', run: () => { $('#instrMenu').dataset.append = '1'; toggleMenu('instrMenu', true); setTimeout(() => $('#appendText')?.focus(), 50); } },
       { id: 'reset', label: 'Reset to session default', visible: !!S.current && curInstr() !== '__recorded', run: () => { delete CFG.instrSess[S.current]; saveCfg(); syncInstr(); updateCache(); } },
     ];
   });
@@ -121,7 +121,7 @@
       CM.sep(),
       ...recentFolders(8).map(c => ({ id: c, type: 'radio', label: base(c), sub: tilde(c), checked: CFG.newCwd === c, run: () => pickFolder(c) })),
       { id: 'none', type: 'radio', label: 'No folder', checked: CFG.newCwd === NOFOLDER, run: () => pickFolder(NOFOLDER) },
-      { id: 'choose', label: 'Choose folder…', icon: 'folder', electronOnly: true, run: chooseFolder },
+      { id: 'choose', label: 'Choose folder...', icon: 'folder', electronOnly: true, run: chooseFolder },
       CM.sep(),
       { id: 'clear', label: 'Clear choice', visible: !!CFG.newCwd, run: () => { CFG.newCwd = ''; saveCfg(); syncFolder(); validateSend(); renderSetup(); } },
     ];
@@ -149,7 +149,7 @@
   ]);
   function ctxSummary() {
     const c = S.ctx?.context; if (!c) return '';
-    return [`Context ${c.percentage}% · ${fmtK(c.totalTokens)} of ${fmtK(c.maxTokens)} tokens`, ...c.categories.filter(x => x.tokens > 0).map(x => `${x.name}: ${fmtK(x.tokens)}`)].join('\n');
+    return [`Context ${c.percentage}% ${GL.dot} ${fmtK(c.totalTokens)} of ${fmtK(c.maxTokens)} tokens`, ...c.categories.filter(x => x.tokens > 0).map(x => `${x.name}: ${fmtK(x.tokens)}`)].join('\n');
   }
   const compactItem = () => ({ id: 'compact', label: 'Compact conversation', icon: 'terminal', visible: !!S.current && caps().terminal !== false, enabled: !S.runId, hint: 'Wait for the reply to finish', run: () => openTerminal({ then: '/compact' }) });
   const newHere = () => ({ id: 'new', label: 'New session in this folder', icon: 'plus', visible: !!S.cwd && !isScratch(S.cwd), run: () => newSession(S.cwd) });
@@ -207,7 +207,7 @@
     build: ctx => {
       const el = ctx.el, key = el.dataset.set;
       return [
-        { id: 'reset', label: 'Reset to “Not set”', icon: 'refresh', enabled: !!el.value, run: () => saveSetting(key, '') },
+        { id: 'reset', label: 'Reset to "Not set"', icon: 'refresh', enabled: !!el.value, run: () => saveSetting(key, '') },
         { id: 'key', label: 'Copy setting key', icon: 'copy', run: () => copyText(key, 'key') },
         { id: 'value', label: 'Copy value', icon: 'copy', enabled: !!el.value, run: () => copyText(el.value, 'value') },
         CM.sep(),
@@ -226,8 +226,8 @@
   CM.register('setacct', {
     priority: 70, match: t => t.closest('#setModal .acctrow [data-acct]') ? t.closest('#setModal .acctrow') : null, label: 'Account',
     build: () => [
-      { id: 'login', label: 'Sign in / switch account…', icon: 'login', run: () => { $('#setModal').classList.remove('on'); openTerminal({ kind: 'login', label: `${PROV().cliName} auth login` }); } },
-      { id: 'logout', label: 'Sign out…', icon: 'logout', confirm: CMSignOutConfirm(), run: () => { $('#setModal').classList.remove('on'); openTerminal({ kind: 'logout', label: `${PROV().cliName} auth logout` }); } },
+      { id: 'login', label: 'Sign in / switch account...', icon: 'login', run: () => { $('#setModal').classList.remove('on'); openTerminal({ kind: 'login', label: `${PROV().cliName} auth login` }); } },
+      { id: 'logout', label: 'Sign out...', icon: 'logout', confirm: CMSignOutConfirm(), run: () => { $('#setModal').classList.remove('on'); openTerminal({ kind: 'logout', label: `${PROV().cliName} auth logout` }); } },
       { id: 'email', label: 'Copy email', icon: 'copy', visible: !!S.auth?.json?.email, run: () => copyText(S.auth.json.email, 'email') },
     ],
   });
@@ -306,7 +306,7 @@
     priority: 20, match: t => (document.body.classList.contains('home') ? t.closest('#hero') : null), label: 'New session',
     build: () => [
       { id: 'folder', label: 'New session in folder', icon: 'folder', submenu: () => [...recentFolders(10).map(c => ({ id: c, label: base(c), sub: tilde(c), run: () => pickFolder(c) })), { id: 'none', label: 'No folder', run: () => pickFolder(NOFOLDER) }] },
-      { id: 'choose', label: 'Choose folder…', icon: 'folder', electronOnly: true, run: chooseFolder },
+      { id: 'choose', label: 'Choose folder...', icon: 'folder', electronOnly: true, run: chooseFolder },
       { id: 'instr', label: 'Instructions', icon: 'list', submenu: instrRadio },
       { id: 'model', label: 'Model', icon: 'spark', visible: CFG.favModels.length > 0, submenu: () => [...CFG.favModels.map(findModel).filter(Boolean).map(m => ({ id: m.id, type: 'radio', label: m.label, checked: CFG.model === m.id, run: () => { CFG.model = m.id; saveCfg(); syncPills(); } })), { id: 'def', type: 'radio', label: 'Settings default', checked: !CFG.model, run: () => { CFG.model = ''; saveCfg(); syncPills(); } }] },
     ],

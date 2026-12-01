@@ -2,7 +2,7 @@
 // Plan usage and "% of your limit" calibration (GET /api/plan).
 //
 // The CLI reports subscription limits only as whole percentages (get_usage, no model call),
-// never their size in dollars or tokens. To turn a reply's API-equivalent cost into "≈X% of
+// never their size in dollars or tokens. To turn a reply's API-equivalent cost into "~X% of
 // your limit", each window is calibrated from the user's own history: API-priced cost of every
 // local reply since the window started, divided by the window's current percent. Model-scoped
 // windows (e.g. weekly Fable) count only that model family, because the limit is not

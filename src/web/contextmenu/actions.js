@@ -8,7 +8,7 @@ const CMA = (() => {
   const prefs = () => S.prefs || {};
 
   // ------------------------------------------------------------------ text helpers
-  const short = (s, n = 28) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n) + '…' : s; };
+  const short = (s, n = 28) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n) + '...' : s; };
   const fence = (text, lang = '') => { const t = String(text).replace(/\n$/, ''); const f = /```/.test(t) ? '~~~~' : '```'; return `${f}${lang}\n${t}\n${f}`; };
   const quoteLines = text => String(text).replace(/\n$/, '').split('\n').map(l => '> ' + l).join('\n');
   const SHELL_LANGS = new Set(['bash', 'sh', 'zsh', 'shell', 'console', 'powershell', 'ps1', 'pwsh', 'cmd', 'bat', 'fish', 'shellsession']);
@@ -117,10 +117,10 @@ const CMA = (() => {
     return [
       { id: 'sel-copy', label: 'Copy', icon: 'copy', accel: 'Mod+C', run: () => copyText(t) },
       { id: 'sel-md', label: 'Copy as Markdown', icon: 'copy', visible: !!o.markdown, run: () => copyText(o.markdown(), 'Markdown') },
-      { id: 'sel-search', label: `Search the web for “${short(one)}”`, icon: 'search', visible: !!su, run: () => openUrl(su) },
+      { id: 'sel-search', label: `Search the web for "${short(one)}"`, icon: 'search', visible: !!su, run: () => openUrl(su) },
       { id: 'sel-ask', label: `Ask ${PROV().assistantName} about selection`, icon: 'spark', accel: 'Mod+Shift+L', visible: o.ask !== false, run: () => quoteIntoComposer(t, o.kind === 'code' || o.kind === 'terminal' ? 'code' : 'quote', o.lang || '') },
-      { id: 'sel-url', label: `Open “${short(url, 40)}”`, icon: 'open', visible: !!url, run: () => openUrl(url) },
-      { id: 'sel-file', label: `Open file “${short(pathCand, 40)}”`, icon: 'file', visible: !!pathCand && (!pi || pi.exists), run: () => openPath(pathCand, 'editor') },
+      { id: 'sel-url', label: `Open "${short(url, 40)}"`, icon: 'open', visible: !!url, run: () => openUrl(url) },
+      { id: 'sel-file', label: `Open file "${short(pathCand, 40)}"`, icon: 'file', visible: !!pathCand && (!pi || pi.exists), run: () => openPath(pathCand, 'editor') },
     ];
   }
 
@@ -179,7 +179,7 @@ const CMA = (() => {
       { id: 'path-reveal', label: 'Reveal in folder', icon: 'folder', enabled: exists, hint: notFound, run: () => openPath(p, 'reveal', o) },
       { id: 'path-term', label: 'Open terminal here', icon: 'terminal', visible: isDir && !!window.Panes, run: () => Panes.dock.newShell(info?.abs || p) },
       CM.sep(),
-      { id: 'path-copy', label: 'Copy path', icon: 'copy', sub: p.length > 40 ? '…' + p.slice(-38) : '', run: () => copyText(p, 'path') },
+      { id: 'path-copy', label: 'Copy path', icon: 'copy', sub: p.length > 40 ? '...' + p.slice(-38) : '', run: () => copyText(p, 'path') },
       { id: 'path-abs', label: 'Copy absolute path', icon: 'copy', visible: !!info?.abs && info.abs !== p, run: () => copyText(info.abs, 'path') },
       { id: 'path-rel', label: 'Copy relative path', icon: 'copy', visible: !!rel && rel !== p, run: () => copyText(rel, 'path') },
       { id: 'path-at', label: 'Copy as @-mention', icon: 'copy', visible: !!rel, run: () => copyText('@' + rel, '@-mention') },

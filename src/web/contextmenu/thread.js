@@ -55,7 +55,7 @@
       { id: 'copy', label: 'Copy', icon: 'copy', accel: 'Mod+C', run: () => copyText(text) },
       { id: 'quote', label: 'Copy as Markdown quote', icon: 'copy', run: () => copyText(CMA.quoteLines(text), 'quote') },
       CM.sep(),
-      { id: 'edit', label: 'Edit and resend…', icon: 'edit', accel: 'E', visible: forkable, enabled: idle(), hint: busyHint, run: () => startEdit(el) },
+      { id: 'edit', label: 'Edit and resend...', icon: 'edit', accel: 'E', visible: forkable, enabled: idle(), hint: busyHint, run: () => startEdit(el) },
       { id: 'resend', label: 'Resend', icon: 'refresh', visible: forkable, enabled: idle(), hint: busyHint, title: 'Creates a new session; this one is kept', run: () => CMA.resendFrom(el, text) },
       { id: 'fork', label: 'Fork from here', icon: 'plus', visible: forkable, enabled: idle(), hint: busyHint, run: async () => CMA.fork(S.current, (await CMA.idsForUser(el)).uuid) },
       { id: 'rewind', label: 'Rewind to here (terminal)', icon: 'terminal', visible: !!S.current && caps().terminal !== false, enabled: idle(), hint: busyHint, title: `${PROV().cliName}'s own /rewind, which can also restore files`, run: () => openTerminal({ then: '/rewind' }) },
@@ -87,7 +87,7 @@
       { id: 'expand', label: anyClosed ? 'Expand all steps' : 'Collapse all steps', icon: 'chev', visible: exp.length > 0, run: () => setOpen(expandables(el), anyClosed) },
       { id: 'reply', label: 'Quote in reply', icon: 'spark', visible: has, run: () => CMA.quoteIntoComposer(text) },
       CM.sep(),
-      { id: 'details', label: 'Reply details…', icon: 'list', run: () => showDetails(el) },
+      { id: 'details', label: 'Reply details...', icon: 'list', run: () => showDetails(el) },
       { id: 'id', label: 'Copy message ID', icon: 'id', visible: ids.length > 0, run: () => copyText(ids[ids.length - 1], 'message ID') },
     ];
   }
@@ -100,18 +100,18 @@
     const models = [...new Set(recs.map(r => r.model).filter(Boolean))];
     const ts = recs.map(r => r.ts).filter(Boolean);
     const rows = [
-      ['Model', models.map(m => `${prettyModel(m)} (${m})`).join(', ') || '—'],
-      ['Message IDs', recs.map(r => r.id).join('\n') || '—'],
-      ['Request IDs', recs.map(r => r.requestId).filter(Boolean).join('\n') || '—'],
-      ['Stop reason', [...new Set(recs.map(r => r.stop).filter(Boolean))].join(', ') || '—'],
-      ['Time', ts.length ? new Date(ts[0]).toLocaleString() + (ts.length > 1 ? ' → ' + new Date(ts[ts.length - 1]).toLocaleTimeString() : '') : '—'],
+      ['Model', models.map(m => `${prettyModel(m)} (${m})`).join(', ') || '-'],
+      ['Message IDs', recs.map(r => r.id).join('\n') || '-'],
+      ['Request IDs', recs.map(r => r.requestId).filter(Boolean).join('\n') || '-'],
+      ['Stop reason', [...new Set(recs.map(r => r.stop).filter(Boolean))].join(', ') || '-'],
+      ['Time', ts.length ? new Date(ts[0]).toLocaleString() + (ts.length > 1 ? ' to ' + new Date(ts[ts.length - 1]).toLocaleTimeString() : '') : '-'],
       ['Input tokens', fmtK(sum('input_tokens'))],
       ['Cache write', fmtK(sum('cache_creation_input_tokens'))],
       ['Cache read', fmtK(sum('cache_read_input_tokens'))],
       ['Output tokens', fmtK(sum('output_tokens'))],
-      ['API-equivalent cost', cost ? money(cost) : '—'],
+      ['API-equivalent cost', cost ? money(cost) : '-'],
     ];
-    $('#detailsBody').innerHTML = `<table class="ctab details">${rows.map(([k, v], i) => `<tr><td>${esc(k)}</td><td class="mono">${esc(v).replace(/\n/g, '<br>')}</td><td>${v && v !== '—' ? `<button class="copy" data-dcopy="${i}" title="Copy">${icon('copy')}</button>` : ''}</td></tr>`).join('')}</table>`;
+    $('#detailsBody').innerHTML = `<table class="ctab details">${rows.map(([k, v], i) => `<tr><td>${esc(k)}</td><td class="mono">${esc(v).replace(/\n/g, '<br>')}</td><td>${v && v !== '-' ? `<button class="copy" data-dcopy="${i}" title="Copy">${icon('copy')}</button>` : ''}</td></tr>`).join('')}</table>`;
     $('#detailsBody').onclick = e => { const b = e.target.closest('[data-dcopy]'); if (b) copyText(rows[+b.dataset.dcopy][1]); };
     $('#detailsModal').classList.add('on');
     $('#detailsModal [data-close]').focus();
@@ -134,9 +134,9 @@
       { id: 'wrap', type: 'checkbox', label: 'Wrap long lines', checked: pre.classList.contains('wrap'), run: () => wrapBtn ? wrapBtn.click() : pre.classList.toggle('wrap') },
       { id: 'fold', label: pre.classList.contains('folded') ? `Show all ${n} lines` : 'Show less', visible: !!more, run: () => more.click() },
       CM.sep(),
-      { id: 'save', label: 'Save to file…', icon: 'file', run: () => saveTextFile('snippet.' + (EXT[lang] || 'txt'), d.src) },
+      { id: 'save', label: 'Save to file...', icon: 'file', run: () => saveTextFile('snippet.' + (EXT[lang] || 'txt'), d.src) },
       { id: 'paste', label: 'Paste into terminal', icon: 'terminal', visible: shell && !!window.Panes, run: () => CMA.pasteToShell(cmd()) },
-      { id: 'run', label: 'Run in terminal…', icon: 'terminal', visible: shell && !!window.Panes, confirm: () => CMA.runConfirm(cmd()), run: () => CMA.pasteToShell(cmd(), { enter: true }) },
+      { id: 'run', label: 'Run in terminal...', icon: 'terminal', visible: shell && !!window.Panes, confirm: () => CMA.runConfirm(cmd()), run: () => CMA.pasteToShell(cmd(), { enter: true }) },
       CM.sep(),
       { id: 'ask', label: `Ask ${A()} about this code`, icon: 'spark', visible: CMA.composerVisible(), run: () => CMA.quoteIntoComposer(d.src, 'code', d.lang) },
     ];
@@ -153,7 +153,7 @@
       const su = s.length <= 500 ? CMA.searchUrl(s) : null;
       return [
         { id: 'copy', label: 'Copy', icon: 'copy', run: () => copyText(s) },
-        { id: 'search', label: `Search the web for “${CMA.short(s)}”`, icon: 'search', visible: !!su, run: () => CMA.openUrl(su) },
+        { id: 'search', label: `Search the web for "${CMA.short(s)}"`, icon: 'search', visible: !!su, run: () => CMA.openUrl(su) },
         { id: 'ask', label: `Ask ${A()} about this`, icon: 'spark', visible: CMA.composerVisible(), run: () => CMA.quoteIntoComposer('`' + s + '`', 'raw') },
       ];
     },
@@ -194,7 +194,7 @@
           { id: 'both', label: 'Copy command and output', icon: 'copy', visible: !!out, run: () => copyText(`$ ${cmd}\n${out}`) },
           CM.sep(),
           { id: 'paste', label: 'Paste into terminal', icon: 'terminal', visible: !!window.Panes, run: () => CMA.pasteToShell(cmd) },
-          { id: 'run', label: 'Run again in terminal…', icon: 'terminal', visible: !!window.Panes, confirm: () => CMA.runConfirm(cmd), run: () => CMA.pasteToShell(cmd, { enter: true }) },
+          { id: 'run', label: 'Run again in terminal...', icon: 'terminal', visible: !!window.Panes, confirm: () => CMA.runConfirm(cmd), run: () => CMA.pasteToShell(cmd, { enter: true }) },
           { id: 'ask', label: `Ask ${A()} about this output`, icon: 'spark', visible: !!out && CMA.composerVisible(), run: () => CMA.quoteIntoComposer(`$ ${cmd}\n${out}`, 'code', 'console') },
         ];
       }
@@ -341,7 +341,7 @@
         { id: 'retry', label: 'Retry last message', icon: 'refresh', visible: last && !!caps().fork && !!S.current && !!$$('#thread > .msg.user').length, enabled: idle(), hint: busyHint, run: () => { const u = $$('#thread > .msg.user').pop(); return CMA.resendFrom(u, META.get(u)?.text || u.innerText); } },
         { id: 'term', label: 'Open in terminal', icon: 'terminal', visible: !!S.current && caps().terminal !== false, run: () => openTerminal() },
         { id: 'models', label: 'Check model access', icon: 'refresh', visible: modelErr, run: () => loadModels({ recheck: true }) },
-        { id: 'reply', label: 'Reply details…', icon: 'list', visible: !!reply && false, run: () => showDetails(reply) },
+        { id: 'reply', label: 'Reply details...', icon: 'list', visible: !!reply && false, run: () => showDetails(reply) },
       ];
     },
   });
@@ -352,7 +352,7 @@
       const meta = ctx.el.querySelector('.bmeta') || ctx.el;
       return [
         { id: 'copy', label: 'Copy', icon: 'copy', visible: !!meta.textContent.trim(), run: () => copyText(meta.textContent.trim()) },
-        { id: 'details', label: 'Reply details…', icon: 'list', visible: !!reply, run: () => showDetails(reply) },
+        { id: 'details', label: 'Reply details...', icon: 'list', visible: !!reply, run: () => showDetails(reply) },
       ];
     },
   });

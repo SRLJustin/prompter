@@ -34,11 +34,11 @@
         html = `<div class="ut"><b>Prompter ${v} is available${a.prerelease ? ' <em>pre-release</em>' : ''}</b><small>You have ${esc(s.current)}</small></div>
           <div class="ub"><button class="pill upd-go" data-upd="install">${icon('refresh')}${self ? 'Update' : 'Download'}</button><button class="linkbtn" data-upd="notes">Release notes</button><button class="linkbtn" data-upd="dismiss">Later</button></div>`;
       } else if (s.phase === 'downloading') {
-        html = `<div class="ut"><b>Downloading Prompter ${v}…</b><small>${s.progress && s.progress.total ? pct(s.progress) + '%' : ''}</small></div><div class="ubar"><i style="width:${pct(s.progress)}%"></i></div>`;
+        html = `<div class="ut"><b>Downloading Prompter ${v}...</b><small>${s.progress && s.progress.total ? pct(s.progress) + '%' : ''}</small></div><div class="ubar"><i style="width:${pct(s.progress)}%"></i></div>`;
       } else if (s.phase === 'verifying') {
-        html = `<div class="ut"><b>Verifying Prompter ${v}…</b><small>checksum${navigator.userAgent.includes('Windows') ? ' and signature' : ''}</small></div>`;
+        html = `<div class="ut"><b>Verifying Prompter ${v}...</b><small>checksum${navigator.userAgent.includes('Windows') ? ' and signature' : ''}</small></div>`;
       } else if (s.phase === 'installing') {
-        html = `<div class="ut"><b>Installing Prompter ${v}…</b><small>Prompter restarts when it is done</small></div>`;
+        html = `<div class="ut"><b>Installing Prompter ${v}...</b><small>Prompter restarts when it is done</small></div>`;
       } else if (s.phase === 'ready') {
         html = `<div class="ut"><b>Prompter ${v} disk image opened</b><small>Quit Prompter, then drag it to Applications</small></div><div class="ub"><button class="linkbtn" data-upd="dismiss">Dismiss</button></div>`;
       } else if (s.phase === 'error') {
@@ -74,7 +74,7 @@
   function renderSection() {
     const el = document.getElementById('updSection');
     if (!el) return;
-    if (!st) { el.innerHTML = '<h4>Updates</h4><div class="note">Loading…</div>'; return; }
+    if (!st) { el.innerHTML = '<h4>Updates</h4><div class="note">Loading...</div>'; return; }
     const s = st, a = s.auth || {}, lc = s.lastCheck;
     // A state push mid-typing must not wipe a half-pasted token.
     const typed = document.getElementById('updToken'), keep = typed ? typed.value : '', hadFocus = typed && document.activeElement === typed;
@@ -86,18 +86,18 @@
     const tokenRow = a.token
       ? `<div style="display:flex;gap:8px;align-items:center"><span class="note">A token is saved.</span><button class="linkbtn" id="updTokenClear">Remove token</button></div>`
       : a.tokenStorage
-        ? `<div style="display:flex;gap:8px;align-items:center"><input class="fi" id="updToken" type="password" autocomplete="off" spellcheck="false" placeholder="github_pat_… (Contents: read on ${esc(s.repo)})" style="max-width:340px"><button class="pill" id="updTokenSave">Save token</button></div>`
+        ? `<div style="display:flex;gap:8px;align-items:center"><input class="fi" id="updToken" type="password" autocomplete="off" spellcheck="false" placeholder="github_pat_... (Contents: read on ${esc(s.repo)})" style="max-width:340px"><button class="pill" id="updTokenSave">Save token</button></div>`
         : '<span class="note">No secure storage on this system for a token; use <code>gh auth login</code>.</span>';
     el.innerHTML = `<h4>Updates <span>GitHub Releases of ${esc(s.repo)}${s.repoFrom === 'env' ? ' (PROMPTER_UPDATE_REPO)' : ''}</span></h4>
       <div class="sgrid" style="margin-bottom:10px">
-        <label>Version</label><div>${esc(s.current)}${kind ? ` <span class="note">· ${esc(kind)}</span>` : ''}</div>
+        <label>Version</label><div>${esc(s.current)}${kind ? ` <span class="note">${GL.dot} ${esc(kind)}</span>` : ''}</div>
         <label>Update channel</label><select class="fi" id="updChannel" style="max-width:420px">${CHANNELS.map(([v, t]) => `<option value="${v}" ${s.channel === v ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
         <label>Check automatically</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="updAuto" ${s.autoCheck ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>At startup and every 6 hours<br><span class="note">Prompter only tells you; it never installs without your click.</span></span></label>
         <label>GitHub access</label><div>${authLine(s)}</div>
         ${showToken ? `<label>GitHub token</label>${tokenRow}` : ''}
-        <label>Last check</label><div class="${lc && !lc.ok ? 'note warn' : ''}">${lc ? `${esc(lc.message)} <span class="note">· ${esc(ago(lc.at))}${s.effectiveChannel ? ` · ${esc(s.effectiveChannel)} channel` : ''}</span>` : '<span class="note">Not checked yet</span>'}</div>
+        <label>Last check</label><div class="${lc && !lc.ok ? 'note warn' : ''}">${lc ? `${esc(lc.message)} <span class="note">${GL.dot} ${esc(ago(lc.at))}${s.effectiveChannel ? ` ${GL.dot} ${esc(s.effectiveChannel)} channel` : ''}</span>` : '<span class="note">Not checked yet</span>'}</div>
       </div>
-      <div class="acctrow"><div class="note">${showToken ? `${a.needed === 'rate-limited' ? 'GitHub limits anonymous checks. A token raises the limit:' : 'GitHub did not show the releases of ' + esc(s.repo) + ' without signing in (private repository?).'} Sign in with <code>gh auth login</code>, or paste a fine-grained token with Contents: read on ${esc(s.repo)}. The token is encrypted with the system keychain and only sent to api.github.com.` : 'Updates come from the public GitHub releases; no sign-in needed.'}</div><span class="sp"></span><button class="pill" id="updCheck">${icon('refresh')}${s.phase === 'checking' ? 'Checking…' : 'Check for updates'}</button></div>`;
+      <div class="acctrow"><div class="note">${showToken ? `${a.needed === 'rate-limited' ? 'GitHub limits anonymous checks. A token raises the limit:' : 'GitHub did not show the releases of ' + esc(s.repo) + ' without signing in (private repository?).'} Sign in with <code>gh auth login</code>, or paste a fine-grained token with Contents: read on ${esc(s.repo)}. The token is encrypted with the system keychain and only sent to api.github.com.` : 'Updates come from the public GitHub releases; no sign-in needed.'}</div><span class="sp"></span><button class="pill" id="updCheck">${icon('refresh')}${s.phase === 'checking' ? 'Checking...' : 'Check for updates'}</button></div>`;
     const again = document.getElementById('updToken');
     if (again && keep) { again.value = keep; if (hadFocus) again.focus(); }
   }

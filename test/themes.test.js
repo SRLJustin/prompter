@@ -90,7 +90,7 @@ test('only themes.css (and the app icon/manifest) contain colour literals', () =
     let s = fs.readFileSync(f, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
     if (f.endsWith('theme.js')) s = s.replace(/bg: '#[0-9a-f]{6}'/gi, ''); // the window colours, checked above
     for (const line of s.split('\n')) {
-      // HTML entities (&#8230;) and URL fragments are not colours.
+      // HTML numeric entities and URL fragments are not colours.
       const l = line.replace(/&#\d+;/g, '').replace(/href="#[^"]*"/g, '');
       const m = l.match(LITERAL) || l.match(NAMED);
       if (m) bad.push(`${path.relative(path.join(__dirname, '..'), f)}: ${m.join(', ')}`);

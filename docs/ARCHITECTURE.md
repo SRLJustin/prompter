@@ -3,21 +3,21 @@
 Prompter is a local web app wrapped in a desktop shell. A small zero-framework Node HTTP server drives the user's own agent CLI and serves a single-page UI; the Electron app hosts that server in its main process and shows the UI in a locked-down window, plus native panes the browser can't provide.
 
 ```
-┌──────────────────────── Electron main process (electron/) ───────────────────────┐
-│  main.js: window, menu, IPC, shutdown      browserPane.js: WebContentsView tabs  │
-│        │ start({ dataDir: userData, platformHooks })                             │
-│        ▼                                                                         │
-│  ┌──────────── Prompter server (src/server/, 127.0.0.1 only) ─────────────┐      │
-│  │ security.js gate ─▶ routes.js ─▶ runs.js (chat turns, SSE)             │      │
-│  │                                ├▶ terminals.js + pty.js (node-pty)     │      │
-│  │                                ├▶ store.js, scratch.js, vendor.js      │      │
-│  │                                └▶ providers/<id>/  ─── spawns ──▶ user's CLI │
-│  └────────────────────────────────────────────────────────────────────────┘      │
-└──────────────────────────────────────────────────────────────────────────────────┘
-          ▲ HTTP + SSE (cookie token)                ▲ IPC (window.prompter)
-┌─────────┴──────── Renderer: src/web/ (sandboxed, context-isolated) ──────────────┐
-│  index.html, app.js (chat, sidebar, settings), panes.js (terminal/browser panes) │
-└──────────────────────────────────────────────────────────────────────────────────┘
++------------------------ Electron main process (electron/) -----------------------+
+|  main.js: window, menu, IPC, shutdown      browserPane.js: WebContentsView tabs  |
+|        | start({ dataDir: userData, platformHooks })                             |
+|        v                                                                         |
+|  +------------ Prompter server (src/server/, 127.0.0.1 only) -------------+      |
+|  | security.js gate -> routes.js -> runs.js (chat turns, SSE)             |      |
+|  |                                +> terminals.js + pty.js (node-pty)     |      |
+|  |                                +> store.js, scratch.js, vendor.js      |      |
+|  |                                +> providers/<id>/  --- spawns --> user's CLI |
+|  +------------------------------------------------------------------------+      |
++----------------------------------------------------------------------------------+
+          ^ HTTP + SSE (cookie token)                ^ IPC (window.prompter)
++---------+-------- Renderer: src/web/ (sandboxed, context-isolated) --------------+
+|  index.html, app.js (chat, sidebar, settings), panes.js (terminal/browser panes) |
++----------------------------------------------------------------------------------+
 ```
 
 In headless web mode (`npm run web`, [`bin/web.js`](../bin/web.js)) the same server runs on its own and any browser on the machine opens the printed link. Everything except the browser pane works there.
@@ -75,7 +75,7 @@ The Claude Code provider (`providers/claude/`):
 | `fork.js` | Fork a session (whole, or the parentUuid chain up to one message) into a new transcript file; Markdown export. |
 | `costs.js` | API-equivalent cost per reply, priced from the CLI's own price cache in `~/.claude.json`. |
 | `limits.js` | Plan-limit windows normalized to one 0..100 shape. `rate_limit_event` reports a 0..1 fraction and `get_usage` an integer percent; each is converted at ingest so the two scales are never mixed. |
-| `plan.js` | `GET /api/plan`: billing mode from `claude auth status`, windows from `get_usage`, and per-window calibration (API-priced spend of local replies since the window started, for scoped windows only that model family, divided by the percent once it is at least 3). Drives the cold-cache warning's "≈X% of your weekly limit". |
+| `plan.js` | `GET /api/plan`: billing mode from `claude auth status`, windows from `get_usage`, and per-window calibration (API-priced spend of local replies since the window started, for scoped windows only that model family, divided by the percent once it is at least 3). Drives the cold-cache warning's "~X% of your weekly limit". |
 | `models.js` | Model picker list and optional per-model access checks (one tiny request per model through the CLI, cached 24 h). |
 | `prompts.js` | System prompts captured in transcripts. |
 | `flags.js` | Flags parsed from `claude --help` for the advanced options, minus the ones Prompter manages or blocks. |
@@ -99,7 +99,7 @@ A single page with no build step: `index.html`, `theme.js`, `app.js`, `panes.js`
 | `contextMenu.js` | Native context menus: validated renderer items for menus over the browser pane, and the edit menu (spelling, roles, field extras) for editable fields. |
 | `browserPane.js` | Browser pane tabs as `WebContentsView`s over the pane area, in their own session partition (`persist:prompter-browser`), sandboxed, no preload, minimal permissions, at most 30 tabs. Builds the native right-click menu for pages and keeps the last 20 closed tabs for Reopen. |
 | `mcp-bridge.js` | Browser-pane side of the built-in MCP server: open, navigate, read (isolated world) and capture tabs, passed to the server as `platformHooks.browser`. Also the MCP part of `--smoke`. |
-| `menu.js` | App menu with pane commands (accelerators shown, handled by the page so web mode behaves the same), Check for Updates… and help links. |
+| `menu.js` | App menu with pane commands (accelerators shown, handled by the page so web mode behaves the same), Check for Updates... and help links. |
 | `updater/` | Self-updater (see [UPDATES.md](UPDATES.md)). It checks GitHub Releases with a saved token, the `gh` login or no credentials. It verifies SHA-256 (and on Windows, Authenticode) and installs through Squirrel, an AppImage swap, `pkexec`, or a macOS helper. The renderer reaches it as `window.prompter.updates` over the `prompter:updates` IPC channel, and its UI is `src/web/updates.js`. |
 | `windowState.js` | `<userData>/desktop.json`: window bounds, maximized state, server port. |
 | `loginPath.js` | Merges the login shell's `PATH` (macOS/Linux) so the CLI is found when launched from Finder or a launcher. Bounded by a timeout. |

@@ -23,7 +23,7 @@ const THEMES = {
   paper: { label: 'Paper', note: 'Clean neutral light with ink-blue accents', variants: { light: { bg: '#f7f7f5' } } },
   contrast: { label: 'High contrast', note: 'Black and white, strong borders, yellow accent', variants: { dark: { bg: '#000000' } } },
   nord: { label: 'Nord', note: 'The Nord palette: polar night and frost blue', variants: { dark: { bg: '#2e3440' } } },
-  solarized: { label: 'Solarized', note: 'Ethan Schoonover’s Solarized, blue accent', variants: { dark: { bg: '#002b36' }, light: { bg: '#fdf6e3' } } },
+  solarized: { label: 'Solarized', note: 'Ethan Schoonover\'s Solarized, blue accent', variants: { dark: { bg: '#002b36' }, light: { bg: '#fdf6e3' } } },
 };
 const THEME_DEFAULT = 'roelite';
 const MODES = ['system', 'dark', 'light'];

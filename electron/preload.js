@@ -93,7 +93,7 @@ contextBridge.exposeInMainWorld('prompter', {
     /** { index, entries: [{ url, title }] } for back/forward history menus. */
     history: id => browser('history', String(id)),
     goToIndex: (id, i) => browser('goTo', String(id), Number(i)),
-    /** "Ask Claude about…" from a page's own context menu: cb({ text, url, title }). */
+    /** "Ask Claude about..." from a page's own context menu: cb({ text, url, title }). */
     onAsk: cb => subscribe('prompter:browser-ask', cb),
     navigate: (id, url) => browser('navigate', String(id), String(url || '')),
     back: id => browser('back', String(id)),

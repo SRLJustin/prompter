@@ -41,8 +41,8 @@
   function trashConfirm(ids) {
     const one = ids.length === 1 ? sess(ids[0]) : null;
     return {
-      title: one ? `Delete “${CMA.short(one.title, 60)}”?` : `Delete ${ids.length} sessions?`,
-      body: `The transcript${ids.length > 1 ? 's move' : ' moves'} to Prompter’s trash folder (${trashPath()}), so ${ids.length > 1 ? 'they disappear' : 'it disappears'} from ${PROV().displayName} and other apps. Undo right after, or move the file back later.`,
+      title: one ? `Delete "${CMA.short(one.title, 60)}"?` : `Delete ${ids.length} sessions?`,
+      body: `The transcript${ids.length > 1 ? 's move' : ' moves'} to Prompter's trash folder (${trashPath()}), so ${ids.length > 1 ? 'they disappear' : 'it disappears'} from ${PROV().displayName} and other apps. Undo right after, or move the file back later.`,
       ok: 'Delete', danger: true,
     };
   }
@@ -63,10 +63,10 @@
       { type: 'header', label: CMA.short(s.title, 40), sub: s.cwd ? tilde(s.cwd) : '' },
       { id: 'open', label: 'Open', icon: 'open', accel: 'Enter', visible: !isCur, run: () => openSession(s.id) },
       { id: 'terminal', label: 'Open in terminal', icon: 'terminal', visible: caps().terminal !== false, enabled: !running, hint: termBusyHint, run: async () => { await openSession(s.id); openTerminal(); } },
-      { id: 'stop', label: 'Stop reply', icon: 'dot', visible: running, run: () => { fetch('/api/stop/' + s.running, { method: 'POST' }); toast('Stopping…'); } },
+      { id: 'stop', label: 'Stop reply', icon: 'dot', visible: running, run: () => { fetch('/api/stop/' + s.running, { method: 'POST' }); toast('Stopping...'); } },
       CM.sep(),
       { id: 'pin', label: s.pinned ? 'Unpin' : 'Pin', icon: 'pin', accel: 'Mod+Shift+P', visible: !s.archived, run: () => setPin([s.id], !s.pinned) },
-      { id: 'rename', label: 'Rename…', icon: 'rename', accel: 'F2', visible: caps().rename !== false, run: () => { S.renaming = s.id; renderList(); } },
+      { id: 'rename', label: 'Rename...', icon: 'rename', accel: 'F2', visible: caps().rename !== false, run: () => { S.renaming = s.id; renderList(); } },
       { id: 'unread', label: unread ? 'Mark as read' : 'Mark as unread', icon: 'dot', accel: 'Mod+Shift+U', visible: !isCur, run: () => toggleUnread(s) },
       { id: 'archive', label: s.archived ? 'Unarchive' : 'Archive', icon: 'archive', accel: 'Mod+Shift+A', run: () => setArchived([s.id], !s.archived) },
       CM.sep(),
@@ -74,8 +74,8 @@
       { id: 'newhere', label: 'New session in this folder', icon: 'plus', visible: realFolder(s.cwd), run: () => newSession(s.cwd) },
       { id: 'openfolder', label: 'Open folder', icon: 'folder', visible: realFolder(s.cwd), run: () => postJSON(`/api/session/${s.id}/open-folder`) },
       { id: 'export', label: 'Export transcript', icon: 'file', visible: !!caps().export, submenu: [
-        { id: 'md', label: 'Markdown (.md)…', run: () => CMA.exportSession(s.id, 'md') },
-        { id: 'jsonl', label: 'JSON lines (.jsonl, raw)…', run: () => CMA.exportSession(s.id, 'jsonl') },
+        { id: 'md', label: 'Markdown (.md)...', run: () => CMA.exportSession(s.id, 'md') },
+        { id: 'jsonl', label: 'JSON lines (.jsonl, raw)...', run: () => CMA.exportSession(s.id, 'jsonl') },
       ] },
       { id: 'copy', label: 'Copy', icon: 'copy', submenu: [
         { id: 'title', label: 'Copy title', run: () => copyText(s.title, 'title') },
@@ -86,7 +86,7 @@
       ] },
       CM.sep(),
       { id: 'showfile', label: 'Show transcript file', icon: 'folder', electronOnly: true, run: () => revealTranscript(s.id) },
-      { id: 'trash', label: 'Delete…', icon: 'trash', accel: 'Delete', danger: true, visible: caps().trash !== false, enabled: !s.running, hint: 'Session is busy', confirm: trashConfirm([s.id]), run: () => trash([s.id]) },
+      { id: 'trash', label: 'Delete...', icon: 'trash', accel: 'Delete', danger: true, visible: caps().trash !== false, enabled: !s.running, hint: 'Session is busy', confirm: trashConfirm([s.id]), run: () => trash([s.id]) },
     ];
   }
   function bulkItems(ids) {
@@ -102,7 +102,7 @@
       { id: 'unarchive', label: 'Unarchive', icon: 'archive', visible: any(s => s.archived), run: () => setArchived(ids, false) },
       CM.sep(),
       { id: 'clear', label: 'Clear selection', run: () => clearBulk() },
-      { id: 'trash', label: `Delete ${list.length}…`, icon: 'trash', danger: true, enabled: !any(s => s.running), hint: 'A session is busy', confirm: trashConfirm(ids), run: async () => { await trash(ids); clearBulk(); } },
+      { id: 'trash', label: `Delete ${list.length}...`, icon: 'trash', danger: true, enabled: !any(s => s.running), hint: 'A session is busy', confirm: trashConfirm(ids), run: async () => { await trash(ids); clearBulk(); } },
     ];
   }
   CM.register('session', {
@@ -148,10 +148,10 @@
     const markRead = { id: 'read', label: 'Mark all as read', icon: 'dot', visible: unread.length > 0, run: () => { unread.forEach(s => markSeen(s.id)); renderList(); } };
     if (key === '__pinned') return [...head, CM.sep(), markRead,
       { id: 'unpinall', label: 'Unpin all', icon: 'pin', visible: all.length > 0, run: async () => { const ids = all.map(s => s.id); await setPin(ids, false); toast('Unpinned all', { undo: () => setPin(ids, true) }); } },
-      CM.sep(), { id: 'expiry', label: 'Pin expiry settings…', icon: 'gear', run: async () => { await openSettings(); $('#unpinHours')?.focus(); } }];
+      CM.sep(), { id: 'expiry', label: 'Pin expiry settings...', icon: 'gear', run: async () => { await openSettings(); $('#unpinHours')?.focus(); } }];
     if (key === '__archived') return [...head, CM.sep(),
       { id: 'unarchiveall', label: 'Unarchive all', icon: 'archive', visible: all.length > 0, run: () => setArchived(all.map(s => s.id), false) },
-      { id: 'trashall', label: 'Delete all archived…', icon: 'trash', danger: true, visible: all.length > 0, enabled: !all.some(s => s.running), hint: 'A session is busy', confirm: () => trashConfirm(all.map(s => s.id)), run: () => trash(all.map(s => s.id)) },
+      { id: 'trashall', label: 'Delete all archived...', icon: 'trash', danger: true, visible: all.length > 0, enabled: !all.some(s => s.running), hint: 'A session is busy', confirm: () => trashConfirm(all.map(s => s.id)), run: () => trash(all.map(s => s.id)) },
       CM.sep(), { id: 'showtrash', label: 'Show trash folder', icon: 'folder', electronOnly: true, run: () => CMA.openSpecial('trash') }];
     const more = all.length > shown.length || S.showAllGroups.has(key);
     return [...head,
@@ -163,7 +163,7 @@
       { id: 'folder', label: 'Open folder', icon: 'folder', visible: real, run: () => CMA.openPath(key, 'default') },
       { id: 'copy', label: 'Copy folder path', icon: 'copy', visible: real, run: () => copyText(key, 'path') },
       CM.sep(), markRead,
-      { id: 'archiveall', label: 'Archive all in this folder…', icon: 'archive', visible: all.length > 0,
+      { id: 'archiveall', label: 'Archive all in this folder...', icon: 'archive', visible: all.length > 0,
         confirm: all.length >= 2 ? { title: `Archive ${all.length} sessions?`, body: `Every session in ${real ? tilde(key) : 'this group'} moves to Archived. You can undo this.`, ok: 'Archive' } : null,
         run: () => setArchived(all.map(s => s.id), true) },
     ];
@@ -191,7 +191,7 @@
     if (dir) newSession(dir);
   }
   const newInFolderMenu = () => [...recentFolders().map(c => ({ id: c, label: base(c), sub: tilde(c), icon: 'folder', run: () => newSession(c) })),
-    CM.sep(), { id: 'choose', label: 'Choose folder…', icon: 'folder', electronOnly: true, run: chooseFolder }];
+    CM.sep(), { id: 'choose', label: 'Choose folder...', icon: 'folder', electronOnly: true, run: chooseFolder }];
   const archivedOpen = () => CFG.closedGroups.includes('open:__archived');
   CM.register('sidebar', {
     priority: 5, ancestor: false,
@@ -218,7 +218,7 @@
       { id: 'term', type: 'radio', label: 'Terminal', checked: S.view === 'term', accel: 'Mod+`', run: () => $('#viewSeg [data-v="term"]').click() },
       CM.sep(),
       { id: 'restart', label: 'Restart terminal', icon: 'refresh', visible: !!S.term, run: () => $('#termRestart').click() },
-      { id: 'end', label: 'End terminal process…', icon: 'trash', visible: !!(S.term && !S.term.done), confirm: () => endConfirm(), run: () => killTerm() },
+      { id: 'end', label: 'End terminal process...', icon: 'trash', visible: !!(S.term && !S.term.done), confirm: () => endConfirm(), run: () => killTerm() },
     ],
   });
   // Ending the session terminal mid-reply loses that output; ask only when it is likely busy.
@@ -252,12 +252,12 @@
     build: () => {
       const email = S.auth?.json?.email;
       return [
-        { id: 'settings', label: 'Settings…', icon: 'gear', run: () => openSettings() },
+        { id: 'settings', label: 'Settings...', icon: 'gear', run: () => openSettings() },
         { id: 'email', label: 'Copy email', icon: 'copy', visible: !!email, run: () => copyText(email, 'email') },
         { id: 'refresh', label: 'Refresh account status', icon: 'refresh', run: () => { loadAuth(); loadCatalog(true); } },
         CM.sep(),
-        { id: 'login', label: 'Sign in / switch account…', icon: 'login', visible: !!caps().auth, run: () => openTerminal({ kind: 'login', label: `${PROV().cliName} auth login` }) },
-        { id: 'logout', label: 'Sign out…', icon: 'logout', visible: !!caps().auth && !!email, confirm: signOutConfirm(), run: () => openTerminal({ kind: 'logout', label: `${PROV().cliName} auth logout` }) },
+        { id: 'login', label: 'Sign in / switch account...', icon: 'login', visible: !!caps().auth, run: () => openTerminal({ kind: 'login', label: `${PROV().cliName} auth login` }) },
+        { id: 'logout', label: 'Sign out...', icon: 'logout', visible: !!caps().auth && !!email, confirm: signOutConfirm(), run: () => openTerminal({ kind: 'logout', label: `${PROV().cliName} auth logout` }) },
         CM.sep(),
         { id: 'web', label: 'Open claude.ai', icon: 'globe', visible: PROV().id === 'claude', run: () => CMA.openUrl('https://claude.ai') },
       ];

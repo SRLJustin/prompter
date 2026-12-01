@@ -9,7 +9,7 @@ Every object in Prompter that you can act on has a right-click menu. The first i
 | Right-click | Everywhere |
 | Shift+F10 or the ContextMenu key | The focused element: sidebar sessions, messages (`role="article"`), code blocks, tool rows, tabs |
 | Long-press | Touch screens (Chromium's own long-press, with a 550 ms fallback timer) |
-| `⋯` / `+` buttons | Sidebar sessions (`⋯`), the composer's insert menu (`+`) |
+| `...` / `+` buttons | Sidebar sessions (`...`), the composer's insert menu (`+`) |
 | Shift+right-click | Escape hatch: the browser's own menu in web mode; in the desktop app, Inspect element in development builds or with the `showDevItems` pref |
 
 Inside a menu: Up/Down, Home/End, Right opens a submenu, Left closes it, Enter/Space activates, Escape closes one level (focus returns to the invoking element), Tab closes, letters jump to the next item that starts with them.
@@ -51,7 +51,7 @@ CM.register('codeblock', {
 });
 ```
 
-On right-click every provider whose `match` returns an element takes part. Overlays come first (link, inline code/path, selection). The innermost surface gives the main items; the next enclosing surface is added as one trailing submenu (for example a code block's menu ends with `Message ▸`). When an overlay applies, the surface's own items move into a trailing submenu too, so menus stay short. Set `ancestor: false` on a surface that should never be offered that way.
+On right-click every provider whose `match` returns an element takes part. Overlays come first (link, inline code/path, selection). The innermost surface gives the main items; the next enclosing surface is added as one trailing submenu (for example a code block's menu ends with `Message >`). When an overlay applies, the surface's own items move into a trailing submenu too, so menus stay short. Set `ancestor: false` on a surface that should never be offered that way.
 
 `ctx` holds `target`, `el` (what `match` returned), `x`, `y`, `source` (`mouse`, `keyboard`, `touch`, `button`), `selection`, `link` and `session`.
 
@@ -60,7 +60,7 @@ On right-click every provider whose `match` returns an element takes part. Overl
 The DOM menu is used everywhere it can be drawn. Native Electron menus are used only where it can't:
 
 - **Editable fields** (`#input`, `#search`, `#setText`, `#browserUrl`): the renderer doesn't handle them, so Chromium's own context-menu event reaches the main process with spelling suggestions. `electron/contextMenu.js` builds spelling, Add to dictionary, the edit roles, and the field's extras. Fields mark themselves with `data-ctx-field` and register extras with `CM.field(id, build)`; the renderer pushes them on focus and as the field changes, and runs the chosen one.
-- **Browser-pane pages**: built in `electron/browserPane.js` from Chromium's parameters (link, image, media, selection, editable, page, developer sections). "Ask Claude about…" is sent to the app window and quoted into the composer.
+- **Browser-pane pages**: built in `electron/browserPane.js` from Chromium's parameters (link, image, media, selection, editable, page, developer sections). "Ask Claude about..." is sent to the app window and quoted into the composer.
 - **Menus over the browser pane**: the pane's native view paints above the app's DOM, so a DOM menu whose rectangle would overlap it is serialized and shown with `prompter.menu.popup()` instead.
 
 Items cross the bridge as plain data and are validated in the main process (types, label and id length, accelerator characters, depth 3, 80 items per level). The main process never runs an action named by the page: it returns the chosen item's id and the renderer runs it.
@@ -74,11 +74,11 @@ In web mode editable fields keep the browser's own menu (with its spellcheck); t
 | Delete session(s) | Confirm, then Undo (restore from Prompter's trash) |
 | Archive, unpin all, clear draft | No confirm; Undo toast |
 | Archive all in a folder (2+) | Confirm with count; Undo |
-| Run in terminal (code block, Bash tool) | Always confirm, showing the command and folder; red when it looks destructive (`rm -rf`, `sudo`, `git push --force`, `curl … \| sh`, …) |
+| Run in terminal (code block, Bash tool) | Always confirm, showing the command and folder; red when it looks destructive (`rm -rf`, `sudo`, `git push --force`, `curl ... \| sh`, ...) |
 | Paste into terminal | Uses bracketed paste; several lines into a shell ask first |
 | Close or kill a terminal tab with a program running | Confirm naming the program |
 | Switch to Bypass permissions, or make it the default | Confirm |
-| Open with default app | Never for executables or scripts (exec bit, or `.exe .bat .cmd .ps1 .js .sh .app .desktop …`): the server and the desktop main process both refuse and reveal the file instead |
+| Open with default app | Never for executables or scripts (exec bit, or `.exe .bat .cmd .ps1 .js .sh .app .desktop ...`): the server and the desktop main process both refuse and reveal the file instead |
 | Open links | Only http(s) and mailto leave the app; other schemes only offer Copy |
 | Save code, pages, images | Always through a save dialog (or a browser download in web mode) |
 | Inspect element / developer tools | Development builds, or with the `showDevItems` pref |

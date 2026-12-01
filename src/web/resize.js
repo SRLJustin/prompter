@@ -180,8 +180,8 @@ if (typeof document !== 'undefined') (() => {
         ['Folder', folder ? (typeof tilde === 'function' ? tilde(folder) : folder) : 'No folder'],
         ['Model', text('#modelLabel') || 'CLI default'],
         ['Instructions', instr || 'Default'],
-        ['Cost', tip('#costBtn') || text('#costBtn') || '—'],
-        ['Context', tip('#ctxBtn') || '—'],
+        ['Cost', tip('#costBtn') || text('#costBtn') || '-'],
+        ['Context', tip('#ctxBtn') || '-'],
       ];
       $('#infoBody').innerHTML = `<dl class="dlist">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd title="${esc(v)}">${esc(v)}</dd>`).join('')}</dl>`;
     });

@@ -74,7 +74,7 @@ function editSection(wc, p) {
     const sugg = (p.dictionarySuggestions || []).slice(0, 5);
     for (const s of sugg) out.push({ label: s, click: () => wc.replaceMisspelling(s) });
     if (!sugg.length) out.push({ label: 'No suggestions', enabled: false });
-    out.push({ label: `Add “${String(p.misspelledWord).slice(0, 40)}” to dictionary`, click: () => wc.session.addWordToSpellCheckerDictionary(p.misspelledWord) });
+    out.push({ label: `Add "${String(p.misspelledWord).slice(0, 40)}" to dictionary`, click: () => wc.session.addWordToSpellCheckerDictionary(p.misspelledWord) });
     out.push({ type: 'separator' });
   }
   const f = p.editFlags || {};

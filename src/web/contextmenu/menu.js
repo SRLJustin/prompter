@@ -21,7 +21,7 @@ const CM = (() => {
    * @param {{ match: (target: Element, ev?: object) => Element|null, build: (ctx) => object[],
    *   kind?: 'surface'|'overlay', priority?: number, label?: string|((el) => string) }} p
    * Overlays (link, path, selection) add leading sections; the innermost surface gives the main
-   * section and the next enclosing surface becomes a trailing "<label> ▸" submenu.
+   * section and the next enclosing surface becomes a trailing "<label> >" submenu.
    */
   function register(name, p) { providers.push({ name, kind: 'surface', priority: 50, ...p }); }
 
@@ -42,12 +42,12 @@ const CM = (() => {
   const sep = () => ({ type: 'separator' });
   const actionable = it => it && it.type !== 'separator' && it.type !== 'header';
 
-  /** 'Mod+Shift+C' -> 'Ctrl+Shift+C', or '⇧⌘C' on macOS. Display only. */
+  /** 'Mod+Shift+C' -> 'Ctrl+Shift+C', or Shift+Cmd+C as symbols on macOS. Display only. */
   function fmtAccel(a) {
     if (!a) return '';
     const parts = String(a).split('+');
     if (!isMac()) return parts.map(p => (p === 'Mod' ? 'Ctrl' : p)).join('+');
-    const sym = { Mod: '⌘', Shift: '⇧', Alt: '⌥', Ctrl: '⌃', Enter: '↩', Delete: '⌫', Left: '←', Right: '→', Up: '↑', Down: '↓' };
+    const sym = { Mod: GL.cmd, Shift: GL.shift, Alt: GL.opt, Ctrl: GL.ctrl, Enter: GL.enter, Delete: GL.backspace, Left: GL.left, Right: GL.right, Up: GL.up, Down: GL.down };
     const order = ['Ctrl', 'Alt', 'Shift', 'Mod'];
     const mods = parts.slice(0, -1).sort((x, y) => order.indexOf(x) - order.indexOf(y));
     return mods.map(m => sym[m] || m).join('') + (sym[parts[parts.length - 1]] || parts[parts.length - 1]);
@@ -103,7 +103,7 @@ const CM = (() => {
         own.push(sep(), { id: 'ancestor', label: aLabel, submenu: () => anc.p.build({ ...ctx, el: anc.el, asAncestor: true }) || [] });
       }
       // With a link/path/selection on top, the surface's own items move into a trailing
-      // "<label> ▸" submenu so the menu stays short (spec: max ~14 rows).
+      // "<label> >" submenu so the menu stays short (spec: max ~14 rows).
       if (sections.some(x => x.length)) sections.push([{ id: 'surface', label: label || 'More', submenu: normalize(own) }]);
       else sections.push(own);
     }
@@ -338,8 +338,8 @@ const CM = (() => {
 
   // ------------------------------------------------------------------ open
   /**
-   * Open a menu. o: { target, x, y, source, anchor?: Element (for ⋯ buttons / keyboard),
-   * items?, label? } — with items given, providers are skipped (used by ⋯ / + buttons).
+   * Open a menu. o: { target, x, y, source, anchor?: Element (for ... buttons / keyboard),
+   * items?, label? } - with items given, providers are skipped (used by ... / + buttons).
    */
   async function open(o) {
     const target = o.target;
@@ -482,7 +482,7 @@ const CM = (() => {
   window.addEventListener('resize', () => close({ refocus: false }));
   document.addEventListener('scroll', e => { if (st && !(e.target.closest && e.target.closest('.ctxmenu'))) close({ refocus: false }); }, true);
 
-  /** Open the menu for an element from its ⋯ button (or any anchor). */
+  /** Open the menu for an element from its ... button (or any anchor). */
   function openFor(el, anchor) {
     const r = anchor.getBoundingClientRect();
     const ctx = makeCtx(el, r.left, r.bottom, 'button');

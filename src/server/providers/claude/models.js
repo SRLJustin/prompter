@@ -13,6 +13,9 @@ const { readSettingsModel } = require('./settings');
 const { stopProcess } = require('../../proc');
 
 const FAMILY_ORDER = ['fable', 'mythos', 'opus', 'sonnet', 'haiku'];
+// The CLI separates a model's name from its blurb with " <middle dot> "; built from the code
+// point because source files stay ASCII (see .githooks).
+const SEP = ` ${String.fromCharCode(0xB7)} `;
 function modelKey(id) {
   const m = String(id).match(/^claude-([a-z]+)-(\d+)(?:-(\d+))?(?:-(\d{8}))?/);
   if (!m) return [99, 0, 0];
@@ -95,8 +98,8 @@ function createModels(store) {
       if (!r.catalog || /\[1m\]$/.test(r.catalog.value)) r.catalog = m;
       const d = m.description || '';
       if (m.displayName && !/default|custom/i.test(m.displayName)) r.label = m.displayName;
-      else if (d.includes(' · ')) r.label = d.split(' · ')[0];
-      const blurb = d.includes(' · ') ? d.split(' · ').slice(1).join(' · ') : (/custom model/i.test(d) ? '' : d);
+      else if (d.includes(SEP)) r.label = d.split(SEP)[0];
+      const blurb = d.includes(SEP) ? d.split(SEP).slice(1).join(SEP) : (/custom model/i.test(d) ? '' : d);
       if (blurb && !r.blurb) r.blurb = blurb;
     }
     for (const r of rows.values()) {
