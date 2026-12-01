@@ -43,8 +43,10 @@ roesnip: its own workload identity provider plus two role bindings for its princ
 
 - **Provider** `prompter` in pool `github` (project `roelite-codesign`, number 327472973067), issuer
   `https://token.actions.githubusercontent.com`, mapping
-  `google.subject=assertion.sub,attribute.repository=assertion.repository`, condition
-  `assertion.repository == 'roe69/prompter' && assertion.ref == 'refs/heads/main'`. The codesign action
+  `google.subject=assertion.sub,attribute.repository=assertion.repository`, condition (as tight as
+  roesnip's, since the repository is public; release builds also run from `v*` tags):
+  `assertion.repository == 'roe69/prompter' && assertion.repository_id == '1478317503' && (assertion.ref == 'refs/heads/main' || assertion.ref.startsWith('refs/tags/v')) && assertion.actor == 'roe69' && assertion.actor_id == '88600811' && assertion.workflow_ref.startsWith('roe69/prompter/.github/workflows/build-all.yml@')`.
+  Only `build-all.yml` can sign; `build-exe.yml` builds unsigned. The codesign action
   uses it by default:
   `projects/327472973067/locations/global/workloadIdentityPools/github/providers/prompter`.
 - **Roles** for
@@ -62,6 +64,10 @@ gcloud iam workload-identity-pools providers create-oidc prompter \
   --issuer-uri=https://token.actions.githubusercontent.com \
   --attribute-mapping='google.subject=assertion.sub,attribute.repository=assertion.repository' \
   --attribute-condition="assertion.repository == 'roe69/prompter' && assertion.ref == 'refs/heads/main'"
+# Since the repository went public (2026-12), tightened like roesnip's:
+gcloud iam workload-identity-pools providers update-oidc prompter \
+  --workload-identity-pool=github --location=global --project=roelite-codesign \
+  --attribute-condition="assertion.repository == 'roe69/prompter' && assertion.repository_id == '1478317503' && (assertion.ref == 'refs/heads/main' || assertion.ref.startsWith('refs/tags/v')) && assertion.actor == 'roe69' && assertion.actor_id == '88600811' && assertion.workflow_ref.startsWith('roe69/prompter/.github/workflows/build-all.yml@')"
 M="principalSet://iam.googleapis.com/projects/327472973067/locations/global/workloadIdentityPools/github/attribute.repository/roe69/prompter"
 gcloud kms keys add-iam-policy-binding RoeLite-27 --project=roelite-codesign \
   --location=australia-southeast2 --keyring=codesign-keyring --member="$M" --role=roles/cloudkms.signerVerifier
@@ -69,8 +75,9 @@ gcloud kms keyrings add-iam-policy-binding codesign-keyring --project=roelite-co
   --location=australia-southeast2 --member="$M" --role=roles/cloudkms.viewer
 ```
 
-Keep the condition as tight as this (repository + `refs/heads/main`): the principalSet is per repository
-across the whole pool, so a looser condition would let more refs sign.
+Keep the condition as tight as this (repository and its id, `main` or a `v*` tag, actor `roe69` and its
+id, and `build-all.yml`): the principalSet is per repository across the whole pool, so a looser condition
+would let more refs, people or workflows sign.
 
 Optional repository variables:
 - `GCP_WORKLOAD_IDENTITY_PROVIDER`: a different provider's full resource name (forks with their own setup).

@@ -10,9 +10,21 @@ name: Build All Installers
 # Signing: Windows is EV-signed exactly as RoeLite's installer is (Cloud KMS key RoeLite-27 via
 # jsign + kmsp11, see docs/SIGNING.md). macOS is intentionally neither signed nor notarized.
 #
-# Runners: the same labels as installer-src. They belong to the RoeLite69 organization and only
-# serve this repository once registered to it; set the repository variable
-# PROMPTER_HOSTED_RUNNERS=1 to run every job on GitHub-hosted runners instead.
+# Channels (the in-app updater's "Update channel", electron/updater/releases.js):
+#   push to main          -> PRE-RELEASE v<next>-pre<run number, 6 digits>, e.g. v0.1.1-pre000123,
+#                            where <next> is package.json's version, or its next patch once that
+#                            version has a stable release. The "Prerelease" channel follows these.
+#   push of a tag v<ver>  -> RELEASE v<ver> (must equal package.json's version), marked latest.
+#   workflow_dispatch     -> either of the above for the current main, or a build with no release.
+# The built app carries the release's version, so the updater compares like with like.
+#
+# Runners. The repository is public, so GitHub-hosted runners are free: every job runs on them
+# except Windows x64, which builds and EV-signs on the repo-level self-hosted win-build runner
+# (the KMS signing route, docs/SIGNING.md). Nothing here runs on pull requests: this workflow
+# only starts from the owner's pushes, tags and dispatches, and the self-hosted job also checks
+# the actor. PROMPTER_HOSTED_RUNNERS=1 moves Windows x64 to windows-latest too (sign there via
+# WIF, or set PROMPTER_CODESIGN=0); PROMPTER_SELFHOSTED_LINUX=1 moves the Linux jobs back to
+# [self-hosted, linux-build].
 #
 # Serialize rather than cancel: a half-finished draft sync is exactly the state that must not be
 # abandoned.
@@ -21,15 +33,20 @@ concurrency:
   cancel-in-progress: false
 
 on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    # Documentation-only pushes do not need ten installers.
+    paths-ignore: ['**.md', 'docs/**', '.github/ISSUE_TEMPLATE/**', 'LICENSE*']
   workflow_dispatch:
     inputs:
-      # A PRE-release, not a draft: it is public, ordinary users are not offered it, and the
-      # /releases/latest/download/<asset> links never return one. Release it to everyone by
-      # unticking "Set as a pre-release" on GitHub.
-      prerelease:
-        description: 'Publish a pre-release (into PROMPTER_RELEASE_REPO, default this repository)'
-        type: boolean
-        default: true
+      # prerelease: public, offered only to the "Prerelease" update channel, and never returned
+      # by /releases/latest. release: v<package.json version>, offered to everyone.
+      channel:
+        description: 'What to publish (into PROMPTER_RELEASE_REPO, default this repository)'
+        type: choice
+        options: [prerelease, release, none]
+        default: prerelease
 
 permissions:
   contents: read
@@ -44,7 +61,7 @@ jobs:
   # Fail fast on syntax/test problems before spending runner time on six platform builds.
   # --ignore-scripts skips the node-pty rebuild for Electron, which the tests do not need.
   lint:
-    runs-on: ${{ fromJSON(vars.PROMPTER_HOSTED_RUNNERS == '1' && '"ubuntu-24.04"' || '["self-hosted","linux-build"]') }}
+    runs-on: ${{ fromJSON(vars.PROMPTER_SELFHOSTED_LINUX == '1' && '["self-hosted","linux-build"]' || '"ubuntu-24.04"') }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -71,42 +88,88 @@ jobs:
         run: npm test
 
   preflight:
-    runs-on: ${{ fromJSON(vars.PROMPTER_HOSTED_RUNNERS == '1' && '"ubuntu-24.04"' || '["self-hosted","linux-build"]') }}
+    runs-on: ${{ fromJSON(vars.PROMPTER_SELFHOSTED_LINUX == '1' && '["self-hosted","linux-build"]' || '"ubuntu-24.04"') }}
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
+      channel: ${{ steps.tag.outputs.channel }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v6
         with:
           node-version: '22'
 
-      - name: Resolve release tag
+      # channel: prerelease | release | none. version: what the app is built as (no "v").
+      # tag: the release tag, v<version>.
+      - name: Resolve channel, version and tag
         id: tag
-        run: echo "tag=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
-
-      - name: Refuse to overwrite an existing published release
-        if: ${{ inputs.prerelease }}
         env:
           GH_TOKEN: ${{ secrets.PROMPTER_RELEASE_TOKEN || github.token }}
           REPO: ${{ env.RELEASE_REPO }}
-          TAG: ${{ steps.tag.outputs.tag }}
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          RUN_NUMBER: ${{ github.run_number }}
         run: |
-          # Match this version regardless of a leading "v" on the tag. Fail fast - before any
-          # installer is built - if it's already released to everyone. A draft or a pre-release
-          # of this version is ours to refresh.
-          published=$(gh api "repos/$REPO/releases" --paginate \
-            --jq "[.[] | select((.tag_name | ltrimstr(\"v\")) == env.TAG and .draft == false and .prerelease == false)] | length")
-          if [ "$published" -gt 0 ]; then
-            echo "::error::A published release for $TAG already exists in $REPO - refusing to overwrite."
+          set -euo pipefail
+          base=$(node -p "require('./package.json').version")
+          if ! echo "$base" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::package.json version '$base' must be a plain x.y.z (pre-release parts are added here)."
             exit 1
           fi
-          echo "No published release for $TAG - proceeding with builds."
+          if [ "$EVENT" = "push" ] && [ "$REF_TYPE" = "tag" ]; then
+            channel=release
+            if [ "$REF_NAME" != "v$base" ]; then
+              echo "::error::Tag $REF_NAME does not match package.json's version $base (expected v$base)."
+              exit 1
+            fi
+          elif [ "$EVENT" = "push" ]; then
+            channel=prerelease
+          else
+            channel="${INPUT_CHANNEL:-prerelease}"
+          fi
+          # Whether <version> already has a stable (published, not pre-release) release.
+          stable_exists() {
+            V="$1" gh api "repos/$REPO/releases" --paginate \
+              --jq '[.[] | select((.tag_name | ltrimstr("v")) == env.V and .draft == false and .prerelease == false)] | length' |
+              awk '{ n += $1 } END { exit !(n > 0) }'
+          }
+          case "$channel" in
+            release)
+              version="$base"
+              if stable_exists "$version"; then
+                echo "::error::A published release for $version already exists in $REPO - refusing to overwrite. Bump package.json's version."
+                exit 1
+              fi ;;
+            prerelease|none)
+              next="$base"
+              if stable_exists "$base"; then
+                IFS=. read -r ma mi pa <<< "$base"
+                next="$ma.$mi.$((pa + 1))"
+              fi
+              # One alphanumeric identifier with a fixed width: Squirrel's NuGet versions and
+              # semver then order these the same way (pre000099 < pre000100).
+              version="$next-pre$(printf '%06d' "$RUN_NUMBER")" ;;
+            *) echo "::error::Unknown channel '$channel'."; exit 1 ;;
+          esac
+          {
+            echo "channel=$channel"
+            echo "version=$version"
+            echo "tag=v$version"
+          } >> "$GITHUB_OUTPUT"
+          echo "Channel $channel, version $version, tag v$version." | tee -a "$GITHUB_STEP_SUMMARY"
 
   build-windows:
     needs: [lint, preflight]
+    # The x64 leg runs on our self-hosted signer. In a public repository only the owner's own
+    # pushes, tags and dispatches may reach it (there is no pull_request trigger at all).
+    if: ${{ github.repository_owner == 'roe69' && github.actor == 'roe69' && github.triggering_actor == 'roe69' }}
     runs-on: ${{ fromJSON(matrix.runner) }}
     # id-token: the OIDC token Google's workload identity pool trades for KMS sign rights. The
     # provider's attribute condition must accept roe69/prompter on the ref this runs from.
@@ -144,6 +207,8 @@ jobs:
           # lockfile marker below instead of a cache transfer. The default `git clean -ffdx`
           # would delete it; build output is swept explicitly before and after instead.
           clean: ${{ !matrix.selfhosted }}
+          # Nothing on the persistent runner keeps a token in .git/config.
+          persist-credentials: false
 
       # Before the build too: an always() sweep does not run if the runner process dies, and a
       # stale out/ or staging/ would be shipped, as would a leftover auth credentials file.
@@ -192,9 +257,10 @@ jobs:
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
 
-      # The in-app updater reads releases from the repository they are published to.
-      - name: Point the updater at the release repository
-        run: npm pkg set prompterUpdateRepo=${{ env.RELEASE_REPO }}
+      # The in-app updater reads releases from the repository they are published to, and
+      # compares the release tag with the version the app was built as.
+      - name: Set the build version and update repository
+        run: npm pkg set prompterUpdateRepo=${{ env.RELEASE_REPO }} version=${{ needs.preflight.outputs.version }}
 
       - name: Build Windows EXE (${{ matrix.arch }})
         run: npm run make:win:${{ matrix.arch }}
@@ -307,9 +373,10 @@ jobs:
       # Unsigned: forge.config.js only applies an ad-hoc signature (no Developer ID, no
       # notarization), and CSC_IDENTITY_AUTO_DISCOVERY=false keeps any identity in the runner's
       # keychain out of it.
-      # The in-app updater reads releases from the repository they are published to.
-      - name: Point the updater at the release repository
-        run: npm pkg set prompterUpdateRepo=${{ env.RELEASE_REPO }}
+      # The in-app updater reads releases from the repository they are published to, and
+      # compares the release tag with the version the app was built as.
+      - name: Set the build version and update repository
+        run: npm pkg set prompterUpdateRepo=${{ env.RELEASE_REPO }} version=${{ needs.preflight.outputs.version }}
 
       - name: Build ${{ matrix.arch }} macOS DMG
         run: npm run make:mac:${{ matrix.arch }}
@@ -369,8 +436,8 @@ jobs:
           # compiles it against Electron on each runner, so each arch builds natively.
           - arch: universal
             electron_arch: x64
-            runner: ${{ vars.PROMPTER_HOSTED_RUNNERS == '1' && '"ubuntu-24.04"' || '["self-hosted","linux-build"]' }}
-            selfhosted: ${{ vars.PROMPTER_HOSTED_RUNNERS != '1' }}
+            runner: ${{ vars.PROMPTER_SELFHOSTED_LINUX == '1' && '["self-hosted","linux-build"]' || '"ubuntu-24.04"' }}
+            selfhosted: ${{ vars.PROMPTER_SELFHOSTED_LINUX == '1' }}
             suffix: ''
           - arch: arm64
             electron_arch: arm64
@@ -443,9 +510,10 @@ jobs:
 
       # The tree is packed ONCE (one afterPack, one app.asar), checked, then AppImage, deb and rpm
       # are compressed from it in parallel, each into its own output directory.
-      # The in-app updater reads releases from the repository they are published to.
-      - name: Point the updater at the release repository
-        run: npm pkg set prompterUpdateRepo=${{ env.RELEASE_REPO }}
+      # The in-app updater reads releases from the repository they are published to, and
+      # compares the release tag with the version the app was built as.
+      - name: Set the build version and update repository
+        run: npm pkg set prompterUpdateRepo=${{ env.RELEASE_REPO }} version=${{ needs.preflight.outputs.version }}
 
       - name: Package the app tree (${{ matrix.arch }})
         id: pack
@@ -511,6 +579,10 @@ jobs:
             fi
             cp "$file" "staging/PrompterInstaller${suffix}.${ext}"
           done
+          # The unpacked tree as a tarball, files at its root, for per-user installs such as
+          # ~/.local/opt/Prompter that the updater replaces in place (install.js, linux-dir).
+          tar -czf "staging/PrompterInstaller${suffix}.tar.gz" --owner=0 --group=0 --numeric-owner \
+            -C "${{ steps.pack.outputs.unpacked }}" .
           echo "=== Staged Linux artifacts ==="
           ls -lh staging/
 
@@ -532,7 +604,7 @@ jobs:
     # release missing any platform's installer is a broken release.
     if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.build-windows.result == 'success' && needs.build-macos.result == 'success' && needs.build-linux.result == 'success' }}
     needs: [preflight, build-windows, build-macos, build-linux]
-    runs-on: ${{ fromJSON(vars.PROMPTER_HOSTED_RUNNERS == '1' && '"ubuntu-24.04"' || '["self-hosted","linux-build"]') }}
+    runs-on: ${{ fromJSON(vars.PROMPTER_SELFHOSTED_LINUX == '1' && '["self-hosted","linux-build"]' || '"ubuntu-24.04"') }}
     # contents: write lets GITHUB_TOKEN publish into this repository when no
     # PROMPTER_RELEASE_TOKEN is configured.
     permissions:
@@ -547,7 +619,7 @@ jobs:
       - name: Collect all installers
         run: |
           rm -rf bundle && mkdir -p bundle
-          find installers -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' -o -name 'squirrel-*' \) -exec cp {} bundle/ \;
+          find installers -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' -o -name '*.tar.gz' -o -name 'squirrel-*' \) -exec cp {} bundle/ \;
 
       - name: Require a full installer set
         run: |
@@ -558,6 +630,7 @@ jobs:
             PrompterInstaller.AppImage PrompterInstaller-arm64.AppImage \
             PrompterInstaller.deb PrompterInstaller-arm64.deb \
             PrompterInstaller.rpm PrompterInstaller-arm64.rpm \
+            PrompterInstaller.tar.gz PrompterInstaller-arm64.tar.gz \
             squirrel-x64-RELEASES squirrel-arm64-RELEASES; do
             if [ ! -f "bundle/$asset" ]; then
               echo "::error::Expected installer asset missing from bundle: $asset"
@@ -587,24 +660,21 @@ jobs:
       # instead of creating a second release for the same tag.
       - name: Replace assets in the existing draft or pre-release
         id: draft_sync
+        if: ${{ needs.preflight.outputs.channel != 'none' }}
         env:
           GH_TOKEN: ${{ secrets.PROMPTER_RELEASE_TOKEN || github.token }}
           REPO: ${{ env.RELEASE_REPO }}
           TAG: ${{ needs.preflight.outputs.tag }}
+          VERSION: ${{ needs.preflight.outputs.version }}
         run: |
           published=$(gh api "repos/$REPO/releases" --paginate \
-            --jq "[.[] | select((.tag_name | ltrimstr(\"v\")) == env.TAG and .draft == false and .prerelease == false)] | length")
+            --jq "[.[] | select((.tag_name | ltrimstr(\"v\")) == env.VERSION and .draft == false and .prerelease == false)] | length")
           if [ "$published" -gt 0 ]; then
-            if [ "${{ inputs.prerelease }}" = "true" ]; then
-              echo "::error::A published release for $TAG already exists in $REPO - refusing to overwrite."
-              exit 1
-            fi
-            echo "Published release for $TAG already exists - leaving drafts alone."
-            echo "synced=false" >> "$GITHUB_OUTPUT"
-            exit 0
+            echo "::error::A published release for $TAG already exists in $REPO - refusing to overwrite."
+            exit 1
           fi
           mapfile -t draft_ids < <(gh api "repos/$REPO/releases" --paginate \
-            --jq ".[] | select((.tag_name | ltrimstr(\"v\")) == env.TAG and (.draft == true or .prerelease == true)) | .id")
+            --jq ".[] | select((.tag_name | ltrimstr(\"v\")) == env.VERSION and (.draft == true or .prerelease == true)) | .id")
           if [ "${#draft_ids[@]}" -eq 0 ]; then
             echo "No existing draft or pre-release for $TAG."
             echo "synced=false" >> "$GITHUB_OUTPUT"
@@ -616,10 +686,9 @@ jobs:
             gh api -X DELETE "repos/$REPO/releases/$id"
           done
           echo "id=$keep" >> "$GITHUB_OUTPUT"
-          if [ "${{ inputs.prerelease }}" = "true" ]; then
-            gh api -X PATCH "repos/$REPO/releases/$keep" -F draft=true > /dev/null ||
-              echo "::warning::Could not take $TAG back to a draft - replacing its assets while it is public."
-          fi
+          gh api -X PATCH "repos/$REPO/releases/$keep" -F draft=true > /dev/null ||
+            echo "::warning::Could not take $TAG back to a draft - replacing its assets while it is public."
+
           echo "Replacing assets on $TAG (id=$keep)."
           assets=$(gh api "repos/$REPO/releases/$keep/assets" --paginate)
           for f in bundle/*; do
@@ -650,7 +719,7 @@ jobs:
           fi
           managed() {
             case "$1" in
-              PrompterInstaller*.exe|PrompterInstaller*.dmg|PrompterInstaller*.AppImage|PrompterInstaller*.deb|PrompterInstaller*.rpm) return 0 ;;
+              PrompterInstaller*.exe|PrompterInstaller*.dmg|PrompterInstaller*.AppImage|PrompterInstaller*.deb|PrompterInstaller*.rpm|PrompterInstaller*.tar.gz) return 0 ;;
               squirrel-*-RELEASES|squirrel-*.nupkg|sha256sums.txt) return 0 ;;
               *) return 1 ;;
             esac
@@ -677,7 +746,7 @@ jobs:
           echo "synced=true" >> "$GITHUB_OUTPUT"
 
       - name: Upload bundle for download
-        if: ${{ !inputs.prerelease && steps.draft_sync.outputs.synced != 'true' }}
+        if: ${{ needs.preflight.outputs.channel == 'none' }}
         uses: actions/upload-artifact@v7
         with:
           name: PrompterInstallers
@@ -688,7 +757,7 @@ jobs:
 
       - name: Draft release
         id: create
-        if: ${{ inputs.prerelease && steps.draft_sync.outputs.synced != 'true' }}
+        if: ${{ needs.preflight.outputs.channel != 'none' && steps.draft_sync.outputs.synced != 'true' }}
         uses: softprops/action-gh-release@v3
         with:
           repository: ${{ env.RELEASE_REPO }}
@@ -699,27 +768,40 @@ jobs:
           # releasing into this same repository).
           target_commitish: ${{ env.RELEASE_REPO == github.repository && github.sha || '' }}
           draft: true
+          prerelease: ${{ needs.preflight.outputs.channel == 'prerelease' }}
+          body: |
+            ${{ needs.preflight.outputs.channel == 'prerelease' && 'Pre-release: an automatic build of main, offered to the "Prerelease" update channel.' || 'Release.' }}
+            Built from ${{ github.sha }} (${{ github.ref_name }}), run ${{ github.run_number }}.
+          generate_release_notes: ${{ needs.preflight.outputs.channel == 'release' }}
           fail_on_unmatched_files: true
           files: bundle/**/*
 
-      - name: Publish as a pre-release
-        if: ${{ inputs.prerelease }}
+      # prerelease: offered only to the Prerelease channel, never /releases/latest.
+      # release: marked latest, offered to everyone.
+      - name: Publish
+        if: ${{ needs.preflight.outputs.channel != 'none' }}
         env:
           GH_TOKEN: ${{ secrets.PROMPTER_RELEASE_TOKEN || github.token }}
           REPO: ${{ env.RELEASE_REPO }}
           ID: ${{ steps.draft_sync.outputs.id || steps.create.outputs.id }}
+          CHANNEL: ${{ needs.preflight.outputs.channel }}
         run: |
           if [ -z "$ID" ]; then
             echo "::error::No release id to publish."
             exit 1
           fi
-          gh api -X PATCH "repos/$REPO/releases/$ID" -F draft=false -F prerelease=true -f make_latest=false \
-            --jq '"Published \(.tag_name) as a pre-release: \(.html_url)"'
+          if [ "$CHANNEL" = "prerelease" ]; then
+            gh api -X PATCH "repos/$REPO/releases/$ID" -F draft=false -F prerelease=true -f make_latest=false \
+              --jq '"Published \(.tag_name) as a pre-release: \(.html_url)"'
+          else
+            gh api -X PATCH "repos/$REPO/releases/$ID" -F draft=false -F prerelease=false -f make_latest=true \
+              --jq '"Published \(.tag_name) as the latest release: \(.html_url)"'
+          fi
 
   cleanup-artifacts:
     needs: package
     if: ${{ always() }}
-    runs-on: ${{ fromJSON(vars.PROMPTER_HOSTED_RUNNERS == '1' && '"ubuntu-24.04"' || '["self-hosted","linux-build"]') }}
+    runs-on: ${{ fromJSON(vars.PROMPTER_SELFHOSTED_LINUX == '1' && '["self-hosted","linux-build"]' || '"ubuntu-24.04"') }}
     permissions:
       actions: write
     steps:

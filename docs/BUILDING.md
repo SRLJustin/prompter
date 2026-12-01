@@ -17,14 +17,15 @@ Every release also carries `sha256sums.txt`.
 
 | Workflow | Trigger | What it does |
 | --- | --- | --- |
-| `build-all.yml` | manual (**prerelease** ticked by default) | `lint` (syntax check + unit tests) and `preflight` (version, refuses to overwrite a published release) run side by side. Then `build-windows`, `build-macos` and `build-linux` (two arches each). `package` requires all ten installers plus each Windows arch's Squirrel feed (`squirrel-<arch>-RELEASES`, `squirrel-<arch>-*-full.nupkg`, used by the in-app updater, see [UPDATES.md](UPDATES.md)), writes `sha256sums.txt` and publishes them as a **pre-release** for the `package.json` version. `cleanup-artifacts` deletes the intermediate artifacts. With **prerelease** unticked, the bundle is attached to the run instead (or, if a draft/pre-release for that version already exists, its assets are replaced). |
+| `build-all.yml` | push to `main` (not docs-only), push of a `v*` tag, manual (channel `prerelease`, `release` or `none`) | `lint` (syntax check + unit tests) and `preflight` (channel, version and tag; refuses to overwrite a published release) run side by side. Then `build-windows`, `build-macos` and `build-linux` (two arches each), each built as the release's version. `package` requires all twelve installers (including the Linux `.tar.gz` trees) plus each Windows arch's Squirrel feed (`squirrel-<arch>-RELEASES`, `squirrel-<arch>-*-full.nupkg`, used by the in-app updater, see [UPDATES.md](UPDATES.md)), writes `sha256sums.txt` and publishes. A push to `main` publishes the **pre-release** `v<next>-pre<run>`; a `v<version>` tag publishes the **release** `v<version>`, marked latest. With channel `none` the bundle is attached to the run instead. `cleanup-artifacts` deletes the intermediate artifacts. |
 | `build-exe.yml`, `build-dmg.yml`, `build-linux.yml` | manual | One platform only, unsigned, with a checksummed bundle attached to the run. Nothing is published. |
-| `prune-releases.yml` | daily, manual | Deletes the assets of published releases older than the newest 3. It keeps the releases, notes and tags, refuses to run if the newest release is incomplete, and previews only (dry run) on a manual run by default. |
+| `prune-releases.yml` | daily, manual | Deletes pre-releases (release and tag) beyond the newest 5, and the assets of published releases older than the newest 3. It keeps those releases, notes and tags, refuses to strip anything if the newest release is incomplete, and previews only (dry run) on a manual run by default. |
 
-To release: bump `version` in `package.json`, commit to `main`, and run **Build All Installers**.
-The pre-release is public but is not offered as "latest". To release it to everyone, untick
-**Set as a pre-release** on GitHub. Windows signing only works for refs that the Google Cloud
-provider accepts, so dispatch from `main` (see [SIGNING.md](SIGNING.md)).
+Every push to `main` becomes a pre-release, offered to the in-app **Prerelease** update channel.
+To release to everyone: set `version` in `package.json` (plain `x.y.z`), commit to `main`, then
+push the tag: `git tag v<version> && git push origin v<version>` (or run **Build All Installers**
+with channel `release`). Windows signing only works for refs that the Google Cloud provider
+accepts: `main` and `v*` tags (see [SIGNING.md](SIGNING.md)).
 
 ### node-pty
 
@@ -46,38 +47,32 @@ which launches the app, opens a terminal and loads a page in the browser pane.
 
 ## Runners
 
-The labels are the same as installer-src's:
+The repository is public, so GitHub-hosted runners cost nothing. Everything runs on them except
+the Windows x64 build, which EV-signs on our self-hosted signer:
 
 | Job | Runner |
 | --- | --- |
-| lint, preflight, package, cleanup, prune | `[self-hosted, linux-build]` |
-| Windows x64 | `[self-hosted, win-build]` |
-| Windows arm64 | `windows-11-vs2026-arm` (GitHub-hosted; `windows-11-arm` in `build-exe.yml`, as in installer-src) |
-| macOS x64 | `macos-15-intel` (GitHub-hosted) by default. Set `PROMPTER_MAC_X64_SELFHOSTED=1` to use installer-src's `["self-hosted", "macOS", "X64"]` (`macOS` in `build-dmg.yml`). |
+| lint, preflight, package, cleanup, prune | `ubuntu-24.04` (`[self-hosted, linux-build]` with `PROMPTER_SELFHOSTED_LINUX=1`) |
+| Windows x64 | `[self-hosted, win-build]` (`windows-latest` with `PROMPTER_HOSTED_RUNNERS=1`) |
+| Windows arm64 | `windows-11-vs2026-arm` (`windows-11-arm` in `build-exe.yml`, as in installer-src) |
+| macOS x64 | `macos-15-intel` by default. Set `PROMPTER_MAC_X64_SELFHOSTED=1` to use `["self-hosted", "macOS", "X64"]` (`macOS` in `build-dmg.yml`). |
 | macOS arm64 | `macos-15` |
-| Linux x64 | `[self-hosted, linux-build]` |
+| Linux x64 | `ubuntu-24.04` (`[self-hosted, linux-build]` with `PROMPTER_SELFHOSTED_LINUX=1`) |
 | Linux arm64 | `ubuntu-24.04-arm` |
 
-**Runners registered to roe69/prompter:** `portainer-prompter` (`[self-hosted, linux-build]`) and
-`win-prompter` (`[self-hosted, win-build]`). installer-src's runners belong to the RoeLite69 organization,
-and an organization runner cannot serve a repository under the personal account roe69. Without a matching
-runner, a job stays queued and never fails. Two cases follow from this:
+**Self-hosted runners and a public repository.** No workflow has a `pull_request` or
+`pull_request_target` trigger, so a fork's pull request runs nothing here. `build-all.yml` starts
+only from pushes to `main`, `v*` tags and manual dispatches, which need write access (the owner
+only), and the Windows build job also requires `github.actor` and `github.triggering_actor` to
+be `roe69`. The build therefore runs only the owner's own code on the signer, so one runner for
+build and signing is acceptable. If outside collaborators ever get write access, split the
+build onto a sandboxed runner as roesnip does (`house/windows/runner/setup-runner-sandboxed.ps1`).
 
-- **Linux x64** uses `[self-hosted, linux-build]`. Our runners are registered without GitHub's default
-  labels (no `Linux`/`X64`), so a job asking for `["self-hosted", "Linux", "X64"]` would never start here.
-- **GitHub-hosted jobs** (arm64 and macOS) bill the repository owner's account. If GitHub reports "recent
-  account payments have failed or your spending limit needs to be increased", those jobs never start;
-  fix billing for the owner account (Settings -> Billing & plans). The matrix has `fail-fast: false`, so
-  the self-hosted Windows x64 and Linux x64 builds still finish, but no release is published until every
-  platform builds.
-- **macOS x64** has no self-hosted runner for this repo. installer-src's Intel Mac mini is an
-  organization runner, and Remote Login is off on it, so it cannot be registered here yet. The job therefore
-  defaults to GitHub's `macos-15-intel`. After a Mac mini runner is registered to `roe69/prompter`, set the
-  repository variable `PROMPTER_MAC_X64_SELFHOSTED` to `1` to switch the job to
-  `["self-hosted", "macOS", "X64"]`.
-
-If the self-hosted runners are offline, set `PROMPTER_HOSTED_RUNNERS` to `1`. Every self-hosted label is then
-replaced with a GitHub-hosted image (`ubuntu-24.04` or `windows-latest`).
+**Runners registered to roe69/prompter:** `win-prompter` (`[self-hosted, win-build]`), and
+`portainer-prompter` (`[self-hosted, linux-build]`), now only used with
+`PROMPTER_SELFHOSTED_LINUX=1`. Our runners are registered without GitHub's default labels, so a
+job asking for `["self-hosted", "Linux", "X64"]` would never start here. Without a matching
+runner, a job stays queued and never fails.
 
 The self-hosted jobs keep `node_modules` between runs. They skip `npm ci` when
 `node_modules/.prompter-lock-hash` matches `scripts/lock-hash.js`, which hashes the lockfile
@@ -90,7 +85,9 @@ Set these under **Settings > Secrets and variables > Actions**. Names only. Neve
 
 | Kind | Name | Default | Purpose |
 | --- | --- | --- | --- |
-| Variable | `PROMPTER_HOSTED_RUNNERS` | unset | `1` runs everything on GitHub-hosted runners (see above). |
+| Variable | `PROMPTER_HOSTED_RUNNERS` | unset | `1` builds Windows x64 on `windows-latest` instead of the self-hosted signer (see above). |
+| Variable | `PROMPTER_SELFHOSTED_LINUX` | unset | `1` runs the Linux jobs on `[self-hosted, linux-build]` instead of `ubuntu-24.04`. |
+| Variable | `PROMPTER_KEEP_PRERELEASES` | `5` | How many pre-releases `prune-releases.yml` keeps on its scheduled run. |
 | Variable | `PROMPTER_MAC_X64_SELFHOSTED` | unset | `1` builds macOS x64 on `["self-hosted", "macOS", "X64"]` instead of `macos-15-intel`. Set it only when such a runner is registered to this repository. |
 | Variable | `PROMPTER_RELEASE_REPO` | this repository | `owner/name` of the repository releases are published into. installer-src publishes into a separate repository; this is the same mechanism. |
 | Secret | `PROMPTER_RELEASE_TOKEN` | the job's `GITHUB_TOKEN` | A token with Contents read/write on `PROMPTER_RELEASE_REPO`. Required only when that is another repository. (This is installer-src's `INSTALLER_RELEASE_TOKEN`.) |

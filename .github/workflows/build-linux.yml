@@ -1,7 +1,7 @@
 name: Build Linux
 
 # One platform only, mirroring installer-src's build-linux.yml. Publishes nothing.
-# PROMPTER_HOSTED_RUNNERS=1 swaps the self-hosted labels for GitHub's.
+# Linux runs on GitHub-hosted runners; PROMPTER_SELFHOSTED_LINUX=1 uses [self-hosted, linux-build].
 
 on:
   workflow_dispatch:
@@ -17,7 +17,7 @@ jobs:
         include:
           - arch: universal
             electron_arch: x64
-            runner: ${{ vars.PROMPTER_HOSTED_RUNNERS == '1' && '"ubuntu-24.04"' || '["self-hosted","linux-build"]' }}
+            runner: ${{ vars.PROMPTER_SELFHOSTED_LINUX == '1' && '["self-hosted","linux-build"]' || '"ubuntu-24.04"' }}
             suffix: ''
           - arch: arm64
             electron_arch: arm64
@@ -84,7 +84,7 @@ jobs:
 
   package:
     needs: build-linux
-    runs-on: ${{ fromJSON(vars.PROMPTER_HOSTED_RUNNERS == '1' && '"ubuntu-24.04"' || '["self-hosted","linux-build"]') }}
+    runs-on: ${{ fromJSON(vars.PROMPTER_SELFHOSTED_LINUX == '1' && '["self-hosted","linux-build"]' || '"ubuntu-24.04"') }}
     permissions:
       actions: write
     steps:

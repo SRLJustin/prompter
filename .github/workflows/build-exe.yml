@@ -12,6 +12,8 @@ permissions:
 
 jobs:
   build-windows:
+    # x64 runs on our self-hosted win-build runner: only the owner may start it.
+    if: ${{ github.repository_owner == 'roe69' && github.actor == 'roe69' && github.triggering_actor == 'roe69' }}
     runs-on: ${{ fromJSON(matrix.runner) }}
     strategy:
       matrix:
@@ -58,7 +60,7 @@ jobs:
 
   package:
     needs: build-windows
-    runs-on: ${{ fromJSON(vars.PROMPTER_HOSTED_RUNNERS == '1' && '"ubuntu-24.04"' || '["self-hosted","linux-build"]') }}
+    runs-on: ${{ fromJSON(vars.PROMPTER_SELFHOSTED_LINUX == '1' && '["self-hosted","linux-build"]' || '"ubuntu-24.04"') }}
     permissions:
       actions: write
     steps:
