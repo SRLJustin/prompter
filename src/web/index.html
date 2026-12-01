@@ -29,12 +29,11 @@
 </head>
 <body class="home">
 <aside id="side">
-  <div class="brand">
-    <svg class="logo" viewBox="0 0 64 64" aria-hidden="true"><rect class="lbg" width="64" height="64" rx="14"/><rect class="lcard back" x="11" y="15" width="34" height="24" rx="5"/><rect class="lcard" x="19" y="23" width="34" height="26" rx="5"/><path class="lprompt" d="M27 31l5 5-5 5M35 41h9"/></svg><span>Prompter</span><span class="sp"></span>
+  <div class="sidetop">
+    <button class="newbtn" id="newBtn" title="New session (Ctrl+K)"><span class="plus"><svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span>New Session</button>
+    <div class="search"><svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input id="search" data-ctx-field="search" placeholder="Search" autocomplete="off"></div>
     <button class="iconbtn" id="collapseBtn" title="Hide sidebar (Ctrl+B)"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>
   </div>
-  <button class="newbtn" id="newBtn"><span class="plus"><svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span>New session<span class="sp"></span><kbd>Ctrl K</kbd></button>
-  <div class="search"><svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input id="search" data-ctx-field="search" placeholder="Search sessions" autocomplete="off"></div>
   <div id="list" role="listbox" aria-label="Sessions"></div>
   <div id="sidefoot">
     <div class="seg viewseg" id="viewSeg" title="Switch view (Ctrl+`)">

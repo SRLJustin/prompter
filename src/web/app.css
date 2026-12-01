@@ -747,3 +747,18 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { box-shadow: 
 /* New session: a clear outlined button, not just text on the sidebar */
 .newbtn { border: 1px solid var(--border2); background: var(--surface); box-shadow: var(--shadow-sm); }
 .newbtn:hover { border-color: var(--accent); background: var(--hover); }
+
+/* Sidebar top: one row - New Session, Search, Hide sidebar (no title/logo) */
+.sidetop { display: flex; align-items: center; gap: 6px; padding: 10px 8px 8px; }
+.sidetop .newbtn { margin: 0; flex: none; padding: 5px 10px 5px 5px; gap: 7px; white-space: nowrap; font-size: 13px; }
+.sidetop .newbtn .plus { width: 20px; height: 20px; }
+.sidetop .search { margin: 0; flex: 1; min-width: 0; }
+.sidetop .search input { padding: 6px 8px 6px 28px; }
+.sidetop .search svg { top: 8px; }
+
+/* Categories: each group sits on its own subtle panel */
+#list { padding: 2px 8px 12px; }
+.group { margin: 8px 0 0; padding: 2px 3px 4px; background: var(--hover); border: 1px solid var(--border); border-radius: var(--pr-radius); }
+.group .ghead { padding: 6px 7px 4px; }
+.group .item:hover { background: var(--active); }
+.group .item.active { background: var(--active); }
