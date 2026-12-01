@@ -9,10 +9,12 @@
 // added / hidden repositories, favourites) lives in <dataDir>/git.json.
 
 const fs = require('fs');
+const crypto = require('crypto');
 const os = require('os');
 const path = require('path');
 const { run, GitError } = require('./run');
 const P = require('./parse');
+const { watchRepo } = require('./watch');
 
 const SKIP_DIRS = new Set(['node_modules', '.git', '.cache', 'dist', 'out', 'build', 'target', 'vendor', '__pycache__']);
 const NET_TIMEOUT = 180000, LONG_TIMEOUT = 120000, CLONE_TIMEOUT = 15 * 60000;
@@ -27,7 +29,8 @@ const forbidden = msg => new GitError(msg, { status: 403 });
 
 function isDir(p) { try { return fs.statSync(p).isDirectory(); } catch { return false; } }
 function real(p) { try { return fs.realpathSync(p); } catch { return null; } }
-function hasGit(dir) { try { const s = fs.statSync(path.join(dir, '.git')); return s.isDirectory() || s.isFile(); } catch { return false; } }
+// A .git folder only counts when it holds a HEAD (an empty or half-deleted .git is not a repository).
+function hasGit(dir) { try { const s = fs.statSync(path.join(dir, '.git')); return s.isFile() || (s.isDirectory() && fs.existsSync(path.join(dir, '.git', 'HEAD'))); } catch { return false; } }
 
 /** The git dir's config file for a work tree (handles .git files of worktrees and submodules). */
 function configFile(dir) {
@@ -81,10 +84,10 @@ function createGitService({ dataDir, sessionFolders = () => [] }) {
 
   // ---------------------------------------------------------------- discovery
   /** Parent folders of the folders Prompter sessions use (e.g. ~/code for ~/code/app). */
-  function defaultRoots() {
+  function defaultRoots(folders = sessionFolders()) {
     const home = os.homedir();
     const out = new Set();
-    for (const cwd of sessionFolders()) {
+    for (const cwd of folders) {
       if (!cwd || !path.isAbsolute(cwd) || /[\\/]scratch-workspaces[\\/]/.test(cwd) || cwd.startsWith(path.join(dataDir, 'scratch'))) continue;
       const top = findTop(cwd);
       const parent = path.dirname(top || cwd);
@@ -94,18 +97,21 @@ function createGitService({ dataDir, sessionFolders = () => [] }) {
     }
     return [...out].filter(isDir).sort();
   }
-  function roots() { return state.roots || defaultRoots(); }
+  function roots(folders) { return state.roots || defaultRoots(folders); }
   function findTop(dir) {
     let d = dir;
     for (let i = 0; i < 40 && d; i++) { if (hasGit(d)) return d; const up = path.dirname(d); if (up === d) break; d = up; }
     return null;
   }
 
-  let cache = null; // { at, repos: Map(path -> record) }
+  let cache = null; // { at, repos: Map(path -> record), roots }
   function scan() {
     const found = new Map();
     const add = dir => { const r = real(dir); if (r && !found.has(r) && hasGit(r)) found.set(r, repoRecord(r)); };
-    for (const root of roots()) {
+    // Listing sessions reads every transcript folder: once per scan, not once per use.
+    const folders = sessionFolders();
+    const rootList = roots(folders);
+    for (const root of rootList) {
       if (!isDir(root)) continue;
       if (hasGit(root)) add(root);
       let ents = []; try { ents = fs.readdirSync(root, { withFileTypes: true }); } catch {}
@@ -115,20 +121,30 @@ function createGitService({ dataDir, sessionFolders = () => [] }) {
         if (hasGit(d)) add(d);
       }
     }
-    for (const cwd of sessionFolders()) { const t = cwd && isDir(cwd) ? findTop(cwd) : null; if (t) add(t); }
+    for (const cwd of folders) { const t = cwd && isDir(cwd) ? findTop(cwd) : null; if (t) add(t); }
     for (const p of state.added) if (isDir(p)) add(p);
     const removed = new Set(state.removed);
     for (const p of [...found.keys()]) if (removed.has(p) && !state.added.includes(p)) found.delete(p);
-    cache = { at: Date.now(), repos: found };
+    cache = { at: Date.now(), repos: found, roots: rootList };
     return found;
   }
-  function repos(refresh) { if (refresh || !cache || Date.now() - cache.at > 15000) scan(); return cache.repos; }
-
+  // A stale list is served as is and rescanned after the response, so a request never waits on
+  // a scan of the folders (only the first one, or an explicit refresh, does).
+  let rescanQueued = false;
+  function repos(refresh) {
+    if (refresh || !cache) scan();
+    else if (Date.now() - cache.at > 30000 && !rescanQueued) { rescanQueued = true; setImmediate(() => { rescanQueued = false; try { scan(); } catch {} }); }
+    return cache.repos;
+  }
+  const realCache = new Map();
   /** The real path of a repository Prompter knows, or a 403. */
   function known(p) {
     if (typeof p !== 'string' || !p || p.length > 4096 || !path.isAbsolute(p)) throw bad('repo must be an absolute path');
-    const r = real(p);
-    if (r && repos().has(r)) return r;
+    const list = repos();
+    if (list.has(p)) return p;
+    const r = realCache.get(p) || real(p);
+    if (r) { if (realCache.size > 500) realCache.clear(); realCache.set(p, r); }
+    if (r && list.has(r)) return r;
     if (r && repos(true).has(r)) return r;
     throw forbidden('not a repository in the Git view (add it first)');
   }
@@ -158,7 +174,10 @@ function createGitService({ dataDir, sessionFolders = () => [] }) {
     return next;
   }
 
-  const git = (repo, args, o = {}) => run('git', ['-c', 'core.quotepath=false', '-c', 'color.ui=false', ...args], { cwd: repo, ...o });
+  // --no-optional-locks: reads (status above all) never take index.lock, so they can't collide
+  // with an agent's or a terminal's git commands, and never rewrite the index (which would wake
+  // the repository watcher for nothing).
+  const git = (repo, args, o = {}) => run('git', ['--no-optional-locks', '-c', 'core.quotepath=false', '-c', 'color.ui=false', ...args], { cwd: repo, ...o });
   const gh = (repo, args, o = {}) => run('gh', args, { cwd: repo || os.homedir(), ...o });
   const out = async (repo, args, o) => (await git(repo, args, o)).stdout;
 
@@ -166,9 +185,12 @@ function createGitService({ dataDir, sessionFolders = () => [] }) {
 
   // ---------------------------------------------------------------- repository list
   async function summary(repo) {
-    const head = (await git(repo, ['symbolic-ref', '--short', '-q', 'HEAD'], { okCodes: [0, 1, 128], timeout: 10000 }).catch(() => ({ stdout: '' }))).stdout.trim();
+    const [h, ab] = await Promise.all([
+      git(repo, ['symbolic-ref', '--short', '-q', 'HEAD'], { okCodes: [0, 1, 128], timeout: 10000 }).catch(() => ({ stdout: '' })),
+      git(repo, ['rev-list', '--left-right', '--count', 'HEAD...@{upstream}'], { okCodes: [0, 128], timeout: 10000 }).catch(() => null),
+    ]);
+    const head = h.stdout.trim();
     let ahead = 0, behind = 0, upstream = false;
-    const ab = await git(repo, ['rev-list', '--left-right', '--count', 'HEAD...@{upstream}'], { okCodes: [0, 128], timeout: 10000 }).catch(() => null);
     if (ab && ab.code === 0) { const [a, b] = ab.stdout.trim().split(/\s+/).map(Number); ahead = a || 0; behind = b || 0; upstream = true; }
     return { branch: head || null, detached: !head, ahead, behind, upstream };
   }
@@ -179,7 +201,7 @@ function createGitService({ dataDir, sessionFolders = () => [] }) {
       const work = async () => { while (i < list.length) { const r = list[i++]; try { Object.assign(r, await summary(r.path)); } catch { r.branch = null; } } };
       await Promise.all(Array.from({ length: Math.min(8, list.length) }, work));
     }
-    return { repos: list, favourites: state.favourites.filter(p => list.some(r => r.path === p)), roots: roots(), customRoots: state.roots != null };
+    return { repos: list, favourites: state.favourites.filter(p => list.some(r => r.path === p)), roots: cache.roots, customRoots: state.roots != null };
   }
   async function addRepo(p) {
     if (typeof p !== 'string' || !path.isAbsolute(p) || !isDir(p)) throw bad('choose an existing folder (absolute path)');
@@ -229,13 +251,34 @@ function createGitService({ dataDir, sessionFolders = () => [] }) {
   }
 
   // ---------------------------------------------------------------- changes
-  async function status(repoPath) {
+  const gitDirs = new Map(); // repo -> { gd, common }
+  async function dirsOf(repo) {
+    let d = gitDirs.get(repo);
+    if (!d) {
+      const [gd, common] = (await out(repo, ['rev-parse', '--git-dir', '--git-common-dir'])).trim().split(/\r?\n/);
+      d = { gd: path.resolve(repo, gd), common: path.resolve(repo, common || gd) };
+      gitDirs.set(repo, d);
+    }
+    return d;
+  }
+  /**
+   * Working tree status, plus when the repository was last fetched. `since` is the `sig` of a
+   * status the caller already has: when nothing changed only { unchanged, sig, fetchedAt } comes
+   * back, so polling a repository with thousands of changed files stays cheap.
+   */
+  async function status(repoPath, { since = null } = {}) {
     const repo = known(repoPath);
-    const s = P.parseStatusV2(await out(repo, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all'], { timeout: 60000 }));
-    const gitDir = (await out(repo, ['rev-parse', '--git-dir'])).trim();
-    const gd = path.resolve(repo, gitDir);
-    const ex = f => fs.existsSync(path.join(gd, f));
-    s.state = ex('MERGE_HEAD') ? 'merging' : ex('rebase-merge') || ex('rebase-apply') ? 'rebasing' : ex('CHERRY_PICK_HEAD') ? 'cherry-picking' : ex('REVERT_HEAD') ? 'reverting' : null;
+    const [raw, dirs] = await Promise.all([
+      out(repo, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all'], { timeout: 60000 }),
+      dirsOf(repo),
+    ]);
+    const ex = f => fs.existsSync(path.join(dirs.gd, f));
+    const state = ex('MERGE_HEAD') ? 'merging' : ex('rebase-merge') || ex('rebase-apply') ? 'rebasing' : ex('CHERRY_PICK_HEAD') ? 'cherry-picking' : ex('REVERT_HEAD') ? 'reverting' : null;
+    let fetchedAt = null; try { fetchedAt = fs.statSync(path.join(dirs.common, 'FETCH_HEAD')).mtimeMs; } catch {}
+    const sig = crypto.createHash('sha1').update(raw).update('\0' + (state || '')).digest('hex').slice(0, 20);
+    if (since && since === sig) return { unchanged: true, sig, fetchedAt };
+    const s = P.parseStatusV2(raw);
+    s.state = state; s.sig = sig; s.fetchedAt = fetchedAt;
     s.repo = repoRecord(repo);
     return s;
   }
@@ -340,9 +383,12 @@ function createGitService({ dataDir, sessionFolders = () => [] }) {
     const n = Math.max(1, Math.min(500, Number(limit) || 100)), s = Math.max(0, Math.min(1e6, Number(skip) || 0));
     const args = ['log', `--format=${P.LOG_FORMAT}`, '-n', String(n), '--skip', String(s), 'HEAD'];
     if (file) args.push('--', rel(repo, file));
-    const commits = P.parseLog(await out(repo, args, { timeout: 60000 }));
     // Which commits are on the upstream already (GitHub Desktop marks unpushed ones).
-    const ab = await git(repo, ['rev-list', '@{upstream}..HEAD'], { okCodes: [0, 128] }).catch(() => null);
+    const [text, ab] = await Promise.all([
+      out(repo, args, { timeout: 60000 }),
+      git(repo, ['rev-list', '@{upstream}..HEAD'], { okCodes: [0, 128] }).catch(() => null),
+    ]);
+    const commits = P.parseLog(text);
     const unpushed = new Set(ab && ab.code === 0 ? ab.stdout.split('\n').filter(Boolean) : []);
     for (const c of commits) c.unpushed = unpushed.has(c.sha);
     return { commits, upstream: !!(ab && ab.code === 0) };
@@ -450,8 +496,8 @@ function createGitService({ dataDir, sessionFolders = () => [] }) {
   }
   async function lastFetched(repoPath) {
     const repo = known(repoPath);
-    const gd = path.resolve(repo, (await out(repo, ['rev-parse', '--git-common-dir'])).trim());
-    try { return fs.statSync(path.join(gd, 'FETCH_HEAD')).mtimeMs; } catch { return null; }
+    const { common } = await dirsOf(repo);
+    try { return fs.statSync(path.join(common, 'FETCH_HEAD')).mtimeMs; } catch { return null; }
   }
 
   // ---------------------------------------------------------------- identity and accounts
@@ -461,12 +507,22 @@ function createGitService({ dataDir, sessionFolders = () => [] }) {
   }
   async function identity(repoPath) {
     const repo = repoPath ? known(repoPath) : null;
-    const global = { name: await cfg(null, 'global', 'user.name'), email: await cfg(null, 'global', 'user.email') };
-    const local = repo ? { name: await cfg(repo, 'local', 'user.name'), email: await cfg(repo, 'local', 'user.email') } : { name: null, email: null };
+    const [gn, ge, ln, le] = await Promise.all([
+      cfg(null, 'global', 'user.name'), cfg(null, 'global', 'user.email'),
+      repo ? cfg(repo, 'local', 'user.name') : null, repo ? cfg(repo, 'local', 'user.email') : null,
+    ]);
+    const global = { name: gn, email: ge }, local = { name: ln, email: le };
     return { global, local, effective: { name: local.name || global.name, email: local.email || global.email }, isLocal: !!(local.name || local.email) };
   }
-  async function setIdentity(repoPath, { scope, name, email }) {
+  async function setIdentity(repoPath, { scope, name, email, clear = false }) {
     if (scope !== 'local' && scope !== 'global') throw bad('scope must be local or global');
+    // clear: drop this repository's own name and email so the global ones apply again.
+    if (clear === true) {
+      if (scope !== 'local') throw bad('only a repository identity can be cleared');
+      const repo = known(repoPath);
+      for (const k of ['user.name', 'user.email']) await git(repo, ['config', '--local', '--unset-all', k], { okCodes: [0, 5] });
+      return identity(repoPath);
+    }
     const repo = scope === 'local' ? known(repoPath) : (repoPath ? known(repoPath) : os.homedir());
     const n = String(name || '').trim(), e = String(email || '').trim();
     if (!n || n.length > 200 || /[\r\n\0<>]/.test(n)) throw bad('enter a name (one line)');
@@ -584,13 +640,73 @@ function createGitService({ dataDir, sessionFolders = () => [] }) {
     return addRepo(dest);
   }
 
+  // ---------------------------------------------------------------- avatars
+  // GitHub profile pictures for the account picker and the commit box. The page may not load
+  // remote images (its CSP keeps transcripts from pinging other servers), so they are fetched
+  // here, once a day per login, and handed over as data: URLs. Cached in <dataDir>/avatars.
+  const AVATAR_TTL = 24 * 3600e3, AVATAR_MAX = 256 * 1024;
+  const avatarMem = new Map(); // login -> { at, data }
+  const avatarInflight = new Map();
+  async function avatar(login) {
+    if (typeof login !== 'string' || !LOGIN_RE.test(login)) throw bad('bad login');
+    const key = login.toLowerCase();
+    const m = avatarMem.get(key);
+    if (m && Date.now() - m.at < AVATAR_TTL) return { data: m.data };
+    if (avatarInflight.has(key)) return avatarInflight.get(key);
+    const dir = path.join(dataDir, 'avatars'), file = path.join(dir, key + '.json');
+    const job = (async () => {
+      try {
+        const disk = JSON.parse(fs.readFileSync(file, 'utf8'));
+        if (Date.now() - disk.at < AVATAR_TTL) { avatarMem.set(key, disk); return { data: disk.data }; }
+      } catch {}
+      let data = null;
+      try {
+        const r = await fetch(`https://github.com/${encodeURIComponent(login)}.png?size=80`, { redirect: 'follow', signal: AbortSignal.timeout(8000) });
+        const type = String(r.headers.get('content-type') || '').split(';')[0];
+        if (r.ok && /^image\/(png|jpeg|gif|webp)$/.test(type)) {
+          const buf = Buffer.from(await r.arrayBuffer());
+          if (buf.length <= AVATAR_MAX) data = `data:${type};base64,${buf.toString('base64')}`;
+        }
+      } catch { /* offline: the page shows the initial */ }
+      const rec = { at: Date.now(), data };
+      avatarMem.set(key, rec);
+      if (data) { try { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(file, JSON.stringify(rec)); } catch {} }
+      return { data };
+    })().finally(() => avatarInflight.delete(key));
+    avatarInflight.set(key, job);
+    return job;
+  }
+
+  // ---------------------------------------------------------------- live changes
+  // One watcher per repository, shared by every window subscribed to it; the last one leaving
+  // stops it (see watch.js).
+  const live = new Map(); // repo -> { w, subs: Set }
+  /** Subscribe to change notices for a repository. Returns { close(), started, info() }. */
+  async function subscribe(repoPath, fn) {
+    const repo = known(repoPath);
+    const dirs = await dirsOf(repo);
+    let e = live.get(repo);
+    if (!e) {
+      e = { subs: new Set() };
+      e.w = watchRepo(repo, dirs, ev => { for (const f of e.subs) { try { f(ev); } catch {} } });
+      live.set(repo, e);
+    }
+    e.subs.add(fn);
+    let open = true;
+    return {
+      started: e.w.started, info: () => e.w.info(),
+      close() { if (!open) return; open = false; e.subs.delete(fn); if (!e.subs.size && live.get(repo) === e) { e.w.close(); live.delete(repo); } },
+    };
+  }
+
   return {
+    subscribe, watching: () => [...live.keys()],
     listRepos, addRepo, removeRepo, setFavourite, setRoots, openPath, defaultRoots, known,
     status, fileDiff, commit, discard, ignore,
     log, commitInfo, commitDiff, revert,
     branches, checkout, createBranch, deleteBranch, merge,
     fetch: fetchRepo, pull, push, lastFetched,
-    identity, setIdentity, accounts, switchAccount, emails,
+    identity, setIdentity, accounts, switchAccount, emails, avatar,
     runs, runDetail, jobLog, rerun, cancelRun, prs, checkoutPr, remoteOwners, remoteRepos, clone,
     _state: () => state,
   };

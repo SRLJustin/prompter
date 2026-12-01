@@ -348,7 +348,7 @@ const CM = (() => {
     if (!r || !r.items.some(actionable)) return false;
     closeMenus(); // dropups, slash list and any open context menu
     const invoker = o.invoker || (document.activeElement !== document.body ? document.activeElement : null) || target;
-    st = { levels: [], ctx, invoker, subject: r.subject, native: false };
+    st = { levels: [], ctx, invoker, subject: r.subject, native: false, ownInvoker: !!o.invoker };
     if (r.subject && r.subject.classList) r.subject.classList.add('ctx-target');
     if (invoker && invoker.hasAttribute && invoker.hasAttribute('aria-haspopup')) invoker.setAttribute('aria-expanded', 'true');
     const el = root();
@@ -413,7 +413,17 @@ const CM = (() => {
   // Long-press fallback for touch screens whose browser doesn't fire contextmenu.
   const touchState = { timer: null, x: 0, y: 0, fired: false, target: null };
   function onPointerDown(e) {
-    if (st && !e.target.closest('.ctxmenu')) close({ refocus: false });
+    if (st && !e.target.closest('.ctxmenu')) {
+      // Pressing the button that opened this menu closes it, and that press's click is
+      // swallowed so the button doesn't open the menu again: dropdown buttons toggle.
+      const inv = st.ownInvoker ? st.invoker : null;
+      close({ refocus: false });
+      if (inv && inv.contains && inv.contains(e.target) && e.button === 0) {
+        const swallow = ev => { if (inv.contains(ev.target)) { ev.stopPropagation(); ev.preventDefault(); } };
+        document.addEventListener('click', swallow, { capture: true, once: true });
+        setTimeout(() => document.removeEventListener('click', swallow, true), 1000);
+      }
+    }
     if (e.pointerType !== 'touch' || isEditable(e.target)) return;
     clearTimeout(touchState.timer);
     Object.assign(touchState, { x: e.clientX, y: e.clientY, target: e.target, fired: false });

@@ -3,8 +3,7 @@
  * from theme tokens (themes.css). */
 
 /* ---------- mode switch and visibility ---------- */
-.modeseg button { padding: 6px 0; font-size: 12.5px; }
-.modeseg svg { width: 14px; height: 14px; }
+.modeseg button .lbl { display: none; }
 #gitSide, #gitMain { display: none; }
 body.gitmode #gitSide { display: flex; }
 body.gitmode #gitMain { display: flex; }
@@ -13,14 +12,13 @@ body.gitmode #main, body.gitmode #list, body.gitmode #side .sidetop, body.gitmod
 
 /* ---------- sidebar: repositories ---------- */
 #gitSide { flex: 1; min-height: 0; flex-direction: column; }
-.gside-top { display: flex; align-items: center; gap: 2px; padding: 10px 6px 4px 0; }
-.gside-top .search { flex: 1; margin: 0 2px 0 8px; }
-#gitRepoList { overflow-y: auto; flex: 1; padding: 2px 6px 12px; }
-.grepo svg.i:first-child { width: 14px; height: 14px; color: var(--muted); }
-.grepo .t small { margin-left: 6px; color: var(--muted); font-size: 11px; font-weight: 400; }
+.gside-top { display: flex; align-items: center; gap: 6px; padding: 10px 8px 0; }
+.gside-top .search { flex: 1; min-width: 0; margin: 0; }
+.gside-top .search input { height: 32px; box-sizing: border-box; padding: 0 8px 0 30px; border-color: var(--border2); }
+.gside-top .iconbtn { flex: none; width: 32px; height: 32px; border-radius: var(--pr-radius-sm); }
+#gitRepoList { overflow-y: auto; flex: 1; padding: 0 8px 12px; }
 .grepo .gstar, .ghead .gstar { width: 12px; height: 12px; color: var(--gold); fill: currentColor; }
 .ghead .gstar { margin-right: 4px; vertical-align: -1px; }
-.grepo:hover .gab, .grepo:hover .gstar { display: none; }
 .gab { display: inline-flex; align-items: center; gap: 1px; font-size: 11px; color: var(--text2); flex: none; }
 .gab svg { width: 11px; height: 11px; }
 .gempty-side { padding: 16px 10px; font-size: 12.5px; color: var(--muted); line-height: 1.6; }
@@ -28,6 +26,17 @@ body.gitmode #main, body.gitmode #list, body.gitmode #side .sidetop, body.gitmod
 
 /* ---------- main area ---------- */
 #gitMain { flex: 1; min-height: 0; min-width: 0; flex-direction: column; background: var(--bg); }
+/* Loading states: a spinner above its label, centred in whatever pane it fills. */
+.gload { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 32px 16px; min-height: 140px; box-sizing: border-box; color: var(--muted); font-size: 12.5px; text-align: center; }
+.gload .gspin { width: 20px; height: 20px; border-width: 2px; }
+.gleftbody > .gload { height: 100%; }
+.gright > .gload, .gcdiff > .gload, .gjobs > .gload { flex: 1; }
+.gcfiles > .gload { height: 100%; min-height: 0; padding: 16px 8px; }
+.gpop-list > .gload { min-height: 120px; padding: 20px 12px; gap: 10px; }
+.gpop-list > .gload .gspin { width: 16px; height: 16px; }
+.gspin { display: inline-block; flex: none; width: 14px; height: 14px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--muted) 30%, transparent); border-top-color: var(--accent); animation: gspin .7s linear infinite; }
+.gspin.sm { width: 9px; height: 9px; border-width: 1.5px; vertical-align: -1px; }
+.gcount:has(.gspin) { background: none; padding: 0 2px; }
 .gtoolbar { display: flex; align-items: stretch; border-bottom: 1px solid var(--border); background: var(--side); min-height: 52px; padding-right: 8px; gap: 0; }
 .gtoolbar > .sp { flex: 1; }
 .gtb { display: flex; align-items: center; gap: 10px; padding: 6px 14px; border-right: 1px solid var(--border); min-width: 110px; flex: 0 1 230px; text-align: left; color: var(--text); }
@@ -44,7 +53,6 @@ body.gitmode #main, body.gitmode #list, body.gitmode #side .sidetop, body.gitmod
 .gtb-more .chev { width: 12px; height: 12px; transform: rotate(90deg); }
 .gtoolbar > .chip { align-self: center; margin-right: 6px; white-space: nowrap; flex: none; }
 @media (max-width: 1280px) { .gtoolbar > .chip .lbl { display: none; } }
-.gtb.gacct { border-right: 0; border-left: 1px solid var(--border); flex: 0 1 230px; }
 body.collapsed .gtoolbar { padding-left: 48px; }
 @keyframes gspin { to { transform: rotate(360deg); } }
 
@@ -56,7 +64,9 @@ body.collapsed .gtoolbar { padding-left: 48px; }
 .gtabs button.on { color: var(--text); font-weight: 600; border-bottom-color: var(--accent); }
 .gcount { font-size: 11px; font-weight: 500; padding: 0 6px; border-radius: var(--pr-radius-pill); background: var(--active); color: var(--text2); }
 .gcount:empty { display: none; }
-.gleftbody { flex: 1; overflow-y: auto; min-height: 0; outline: none; }
+.gleftbody { flex: 1; overflow-y: auto; min-height: 0; outline: none; position: relative; overflow-anchor: none; }
+.gfiles { position: relative; }
+.gfwin { will-change: transform; }
 .gright { flex: 1; min-width: 0; overflow: auto; display: flex; flex-direction: column; }
 .gpad { padding: 14px; }
 .gdim { color: var(--muted); }
@@ -73,7 +83,7 @@ svg.i.big { width: 40px; height: 40px; color: var(--muted); stroke-width: 1.4; }
 .gcb { display: inline-grid; place-items: center; flex: none; cursor: pointer; }
 .gcb input, .gcheck input { accent-color: var(--accent); margin: 0; cursor: pointer; }
 .gcheck { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text2); cursor: pointer; }
-.gfile { display: flex; align-items: center; gap: 8px; padding: 4px 10px; font-size: 12.5px; cursor: pointer; color: var(--text); border-bottom: 1px solid transparent; }
+.gfile { display: flex; align-items: center; gap: 8px; height: 26px; box-sizing: border-box; padding: 0 10px; font-size: 12.5px; cursor: pointer; color: var(--text); border-bottom: 1px solid transparent; }
 .gfile:hover { background: var(--hover); }
 .gfile.sel { background: var(--active); }
 .gfile .t { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -87,12 +97,19 @@ svg.i.big { width: 40px; height: 40px; color: var(--muted); stroke-width: 1.4; }
 /* commit box */
 .gcommit { border-top: 1px solid var(--border); padding: 10px; display: none; flex-direction: column; gap: 8px; background: var(--side); }
 #gitMain.tab-changes .gcommit { display: flex; }
-.gcommit-row { display: flex; gap: 8px; align-items: center; }
+.gwho { display: flex; align-items: center; gap: 8px; width: 100%; padding: 4px 6px 4px 4px; margin: -2px 0 -2px; border-radius: var(--pr-radius-sm); text-align: left; color: var(--text); min-width: 0; }
+.gwho:hover, .gwho[aria-expanded="true"] { background: var(--hover); }
+.gwho-t { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
+.gwho-t b { font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gwho-t small { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gwho .gtag { margin-left: 0; flex: none; }
+.gwho .chev { width: 12px; height: 12px; transform: rotate(-90deg); opacity: .6; flex: none; }
+.gwho.warn .gavatar { background: color-mix(in srgb, var(--warn) 22%, transparent); color: var(--warn); }
+.gwho.warn .gwho-t b { color: var(--warn); }
 .gavatar { width: 28px; height: 28px; border-radius: var(--pr-radius-pill); display: grid; place-items: center; background: var(--accentSoft); color: var(--accentText); font-size: 12px; font-weight: 600; flex: none; }
-.gavatar:hover { box-shadow: var(--focus); }
-.gcommit input, .gcommit textarea, .gfield input, .gfield select, .gfield textarea, .gid select, .gclone-top select, .gclone-top input {
+.gcommit input, .gcommit textarea, .gfield input, .gfield select, .gfield textarea, .gclone-top select, .gclone-top input {
   width: 100%; padding: 6px 9px; border: 1px solid var(--border); border-radius: var(--pr-radius-sm); background: var(--inset); outline: none; font-size: 13px; color: var(--text); }
-.gcommit input:focus, .gcommit textarea:focus, .gfield input:focus, .gfield select:focus, .gfield textarea:focus, .gid select:focus { border-color: var(--accent); }
+.gcommit input:focus, .gcommit textarea:focus, .gfield input:focus, .gfield select:focus, .gfield textarea:focus { border-color: var(--accent); }
 .gcommit textarea { resize: vertical; min-height: 54px; font: 13px/1.45 var(--sans); }
 .gcommit-btn { padding: 8px 10px; border-radius: var(--pr-radius-sm); background: var(--accent); color: var(--onAccent); font-size: 13px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .gcommit-btn:disabled { opacity: .45; }
@@ -183,13 +200,47 @@ svg.i.big { width: 40px; height: 40px; color: var(--muted); stroke-width: 1.4; }
 .gbr:hover .more { display: grid; }
 .gbr:hover .ago { display: none; }
 .gbr .more:hover { background: var(--active); color: var(--text); }
-.gid { padding: 6px 12px 12px; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; }
-.gid .mh { padding: 8px 0 0; }
-.gid-row { display: flex; gap: 6px; align-items: center; }
-.gid-row select { flex: 1; }
-.gid-actions { display: flex; align-items: center; gap: 8px; }
-.gid-actions .seg button { padding: 4px 10px; flex: none; }
-.gid-cur { border-top: 1px solid var(--border); padding-top: 8px; }
+/* Identity popover: who you are (avatar, name, email, GitHub account), a two-row form, scope,
+   then any notes as compact callouts. */
+.gid { display: flex; flex-direction: column; overflow-y: auto; font-size: 12.5px; }
+.gid-head { display: flex; align-items: center; gap: 10px; padding: 12px 12px 10px; border-bottom: 1px solid var(--border); }
+.gid-who { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.3; }
+.gid-who b { font-size: 13px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gid-who small { color: var(--muted); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gid-acct { display: inline-flex; align-items: center; gap: 6px; flex: none; max-width: 160px; height: 28px; padding: 0 8px 0 3px; border: 1px solid var(--border2); border-radius: var(--pr-radius-pill); background: var(--inset); color: var(--text); font-size: 12px; font-weight: 500; }
+.gid-acct:hover, .gid-acct.open { background: var(--hover); border-color: color-mix(in srgb, var(--accent) 45%, var(--border2)); }
+.gid-acct > span:not(.avatar) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gid-acct > svg.i:not(.chev) { width: 13px; height: 13px; margin-left: 3px; color: var(--muted); }
+.gid-acct .chev { width: 11px; height: 11px; transform: rotate(90deg); opacity: .6; flex: none; transition: transform .12s; }
+.gid-acct.open .chev { transform: rotate(-90deg); }
+.gid-accts { display: flex; flex-direction: column; padding: 4px; border-bottom: 1px solid var(--border); background: var(--inset); }
+.gid-arow { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: var(--pr-radius-sm); text-align: left; color: var(--text); font-size: 12.5px; }
+button.gid-arow:hover { background: var(--hover); }
+.gid-arow .t { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 6px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.gid-arow small { color: var(--muted); font-size: 11px; }
+.gid-arow > svg { width: 14px; height: 14px; flex: none; color: var(--accent); }
+.gid-arow.dim { color: var(--text2); cursor: default; }
+.gid-arow.add { color: var(--text2); }
+.gid-arow.add > svg { color: var(--muted); width: 16px; height: 16px; margin: 0 1px; }
+.gavatar { overflow: hidden; }
+.gavatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.gavatar.lg { width: 32px; height: 32px; }
+.gavatar.sm { width: 20px; height: 20px; font-size: 10px; }
+.gavatar.xs { width: 20px; height: 20px; font-size: 10px; }
+.gid-form { display: grid; grid-template-columns: 62px 1fr; align-items: center; gap: 8px 10px; padding: 12px; }
+.gid-form > label, .gid-lbl { color: var(--text2); font-size: 12px; }
+.gid-form input, .gid-form select { width: 100%; padding: 5px 8px; border: 1px solid var(--border); border-radius: var(--pr-radius-sm); background: var(--inset); outline: none; font-size: 12.5px; color: var(--text); min-width: 0; }
+.gid-form input:focus, .gid-form select:focus { border-color: var(--accent); }
+.gid-scope { display: flex; width: 100%; }
+.gid-scope button { flex: 1; padding: 4px 8px; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.gcallout { display: flex; align-items: flex-start; gap: 8px; margin: 0 12px 8px; padding: 7px 9px; border-radius: var(--pr-radius-sm); background: color-mix(in srgb, var(--warn) 9%, var(--surface)); border: 1px solid color-mix(in srgb, var(--warn) 28%, transparent); color: var(--text2); font-size: 11.5px; line-height: 1.4; }
+.gcallout > svg { width: 13px; height: 13px; flex: none; margin-top: 1px; color: var(--warn); }
+.gcallout > span { flex: 1; min-width: 0; }
+.gcallout .linkbtn { flex: none; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+.gid-foot { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--border); }
+.gid-foot .note { font-size: 11.5px; }
+.gid-foot .pill { padding: 4px 14px; }
+.gid-foot .pill:disabled { opacity: .45; cursor: default; }
 
 /* dialogs */
 .gfield { display: flex; flex-direction: column; gap: 4px; margin: 10px 0; font-size: 12.5px; color: var(--text2); }
@@ -217,7 +268,77 @@ svg.i.big { width: 40px; height: 40px; color: var(--muted); stroke-width: 1.4; }
   opacity: 0; pointer-events: none; background: var(--hover); transition: opacity .1s; }
 .gbr:hover .more, .gbr .more:focus-visible { opacity: 1; pointer-events: auto; }
 .gbr:hover .ago { display: inline; visibility: hidden; }
-.grepo:hover .gab, .grepo:hover .gstar { display: inline-flex; visibility: hidden; }
 
 /* Leave the top-right corner to the floating pane toggles (#paneToggles). */
 body.gitmode .gtoolbar { padding-right: calc(var(--pane-toggles-w, 150px) + 12px); }
+
+.grepo .gown { color: var(--muted); font-weight: 400; }
+
+/* ---------- repository rows: [icon = favourite toggle] name branch .......... [ahead/behind]
+   The icon is the favourite switch (a gold star for favourites, a star outline on hover). "..."
+   takes no room: on hover it floats just left of the ahead/behind counts (or at the row's end),
+   so names and branches get the whole width and nothing moves. ---------- */
+#gitRepoList .grepo { gap: 6px; padding-right: 8px; }
+#gitRepoList .grepo .gicon { flex: none; width: 22px; height: 22px; margin: -3px -4px -3px -4px; display: grid; place-items: center; border-radius: 6px; color: var(--muted); }
+#gitRepoList .grepo .gicon svg { grid-area: 1 / 1; width: 14px; height: 14px; color: inherit; }
+#gitRepoList .grepo .gicon:hover { background: var(--active); color: var(--gold); }
+#gitRepoList .grepo.isfav .gicon { color: var(--gold); }
+#gitRepoList .grepo.isfav .gicon:hover { color: var(--text2); }
+#gitRepoList .grepo .t { flex: 1 1 auto; min-width: 0; display: flex; align-items: baseline; gap: 6px; overflow: hidden; line-height: 20px; }
+#gitRepoList .grepo .gname { flex: 0 1 auto; min-width: min(40px, max-content); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#gitRepoList .grepo .gbranch { flex: 0 1 auto; min-width: min(56px, max-content); max-width: 50%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 11px; }
+#gitRepoList .grepo .gend { flex: none; position: relative; display: inline-flex; align-items: center; gap: 4px; }
+#gitRepoList .grepo .gab { visibility: visible; display: inline-flex; }
+#gitRepoList .grepo .more { position: absolute; right: calc(100% + 2px); top: 50%; transform: translateY(-50%); width: 24px; height: 22px; display: grid; place-items: center;
+  border-radius: 6px; color: var(--text2); background: var(--raised); box-shadow: -10px 0 8px -2px var(--raised); opacity: 0; pointer-events: none; transition: opacity .1s; }
+#gitRepoList .grepo .more svg { color: inherit; }
+#gitRepoList .grepo:hover .more, #gitRepoList .grepo.menuopen .more, #gitRepoList .grepo .more:focus-visible { opacity: 1; pointer-events: auto; }
+#gitRepoList .grepo .more:hover { color: var(--text); background: var(--active); }
+
+/* ---------- toolbar: buttons as wide as their content; the repository and its star, and fetch
+   and its menu, each read as one control. ---------- */
+.gtoolbar .gtb { flex: 0 1 auto; min-width: 0; max-width: 280px; padding: 6px 14px 6px 12px; }
+.gtoolbar .gtbt b { max-width: 200px; }
+.gtb-grp { display: flex; align-items: stretch; flex: 0 1 auto; min-width: 0; border-right: 1px solid var(--border); }
+.gtb-grp > .gtb { border-right: 0; }
+/* The toolbar's repository icon doubles as the favourite switch, like the list's icons. */
+.gtb-repo .gtb-fav { align-self: center; flex: none; width: 30px; height: 30px; margin-left: 7px; display: grid; place-items: center; border-radius: var(--pr-radius-sm); color: var(--text2); }
+.gtb-repo .gtb-fav svg { grid-area: 1 / 1; width: 17px; height: 17px; }
+.gtb-repo { transition: background .1s; }
+.gtb-repo:hover { background: var(--hover); }
+.gtb-repo > .gtb:hover:not(:disabled) { background: none; }
+.gtb-repo .gtb-fav:hover { background: var(--active); color: var(--gold); }
+.gtb-repo.isfav .gtb-fav { color: var(--gold); }
+.gtb-repo.isfav .gtb-fav:hover { color: var(--text2); }
+.gtb-repo > .gtb { padding-left: 6px; }
+.gtb-split > .gtb:first-child { padding-right: 12px; }
+.gtb-split .gtb-more { flex: none; width: 30px; display: grid; place-items: center; margin: 0; align-self: stretch; color: var(--text2);
+  border-left: 1px solid color-mix(in srgb, var(--border) 70%, transparent); }
+.gtb-split .gtb-more:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.gtb-split .gtb-more:disabled { opacity: .5; }
+.gtb-split .gtb-more .chev { width: 12px; height: 12px; transform: rotate(90deg); }
+
+/* ---------- sidebar footer: comfortable mode and view switches; plan usage is a Prompting
+   thing, so the Git view leaves that space to labelled mode buttons. ---------- */
+#sidefoot .viewseg button, #sidefoot .modeseg button { flex: none; width: 30px; height: 30px; padding: 0; }
+/* The usage bars share the row with two switches: they get the room that's left, never more. */
+#sidefoot .limwrap { overflow: hidden; }
+#sidefoot #limits { overflow: hidden; padding: 3px 4px; }
+#sidefoot .lmini { grid-template-columns: 1fr 28px; gap: 5px; }
+#sidefoot .lmini .ln { display: none; }
+#sidefoot .viewseg svg, #sidefoot .modeseg svg { width: 16px; height: 16px; }
+#sidefoot .modeseg { flex: none; padding: 2px; gap: 2px; }
+body.gitmode .limwrap { display: none; }
+body.gitmode #sidefoot .modeseg { flex: 1; }
+body.gitmode #sidefoot .modeseg button { flex: 1; width: auto; gap: 7px; font-size: 12.5px; }
+body.gitmode #sidefoot .modeseg button .lbl { display: inline; }
+
+/* Repository rows: separated by a small gap, and the open repository is tinted rather than
+   marked with a side bar, so a hovered row next to it never merges with it and the whole row
+   width goes to the name. */
+#gitRepoList .grepo { padding-left: 8px; margin: 2px 0; }
+#gitRepoList .gitems > .grepo:first-child { margin-top: 0; }
+#gitRepoList .gitems > .grepo:last-child { margin-bottom: 0; }
+#gitRepoList .grepo.active::before { display: none; }
+#gitRepoList .grepo.active { background: color-mix(in srgb, var(--accent) 8%, var(--active)); color: var(--text); }
+#gitRepoList .grepo.active:hover { background: color-mix(in srgb, var(--accent) 12%, var(--active)); }

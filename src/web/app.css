@@ -191,7 +191,14 @@ body.home #composer .wrap { max-width: 900px; margin: 0 auto; }
 .box { background: var(--surface); border: 1px solid var(--border); border-radius: var(--pr-radius-lg); box-shadow: var(--shadow); padding: 10px 10px 8px 14px; position: relative; }
 #input { width: 100%; resize: none; border: 0; outline: none; background: none; min-height: 26px; max-height: 40vh; font-size: 15px; line-height: 1.55; padding: 4px 2px; display: block; }
 #input::placeholder { color: var(--placeholder); }
-.brow { display: flex; align-items: center; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+.brow { display: flex; align-items: center; gap: 6px; margin-top: 6px; flex-wrap: nowrap; min-width: 0; }
+/* One row: the folder and instruction labels give way (ellipsis) before anything wraps; the
+   controls on the right and Send keep their size. Only a very narrow window wraps. */
+.brow > .anchor { flex: none; }
+.brow > .anchor:has(#folderBtn), .brow > .anchor:has(#instrBtn) { flex: 0 1 auto; min-width: 72px; }
+#folderBtn, #instrBtn { max-width: 100%; min-width: 0; }
+#folderLabel, #instrLabel { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 620px) { .brow { flex-wrap: wrap; } }
 .anchor { position: relative; min-width: 0; }
 .pill { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 9px; border-radius: var(--pr-radius-sm); border: 1px solid var(--border); font-size: 12.5px; color: var(--text2); max-width: 420px; }
 .pill:hover, .pill.open { background: var(--hover); color: var(--text); }
@@ -765,17 +772,23 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { box-shadow: 
 .newbtn:hover { border-color: var(--accent); background: var(--hover); }
 
 /* Sidebar top: one row - New Session, Search, Hide sidebar (no title/logo) */
-.sidetop { display: flex; align-items: center; gap: 6px; padding: 10px 8px 8px; }
-.sidetop .newbtn { margin: 0; flex: none; padding: 5px 10px 5px 5px; gap: 7px; white-space: nowrap; font-size: 13px; }
+/* Sidebar header: New Session, search and the hide-sidebar button share one 32px row, one
+   radius and even gaps (the Git view's header, src/web/git.css, uses the same measures). */
+.sidetop { display: flex; align-items: center; gap: 6px; padding: 10px 8px 0; }
+.sidetop .newbtn { margin: 0; flex: none; height: 32px; box-sizing: border-box; padding: 0 12px 0 6px; gap: 8px; white-space: nowrap; font-size: 13px; border-radius: var(--pr-radius-sm); }
 .sidetop .newbtn .plus { width: 20px; height: 20px; }
 .sidetop .search { margin: 0; flex: 1; min-width: 0; }
-.sidetop .search input { padding: 6px 8px 6px 28px; }
-.sidetop .search svg { top: 8px; }
+.sidetop .search input { height: 32px; box-sizing: border-box; padding: 0 8px 0 30px; border-color: var(--border2); }
+.sidetop .search svg, .gside-top .search svg { top: 50%; transform: translateY(-50%); left: 10px; }
+.sidetop .iconbtn { flex: none; width: 32px; height: 32px; border-radius: var(--pr-radius-sm); }
 
 /* Categories: each group sits on its own subtle panel */
-#list { padding: 2px 8px 12px; }
-.group { margin: 8px 0 0; padding: 2px 3px 4px; background: var(--hover); border: 1px solid var(--border); border-radius: var(--pr-radius); }
-.group .ghead { padding: 6px 7px 4px; }
+#list { padding: 0 8px 12px; } /* the first group's 8px top margin is the gap under the header, as between groups */
+.group { margin: 8px 0 0; padding: 2px 3px 3px; background: var(--hover); border: 1px solid var(--border); border-radius: var(--pr-radius); }
+/* Category headers hover like the rows under them: same fill, same radius. */
+.group .ghead { padding: 5px 7px; margin: 1px 0 1px; border-radius: 8px; transition: background .1s, color .1s; }
+.group .ghead:hover { background: var(--active); color: var(--text); }
+.group.pinzone .ghead:hover { background: none; color: var(--muted); }
 .group .item:hover { background: var(--active); }
 .group .item.active { background: var(--active); }
 

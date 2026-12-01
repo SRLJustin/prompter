@@ -22,15 +22,60 @@ const GIT = (() => {
     undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 010 12h-3"/>',
   });
 
+  // What belongs to one repository. Switching repositories parks it in repoCache, so going back
+  // to one shows its last state at once (and refreshes it in the background).
+  const freshHist = () => ({ commits: [], sel: null, info: null, file: null, more: true, loading: false });
+  const perRepo = () => ({
+    status: null, sel: null, excluded: new Set(), hunkOff: new Map(), hunkCount: new Map(), diff: null,
+    hist: freshHist(), runs: { list: null, sel: null, detail: null, branchOnly: false, logs: new Map() },
+    branches: null, prs: null, identity: null, emails: null, fetchedAt: null, draftS: '', draftD: '', leftScroll: 0,
+  });
+  const PER_REPO_KEYS = Object.keys(perRepo());
+  const repoCache = new Map();
   const G = {
     mode: store.get('prompter.mode', 'prompt'), repos: [], favs: [], roots: [], customRoots: false, loaded: false,
     repo: store.get('prompter.git.repo', null), tab: store.get('prompter.git.tab', 'changes'), query: '',
-    status: null, sel: null, excluded: new Set(), hunkOff: new Map(), hunkCount: new Map(), diff: null,
-    hist: { commits: [], sel: null, info: null, file: null, more: true, loading: false },
-    runs: { list: null, sel: null, detail: null, branchOnly: false, logs: new Map() },
-    branches: null, prs: null, identity: null, accounts: null, emails: null, fetchedAt: null,
-    busy: null, closed: new Set(store.get('prompter.git.closed', [])),
+    ...perRepo(), accounts: null, busy: null, closed: new Set(store.get('prompter.git.closed', [])),
   };
+  function swapRepo(from, to) {
+    const prevId = G.identity;
+    if (from) {
+      G.leftScroll = $('#gLeft')?.scrollTop || 0;
+      const snap = {}; for (const k of PER_REPO_KEYS) snap[k] = G[k];
+      repoCache.delete(from); repoCache.set(from, snap);
+      while (repoCache.size > 16) repoCache.delete(repoCache.keys().next().value);
+    }
+    const cached = repoCache.get(to);
+    repoCache.delete(to);
+    const branchOnly = G.runs.branchOnly;
+    Object.assign(G, cached || perRepo());
+    G.runs.branchOnly = branchOnly;
+    // Anything that was loading for this repository when it was left was dropped; lists shown
+    // from the cache get reloaded.
+    G.hist.loading = false; G.hist.stale = !!cached; G.runs.stale = !!cached;
+    if (G.diff && G.diff.loading) G.diff = null;
+    if (G.hist.diff && G.hist.diff.loading) G.hist.diff = null;
+    if (G.hist.info && G.hist.info.error) G.hist.info = null;
+    G.branches = null; G.prs = null;
+    // Until this repository's identity loads, show the global one (the same for every repository
+    // without its own), so the commit box doesn't flash "Loading".
+    if (!cached && prevId?.global) G.identity = { global: prevId.global, local: { name: null, email: null }, effective: prevId.global, isLocal: false, provisional: true };
+    return !!cached;
+  }
+  // Hovering a repository in the list starts loading its status, so a click usually finds it
+  // ready. One request per repository per 10 s, at most a few kept.
+  const warm = new Map(); // path -> { at, status: Promise }
+  function warmRepo(p) {
+    if (!p || p === G.repo || repoCache.has(p) || G.mode !== 'git') return;
+    const w = warm.get(p);
+    if (w && Date.now() - w.at < 10000) return;
+    const status = api('status', { repo: p });
+    status.catch(() => {});
+    warm.set(p, { at: Date.now(), status });
+    while (warm.size > 4) warm.delete(warm.keys().next().value);
+  }
+  function takeWarm(p) { const w = warm.get(p); warm.delete(p); return w && Date.now() - w.at < 10000 ? w.status : null; }
+
   const enc = encodeURIComponent;
   const api = (name, params = {}) => getJSON(`/api/git/${name}?` + Object.entries(params).filter(([, v]) => v != null && v !== '').map(([k, v]) => `${k}=${enc(v)}`).join('&'));
   const post = (name, body) => postJSON(`/api/git/${name}`, body);
@@ -40,6 +85,33 @@ const GIT = (() => {
   const ghUrl = (r, suffix = '') => (r && r.host && r.owner ? `https://${r.host}/${r.owner}/${r.remoteName || r.name}${suffix}` : null);
   function openUrl(u) { if (!u) return; if (typeof CMA !== 'undefined' && CMA.openUrl) CMA.openUrl(u, { external: true }); else window.open(u, '_blank', 'noopener'); }
   const fail = e => toast((e && e.message) || String(e), { ms: 6000 });
+  // GitHub profile pictures (fetched by the back end, see service.avatar) with the initial as the
+  // fallback. avatarHtml() draws whichever is known now; paintAvatars() swaps pictures in later.
+  const avatars = new Map(); // login (lower case) -> data: URL | null | Promise
+  function avatarHtml(login, initial, cls = '') {
+    const k = login ? login.toLowerCase() : '';
+    const d = k && avatars.get(k);
+    if (k && d === undefined) loadAvatar(k);
+    return `<span class="avatar gavatar ${cls}"${k ? ` data-av="${esc(k)}"` : ''}>${typeof d === 'string' ? `<img src="${d}" alt="">` : esc(initial || '?')}</span>`;
+  }
+  function loadAvatar(k) {
+    avatars.set(k, api('avatar', { login: k }).then(r => { avatars.set(k, r.data || null); paintAvatars(); }).catch(() => avatars.set(k, null)));
+  }
+  function paintAvatars() {
+    for (const el of document.querySelectorAll('[data-av]')) {
+      const d = avatars.get(el.dataset.av);
+      if (typeof d === 'string' && !el.querySelector('img')) el.innerHTML = `<img src="${d}" alt="">`;
+    }
+  }
+  /** The GitHub login behind a commit identity: a noreply address names it, else the account gh uses. */
+  function loginFor(email, host) {
+    const m = /^(?:\d+\+)?([A-Za-z0-9-]+)@users\.noreply\.github\.com$/i.exec(email || '');
+    if (m) return m[1];
+    if ((host || 'github.com') !== 'github.com') return null;
+    const a = (G.accounts?.accounts || []).find(x => x.active && x.host === 'github.com');
+    return a ? a.login : null;
+  }
+  const spinner = text => `<div class="gload"><span class="gspin" aria-hidden="true"></span><span>${esc(text)}</span></div>`;
 
   // ================================================================ DOM scaffolding
   const side = document.createElement('div');
@@ -56,9 +128,9 @@ const GIT = (() => {
   const seg = document.createElement('div');
   seg.className = 'seg modeseg'; seg.id = 'modeSeg'; seg.setAttribute('role', 'group'); seg.setAttribute('aria-label', 'Mode');
   seg.title = 'Prompting or Git (Ctrl+Shift+G)';
-  seg.innerHTML = `<button data-m="prompt" title="Prompting" aria-label="Prompting">${icon('spark')}</button><button data-m="git" title="Git (Ctrl+Shift+G)" aria-label="Git">${icon('branch')}</button>`;
-  const vs = $('#viewSeg');
-  if (vs) vs.after(seg); else $('#sidefoot').prepend(seg);
+  seg.innerHTML = `<button data-m="prompt" title="Prompting" aria-label="Prompting">${icon('spark')}<span class="lbl">Prompting</span></button><button data-m="git" title="Git (Ctrl+Shift+G)" aria-label="Git">${icon('branch')}<span class="lbl">Git</span></button>`;
+  // Prompting / Git is always the footer's first control; Chat / Terminal sits to its right.
+  $('#sidefoot').prepend(seg);
 
   const main = document.createElement('section');
   main.id = 'gitMain'; main.setAttribute('aria-label', 'Git');
@@ -116,7 +188,7 @@ const GIT = (() => {
       if (!G.loaded) loadRepos(); else { renderSide(); render(); refreshRepo(); }
       loadAccounts();
     } else document.title = S.meta?.title ? `${S.meta.title} ${GL.dot} Prompter` : 'Prompter';
-    syncOpenBtn();
+    syncOpenBtn(); syncWatch();
   }
   seg.addEventListener('click', e => { const b = e.target.closest('button[data-m]'); if (b) setMode(b.dataset.m); });
   document.addEventListener('keydown', e => {
@@ -140,16 +212,25 @@ const GIT = (() => {
   }
   function groups() {
     const q = G.query.trim().toLowerCase();
-    const hit = r => !q || [r.name, r.owner, r.path].some(x => String(x || '').toLowerCase().includes(q));
+    const hit = r => !q || [r.name, r.owner, fullName(r), r.path].some(x => String(x || '').toLowerCase().includes(q));
     const byName = (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
     const list = G.repos.filter(hit), out = [];
-    const favs = list.filter(r => r.favourite).sort(byName);
+    const favs = list.filter(r => r.favourite).sort((a, b) => fullName(a).localeCompare(fullName(b), undefined, { sensitivity: 'base' }));
     if (favs.length) out.push({ key: '__fav', name: 'Favourites', repos: favs });
     const owners = new Map();
     for (const r of list) { if (r.favourite) continue; const k = r.owner || ''; if (!owners.has(k)) owners.set(k, []); owners.get(k).push(r); }
     [...owners.keys()].sort((a, b) => (a === '') - (b === '') || a.localeCompare(b, undefined, { sensitivity: 'base' }))
       .forEach(k => out.push({ key: k || '__other', name: k || 'Other', repos: owners.get(k).sort(byName) }));
     return out;
+  }
+  /** owner/repo for a GitHub (or other host) remote, else the folder name. */
+  const fullName = r => (r.owner ? `${r.owner}/${r.remoteName || r.name}` : r.name);
+  async function toggleFavourite(p) {
+    const r = G.repos.find(x => x.path === p); if (!r) return;
+    const on = !r.favourite;
+    r.favourite = on; renderSide(); renderToolbar();
+    try { await post('favourite', { path: p, on }); toast(on ? `Added ${fullName(r)} to favourites` : `Removed ${fullName(r)} from favourites`, { ms: 2000 }); }
+    catch (e) { r.favourite = !on; renderSide(); renderToolbar(); fail(e); }
   }
   const abBadges = r => (r.ahead ? `<span class="gab" title="${r.ahead} to push">${icon('up')}${r.ahead}</span>` : '') + (r.behind ? `<span class="gab" title="${r.behind} to pull">${icon('down')}${r.behind}</span>` : '');
   function renderSide() {
@@ -162,9 +243,8 @@ const GIT = (() => {
     }
     el.innerHTML = gs.map(g => `<div class="group${G.closed.has(g.key) && !G.query ? ' closed' : ''}" data-key="${esc(g.key)}">
       <div class="ghead" data-gtoggle="${esc(g.key)}">${icon('chev', 'i chev')}<span class="name">${g.key === '__fav' ? icon('star', 'i gstar') : ''}${esc(g.name)}</span><span class="count">${g.repos.length}</span></div>
-      <div class="gitems">${g.repos.map(r => `<div class="item grepo${r.path === G.repo ? ' active' : ''}" role="option" tabindex="-1" aria-selected="${r.path === G.repo}" data-path="${esc(r.path)}" title="${esc(tilde(r.path))}">
-        ${icon('repo')}<span class="t">${esc(r.name)}${r.branch ? `<small>${esc(r.branch)}</small>` : ''}</span>${abBadges(r)}${r.favourite ? icon('star', 'i gstar') : ''}
-        <button class="more" data-gmore title="Repository actions" aria-haspopup="menu">${icon('more')}</button></div>`).join('')}</div></div>`).join('');
+      <div class="gitems">${g.repos.map(r => { const fav = g.key === '__fav'; return `<div class="item grepo${r.path === G.repo ? ' active' : ''}${r.favourite ? ' isfav' : ''}" role="option" tabindex="-1" aria-selected="${r.path === G.repo}" data-path="${esc(r.path)}" title="${esc(tilde(r.path))}">
+        <button class="gicon" data-gfav title="${r.favourite ? 'Remove from favourites' : 'Add to favourites'}" aria-pressed="${!!r.favourite}">${icon('repo', 'i grepo-ic')}</button><span class="t"><span class="gname">${fav && r.owner ? `<span class="gown">${esc(r.owner)}/</span>${esc(r.remoteName || r.name)}` : esc(r.name)}</span>${r.branch ? `<span class="gbranch" title="Branch ${esc(r.branch)}">${esc(r.branch)}</span>` : ''}</span><span class="gend"><button class="more" data-gmore title="Repository actions" aria-haspopup="menu">${icon('more')}</button>${abBadges(r)}</span></div>`; }).join('')}</div></div>`).join('');
   }
   $('#gitRepoList').addEventListener('click', e => {
     const t = e.target.closest('[data-gtoggle]');
@@ -174,9 +254,16 @@ const GIT = (() => {
     const it = e.target.closest('.grepo');
     if (!it) return;
     if (e.target.closest('[data-gmore]')) { e.stopPropagation(); return typeof CM !== 'undefined' && CM.openFor(it, e.target.closest('[data-gmore]')); }
+    if (e.target.closest('[data-gfav]')) { e.stopPropagation(); return toggleFavourite(it.dataset.path); }
     selectRepo(it.dataset.path);
   });
   $('#gitSearch').addEventListener('input', e => { G.query = e.target.value; renderSide(); });
+  { let t = 0, over = null;
+    $('#gitRepoList').addEventListener('mouseover', e => {
+      const it = e.target.closest('.grepo'); if (!it || it === over) return;
+      over = it; clearTimeout(t); t = setTimeout(() => { if (over === it) warmRepo(it.dataset.path); }, 90);
+    });
+    $('#gitRepoList').addEventListener('mouseleave', () => { over = null; clearTimeout(t); }); }
   $('#gitAddBtn').addEventListener('click', e => menuAt(e.currentTarget, [
     { id: 'add', label: 'Add existing repository...', icon: 'folder', run: addExisting },
     { id: 'clone', label: 'Clone repository...', icon: 'down', run: cloneDialog },
@@ -250,40 +337,80 @@ const GIT = (() => {
   // ================================================================ choosing a repository
   async function selectRepo(p) {
     if (!G.repos.some(r => r.path === p)) { await loadRepos({ refresh: true }); if (!G.repos.some(r => r.path === p)) return fail(new Error('That repository is not in the list')); }
-    if (G.repo !== p) {
-      G.status = null; G.sel = null; G.diff = null; G.excluded.clear(); G.hunkOff.clear(); G.hunkCount.clear();
-      G.hist = { commits: [], sel: null, info: null, file: null, more: true, loading: false };
-      G.runs = { list: null, sel: null, detail: null, branchOnly: G.runs.branchOnly, logs: new Map() };
-      G.branches = null; G.prs = null; G.identity = null; G.emails = null; G.fetchedAt = null;
-    }
+    const switching = G.repo !== p;
+    if (switching) { closePop(); swapRepo(G.repo, p); }
     G.repo = p; store.set('prompter.git.repo', p);
     if (G.mode !== 'git') setMode('git');
     document.title = (cur() ? cur().name + ' ' + GL.dot + ' ' : '') + 'Git ' + GL.dot + ' Prompter';
-    renderSide(); render();
-    refreshRepo();
+    // Drawn at once: from the cache when this repository was open before, else with spinners
+    // that fill in as each part arrives.
+    markActiveRepo(); render();
+    const left = $('#gLeft'); if (left && G.leftScroll) { left.scrollTop = G.leftScroll; drawFiles(); }
+    resumeLoads();
+    refreshRepo({ cached: !!G.status, warm: switching ? takeWarm(p) : null });
+    if (switching) loadIdentity();
+    syncWatch();
   }
-  async function refreshRepo({ quiet = false } = {}) {
+  /** Re-request whatever the shown tab still lacks (a load cut short by a repository switch). */
+  function resumeLoads() {
+    if (G.tab === 'changes' && G.status && G.sel && (!G.diff || G.diff.path !== G.sel)) loadDiff(true);
+    const h = G.hist;
+    if (G.tab === 'history' && h.sel) {
+      if (!h.info) selectCommit(h.sel, true);
+      else if (h.file && (!h.diff || h.diff.loading)) loadCommitDiff();
+    }
+  }
+  function markActiveRepo(p = G.repo) {
+    for (const el of $$('#gitRepoList .grepo')) { const on = el.dataset.path === p; el.classList.toggle('active', on); el.setAttribute('aria-selected', on); }
+  }
+  // How long the last status took: big working trees (thousands of changed files) are polled less often.
+  let statusMs = 0, statusInflight = null, statusEnd = 0;
+  /**
+   * Fetch the status again. `diff: false` skips reloading the open diff when nothing changed
+   * (a change notice that didn't touch the selected file); `warm` is a status request already
+   * started by hovering the repository.
+   */
+  async function refreshRepo({ quiet = false, cached = false, diff = true, warm = null } = {}) {
     const repo = G.repo;
     if (!repo || G.mode !== 'git') return;
+    if (quiet && statusInflight === repo) return;
+    statusInflight = repo;
+    const t0 = performance.now();
     try {
-      const s = await api('status', { repo });
+      let s = warm ? await warm.catch(() => null) : null;
+      if (!s) s = await api('status', { repo, since: G.status?.sig });
       if (G.repo !== repo) return;
-      const prevPaths = new Set((G.status?.files || []).map(f => f.path));
-      G.status = s;
-      const now = new Set(s.files.map(f => f.path));
-      for (const p of [...G.excluded]) if (!now.has(p)) G.excluded.delete(p);
-      for (const p of [...G.hunkOff.keys()]) if (!now.has(p)) G.hunkOff.delete(p);
-      if (G.sel && !now.has(G.sel)) { G.sel = null; G.diff = null; }
-      if (!G.sel && s.files.length) G.sel = s.files[0].path;
-      const r = cur();
-      if (r) Object.assign(r, { branch: s.branch.head, detached: s.branch.detached, ahead: s.branch.ahead, behind: s.branch.behind, upstream: !!s.branch.upstream });
-      renderSide(); renderToolbar();
-      if (G.tab === 'changes') { renderChanges(); if (G.sel && (!quiet || !G.diff || !prevPaths.has(G.sel))) loadDiff(); else if (quiet && G.sel) loadDiff(true); }
-    } catch (e) { if (!quiet) { main.querySelector('#gLeft') && ($('#gLeft').innerHTML = `<div class="errbox">${esc(e.message)}</div>`); fail(e); } }
-    api('fetched', { repo }).then(d => { if (G.repo === repo) { G.fetchedAt = d.at; renderToolbar(); } }).catch(() => {});
+      if (!warm) statusMs = performance.now() - t0;
+      if (G.fetchedAt !== s.fetchedAt) { G.fetchedAt = s.fetchedAt; renderToolbar(); }
+      if (s.unchanged || (s.sig && s.sig === G.status?.sig)) { if (diff && G.tab === 'changes' && G.sel) loadDiff(true); }
+      else applyStatus(s);
+    } catch (e) {
+      if (G.repo === repo && !G.status) { const r = $('#gRight'); if (r && G.tab === 'changes') r.innerHTML = ''; }
+      if (!quiet && !cached) { main.querySelector('#gLeft') && ($('#gLeft').innerHTML = `<div class="errbox">${esc(e.message)}</div>`); fail(e); }
+    }
+    finally { if (statusInflight === repo) statusInflight = null; statusEnd = performance.now(); }
+    if (G.repo !== repo) return;
     if (!G.identity) loadIdentity();
-    if (G.tab === 'history' && !G.hist.commits.length) loadHistory();
-    if (G.tab === 'actions' && !G.runs.list) loadRuns();
+    if (G.tab === 'history' && (!G.hist.commits.length || G.hist.stale)) loadHistory();
+    if (G.tab === 'actions' && (!G.runs.list || G.runs.stale)) loadRuns();
+  }
+  function applyStatus(s) {
+    G.status = s;
+    const now = new Set(s.files.map(f => f.path));
+    for (const p of [...G.excluded]) if (!now.has(p)) G.excluded.delete(p);
+    for (const p of [...G.hunkOff.keys()]) if (!now.has(p)) G.hunkOff.delete(p);
+    if (G.sel && !now.has(G.sel)) { G.sel = null; G.diff = null; }
+    if (!G.sel && s.files.length) G.sel = s.files[0].path;
+    const r = cur();
+    if (r) {
+      const next = { branch: s.branch.head, detached: s.branch.detached, ahead: s.branch.ahead, behind: s.branch.behind, upstream: !!s.branch.upstream };
+      const changed = Object.keys(next).some(k => r[k] !== next[k]);
+      Object.assign(r, next);
+      if (changed) renderSide();
+    }
+    renderToolbar();
+    // The open diff is reloaded without a "Loading" flash when it is for the same file.
+    if (G.tab === 'changes') { renderChanges(); if (G.sel) loadDiff(!!(G.diff && G.diff.path === G.sel && !G.diff.error && !G.diff.loading)); else renderDiffPane(); }
   }
 
   // ================================================================ main area
@@ -291,7 +418,7 @@ const GIT = (() => {
   // `gh auth login --web`, which opens the system browser; Prompter never sees the token.
   function loadAccounts(force) {
     if (G.accounts && !force) return ghBanner();
-    api('accounts').then(d => { G.accounts = d; ghBanner(); }).catch(e => { G.accounts = { gh: false, error: e.message, accounts: [] }; ghBanner(); });
+    api('accounts').then(d => { G.accounts = d; ghBanner(); renderCommitBox(); }).catch(e => { G.accounts = { gh: false, error: e.message, accounts: [] }; ghBanner(); });
   }
   function ghBanner() {
     main.querySelector('.signinbar')?.remove();
@@ -332,6 +459,8 @@ const GIT = (() => {
         <div class="gright" id="gRight"></div>
       </div>`;
     main.querySelector('.gtabs').onclick = e => { const b = e.target.closest('[data-gtab]'); if (b) setTab(b.dataset.gtab); };
+    let raf = 0;
+    $('#gLeft').addEventListener('scroll', () => { if (G.tab === 'changes' && !raf) raf = requestAnimationFrame(() => { raf = 0; drawFiles(); }); }, { passive: true });
     renderToolbar(); setTab(G.tab, true);
   }
   function setTab(t, initial) {
@@ -340,8 +469,8 @@ const GIT = (() => {
     main.querySelectorAll('[data-gtab]').forEach(b => { b.classList.toggle('on', b.dataset.gtab === G.tab); b.setAttribute('aria-selected', b.dataset.gtab === G.tab); });
     main.classList.toggle('tab-changes', G.tab === 'changes');
     if (G.tab === 'changes') { renderChanges(); renderDiffPane(); if (!initial && G.sel) loadDiff(); }
-    if (G.tab === 'history') { renderHistory(); renderCommitPane(); if (!G.hist.commits.length) loadHistory(); }
-    if (G.tab === 'actions') { renderRuns(); renderRunPane(); if (!G.runs.list) loadRuns(); }
+    if (G.tab === 'history') { renderHistory(); renderCommitPane(); if (!G.hist.commits.length || G.hist.stale) loadHistory(); if (!initial) resumeLoads(); }
+    if (G.tab === 'actions') { renderRuns(); renderRunPane(); if (!G.runs.list || G.runs.stale) loadRuns(); }
   }
 
   // ---------------------------------------------------------------- toolbar
@@ -357,18 +486,17 @@ const GIT = (() => {
     else if (b && !b.detached && !hasUp) sync = { act: 'push', ic: 'up', title: 'Publish branch', sub: 'Publish this branch to the remote' };
     else if (behind) sync = { act: 'pull', ic: 'down', title: 'Pull origin', sub: G.fetchedAt ? 'Last fetched ' + relTime(G.fetchedAt) : '' };
     else if (ahead) sync = { act: 'push', ic: 'up', title: 'Push origin', sub: G.fetchedAt ? 'Last fetched ' + relTime(G.fetchedAt) : '' };
-    else sync = { act: 'fetch', ic: 'sync', title: 'Fetch origin', sub: G.fetchedAt ? 'Last fetched ' + relTime(G.fetchedAt) : 'Never fetched' };
-    const id = G.identity?.effective;
+    else sync = { act: 'fetch', ic: 'sync', title: 'Fetch origin', sub: G.fetchedAt ? 'Last fetched ' + relTime(G.fetchedAt) : G.status ? 'Never fetched' : '...' };
     tb.innerHTML = `
-      <button class="gtb" id="gRepoBtn" aria-haspopup="menu" title="${esc(tilde(r.path))}">${icon('repo')}<span class="gtbt"><small>Current repository</small><b>${esc(r.name)}</b></span>${icon('chev', 'i chev')}</button>
+      <div class="gtb-grp gtb-repo${r.favourite ? ' isfav' : ''}"><button class="gicon gtb-fav" id="gFavBtn" title="${r.favourite ? 'Remove from favourites' : 'Add to favourites'}" aria-pressed="${!!r.favourite}">${icon('repo', 'i grepo-ic')}</button><button class="gtb" id="gRepoBtn" aria-haspopup="menu" title="${esc(tilde(r.path))}"><span class="gtbt"><small>Current repository</small><b>${esc(r.name)}</b></span>${icon('chev', 'i chev')}</button></div>
       <button class="gtb" id="gBranchBtn" aria-haspopup="dialog">${icon('branch')}<span class="gtbt"><small>Current branch</small><b>${esc(branch)}</b></span>${icon('chev', 'i chev')}</button>
-      <button class="gtb${G.busy ? ' busy' : ''}" id="gSyncBtn"${G.busy ? ' disabled' : ''}>${icon(sync.ic)}<span class="gtbt"><small>${esc(sync.title)}</small><b>${esc(sync.sub)}</b></span>${behind ? `<span class="gab">${icon('down')}${behind}</span>` : ''}${ahead ? `<span class="gab">${icon('up')}${ahead}</span>` : ''}</button>
-      <button class="iconbtn gtb-more" id="gSyncMore" title="Fetch, pull or push" aria-haspopup="menu"${G.busy ? ' disabled' : ''}>${icon('chev', 'i chev')}</button>
+      <div class="gtb-grp gtb-split"><button class="gtb${G.busy ? ' busy' : ''}" id="gSyncBtn"${G.busy ? ' disabled' : ''}>${icon(sync.ic)}<span class="gtbt"><small>${esc(sync.title)}</small><b>${esc(sync.sub)}</b></span>${behind ? `<span class="gab">${icon('down')}${behind}</span>` : ''}${ahead ? `<span class="gab">${icon('up')}${ahead}</span>` : ''}</button>
+<button class="gtb-more" id="gSyncMore" title="Fetch, pull or push" aria-haspopup="menu"${G.busy ? ' disabled' : ''}>${icon('chev', 'i chev')}</button></div>
       <span class="sp"></span>
-      <button class="chip" id="gSession" title="Start a Prompter session in this repository">${icon('spark')}<span class="lbl">Start session here</span></button>
-      <button class="gtb gacct" id="gAcctBtn" aria-haspopup="dialog" title="Commit identity and GitHub accounts">${icon('user')}<span class="gtbt"><small>${esc(id?.name || 'Identity')}</small><b>${esc(id?.email || 'not set')}</b></span></button>`;
-    $('#gRepoBtn').onclick = e => menuAt(e.currentTarget, repoItems(r));
+      <button class="chip" id="gSession" title="Start a Prompter session in this repository">${icon('spark')}<span class="lbl">Start session here</span></button>`;
+    $('#gRepoBtn').onclick = e => menuAt(e.currentTarget, repoItems(r, { switcher: true }));
     $('#gBranchBtn').onclick = e => branchPopover(e.currentTarget);
+    $('#gFavBtn').onclick = () => toggleFavourite(r.path);
     $('#gSyncBtn').onclick = () => sync.act && remoteOp(sync.act);
     $('#gSyncMore').onclick = e => menuAt(e.currentTarget, [
       { id: 'fetch', label: 'Fetch', icon: 'sync', run: () => remoteOp('fetch') },
@@ -376,8 +504,7 @@ const GIT = (() => {
       { id: 'push', label: hasUp ? `Push${ahead ? ` (${ahead})` : ''}` : 'Publish branch', icon: 'up', run: () => remoteOp('push') },
     ]);
     $('#gSession').onclick = () => startSession(r.path);
-    $('#gAcctBtn').onclick = e => identityPopover(e.currentTarget);
-    const cc = $('#gChangesCount'); if (cc) cc.textContent = G.status ? String(G.status.files.length || '') : '';
+    const cc = $('#gChangesCount'); if (cc) { if (G.status) cc.textContent = String(G.status.files.length || ''); else cc.innerHTML = '<span class="gspin sm" aria-hidden="true"></span>'; }
   }
   async function remoteOp(op) {
     const repo = G.repo;
@@ -393,11 +520,14 @@ const GIT = (() => {
     const r = anchor.getBoundingClientRect();
     pop.style.width = w + 'px';
     pop.style.left = Math.max(8, Math.min(r.left, innerWidth - w - 8)) + 'px';
-    pop.style.top = (r.bottom + 6) + 'px';
-    pop.style.maxHeight = Math.max(240, innerHeight - r.bottom - 20) + 'px';
-    pop.classList.add('on'); pop._anchor = anchor;
+    // Anchors in the lower part of the window (the commit box) open the popover upwards.
+    const up = innerHeight - r.bottom < 360 && r.top > innerHeight - r.bottom;
+    pop.style.top = up ? '' : (r.bottom + 6) + 'px';
+    pop.style.bottom = up ? (innerHeight - r.top + 6) + 'px' : '';
+    pop.style.maxHeight = Math.max(240, up ? r.top - 20 : innerHeight - r.bottom - 20) + 'px';
+    pop.classList.add('on'); pop._anchor = anchor; anchor.setAttribute('aria-expanded', 'true');
   }
-  function closePop() { pop.classList.remove('on'); pop.innerHTML = ''; pop._anchor = null; }
+  function closePop() { pop._anchor?.setAttribute('aria-expanded', 'false'); pop.classList.remove('on'); pop.innerHTML = ''; pop._anchor = null; }
   document.addEventListener('mousedown', e => { if (pop.classList.contains('on') && !pop.contains(e.target) && !(pop._anchor && pop._anchor.contains(e.target)) && !e.target.closest('#cmenu, .ctxmenu, .modal')) closePop(); });
 
   async function branchPopover(anchor) {
@@ -411,7 +541,7 @@ const GIT = (() => {
       const f = filter.toLowerCase();
       let body = '';
       if (tab === 'branches') {
-        if (!B) body = '<div class="note gpad">Loading branches...</div>';
+        if (!B) body = spinner('Loading branches...');
         else {
           const localNames = new Set(B.local.map(b => b.name));
           const loc = B.local.filter(b => !f || b.name.toLowerCase().includes(f));
@@ -423,7 +553,7 @@ const GIT = (() => {
           body = (loc.length ? `<div class="mh">Local</div>${loc.map(b => row(b, false)).join('')}` : '') + (rem.length ? `<div class="mh">Remote</div>${rem.map(b => row(b, true)).join('')}` : '') || '<div class="note gpad">No branches match.</div>';
         }
       } else {
-        if (!G.prs) body = '<div class="note gpad">Loading pull requests (gh pr list)...</div>';
+        if (!G.prs) body = spinner('Loading pull requests...');
         else if (G.prs.error) body = `<div class="errbox">${esc(G.prs.error)}</div>`;
         else {
           const list = G.prs.prs.filter(p => !f || p.title.toLowerCase().includes(f) || String(p.number).includes(f) || p.branch.toLowerCase().includes(f));
@@ -477,7 +607,7 @@ const GIT = (() => {
     const repo = G.repo;
     try { const r = await post(op, { repo, ...body }); if (done) toast(done); return r; }
     catch (e) { fail(e); return null; }
-    finally { if (G.repo === repo) { G.branches = null; G.prs = null; G.hist = { commits: [], sel: null, info: null, file: null, more: true, loading: false }; G.runs.list = null; await refreshRepo(); if (G.tab === 'history') { renderHistory(); renderCommitPane(); loadHistory(); } if (G.tab === 'actions') loadRuns(); loadRepos({ fast: false }); } }
+    finally { if (G.repo === repo) { G.branches = null; G.prs = null; G.hist = freshHist(); G.runs.list = null; await refreshRepo(); if (G.tab === 'history') { renderHistory(); renderCommitPane(); loadHistory(); } if (G.tab === 'actions') loadRuns(); loadRepos({ fast: false }); } }
   }
   const checkout = name => mutate('checkout', { branch: name }, `Switched to ${name.replace(/^[^/]+\//, '')}`);
   async function newBranchDialog(start, suggested = '') {
@@ -520,57 +650,99 @@ const GIT = (() => {
   // ---------------------------------------------------------------- identity and accounts
   async function loadIdentity() {
     const repo = G.repo;
-    try { const id = await api('identity', { repo }); if (G.repo === repo) { G.identity = id; renderToolbar(); renderCommitBox(); } } catch {}
+    try { const id = await api('identity', { repo }); if (G.repo === repo) { G.identity = id; renderCommitBox(); } } catch {}
   }
+  // Who commits here: the GitHub account gh uses for this repository's host, and the name and
+  // email git writes into commits, saved either for this repository or for all of them.
   async function identityPopover(anchor) {
     if (pop.classList.contains('on') && pop._anchor === anchor) return closePop();
     const repo = G.repo, r = cur();
-    placePop(anchor, 380);
-    let st = { name: G.identity?.effective?.name || '', email: G.identity?.effective?.email || '', scope: G.identity?.isLocal ? 'local' : 'global', custom: false, saving: false };
+    placePop(anchor, 360);
+    const id0 = G.identity;
+    let st = { name: id0?.effective?.name || '', email: id0?.effective?.email || '', scope: id0?.isLocal ? 'local' : 'global', custom: false, saving: false };
     const draw = () => {
       if (!pop.classList.contains('on')) return;
       const host = r.host || 'github.com';
       const accs = G.accounts?.accounts || [];
       const hostAccs = accs.filter(a => a.host === host);
       const active = hostAccs.find(a => a.active);
+      const others = accs.filter(a => a.host !== host);
       const emails = (G.emails?.emails || []).map(x => x.email);
       if (st.email && !emails.includes(st.email)) emails.unshift(st.email);
-      const id = G.identity;
+      const id = G.identity, eff = id?.effective || {};
+      const base = st.scope === 'local' && id?.isLocal ? id.local : st.scope === 'local' ? eff : id?.global || {};
+      const dirty = st.name.trim() !== (base.name || '') || st.email.trim() !== (base.email || '') || (st.scope === 'local') !== !!id?.isLocal;
+      const initial = (st.name || st.email || '?').trim()[0]?.toUpperCase() || '?';
+      const callouts = [];
+      if (G.accounts && !G.accounts.gh) callouts.push(`<div class="gcallout">${icon('terminal')}<span>GitHub CLI (gh) isn't available${G.accounts.error ? `: ${esc(G.accounts.error)}` : ''}.</span></div>`);
+      else if (G.accounts && !active) callouts.push(`<div class="gcallout">${icon('login')}<span>No GitHub account is active on ${esc(host)}.</span><button class="linkbtn" data-idact="add">Sign in</button></div>`);
+      if (G.emails?.scopeMissing) callouts.push(`<div class="gcallout">${icon('eye')}<span>Only emails from git config and history are listed: gh can't read your GitHub emails.</span><button class="linkbtn" data-idact="scope">Allow</button></div>`);
+      if (st.scope === 'global' && id?.isLocal) callouts.push(`<div class="gcallout">${icon('repo')}<span>${esc(r.name)} has its own name and email, which win over the global ones.</span><button class="linkbtn" data-idact="reset">Use global</button></div>`);
       pop.innerHTML = `<div class="gid">
-        <div class="mh">GitHub account <span>${esc(host)}</span></div>
-        <div class="gid-row">${G.accounts == null ? '<span class="note">Checking gh auth status...</span>' : !G.accounts.gh ? `<span class="note">GitHub CLI (gh) not available: ${esc(G.accounts.error || '')}</span>` : `
-          <select id="gidAcct" aria-label="Account on ${esc(host)}">${!active ? '<option value="" selected disabled>Choose an account</option>' : ''}${hostAccs.map(a => `<option value="${esc(a.login)}"${a.active ? ' selected' : ''}>@${esc(a.login)}${a.ok ? '' : ' (signed out)'}</option>`).join('')}</select>`}
-          <button class="iconbtn" id="gidAdd" title="Add an account on ${esc(host)} (gh auth login --web)">${icon('plus')}</button></div>
-        ${accs.filter(a => a.host !== host).length ? `<div class="note">${accs.filter(a => a.host !== host).map(a => `@${esc(a.login)} on ${esc(a.host)}${a.active ? ' (active)' : ''}`).join(' ' + GL.dot + ' ')}</div>` : ''}
-        ${G.emails?.scopeMissing ? '<div class="note">gh cannot read your account emails (the token lacks the user:email scope); showing emails from git config and history. <button class="linkbtn" id="gidScope">Grant access</button></div>' : ''}
-        <div class="mh">Commit as</div>
-        <label class="gfield"><span>Name</span><input id="gidName" value="${esc(st.name)}" spellcheck="false"></label>
-        <label class="gfield"><span>Email</span>${st.custom ? `<input id="gidEmail" value="${esc(st.email)}" spellcheck="false">` : `<select id="gidEmailSel">${emails.map(e => `<option${e === st.email ? ' selected' : ''}>${esc(e)}</option>`).join('')}<option value="__other">Other...</option></select>`}</label>
-        ${st.scope === 'global' && id?.isLocal ? '<div class="note">This repository has its own name and email; they still win over the global ones.</div>' : ''}
-        <div class="gid-actions"><div class="seg" role="radiogroup" aria-label="Save for"><button data-scope="local" class="${st.scope === 'local' ? 'on' : ''}" role="radio" aria-checked="${st.scope === 'local'}">This repo</button><button data-scope="global" class="${st.scope === 'global' ? 'on' : ''}" role="radio" aria-checked="${st.scope === 'global'}">Global</button></div><span class="sp"></span><button class="pill" id="gidSave"${st.saving ? ' disabled' : ''}>Save</button></div>
-        <div class="note gid-cur">Global: ${esc(id?.global?.name || '-')} &lt;${esc(id?.global?.email || '-')}&gt;${id?.isLocal ? `<br>This repo: ${esc(id.local.name || '-')} &lt;${esc(id.local.email || '-')}&gt;` : ''}</div>
+        <div class="gid-head">
+          ${avatarHtml(loginFor(st.email, host), initial, 'lg')}
+          <span class="gid-who"><b>${esc(eff.name || 'No name set')}</b><small>${esc(eff.email || 'No email set')}</small></span>
+          ${G.accounts == null ? '<span class="gspin sm" title="Checking gh auth status"></span>' : G.accounts.gh ? `<button class="gid-acct${st.acctOpen ? ' open' : ''}" id="gidAcct" aria-haspopup="listbox" aria-expanded="${!!st.acctOpen}" title="GitHub account gh uses on ${esc(host)}">${active ? `${avatarHtml(active.login, active.login[0].toUpperCase(), 'xs')}<span>@${esc(active.login)}</span>` : `${icon('user')}<span>Choose account</span>`}${icon('chev', 'i chev')}</button>` : ''}
+        </div>
+        ${st.acctOpen ? `<div class="gid-accts" role="listbox" aria-label="GitHub accounts">
+          ${hostAccs.map(a => `<button class="gid-arow${a.active ? ' on' : ''}" role="option" aria-selected="${!!a.active}" data-login="${esc(a.login)}">${avatarHtml(a.login, a.login[0].toUpperCase(), 'sm')}<span class="t">@${esc(a.login)}${a.ok ? '' : '<small>signed out</small>'}</span>${a.active ? icon('check') : ''}</button>`).join('')}
+          ${others.map(a => `<div class="gid-arow dim" title="Used for repositories on ${esc(a.host)}">${avatarHtml(null, a.login[0].toUpperCase(), 'sm')}<span class="t">@${esc(a.login)}<small>${esc(a.host)}</small></span></div>`).join('')}
+          <button class="gid-arow add" data-idact="add">${icon('plus')}<span class="t">Add account on ${esc(host)}...</span></button>
+        </div>` : ''}
+        <div class="gid-form">
+          <label for="gidName">Name</label><input id="gidName" value="${esc(st.name)}" spellcheck="false" autocomplete="off">
+          <label for="${st.custom ? 'gidEmail' : 'gidEmailSel'}">Email</label>${st.custom ? `<input id="gidEmail" value="${esc(st.email)}" spellcheck="false" autocomplete="off" placeholder="you@example.com">` : `<select id="gidEmailSel">${emails.map(e => `<option${e === st.email ? ' selected' : ''}>${esc(e)}</option>`).join('')}<option value="__other">Other email...</option></select>`}
+          <span class="gid-lbl">Use for</span><div class="seg gid-scope" role="radiogroup" aria-label="Use for"><button data-scope="local" class="${st.scope === 'local' ? 'on' : ''}" role="radio" aria-checked="${st.scope === 'local'}" title="Saved in this repository's .git/config">${esc(r.name)}</button><button data-scope="global" class="${st.scope === 'global' ? 'on' : ''}" role="radio" aria-checked="${st.scope === 'global'}" title="Saved in your global git config">All repositories</button></div>
+        </div>
+        ${callouts.join('')}
+        <div class="gid-foot"><span class="note">${st.scope === 'local' ? `Only commits in ${esc(r.name)}` : 'Every repository without its own'}</span><span class="sp"></span><button class="pill primary" id="gidSave"${st.saving || !dirty ? ' disabled' : ''}>${st.saving ? 'Saving...' : 'Save'}</button></div>
       </div>`;
-      const sel = $('#gidAcct');
-      if (sel) sel.onchange = async () => {
-        const login = sel.value;
-        try { G.accounts = await post('account-switch', { host, login }); toast(`gh now uses @${login} on ${host}`); G.emails = null; loadEmails(); } catch (e) { fail(e); }
+      const ab = $('#gidAcct');
+      if (ab) ab.onclick = () => { st.acctOpen = !st.acctOpen; draw(); };
+      pop.querySelectorAll('.gid-arow[data-login]').forEach(b => { b.onclick = async () => {
+        const login = b.dataset.login;
+        st.acctOpen = false;
+        if (login === active?.login) return draw();
+        try { G.accounts = await post('account-switch', { host, login }); toast(`gh now uses @${login} on ${host}`); G.emails = null; loadEmails(); renderCommitBox(); } catch (e) { fail(e); }
         draw();
-      };
-      $('#gidAdd').onclick = () => { closePop(); addAccount(host); };
-      $('#gidScope') && ($('#gidScope').onclick = () => { closePop(); runInTerminal(`gh auth refresh -h ${host} -s user:email`, 'Grant the user:email scope'); });
-      $('#gidName').oninput = e => { st.name = e.target.value; };
+      }; });
+      pop.querySelectorAll('[data-idact]').forEach(b => { b.onclick = async () => {
+        const act = b.dataset.idact;
+        if (act === 'add') { closePop(); addAccount(host); }
+        else if (act === 'scope') { closePop(); runInTerminal(`gh auth refresh -h ${host} -s user:email`, 'Let gh read your GitHub emails'); }
+        else if (act === 'reset') {
+          try { G.identity = await post('identity', { repo, scope: 'local', clear: true }); toast(`${r.name} now uses the global name and email`); st = { ...st, name: G.identity.effective.name || '', email: G.identity.effective.email || '', scope: 'global' }; renderCommitBox(); draw(); }
+          catch (e) { fail(e); }
+        }
+      }; });
+      const nameIn = $('#gidName');
+      nameIn.oninput = () => { st.name = nameIn.value; syncSave(); };
       const es = $('#gidEmailSel');
-      if (es) es.onchange = () => { if (es.value === '__other') { st.custom = true; draw(); $('#gidEmail').focus(); } else st.email = es.value; };
-      $('#gidEmail') && ($('#gidEmail').oninput = e => { st.email = e.target.value; });
-      pop.querySelectorAll('[data-scope]').forEach(b => { b.onclick = () => { st.scope = b.dataset.scope; draw(); }; });
+      if (es) es.onchange = () => { if (es.value === '__other') { st.custom = true; st.email = ''; draw(); $('#gidEmail').focus(); } else { st.email = es.value; syncSave(); } };
+      const ei = $('#gidEmail'); if (ei) ei.oninput = () => { st.email = ei.value; syncSave(); };
+      pop.querySelectorAll('[data-scope]').forEach(b => { b.onclick = () => {
+        st.scope = b.dataset.scope;
+        // Switching scope shows what that scope holds now, so Save only means a real change.
+        const src = st.scope === 'local' ? (id?.isLocal ? id.local : eff) : id?.global || {};
+        if (!dirty) { st.name = src.name || ''; st.email = src.email || ''; }
+        draw();
+      }; });
+      function syncSave() {
+        const btn = $('#gidSave'); if (!btn) return;
+        const changed = st.name.trim() !== (base.name || '') || st.email.trim() !== (base.email || '') || (st.scope === 'local') !== !!id?.isLocal;
+        btn.disabled = st.saving || !changed || !st.name.trim() || !st.email.trim();
+      }
+      syncSave();
       $('#gidSave').onclick = async () => {
         st.saving = true; draw();
-        try { G.identity = await post('identity', { repo, scope: st.scope, name: st.name.trim(), email: st.email.trim() }); toast(st.scope === 'local' ? 'Saved for this repository' : 'Saved globally'); closePop(); renderToolbar(); renderCommitBox(); }
+        try { G.identity = await post('identity', { repo, scope: st.scope, name: st.name.trim(), email: st.email.trim() }); toast(st.scope === 'local' ? `Saved for ${r.name}` : 'Saved for all repositories'); closePop(); renderCommitBox(); }
         catch (e) { st.saving = false; fail(e); draw(); }
       };
+      pop.onkeydown = e => { if (e.key === 'Enter' && e.target.matches('input') && !$('#gidSave').disabled) { e.preventDefault(); $('#gidSave').click(); } };
     };
     const loadEmails = () => api('emails', { repo }).then(d => { G.emails = d; draw(); }).catch(() => { G.emails = { emails: [] }; draw(); });
     draw();
+    $('#gidName')?.focus();
     if (!G.accounts) api('accounts').then(d => { G.accounts = d; draw(); }).catch(e => { G.accounts = { gh: false, error: e.message, accounts: [] }; draw(); });
     if (!G.emails) loadEmails();
   }
@@ -593,21 +765,54 @@ const GIT = (() => {
     const off = G.hunkOff.get(f.path);
     return off && off.size ? (off.size >= (G.hunkCount.get(f.path) || Infinity) ? 'off' : 'mixed') : 'on';
   }
+  // The file list only puts the rows in view (plus a margin) in the DOM: a working tree with
+  // thousands of changes stays as quick as one with three.
+  const ROW_H = 26, ROW_PAD = 30;
+  const fileRow = f => { const [d, n] = splitPath(f.path); const s = fileState(f); return `<div class="gfile${f.path === G.sel ? ' sel' : ''}" role="option" aria-selected="${f.path === G.sel}" data-path="${esc(f.path)}" title="${esc(f.origPath ? f.origPath + ' ' + GL.right + ' ' + f.path : f.path)}">
+        <label class="gcb"><input type="checkbox" data-fcb${s !== 'off' ? ' checked' : ''}${s === 'mixed' ? ' data-mixed="1"' : ''}></label><span class="t"><span class="gdir">${esc(d)}</span>${esc(n)}</span>${kindBadge(f.kind)}</div>`; };
+  function drawFiles(force) {
+    const left = $('#gLeft'), list = left?.querySelector('.gfiles');
+    if (!list || !G.status || G.tab !== 'changes') return;
+    const files = G.status.files;
+    const top = Math.max(0, left.scrollTop - list.offsetTop);
+    const first = Math.max(0, Math.floor(top / ROW_H) - ROW_PAD);
+    const last = Math.min(files.length, Math.ceil((top + left.clientHeight) / ROW_H) + ROW_PAD);
+    const key = first + ':' + last;
+    if (!force && list._range === key) return;
+    list._range = key;
+    const win = list.firstElementChild;
+    win.style.transform = `translateY(${first * ROW_H}px)`;
+    win.innerHTML = files.slice(first, last).map(fileRow).join('');
+    win.querySelectorAll('[data-mixed]').forEach(cb => { cb.indeterminate = true; });
+  }
+  function revealFile(i) {
+    const left = $('#gLeft'), list = left?.querySelector('.gfiles'); if (!list || i < 0) return;
+    const y = list.offsetTop + i * ROW_H, head = list.offsetTop - (left.querySelector('.ghdr')?.offsetTop ?? 0);
+    if (y - head < left.scrollTop) left.scrollTop = y - head;
+    else if (y + ROW_H > left.scrollTop + left.clientHeight) left.scrollTop = y + ROW_H - left.clientHeight;
+  }
   function renderChanges() {
     const left = $('#gLeft'); if (!left || G.tab !== 'changes') return;
-    if (!G.status) { left.innerHTML = '<div class="note gpad">Loading changes...</div>'; renderCommitBox(); return; }
+    if (!G.status) { left.innerHTML = spinner('Reading changes...'); renderCommitBox(); return; }
     const files = G.status.files;
     const nOn = files.filter(f => fileState(f) !== 'off').length;
     left.innerHTML = `${G.status.state ? `<div class="gbanner">${icon('merge')}<span>${esc(G.status.state[0].toUpperCase() + G.status.state.slice(1))} in progress${files.some(f => f.conflicted) ? ': resolve the conflicted files, then commit' : ''}.</span></div>` : ''}
       <div class="ghdr"><label class="gcb"><input type="checkbox" id="gAll"${nOn === files.length && files.length ? ' checked' : ''}${files.length ? '' : ' disabled'}></label><span>${files.length ? `${files.length} changed file${files.length === 1 ? '' : 's'}` : 'No local changes'}</span><span class="sp"></span>${files.length ? `<button class="iconbtn sm" id="gDiscardAll" title="Discard all changes...">${icon('undo')}</button>` : ''}</div>
-      <div class="gfiles" role="listbox" aria-label="Changed files">${files.map(f => { const [d, n] = splitPath(f.path); const s = fileState(f); return `<div class="gfile${f.path === G.sel ? ' sel' : ''}" role="option" aria-selected="${f.path === G.sel}" data-path="${esc(f.path)}" title="${esc(f.origPath ? f.origPath + ' ' + GL.right + ' ' + f.path : f.path)}">
-        <label class="gcb"><input type="checkbox" data-fcb${s !== 'off' ? ' checked' : ''}${s === 'mixed' ? ' data-mixed="1"' : ''}></label><span class="t"><span class="gdir">${esc(d)}</span>${esc(n)}</span>${kindBadge(f.kind)}</div>`; }).join('')}</div>`;
+      <div class="gfiles" role="listbox" aria-label="Changed files" style="height:${files.length * ROW_H}px"><div class="gfwin"></div></div>`;
     const all = $('#gAll'); if (all) all.indeterminate = nOn > 0 && nOn < files.length;
-    left.querySelectorAll('[data-mixed]').forEach(cb => { cb.indeterminate = true; });
+    drawFiles(true);
     if (!files.length) left.insertAdjacentHTML('beforeend', `<div class="gclean">${icon('okcircle', 'i big')}<p>Nothing to commit on <b>${esc(G.status.branch.head || 'this branch')}</b>.</p>${G.status.branch.ahead ? `<button class="pill" data-gpush>${icon('up')}Push ${G.status.branch.ahead} commit${G.status.branch.ahead === 1 ? '' : 's'}</button>` : ''}<button class="pill ghost" data-gopen>${icon('folder')}Show in folder</button></div>`);
     left.querySelector('[data-gpush]') && (left.querySelector('[data-gpush]').onclick = () => remoteOp('push'));
     left.querySelector('[data-gopen]') && (left.querySelector('[data-gopen]').onclick = () => openPath(G.repo));
-    renderCommitBox(); renderToolbar();
+    renderCommitBox();
+    const cc = $('#gChangesCount'); if (cc) cc.textContent = String(files.length || '');
+  }
+  /** Selection moved: redraw the rows in view and load the diff (not the whole list). */
+  function selectFile(p) {
+    if (G.sel === p && G.diff && !G.diff.error && !G.diff.loading) return;
+    G.sel = p; G.diff = null;
+    const i = G.status.files.findIndex(f => f.path === p);
+    revealFile(i); drawFiles(true); loadDiff();
   }
   function onChangesClick(e) {
     if (e.target.id === 'gAll') { const on = e.target.checked; G.excluded.clear(); G.hunkOff.clear(); if (!on) for (const f of G.status.files) G.excluded.add(f.path); renderChanges(); renderDiffPane(); return; }
@@ -616,39 +821,45 @@ const GIT = (() => {
     const p = row.dataset.path;
     if (e.target.matches('[data-fcb]')) { if (e.target.checked) { G.excluded.delete(p); G.hunkOff.delete(p); } else G.excluded.add(p); renderChanges(); if (p === G.sel) renderDiffPane(); return; }
     if (e.target.closest('.gcb')) return;
-    if (G.sel !== p) { G.sel = p; G.diff = null; renderChanges(); loadDiff(); }
+    selectFile(p);
   }
   main.addEventListener('click', e => { if (G.tab === 'changes' && e.target.closest('#gLeft')) onChangesClick(e); });
   main.addEventListener('keydown', e => {
     if (!e.target.closest || !e.target.closest('#gLeft') || !['ArrowDown', 'ArrowUp'].includes(e.key)) return;
     e.preventDefault();
     const d = e.key === 'ArrowDown' ? 1 : -1;
-    if (G.tab === 'changes' && G.status) { const fs = G.status.files; const i = fs.findIndex(f => f.path === G.sel); const n = fs[Math.max(0, Math.min(fs.length - 1, i + d))]; if (n) { G.sel = n.path; renderChanges(); loadDiff(); } }
+    if (G.tab === 'changes' && G.status) { const fs = G.status.files; const i = fs.findIndex(f => f.path === G.sel); const n = fs[Math.max(0, Math.min(fs.length - 1, i + d))]; if (n) selectFile(n.path); }
     if (G.tab === 'history') { const cs = G.hist.commits; const i = cs.findIndex(c => c.sha === G.hist.sel); const n = cs[Math.max(0, Math.min(cs.length - 1, i + d))]; if (n) selectCommit(n.sha); }
     $('#gLeft').focus();
   });
 
+  // "Loading" placeholders only show when a load is slow; a quick one swaps the content directly.
+  const SPIN_MS = 150;
+  const later = (still, fn) => setTimeout(() => { if (still()) fn(); }, SPIN_MS);
   async function loadDiff(quiet) {
     const repo = G.repo, p = G.sel;
     const f = G.status?.files.find(x => x.path === p);
     if (!f) { G.diff = null; return renderDiffPane(); }
-    if (!quiet) { G.diff = { loading: true, path: p }; renderDiffPane(); }
+    if (!quiet) { const mark = G.diff = { loading: true, path: p }; later(() => G.diff === mark, renderDiffPane); }
     try {
       const d = await api('diff', { repo, path: p, untracked: f.untracked ? 1 : null, orig: f.origPath });
       if (G.repo !== repo || G.sel !== p) return;
+      const key = JSON.stringify(d);
+      if (quiet && G.diff && G.diff.path === p && G.diff.key === key) return;
       const n = d.files[0]?.hunks.length || 0;
       if (G.hunkCount.get(p) !== n) { G.hunkCount.set(p, n); G.hunkOff.delete(p); }
-      G.diff = { ...d, path: p };
-    } catch (e) { G.diff = { error: e.message, path: p }; }
+      G.diff = { ...d, path: p, key };
+    } catch (e) { if (G.repo !== repo || G.sel !== p || (quiet && G.diff && !G.diff.error)) return; G.diff = { error: e.message, path: p }; }
     renderDiffPane();
   }
   function renderDiffPane() {
     const right = $('#gRight'); if (!right || G.tab !== 'changes') return;
-    if (!G.sel) { right.innerHTML = G.status && !G.status.files.length ? '' : '<div class="gnodiff note">Select a file to see its changes.</div>'; return; }
+    if (!G.sel) { right.innerHTML = !G.status ? spinner('Loading diff...') : !G.status.files.length ? '' : '<div class="gnodiff note">Select a file to see its changes.</div>'; return; }
     const f = G.status?.files.find(x => x.path === G.sel);
+    if (G.status && !f) { right.innerHTML = '<div class="gnodiff note">Select a file to see its changes.</div>'; return; }
     const d = G.diff;
     const head = `<div class="gdhead"><span class="t">${f && f.origPath ? `${esc(f.origPath)} ${GL.right} ` : ''}<b>${esc(G.sel)}</b></span>${f ? kindBadge(f.kind) : ''}</div>`;
-    if (!d || d.loading) { right.innerHTML = head + '<div class="note gpad">Loading diff...</div>'; return; }
+    if (!d || d.loading) { right.innerHTML = head + spinner('Loading diff...'); return; }
     if (d.error) { right.innerHTML = head + `<div class="errbox">${esc(d.error)}</div>`; return; }
     const partial = !!(f && !f.untracked && f.kind === 'modified');
     right.innerHTML = head + diffHtml(d, { selectable: partial, off: G.hunkOff.get(G.sel) || new Set(), fileOff: G.excluded.has(G.sel) });
@@ -677,23 +888,40 @@ const GIT = (() => {
   function renderCommitBox() {
     const box = $('#gCommit'); if (!box) return;
     if (G.tab !== 'changes' || !G.status) { box.innerHTML = ''; return; }
-    const files = G.status.files.filter(f => fileState(f) !== 'off');
-    const branch = G.status.branch.head;
-    const prevS = $('#gSummary')?.value ?? G.draftS ?? '', prevD = $('#gDesc')?.value ?? G.draftD ?? '';
-    const id = G.identity?.effective;
+    if (!box.querySelector('#gSummary')) {
+      box.innerHTML = `<button class="gwho" id="gIdBtn" aria-haspopup="dialog"></button>
+        <input id="gSummary" placeholder="Summary (required)" maxlength="1000" spellcheck="true">
+        <textarea id="gDesc" rows="3" placeholder="Description" spellcheck="true"></textarea>
+        <button class="gcommit-btn" id="gCommitBtn" disabled></button>
+        <div class="note warn" id="gConflictNote" hidden>Some chosen files still have conflicts.</div>`;
+      $('#gSummary').value = G.draftS || ''; $('#gDesc').value = G.draftD || '';
+      const sync = () => { G.draftS = $('#gSummary').value; G.draftD = $('#gDesc').value; syncCommitBtn(); };
+      $('#gSummary').oninput = sync; $('#gDesc').oninput = sync;
+      const ctrlEnter = e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) doCommit(); };
+      $('#gSummary').onkeydown = ctrlEnter; $('#gDesc').onkeydown = ctrlEnter;
+      $('#gIdBtn').onclick = e => identityPopover(e.currentTarget);
+      $('#gCommitBtn').onclick = doCommit;
+    }
+    // Who commits: the effective git identity, with the GitHub account gh uses for this host.
+    const id = G.identity?.effective, r = cur();
+    const acct = (G.accounts?.accounts || []).find(a => a.active && a.host === (r?.host || 'github.com'));
     const initial = (id?.name || id?.email || '?').trim()[0]?.toUpperCase() || '?';
-    const conflicts = G.status.files.some(f => f.conflicted && fileState(f) !== 'off');
-    box.innerHTML = `<div class="gcommit-row"><button class="avatar gavatar" id="gIdBtn" title="${esc(id ? `Committing as ${id.name || '?'} <${id.email || '?'}>` : 'Set your commit name and email')}" aria-haspopup="dialog">${esc(initial)}</button>
-        <input id="gSummary" placeholder="Summary (required)" maxlength="1000" spellcheck="true" value="${esc(prevS)}"></div>
-      <textarea id="gDesc" rows="3" placeholder="Description" spellcheck="true">${esc(prevD)}</textarea>
-      <button class="gcommit-btn" id="gCommitBtn" disabled>${files.length ? `Commit ${files.length} file${files.length === 1 ? '' : 's'} to <b>${esc(branch || 'HEAD')}</b>` : `Commit to <b>${esc(branch || 'HEAD')}</b>`}</button>
-      ${conflicts ? '<div class="note warn">Some chosen files still have conflicts.</div>' : ''}`;
-    const sync = () => { G.draftS = $('#gSummary').value; G.draftD = $('#gDesc').value; $('#gCommitBtn').disabled = !files.length || !$('#gSummary').value.trim(); };
-    $('#gSummary').oninput = sync; $('#gDesc').oninput = sync; sync();
-    $('#gSummary').onkeydown = e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) doCommit(); };
-    $('#gDesc').onkeydown = e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) doCommit(); };
-    $('#gIdBtn').onclick = e => identityPopover(e.currentTarget);
-    $('#gCommitBtn').onclick = doCommit;
+    const unset = G.identity && !(id?.name && id?.email);
+    const who = $('#gIdBtn');
+    who.classList.toggle('warn', !!unset);
+    who.title = id?.email ? `Committing as ${id.name || '?'} <${id.email}>${G.identity?.isLocal ? ' (this repository)' : ''}. Click to change.` : 'Set the name and email your commits use';
+    who.innerHTML = `${avatarHtml(loginFor(id?.email, r?.host), initial)}<span class="gwho-t"><b>${esc(id?.name || (G.identity ? 'Set your commit identity' : 'Loading identity...'))}</b><small>${esc(id?.email || (G.identity ? 'Commits need a name and email' : ''))}</small></span>${G.identity?.isLocal ? '<span class="gtag" title="Set for this repository only">repo</span>' : ''}${acct ? `<span class="gtag" title="GitHub account gh uses on ${esc(acct.host)}">@${esc(acct.login)}</span>` : ''}${icon('chev', 'i chev')}`;
+    syncCommitBtn();
+  }
+  function syncCommitBtn() {
+    const btn = $('#gCommitBtn'); if (!btn || !G.status) return;
+    if (btn.dataset.busy) return;
+    const chosen = G.status.files.filter(f => fileState(f) !== 'off');
+    const branch = esc(G.status.branch.head || 'HEAD');
+    const label = chosen.length ? `Commit ${chosen.length} file${chosen.length === 1 ? '' : 's'} to <b>${branch}</b>` : `Commit to <b>${branch}</b>`;
+    if (btn.innerHTML !== label) btn.innerHTML = label;
+    btn.disabled = !chosen.length || !$('#gSummary').value.trim();
+    $('#gConflictNote').hidden = !chosen.some(f => f.conflicted);
   }
   async function doCommit() {
     const btn = $('#gCommitBtn'); if (!btn || btn.disabled) return;
@@ -702,15 +930,18 @@ const GIT = (() => {
       const off = G.hunkOff.get(f.path);
       return off && off.size ? { path: f.path, hunks: [...Array(G.hunkCount.get(f.path) || 0).keys()].filter(i => !off.has(i)) } : { path: f.path };
     });
-    btn.disabled = true; btn.textContent = 'Committing...';
+    btn.disabled = true; btn.dataset.busy = '1'; btn.textContent = 'Committing...';
     try {
       const r = await post('commit', { repo, summary: $('#gSummary').value, description: $('#gDesc').value, files });
-      G.draftS = ''; G.draftD = ''; $('#gSummary').value = ''; $('#gDesc').value = '';
-      G.hunkOff.clear(); G.excluded.clear();
+      if (G.repo === repo) {
+        G.draftS = ''; G.draftD = ''; $('#gSummary').value = ''; $('#gDesc').value = '';
+        G.hunkOff.clear(); G.excluded.clear();
+        G.hist = freshHist();
+      }
       toast(`Committed ${r.sha.slice(0, 7)}`, { undo: null });
-      G.hist.commits = [];
     } catch (e) { fail(e); }
-    if (G.repo === repo) refreshRepo();
+    delete btn.dataset.busy;
+    if (G.repo === repo) { syncCommitBtn(); refreshRepo(); }
   }
 
   async function discardFiles(paths) {
@@ -727,23 +958,26 @@ const GIT = (() => {
 
   // ---------------------------------------------------------------- history
   async function loadHistory(more) {
-    const repo = G.repo;
-    if (G.hist.loading) return;
-    G.hist.loading = true;
+    const repo = G.repo, h = G.hist;
+    if (h.loading) return;
+    h.loading = true;
     try {
-      const d = await api('log', { repo, skip: more ? G.hist.commits.length : 0, limit: 100 });
-      if (G.repo !== repo) return;
-      G.hist.commits = more ? [...G.hist.commits, ...d.commits] : d.commits;
-      G.hist.more = d.commits.length === 100;
-      if (!G.hist.sel && G.hist.commits.length) selectCommit(G.hist.commits[0].sha, true);
-    } catch (e) { fail(e); }
-    finally { G.hist.loading = false; }
+      const d = await api('log', { repo, skip: more ? h.commits.length : 0, limit: more ? 100 : Math.max(100, h.commits.length) });
+      if (G.repo !== repo || G.hist !== h) return;
+      h.commits = more ? [...h.commits, ...d.commits] : d.commits;
+      h.more = d.commits.length >= (more ? 100 : Math.max(100, h.commits.length)); h.stale = false;
+      if (h.sel && !h.commits.some(c => c.sha === h.sel)) { h.sel = null; h.info = null; h.file = null; h.diff = null; }
+      if (!h.sel && h.commits.length) selectCommit(h.commits[0].sha, true);
+      h.error = null;
+    } catch (e) { h.error = e.message; if (G.repo === repo) fail(e); }
+    finally { h.loading = false; }
+    if (G.repo !== repo || G.hist !== h) return;
     renderHistory();
   }
   function renderHistory() {
     const left = $('#gLeft'); if (!left || G.tab !== 'history') return;
     const cs = G.hist.commits;
-    if (!cs.length) { left.innerHTML = `<div class="note gpad">${G.hist.loading || G.hist.more ? 'Loading history...' : 'No commits yet.'}</div>`; return; }
+    if (!cs.length) { left.innerHTML = G.hist.error ? `<div class="errbox">${esc(G.hist.error)}</div>` : G.hist.loading || G.hist.more ? spinner('Loading history...') : '<div class="note gpad">No commits yet.</div>'; return; }
     left.innerHTML = `<div class="gcommits" role="listbox" aria-label="Commits">${cs.map(c => `<div class="gcommit-item${c.sha === G.hist.sel ? ' sel' : ''}" role="option" aria-selected="${c.sha === G.hist.sel}" data-sha="${c.sha}">
         <span class="t"><b>${esc(c.summary)}</b><small>${esc(c.author.name)} ${GL.dot} ${esc(relTime(c.author.at))}</small></span>${c.refs.filter(r => !r.startsWith('HEAD')).slice(0, 2).map(r => `<span class="gtag" title="${esc(r)}">${esc(r.replace(/^tag: /, ''))}</span>`).join('')}${c.unpushed ? `<span class="gab" title="Not pushed yet">${icon('up')}</span>` : ''}</div>`).join('')}
       ${G.hist.more ? '<button class="linkbtn gmore" id="gMoreHist">Load more...</button>' : ''}</div>`;
@@ -756,7 +990,7 @@ const GIT = (() => {
   async function selectCommit(sha, quiet) {
     G.hist.sel = sha; G.hist.info = null; G.hist.file = null; G.hist.diff = null;
     if (!quiet) renderHistory();
-    renderCommitPane();
+    later(() => G.hist.sel === sha && !G.hist.info, renderCommitPane);
     const repo = G.repo;
     try {
       const info = await api('commit', { repo, sha });
@@ -769,9 +1003,11 @@ const GIT = (() => {
   async function loadCommitDiff() {
     const repo = G.repo, sha = G.hist.sel, p = G.hist.file;
     const f = G.hist.info?.files?.find(x => x.path === p);
-    G.hist.diff = { loading: true }; renderCommitPane();
+    const mark = G.hist.diff = { loading: true };
+    for (const el of $$('#gRight .gcfiles [data-cpath]')) el.classList.toggle('sel', el.dataset.cpath === p);
+    later(() => G.hist.diff === mark, renderCommitPane);
     try { const d = await api('commit-diff', { repo, sha, path: p, orig: f?.origPath }); if (G.hist.sel === sha && G.hist.file === p) G.hist.diff = d; }
-    catch (e) { G.hist.diff = { error: e.message }; }
+    catch (e) { if (G.hist.sel === sha && G.hist.file === p) G.hist.diff = { error: e.message }; }
     renderCommitPane();
   }
   function renderCommitPane() {
@@ -782,8 +1018,8 @@ const GIT = (() => {
     const d = G.hist.diff;
     right.innerHTML = `<div class="gch"><h3>${esc(c.summary)}</h3>${c.body ? `<pre class="gbody-text">${esc(c.body)}</pre>` : ''}
         <div class="gmeta">${icon('user')}<span>${esc(c.author.name)}</span><span class="gdim">${esc(relTime(c.author.at))}</span>${icon('commit')}<button class="linkbtn gsha" data-gsha title="Copy full SHA">${esc(c.short)}</button>${info?.files ? `<span class="gdim">${info.files.length} changed file${info.files.length === 1 ? '' : 's'}</span>` : ''}</div></div>
-      <div class="gsplit"><div class="gcfiles">${!info ? '<div class="note gpad">Loading...</div>' : info.error ? `<div class="errbox">${esc(info.error)}</div>` : info.files.map(f => { const [dd, n] = splitPath(f.path); return `<div class="gfile${f.path === G.hist.file ? ' sel' : ''}" data-cpath="${esc(f.path)}" title="${esc(f.origPath ? f.origPath + ' ' + GL.right + ' ' + f.path : f.path)}"><span class="t"><span class="gdir">${esc(dd)}</span>${esc(n)}</span>${kindBadge(f.kind)}</div>`; }).join('')}</div>
-        <div class="gcdiff">${!d ? '' : d.loading ? '<div class="note gpad">Loading diff...</div>' : d.error ? `<div class="errbox">${esc(d.error)}</div>` : diffHtml(d)}</div></div>`;
+      <div class="gsplit"><div class="gcfiles">${!info ? spinner('Loading files...') : info.error ? `<div class="errbox">${esc(info.error)}</div>` : info.files.map(f => { const [dd, n] = splitPath(f.path); return `<div class="gfile${f.path === G.hist.file ? ' sel' : ''}" data-cpath="${esc(f.path)}" title="${esc(f.origPath ? f.origPath + ' ' + GL.right + ' ' + f.path : f.path)}"><span class="t"><span class="gdir">${esc(dd)}</span>${esc(n)}</span>${kindBadge(f.kind)}</div>`; }).join('')}</div>
+        <div class="gcdiff">${!d ? '' : d.loading ? spinner('Loading diff...') : d.error ? `<div class="errbox">${esc(d.error)}</div>` : diffHtml(d)}</div></div>`;
     right.querySelector('[data-gsha]').onclick = () => copyText(c.sha, 'SHA');
     right.querySelector('.gcfiles').onclick = e => { const f = e.target.closest('[data-cpath]'); if (f && f.dataset.cpath !== G.hist.file) { G.hist.file = f.dataset.cpath; loadCommitDiff(); } };
   }
@@ -797,7 +1033,8 @@ const GIT = (() => {
     try {
       const d = await api('runs', { repo, branch: G.runs.branchOnly ? G.status?.branch?.head : null, limit: 40 });
       if (G.repo !== repo) return;
-      G.runs.list = d.runs;
+      G.runs.list = d.runs; G.runs.stale = false;
+      if (G.runs.sel && !d.runs.some(r => r.id === G.runs.sel)) { G.runs.sel = null; G.runs.detail = null; }
       if (!G.runs.sel && d.runs.length) selectRun(d.runs[0].id, true);
       else if (G.runs.sel) loadRunDetail(true);
     } catch (e) { G.runs.list = []; G.runs.error = e.message; }
@@ -809,7 +1046,7 @@ const GIT = (() => {
     left.innerHTML = `<div class="ghdr"><span>Workflow runs</span><span class="sp"></span>
         <label class="gcheck" title="Only runs for the current branch"><input type="checkbox" id="gRunBranch"${R.branchOnly ? ' checked' : ''}> This branch</label>
         <button class="iconbtn sm" id="gRunRefresh" title="Refresh">${icon('refresh')}</button></div>
-      ${R.error ? `<div class="errbox">${esc(R.error)}</div><p class="note gpad">Actions need the GitHub CLI signed in and a GitHub remote.</p>` : !R.list ? '<div class="note gpad">Loading runs (gh run list)...</div>' : !R.list.length ? '<div class="note gpad">No workflow runs.</div>' :
+      ${R.error ? `<div class="errbox">${esc(R.error)}</div><p class="note gpad">Actions need the GitHub CLI signed in and a GitHub remote.</p>` : !R.list ? spinner('Loading workflow runs...') : !R.list.length ? '<div class="note gpad">No workflow runs.</div>' :
       `<div class="gruns">${R.list.map(r => `<div class="grun${r.id === R.sel ? ' sel' : ''}" data-run="${r.id}">${stateIcon(r.state)}<span class="t"><b>${esc(r.title)}</b><small>${esc(r.workflow)}${r.number ? ` #${r.number}` : ''} ${GL.dot} ${esc(r.branch)} ${GL.dot} ${esc(r.event)}</small></span><span class="ago">${esc(relTime(r.createdAt))}<small>${esc(fmtDur(r.duration))}</small></span></div>`).join('')}</div>`}`;
     $('#gRunBranch').onchange = e => { R.branchOnly = e.target.checked; R.list = null; R.sel = null; R.detail = null; renderRuns(); renderRunPane(); loadRuns(); };
     $('#gRunRefresh').onclick = () => { R.list = null; renderRuns(); loadRuns(); };
@@ -833,7 +1070,7 @@ const GIT = (() => {
         <div class="gmeta"><span>${esc(r.workflow)}${r.number ? ` #${r.number}` : ''}</span><span class="gdim">${esc(r.branch)} ${GL.dot} ${esc(r.event)} ${GL.dot} ${esc(relTime(r.createdAt))}${r.duration != null ? ` ${GL.dot} ${esc(fmtDur(r.duration))}` : ''}</span></div>
         <div class="gacts">${active ? `<button class="pill danger" data-ract="cancel">${icon('xcircle')}Cancel run</button>` : `<button class="pill" data-ract="rerun">${icon('refresh')}Re-run all jobs</button>${failed ? `<button class="pill" data-ract="rerun-failed">${icon('refresh')}Re-run failed jobs</button>` : ''}`}
           <button class="pill ghost" data-ract="open">${icon('open')}Open in browser</button><button class="iconbtn" data-ract="reload" title="Refresh">${icon('refresh')}</button></div></div>
-      <div class="gjobs">${!d ? '<div class="note gpad">Loading jobs...</div>' : d.error ? `<div class="errbox">${esc(d.error)}</div>` : d.jobs.map(j => {
+      <div class="gjobs">${!d ? spinner('Loading jobs...') : d.error ? `<div class="errbox">${esc(d.error)}</div>` : d.jobs.map(j => {
         const log = R.logs.get(j.id);
         return `<details class="gjob" data-job="${j.id}"${log ? ' open' : ''}><summary>${stateIcon(j.state)}<span class="t">${esc(j.name)}</span><span class="ago">${esc(fmtDur(j.duration))}</span></summary>
           <div class="gsteps">${j.steps.map(s => `<div class="gstep">${stateIcon(s.state)}<span>${esc(s.name)}</span></div>`).join('')}</div>
@@ -868,23 +1105,39 @@ const GIT = (() => {
 
   // ================================================================ context menus
   function openPath(p, mode = 'default') { return postJSON('/api/open', { path: p, mode }).then(r => { if (r.reason) toast(r.reason); }).catch(fail); }
-  function repoItems(r) {
+  /**
+   * The repository menu (toolbar button, row "...", right-click). From the toolbar it also lists
+   * a few repositories to switch to: favourites, then the ones opened most recently.
+   */
+  function repoItems(r, { switcher = false } = {}) {
     const url = ghUrl(r);
-    return [
+    const items = [];
+    if (switcher) {
+      const seen = new Set([r.path]), picks = [];
+      const add = x => { if (x && !seen.has(x.path)) { seen.add(x.path); picks.push(x); } };
+      G.repos.filter(x => x.favourite).sort((a, b) => fullName(a).localeCompare(fullName(b))).forEach(add);
+      [...repoCache.keys()].reverse().forEach(p => add(G.repos.find(x => x.path === p)));
+      if (picks.length) {
+        items.push({ type: 'header', label: 'Switch to' });
+        for (const x of picks.slice(0, 6)) items.push({ id: 'to:' + x.path, label: fullName(x), sub: x.branch || undefined, icon: x.favourite ? 'star' : 'repo', run: () => selectRepo(x.path) });
+        items.push(CM.sep());
+      }
+    }
+    items.push(
       { id: 'term', label: 'Open in terminal', icon: 'terminal', visible: !!window.Panes, run: () => Panes.dock.newShell(r.path) },
-      { id: 'folder', label: 'Show in folder', icon: 'folder', run: () => openPath(r.path) },
       { id: 'editor', label: 'Open in editor', icon: 'edit', run: () => openPath(r.path, 'editor') },
+      { id: 'folder', label: 'Show in folder', icon: 'folder', run: () => openPath(r.path) },
       { id: 'github', label: 'View on GitHub', icon: 'globe', visible: !!url, run: () => openUrl(url) },
       { id: 'copy', label: 'Copy repository path', icon: 'copy', run: () => copyText(r.path, 'path') },
       CM.sep(),
-      { id: 'session', label: 'Start a Prompter session here', icon: 'spark', run: () => startSession(r.path) },
-      { id: 'fav', type: 'checkbox', label: 'Favourite', checked: !!r.favourite, run: async () => { try { await post('favourite', { path: r.path, on: !r.favourite }); r.favourite = !r.favourite; renderSide(); } catch (e) { fail(e); } } },
+      { id: 'fav', label: r.favourite ? 'Remove from favourites' : 'Add to favourites', icon: 'star', run: () => toggleFavourite(r.path) },
       CM.sep(),
       { id: 'remove', label: 'Remove from list...', icon: 'trash', danger: true, run: async () => {
         if (!(await confirmDialog({ title: `Remove ${r.name} from the list?`, body: 'Only hides it in Prompter. Nothing on disk is deleted; add it again any time.', ok: 'Remove' }))) return;
         try { await post('repo-remove', { path: r.path }); if (G.repo === r.path) { G.repo = null; store.set('prompter.git.repo', null); } await loadRepos({ refresh: true }); render(); } catch (e) { fail(e); }
       } },
-    ];
+    );
+    return items;
   }
   function fileItems(p) {
     const f = G.status?.files.find(x => x.path === p);
@@ -951,8 +1204,57 @@ const GIT = (() => {
   }, 800);
 
   // ================================================================ refresh
-  window.addEventListener('focus', () => { if (G.mode === 'git' && G.repo) refreshRepo({ quiet: true }); });
-  setInterval(() => { if (G.mode === 'git' && G.repo && !document.hidden && !G.busy) refreshRepo({ quiet: true }); }, 6000);
+  // Live changes: while the Git view is open and the window visible, the back end watches the
+  // open repository (src/server/git/watch.js) and says when something changed, so a commit or
+  // edit made by an agent or a terminal shows up within a fraction of a second. Nothing is
+  // watched in the Prompting view, for other repositories, or while the window is hidden.
+  let watch = null, watchFor = null, watchOk = false;
+  function syncWatch() {
+    const want = G.mode === 'git' && G.repo && !document.hidden ? G.repo : null;
+    if (want === watchFor) return;
+    if (watch) { watch.close(); watch = null; }
+    watchFor = want; watchOk = false;
+    if (!want || typeof openStream !== 'function') return;
+    const s = watch = openStream('/api/git/watch?repo=' + enc(want), { reconnectMs: 5000 });
+    s.onmessage = e => { if (watch !== s) return; let ev; try { ev = JSON.parse(e.data); } catch { return; } onWatch(ev); };
+    s.onopen = o => { if (watch === s && o && o.reconnected) refreshRepo({ quiet: true }); };
+    s.onerror = () => { if (watch === s) watchOk = false; };
+  }
+  const ev = { kinds: new Set(), paths: new Set(), all: false, timer: 0 };
+  function onWatch(e) {
+    if (e.ready) { watchOk = !e.partial; return; }
+    for (const k of e.kinds || []) ev.kinds.add(k);
+    if (!e.paths) ev.all = true; else for (const p of e.paths) ev.paths.add(p);
+    if (!ev.timer) ev.timer = setTimeout(applyWatch, 0);
+  }
+  // A slow status (a huge working tree) is not rerun back to back while files keep changing:
+  // the next one waits twice as long as the last took (at most 5 s).
+  async function applyWatch() {
+    ev.timer = 0;
+    const wait = statusInflight ? 100 : statusEnd + Math.min(5000, statusMs * 2) - performance.now();
+    if (wait > 0) { ev.timer = setTimeout(applyWatch, wait); return; }
+    const kinds = ev.kinds, paths = [...ev.paths], all = ev.all;
+    ev.kinds = new Set(); ev.paths = new Set(); ev.all = false;
+    if (G.mode !== 'git' || !G.repo) return;
+    const sel = G.sel;
+    const touchesSel = all || kinds.has('index') || kinds.has('refs') || (!!sel && paths.some(p => p === sel || sel.startsWith(p + '/')));
+    await refreshRepo({ quiet: true, diff: touchesSel });
+    if (kinds.has('refs') || kinds.has('state')) {
+      G.branches = null; G.prs = null;
+      if (G.tab === 'history') loadHistory(); else G.hist.stale = true;
+      if (G.tab === 'actions') G.runs.stale = true;
+    }
+  }
+  document.addEventListener('visibilitychange', () => { syncWatch(); if (!document.hidden && G.mode === 'git' && G.repo) refreshRepo({ quiet: true }); });
+  window.addEventListener('focus', () => { if (G.mode === 'git' && G.repo && !watchOk) refreshRepo({ quiet: true }); });
+  // Polling is only the fallback: every 60 s while the watch works, else every 6 s (less often
+  // when status is slow: a 1 s status is polled every 10 s).
+  (function poll() {
+    setTimeout(async () => {
+      if (G.mode === 'git' && G.repo && !document.hidden && !G.busy) await refreshRepo({ quiet: true }).catch(() => {});
+      poll();
+    }, watchOk ? 60000 : Math.min(60000, Math.max(6000, statusMs * 10)));
+  })();
   setInterval(() => { if (G.mode === 'git' && !document.hidden) loadRepos(); }, 90000);
   setInterval(() => { if (G.mode === 'git' && G.tab === 'actions' && !document.hidden && G.runs.list?.some(r => r.state === 'running' || r.state === 'queued')) loadRuns(); }, 15000);
 

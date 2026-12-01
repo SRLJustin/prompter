@@ -40,6 +40,26 @@ test('discovers repositories next to session folders and refuses unknown ones', 
   assert.deepStrictEqual((await svc.listRepos({ refresh: true })).repos.map(r => r.name), ['demo']);
 });
 
+test('an empty .git folder is not a repository', { skip }, async () => {
+  const { root, svc } = scratch();
+  fs.mkdirSync(path.join(root, 'broken', '.git'), { recursive: true });
+  const { repos } = await svc.listRepos({ refresh: true });
+  assert.deepStrictEqual(repos.map(r => r.name), ['demo']);
+});
+
+test('status reports unchanged for the same signature', { skip }, async () => {
+  const { repo, svc, write } = scratch();
+  write('a.txt', 'a\n');
+  const st = await svc.status(repo);
+  assert.match(st.sig, /^[0-9a-f]{20}$/);
+  assert.ok('fetchedAt' in st);
+  assert.deepStrictEqual(await svc.status(repo, { since: st.sig }), { unchanged: true, sig: st.sig, fetchedAt: st.fetchedAt });
+  write('b.txt', 'b\n');
+  const next = await svc.status(repo, { since: st.sig });
+  assert.notStrictEqual(next.sig, st.sig);
+  assert.deepStrictEqual(next.files.map(f => f.path), ['a.txt', 'b.txt']);
+});
+
 test('initial commit, hunk-level commit, history and commit diff', { skip }, async () => {
   const { repo, svc, write, g } = scratch();
   write('a.txt', Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join('\n') + '\n');
@@ -123,6 +143,11 @@ test('repository commit identity is set per repository', { skip }, async () => {
   assert.strictEqual(id.isLocal, true);
   await assert.rejects(svc.setIdentity(repo, { scope: 'local', name: 'x', email: 'not-an-email' }), /valid email/);
   await assert.rejects(svc.setIdentity(repo, { scope: 'system', name: 'x', email: 'a@b.c' }), /scope/);
+  const cleared = await svc.setIdentity(repo, { scope: 'local', clear: true });
+  assert.deepStrictEqual(cleared.local, { name: null, email: null });
+  assert.strictEqual(cleared.isLocal, false);
+  await svc.setIdentity(repo, { scope: 'local', clear: true }); // nothing left to clear: still fine
+  await assert.rejects(svc.setIdentity(repo, { scope: 'global', clear: true }), /only a repository/);
 });
 
 test('routes: reads are GET, changes are POST, errors become JSON', { skip }, async () => {
@@ -150,4 +175,28 @@ test('run(): only git and gh, and gh may never show a token', async () => {
   await assert.rejects(run('gh', ['auth', 'status', '--show-token']), /token/);
   await assert.rejects(run('gh', ['auth', 'status', '-t']), /token/);
   await assert.rejects(run('gh', ['auth', 'token']), /token/);
+});
+
+test('watch: edits, commits and branch switches are reported; ignored folders are not', { skip }, async () => {
+  const { repo, svc, write, g } = scratch();
+  write('.gitignore', 'node_modules/\n'); fs.mkdirSync(path.join(repo, 'node_modules'));
+  const evs = [];
+  const sub = await svc.subscribe(repo, e => evs.push(e));
+  await sub.started;
+  assert.strictEqual(sub.info().partial, false);
+  const until = async (pred, ms = 3000) => { const end = Date.now() + ms; while (Date.now() < end) { if (pred()) return true; await new Promise(r => setTimeout(r, 25)); } return false; };
+  write('node_modules/x.js', 'x');
+  await new Promise(r => setTimeout(r, 300));
+  assert.deepStrictEqual(evs, [], 'changes inside an ignored folder are not reported');
+  write('a.txt', 'a\n');
+  assert.ok(await until(() => evs.some(e => e.kinds.includes('worktree') && (!e.paths || e.paths.includes('a.txt')))));
+  evs.length = 0;
+  g('add', '-A'); g('commit', '-qm', 'one');
+  assert.ok(await until(() => evs.some(e => e.kinds.includes('refs'))), 'a commit moves a ref');
+  evs.length = 0;
+  await svc.status(repo);
+  await new Promise(r => setTimeout(r, 300));
+  assert.deepStrictEqual(evs, [], "reading the status doesn't wake the watcher");
+  sub.close();
+  assert.deepStrictEqual(svc.watching(), []);
 });
