@@ -1733,3 +1733,6 @@ window.addEventListener('resize', () => { if (S.view === 'term' && S.doFit) S.do
   setInterval(loadSessions, 5000);
   setInterval(() => { updateCache(); renderLimits(); }, 20000);
 })();
+
+// Desktop shell commands (tray / app menu): New Session.
+if (window.prompter && window.prompter.onCommand) window.prompter.onCommand(name => { if (name === 'new-session') newSession(); });

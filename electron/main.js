@@ -16,6 +16,7 @@ const { importLoginPath } = require('./loginPath');
 const contextMenu = require('./contextMenu');
 const { createMcpBridge, smokeMcp } = require('./mcp-bridge');
 const { createUpdater } = require('./updater');
+const { createTray } = require('./tray');
 const { isExecutable } = require('../src/server/files');
 const themes = require('../src/web/theme');
 
@@ -28,6 +29,7 @@ let appOrigin = null;  // http://127.0.0.1:<port>
 let win = null;
 let pane = null;
 let appMenus = null;   // native edit menus for the app window (contextMenu.attachAppMenus)
+let tray = null;       // status-area icon (electron/tray.js)
 let updater = null;    // self-updater (electron/updater, docs/UPDATES.md)
 let quitting = false;
 
@@ -334,6 +336,16 @@ function main() {
     }));
     createWindow(state);
     app.on('activate', () => { if (!win) createWindow(state); });
+    if (!SMOKE) {
+      tray = createTray({
+        root: ROOT,
+        appName: app.name,
+        getWindow: () => win,
+        showWindow: () => { if (!win || win.isDestroyed()) createWindow(state); else { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } },
+        send: name => send('prompter:command', name),
+        quit: () => app.quit(),
+      });
+    }
     if (SMOKE) runSmoke();
     else updater.start();
   });
