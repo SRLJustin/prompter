@@ -1,7 +1,7 @@
 'use strict';
 // Prompter's self-updater (main process). See docs/UPDATES.md.
 //
-// Checks GitHub Releases of the update repository (config.js) 30 s after startup and every 6 h
+// Checks GitHub Releases of the update repository (config.js) on launch and every hour
 // while "Check automatically" is on, and when the user asks (Settings, app menu). Finding an
 // update only shows a banner; nothing is downloaded or installed until the user clicks Update.
 // Every download is checked against the release's sha256sums.txt (and on Windows against our
@@ -19,8 +19,8 @@ const { expectedSha256, sameDigest } = require('./checksums');
 const verify = require('./verify');
 const install = require('./install');
 
-const FIRST_CHECK_MS = 30 * 1000;
-const EVERY_MS = 6 * 3600 * 1000;
+const FIRST_CHECK_MS = 3 * 1000;   // on launch, once the window is up
+const EVERY_MS = 3600 * 1000;
 const DEFAULTS = { channel: DEFAULT_CHANNEL, autoCheck: true, autoInstall: true, lastCheck: null };
 // Install kinds that update in the background with no prompt: the new version is downloaded,
 // verified and put in place while the app runs, and starts on the next launch (or Restart now).

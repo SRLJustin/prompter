@@ -99,7 +99,7 @@
       <div class="sgrid" style="margin-bottom:10px">
         <label>Version</label><div>${esc(s.current)}${kind ? ` <span class="note">${GL.dot} ${esc(kind)}</span>` : ''}</div>
         <label>Update channel</label><select class="fi" id="updChannel" style="max-width:420px">${CHANNELS.map(([v, t]) => `<option value="${v}" ${s.channel === v ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
-        <label>Check automatically</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="updAuto" ${s.autoCheck ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>At startup and every 6 hours</span></label>
+        <label>Check automatically</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="updAuto" ${s.autoCheck ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>On launch and every hour</span></label>
         <label>Install automatically</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="updAutoInstall" ${s.autoInstall ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Download, verify and install updates in the background<br><span class="note">The new version starts the next time you open Prompter, or click Restart now. ${s.install && ['deb', 'rpm', 'mac', 'mac-dmg', 'win-other'].includes(s.install.kind) ? 'This install still asks first, because it needs your permission to replace the app.' : ''}</span></span></label>
         <label>GitHub access</label><div>${authLine(s)}</div>
         ${showToken ? `<label>GitHub token</label>${tokenRow}` : ''}

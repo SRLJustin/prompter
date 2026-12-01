@@ -96,9 +96,11 @@ use Cmd.
 
 ## Updates
 
-Prompter checks GitHub Releases at startup and every 6 hours and shows a banner
-when a new version is out. Nothing is installed until you click **Update**, and
-every download is checked against the release's SHA-256 sums first.
+Prompter checks GitHub Releases on launch and every hour. When a new version is
+out it downloads it, checks it against the release's SHA-256 sums and installs it
+in the background; the new version starts the next time you open Prompter, or
+click **Restart now** in the banner. Turn this off with **Settings, Updates,
+Install automatically**. A .deb or .rpm install, and macOS, still ask first.
 
 **Settings, Updates, Update channel** picks what you get:
 

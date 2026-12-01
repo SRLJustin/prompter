@@ -9,7 +9,7 @@ checksums, handling auth on redirects) are pure functions tested by `test/update
 
 ## What the user sees
 
-- Prompter checks about 30 seconds after startup and then every 6 hours. **Settings > Updates >
+- Prompter checks on launch and then every hour. **Settings > Updates >
   Check automatically** turns this off. **Check for updates** in Settings and **Check for
   Updates...** in the app menu (the Prompter menu on macOS, Help elsewhere) run a check at any
   time.
@@ -81,7 +81,7 @@ Credentials are tried in this order. If one is rejected (401, 403, 404 or a rate
 next one is tried:
 
 1. **Anonymous.** Enough for the public repository. It is limited to 60 API requests an hour
-   per IP address, which is plenty for one check every 6 hours.
+   per IP address, which is plenty for one check an hour.
 2. **A token saved in Settings.** It is encrypted with Electron `safeStorage` (Keychain on
    macOS, DPAPI on Windows, the Secret Service keyring on Linux) and stored in
    `<data dir>/updater/github-token.bin`. If Linux has no keyring, safeStorage would only use a
