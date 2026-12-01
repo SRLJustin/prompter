@@ -84,10 +84,47 @@ function fromApp(event) {
 }
 
 // Windows and macOS take the icon from the app bundle; Linux window managers need it here.
+// Loaded as a nativeImage (the file sits inside app.asar), so X11 docks get _NET_WM_ICON.
 function windowIcon() {
   if (process.platform !== 'linux') return undefined;
-  const p = path.join(ROOT, 'build', 'icon.png');
-  return fs.existsSync(p) ? p : undefined;
+  const img = nativeImage.createFromPath(path.join(ROOT, 'build', 'icon.png'));
+  // 512px is about 1 MB of _NET_WM_ICON data, more than X11 window managers take; 256 is plenty.
+  return img.isEmpty() ? undefined : img.resize({ width: 256, height: 256, quality: 'best' });
+}
+
+// Linux docks (GNOME, KDE) show an app's name and icon from a .desktop entry whose name or
+// StartupWMClass matches the window class ("prompter"). Packages (.deb/.rpm) install one; a
+// home-folder (.tar.gz) or AppImage copy registers its own on start, with icons at the standard
+// sizes, and keeps Exec pointing at wherever this copy lives now.
+function registerLinuxDesktopEntry() {
+  if (process.platform !== 'linux' || !app.isPackaged) return;
+  const exe = process.env.APPIMAGE || process.execPath.replace(/\.bin$/, '');
+  if (exe.startsWith('/usr/') || exe.startsWith('/opt/')) return; // a package owns its entry
+  try {
+    const share = process.env.XDG_DATA_HOME || path.join(require('os').homedir(), '.local', 'share');
+    const src = nativeImage.createFromPath(path.join(ROOT, 'build', 'icon.png'));
+    if (!src.isEmpty()) {
+      for (const n of [512, 256, 128, 64, 48, 32, 16]) {
+        const dir = path.join(share, 'icons', 'hicolor', `${n}x${n}`, 'apps');
+        fs.mkdirSync(dir, { recursive: true });
+        const img = n === 512 ? src : src.resize({ width: n, height: n, quality: 'best' });
+        fs.writeFileSync(path.join(dir, 'prompter.png'), img.toPNG());
+      }
+    }
+    const appsDir = path.join(share, 'applications');
+    fs.mkdirSync(appsDir, { recursive: true });
+    const file = path.join(appsDir, 'prompter.desktop');
+    const q = p => (/[\s"'\\$`]/.test(p) ? `"${p.replace(/(["\\$`])/g, '\\$1')}"` : p);
+    const entry = [
+      '[Desktop Entry]', 'Type=Application', 'Name=Prompter',
+      'Comment=Prompting and Git in one desktop app',
+      // X11 keeps the collapsible title bar and dock matching on GNOME (Xwayland).
+      `Exec=${q(exe)} --ozone-platform=x11 %U`, 'Icon=prompter', 'StartupWMClass=prompter',
+      'Categories=Development;', 'Terminal=false', '',
+    ].join('\n');
+    let old = ''; try { old = fs.readFileSync(file, 'utf8'); } catch {}
+    if (old !== entry) fs.writeFileSync(file, entry, { mode: 0o644 });
+  } catch (e) { console.error('desktop entry:', e.message); }
 }
 
 function isDirectory(p) { try { return fs.statSync(p).isDirectory(); } catch { return false; } }
@@ -307,7 +344,9 @@ function createWindow(state) {
   // the old page's streams. Nothing is closed when a navigation merely starts: one that is then
   // refused (will-navigate above, a dropped file) would leave the page running without them.
   wc.once('destroyed', () => closeStreams(wc));
-  win.once('ready-to-show', () => win.show());
+  win.once('ready-to-show', () => { const ic = windowIcon(); if (ic) win.setIcon(ic); win.show(); });
+  // The window (taskbar, dock, alt-tab) is always "Prompter"; the page title is the session's.
+  win.on('page-title-updated', e => e.preventDefault());
   win.on('closed', () => { if (pane) pane.destroy(); pane = null; win = null; });
 
   wc.loadURL(APP_URL);
@@ -470,6 +509,7 @@ function main() {
   registerShutdown();
 
   app.whenReady().then(async () => {
+    if (!SMOKE) registerLinuxDesktopEntry();
     await importLoginPath().catch(() => false);
     const state = createDesktopState(app.getPath('userData'));
     registerAppProtocol();
