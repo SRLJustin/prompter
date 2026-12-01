@@ -226,3 +226,11 @@ if (typeof document !== 'undefined') (() => {
 
   window.Resize = { settingsRow, toggleRight, setRightOpen, widths: () => ({ ...W }) };
 })();
+
+// Measure the floating pane toggles so layouts can keep clear of them (--pane-toggles-w).
+(() => {
+  if (typeof document === 'undefined') return;
+  const el = document.getElementById('paneToggles');
+  if (!el || !window.ResizeObserver) return;
+  new ResizeObserver(() => document.documentElement.style.setProperty('--pane-toggles-w', el.offsetWidth + 'px')).observe(el);
+})();

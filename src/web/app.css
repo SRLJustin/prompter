@@ -840,3 +840,6 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { box-shadow: 
 .signinbar .t b { color: var(--text); }
 .signinbar .pill { height: 30px; flex: none; text-decoration: none; }
 .signinbar .pill.primary { background: var(--accent); border-color: var(--accent); color: var(--onAccent); font-weight: 600; }
+
+/* The pane toggles float over the top-right corner: keep content clear of them. */
+#thread { padding-top: 52px; }

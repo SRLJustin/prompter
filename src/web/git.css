@@ -218,3 +218,6 @@ svg.i.big { width: 40px; height: 40px; color: var(--muted); stroke-width: 1.4; }
 .gbr:hover .more, .gbr .more:focus-visible { opacity: 1; pointer-events: auto; }
 .gbr:hover .ago { display: inline; visibility: hidden; }
 .grepo:hover .gab, .grepo:hover .gstar { display: inline-flex; visibility: hidden; }
+
+/* Leave the top-right corner to the floating pane toggles (#paneToggles). */
+body.gitmode .gtoolbar { padding-right: calc(var(--pane-toggles-w, 150px) + 12px); }
