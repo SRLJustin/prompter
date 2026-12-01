@@ -44,35 +44,40 @@
 }
 
 /* ========== RoeLite (dark only) ==========
-   roelite-net's design tokens: warm black/brown surfaces, parchment text, gold (#ff9f09 family)
-   for actions, selection, focus and links. RoeLite orange appears only where roelite-net uses
-   its accent sparingly: syntax keywords and one context-usage category. Also the fallback when
-   no theme attribute is set (theme.js always sets one). */
+   roelite-net's design tokens: near-black surfaces with a slight warm tint, parchment text, gold
+   (#ff9f09 family) for actions, selection, focus and links. Surfaces step up clearly (sidebar <
+   page < wells < cards < popovers) and text is warm grey rather than brown, so layers and
+   secondary text stay readable. RoeLite orange appears only where roelite-net uses its accent
+   sparingly: syntax keywords and one context-usage category. Also the fallback when no theme
+   attribute is set (theme.js always sets one). */
 :root:not([data-theme]), [data-theme="roelite"] {
   color-scheme: dark;
-  --bg: #000000; --bg2: #0a0807;
-  --bg-grad: linear-gradient(180deg, #000000 0%, #0a0807 50%, #000000 100%);
-  --side: #0a0807; --surface: #1c1610; --inset: #14100c; --raised: #241c14;
-  --glass: rgba(20, 16, 12, .85); --overlay: rgba(0, 0, 0, .75);
-  --text: #e4e4ce; --text2: #b8a87a; --muted: #9a8c5c; --placeholder: #9a8c5c;
-  --border: rgba(228, 228, 206, .075); --border2: rgba(228, 228, 206, .14);
+  --bg: #0c0c0b; --bg2: #151412;
+  --bg-grad: linear-gradient(180deg, #121110 0%, #151412 50%, #121110 100%);
+  --side: #0c0c0b; --surface: #242320; --inset: #1d1c1a; --raised: #2e2c29;
+  --overlay: rgba(0, 0, 0, .7);
+  --text: #eeeadf; --text2: #c9c2b3; --muted: #a29b8d; --placeholder: #8f897d;
+  --border: rgba(238, 234, 223, .10); --border2: rgba(238, 234, 223, .18);
+  --hover: color-mix(in srgb, var(--text) 6%, transparent);
+  --active: color-mix(in srgb, var(--text) 10%, transparent);
+  --focus: 0 0 0 1px color-mix(in srgb, var(--accent) 75%, transparent);
   --accent: #ff9f09; --accent2: #ffb02b; --onAccent: #1a1008; --accentText: #ffc14f;
   --gold: #ff9f09; --gold2: #ffc14f; --goldText: #ffd486;
   --link: #ffd486; --linkHover: #ffc14f;
-  --code: #0d0804; --codeText: #e8d5a3; --codeBar: #15100b;
+  --code: #0e0d0c; --codeText: #ebe1c8; --codeBar: #1a1917;
   --ok: #22c55e; --warn: #ffc107; --err: #f08068; --info: #b8c8d4; --onErr: #2a0a04;
-  --addFg: #86d9a0; --delFg: #f5a898;
+  --addFg: #8ee0a8; --delFg: #f7ada0;
   --shadow-sm: 0 2px 8px rgba(0, 0, 0, .4);
   --shadow: 0 4px 16px rgba(0, 0, 0, .5), inset 0 1px 0 rgba(255, 255, 255, .05);
-  --shadow-lg: 0 8px 32px rgba(0, 0, 0, .6), inset 0 1px 0 rgba(255, 255, 255, .05);
+  --shadow-lg: 0 8px 32px rgba(0, 0, 0, .6), inset 0 1px 0 rgba(255, 255, 255, .06);
   --toastBg: #ffd486; --toastFg: #1a1008;
-  --logoBg: #1c1610;
-  --syn-keyword: #ff8c1a; --syn-string: #a8c97a; --syn-number: #ffc14f; --syn-title: #ffd486; --syn-comment: #9a8c5c;
-  --syn-type: #ffa366; --syn-attr: #f0c27a; --syn-variable: #e8d5a3; --syn-meta: #b8c8d4; --syn-regexp: #e6a86b; --syn-symbol: #d9a6ff;
-  --term-black: #1c1610; --term-red: #f08068; --term-green: #a8c97a; --term-yellow: #ffc14f; --term-blue: #8fb3d9; --term-magenta: #d9a6c9; --term-cyan: #8ccfc0; --term-white: #e4e4ce;
-  --term-bright-black: #6b5a40; --term-bright-red: #ff9f8a; --term-bright-green: #c3e09a; --term-bright-yellow: #ffd486; --term-bright-blue: #b0cdee; --term-bright-magenta: #f0c2e0; --term-bright-cyan: #b0e6da; --term-bright-white: #fff6e3;
-  --cat-system-prompt: #ff9f09; --cat-system-tools: #8b7b5a; --cat-system-tools-deferred: #5a4a3a; --cat-custom-agents: #8fb3d9; --cat-memory-files: #ffd486;
-  --cat-skills: #d9a6c9; --cat-messages: #ff6b35; --cat-mcp-tools: #8ccfc0; --cat-autocompact-buffer: #3d2817;
+  --logoBg: #242320;
+  --syn-keyword: #ff8c1a; --syn-string: #a8c97a; --syn-number: #ffc14f; --syn-title: #ffd486; --syn-comment: #9c9586;
+  --syn-type: #ffa366; --syn-attr: #f0c27a; --syn-variable: #ebe1c8; --syn-meta: #b8c8d4; --syn-regexp: #e6a86b; --syn-symbol: #d9a6ff;
+  --term-black: #242320; --term-red: #f08068; --term-green: #a8c97a; --term-yellow: #ffc14f; --term-blue: #8fb3d9; --term-magenta: #d9a6c9; --term-cyan: #8ccfc0; --term-white: #eeeadf;
+  --term-bright-black: #7d776b; --term-bright-red: #ff9f8a; --term-bright-green: #c3e09a; --term-bright-yellow: #ffd486; --term-bright-blue: #b0cdee; --term-bright-magenta: #f0c2e0; --term-bright-cyan: #b0e6da; --term-bright-white: #fff6e3;
+  --cat-system-prompt: #ff9f09; --cat-system-tools: #8f887a; --cat-system-tools-deferred: #5c5750; --cat-custom-agents: #8fb3d9; --cat-memory-files: #ffd486;
+  --cat-skills: #d9a6c9; --cat-messages: #ff6b35; --cat-mcp-tools: #8ccfc0; --cat-autocompact-buffer: #3a3733;
 }
 
 /* ========== Claude, dark ==========

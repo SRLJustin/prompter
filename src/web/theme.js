@@ -17,7 +17,7 @@
 // colour and <meta name="theme-color"> before the stylesheet has loaded.
 // test/themes.test.js checks that these match themes.css.
 const THEMES = {
-  roelite: { label: 'RoeLite', note: 'Warm black and gold, from the RoeLite design system', variants: { dark: { bg: '#0a0807' } } },
+  roelite: { label: 'RoeLite', note: 'Warm black and gold, from the RoeLite design system', variants: { dark: { bg: '#151412' } } },
   claude: { label: 'Claude', note: 'Warm greys and Claude orange, the original Claude Deck look', variants: { dark: { bg: '#262624' }, light: { bg: '#faf9f5' } } },
   midnight: { label: 'Midnight', note: 'Cool neutral dark with a blue accent', variants: { dark: { bg: '#0e1117' } } },
   paper: { label: 'Paper', note: 'Clean neutral light with ink-blue accents', variants: { light: { bg: '#f7f7f5' } } },
