@@ -763,5 +763,22 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { box-shadow: 
 .group .item:hover { background: var(--active); }
 .group .item.active { background: var(--active); }
 
+/* Sidebar drag and drop: a line between items/groups marks the drop position; a group a chat
+   can't move to (another folder) gets a dashed outline and the not-allowed cursor. */
+.group { position: relative; }
+.item[draggable="true"] { -webkit-user-drag: element; }
+.item.dragging, .group.dragging { opacity: .45; }
+.item.dropbefore::after, .item.dropafter::after, .group.dropbefore::before, .group.dropafter::before { content: ""; position: absolute; left: 4px; right: 4px; height: 2px; border-radius: 2px; background: var(--accent); pointer-events: none; z-index: 2; }
+.item.dropbefore::after { top: -1px; } .item.dropafter::after { bottom: -1px; }
+.group.dropbefore::before { top: -6px; } .group.dropafter::before { bottom: -6px; }
+.group.dropin { outline: 2px solid var(--accent); outline-offset: -1px; }
+.group.dropdeny { outline: 1px dashed var(--err); outline-offset: -1px; cursor: not-allowed; }
+.group.dropdeny * { cursor: not-allowed; }
+.group.pinzone { display: none; border-style: dashed; background: none; }
+#list.dragitem .group.pinzone { display: block; }
+.group.pinzone .ghead { cursor: default; }
+.ghead[draggable="true"] { cursor: grab; }
+.ghead[draggable="true"]:active { cursor: grabbing; }
+
 /* Conversation cost menu: the total row. */
 .ctab tr.total td { border-top: 1px solid var(--border); font-weight: 500; }

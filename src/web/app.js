@@ -143,7 +143,7 @@ const S = {
 };
 
 // ============================================================ data loading
-async function loadSessions() { try { S.sessions = await getJSON('/api/sessions'); } catch { return; } if (!S.renaming && !(window.CM && CM.isOpen())) renderList(); if (!S.current && !$('#setup')?.matches(':hover')) renderSetup(); }
+async function loadSessions() { try { S.sessions = await getJSON('/api/sessions'); } catch { return; } if (!S.renaming && !S.drag && !(window.CM && CM.isOpen())) renderList(); if (!S.current && !$('#setup')?.matches(':hover')) renderSetup(); }
 async function loadCatalog(refresh) { try { S.catalog = await getJSON('/api/catalog' + (refresh ? '?refresh' : '')); store.set('prompter.catalogCache', { ...S.catalog, commands: [] }); } catch {} syncPills(); renderAccount(); }
 async function loadPrompts() { if (!S.prompts) { try { S.prompts = await getJSON('/api/prompts'); } catch { S.prompts = []; } } return S.prompts; }
 async function loadPrintCmds() { try { S.printCmds = await getJSON('/api/commands'); } catch {} }
@@ -156,7 +156,7 @@ async function loadPlan(refresh) {
 }
 // Server prefs win over this window's cached choice (theme.js), so all windows agree.
 function applyThemePref() { if (S.prefs) setAppearance({ theme: S.prefs.theme, mode: S.prefs.mode }); }
-async function loadPrefs() { try { S.prefs = await getJSON('/api/prefs'); } catch {} applyThemePref(); updateCache(); }
+async function loadPrefs() { try { S.prefs = await getJSON('/api/prefs'); } catch {} applyThemePref(); updateCache(); renderCost(); if (!S.drag && !S.renaming) renderList(); }
 async function loadAuth() { try { S.auth = await getJSON('/api/auth'); } catch {} renderAccount(); }
 
 // ============================================================ sidebar
@@ -177,43 +177,183 @@ function itemHtml(s) {
   const unread = isUnread(s);
   const title = S.renaming === s.id ? `<input value="${esc(s.title)}" data-rename="${s.id}">` : esc(s.title);
   // Rows are a roving-tabindex list: only the current session is in the tab order (see sidebar provider).
-  return `<div class="item ${s.id === S.current ? 'active' : ''} ${unread ? 'unread' : ''} ${S.bulk?.has(s.id) ? 'sel' : ''}" data-id="${s.id}" tabindex="${s.id === S.current ? 0 : -1}" role="option" aria-selected="${s.id === S.current}" title="${esc(s.title)}${s.cwd ? '\n' + esc(tilde(s.cwd)) : ''}">
+  const drag = S.canDrag && S.renaming !== s.id;
+  return `<div class="item ${s.id === S.current ? 'active' : ''} ${unread ? 'unread' : ''} ${S.bulk?.has(s.id) ? 'sel' : ''}" data-id="${s.id}"${drag ? ' draggable="true"' : ''} tabindex="${s.id === S.current ? 0 : -1}" role="option" aria-selected="${s.id === S.current}" title="${esc(s.title)}${s.cwd ? '\n' + esc(tilde(s.cwd)) : ''}">
     ${s.running ? '<span class="spin"></span>' : unread ? '<span class="udot"></span>' : ''}<span class="t">${title}</span><span class="ago">${ago(s.mtime)}</span><button class="more" data-more="${s.id}" title="More actions" aria-haspopup="menu" aria-expanded="false" tabindex="-1">${icon('more')}</button></div>`;
 }
 function groupHtml(key, name, items, opts = {}) {
   const q = $('#search').value.trim();
   const closed = !q && (opts.defaultClosed ? !CFG.closedGroups.includes('open:' + key) : CFG.closedGroups.includes(key));
   const limit = S.showAllGroups.has(key) || q ? 1000 : (opts.limit || 8);
-  let html = `<div class="group ${closed ? 'closed' : ''}" data-key="${esc(key)}" data-defclosed="${opts.defaultClosed ? 1 : ''}"><div class="ghead" tabindex="0" role="button" aria-expanded="${!closed}" title="${esc(opts.title || name)}">${icon('chev', 'i chev')}${opts.icon ? icon(opts.icon, 'i') : ''}<span class="name">${esc(name)}</span><span class="count">${items.length}</span></div><div class="gitems">`;
+  let html = `<div class="group ${closed ? 'closed' : ''} ${opts.cls || ''}" data-key="${esc(key)}" data-defclosed="${opts.defaultClosed ? 1 : ''}"><div class="ghead" tabindex="0" role="button" aria-expanded="${!closed}"${S.canDrag && !opts.cls ? ' draggable="true"' : ''} title="${esc(opts.title || name)}${S.canDrag && !opts.cls ? '\nDrag (or Alt+Up/Down) to reorder' : ''}">${icon('chev', 'i chev')}${opts.icon ? icon(opts.icon, 'i') : ''}<span class="name">${esc(name)}</span><span class="count">${items.length}</span></div><div class="gitems">`;
   html += items.slice(0, limit).map(itemHtml).join('');
   if (items.length > limit) html += `<div class="showmore" data-showall="${esc(key)}">Show ${items.length - limit} more</div>`;
   return html + '</div></div>';
 }
+// The group a session belongs to when it isn't pinned or archived: its folder, or one of the
+// no-folder buckets. A session's folder is fixed, so it can only move within that group.
+const folderKey = s => s.cwd && !isScratch(s.cwd) ? s.cwd : isOwnScratch(s.cwd) ? NOFOLDER : (s.cwd ? '__scratch' : '__none');
+const groupKeyOf = s => s.archived ? '__archived' : s.pinned ? '__pinned' : folderKey(s);
+const groupName = key => key === '__pinned' ? 'Pinned' : key === '__archived' ? 'Archived' : key === '__scratch' ? 'Desktop app (no folder)' : key === NOFOLDER ? 'No folder' : key === '__none' ? 'Unknown folder' : base(key);
+// Groups (key -> sessions), each in its saved drag order (prefs.sessionOrder; unknown sessions
+// first by recency), and the group keys in their saved order (prefs.groupOrder).
+function sidebarGroups(sessions) {
+  const groups = new Map(), so = S.prefs?.sessionOrder || {};
+  for (const s of [...sessions].sort((a, b) => b.mtime - a.mtime)) {
+    const k = groupKeyOf(s);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(s);
+  }
+  for (const [k, items] of groups) {
+    const byId = new Map(items.map(s => [s.id, s]));
+    groups.set(k, PLogic.mergeOrder(so[k], items.map(s => s.id)).map(id => byId.get(id)));
+  }
+  const natural = [...groups.keys()].sort((a, b) => (b === '__pinned') - (a === '__pinned') || (a === '__archived') - (b === '__archived'));
+  return { groups, order: PLogic.mergeOrder(S.prefs?.groupOrder, natural, ['__archived']) };
+}
 function renderList() {
   const q = $('#search').value.trim().toLowerCase();
   const match = s => !q || (s.title + ' ' + (s.cwd || '')).toLowerCase().includes(q);
-  const all = S.sessions.filter(match);
-  const pinned = all.filter(s => s.pinned && !s.archived);
-  const archived = all.filter(s => s.archived);
-  const rest = all.filter(s => !s.pinned && !s.archived);
-  const groups = new Map();
-  for (const s of rest) {
-    const key = s.cwd && !isScratch(s.cwd) ? s.cwd : isOwnScratch(s.cwd) ? '__nofolder' : (s.cwd ? '__scratch' : '__none');
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(s);
-  }
+  S.canDrag = !q; // filtered lists hide sessions, so their order can't be edited
+  const { groups, order } = sidebarGroups(S.sessions.filter(match));
   let html = '';
-  if (pinned.length) html += groupHtml('__pinned', 'Pinned', pinned, { icon: 'pin', limit: 50 });
-  for (const [key, items] of groups) {
-    const name = key === '__scratch' ? 'Desktop app (no folder)' : key === '__nofolder' ? 'No folder' : key === '__none' ? 'Unknown folder' : base(key);
-    html += groupHtml(key, name, items, { title: key.startsWith('__') ? name : tilde(key) });
+  for (const key of order) {
+    const items = groups.get(key);
+    if (key === '__pinned') html += groupHtml(key, 'Pinned', items, { icon: 'pin', limit: 50 });
+    else if (key === '__archived') html += groupHtml(key, 'Archived', items, { icon: 'archive', defaultClosed: true, limit: 30 });
+    else html += groupHtml(key, groupName(key), items, { title: key.startsWith('__') ? groupName(key) : tilde(key) });
   }
-  if (archived.length) html += groupHtml('__archived', 'Archived', archived, { icon: 'archive', defaultClosed: true, limit: 30 });
+  // While a chat is dragged and nothing is pinned yet, an empty Pinned group is the drop target.
+  if (html && S.canDrag && !groups.has('__pinned')) html = `<div class="group pinzone" data-key="__pinned"><div class="ghead">${icon('pin', 'i')}<span class="name">Drop here to pin</span></div><div class="gitems"></div></div>` + html;
   $('#list').innerHTML = html || '<div class="showmore">No sessions</div>';
   if (!$('#list .item[tabindex="0"]')) $('#list .item')?.setAttribute('tabindex', '0');
   const inp = $('#list input[data-rename]');
   if (inp) { inp.focus(); inp.select(); }
 }
+
+// ---------- sidebar drag and drop: reorder groups and chats, drag onto Pinned to pin ----------
+// Orders are saved server-side (prefs.groupOrder / prefs.sessionOrder) so they survive restarts.
+function saveGroupOrder(keys) {
+  const groupOrder = PLogic.nextSaved(keys, S.prefs?.groupOrder);
+  S.prefs = { ...(S.prefs || {}), groupOrder };
+  renderList();
+  postJSON('/api/prefs', { groupOrder }).then(p => { S.prefs = p; }).catch(err => toast(err.message));
+}
+function saveSessionOrder(key, ids) {
+  const so = { ...(S.prefs?.sessionOrder || {}) };
+  so[key] = PLogic.nextSaved(ids, [], 2000);
+  S.prefs = { ...(S.prefs || {}), sessionOrder: so };
+  return postJSON('/api/prefs', { sessionOrder: { [key]: so[key] } }).then(p => { S.prefs = p; }).catch(err => toast(err.message));
+}
+const groupIds = key => (sidebarGroups(S.sessions).groups.get(key) || []).map(s => s.id);
+const visibleGroupKeys = () => $$('#list .group:not(.pinzone)').map(g => g.dataset.key);
+/** Move session `id` to position `to` of group `key` (pinning or unpinning when it changes group). */
+async function moveSession(id, key, to) {
+  const s = S.sessions.find(x => x.id === id); if (!s) return;
+  const from = groupKeyOf(s);
+  if (from !== key) {
+    const pin = key === '__pinned';
+    if (!(pin ? !s.archived : from === '__pinned' && key === folderKey(s))) return;
+    try { await postJSON('/api/sessions/bulk', { action: pin ? 'pin' : 'unpin', ids: [id] }); } catch (err) { toast(err.message); return; }
+    s.pinned = pin;
+  }
+  const ids = PLogic.moveTo(groupIds(key), id, to);
+  const done = saveSessionOrder(key, ids);
+  renderList();
+  if (from !== key) toast(key === '__pinned' ? 'Pinned' : 'Unpinned');
+  return done;
+}
+// What may be dropped where: a chat into its own group (reorder), into Pinned (pin), or from
+// Pinned back into its folder's group (unpin). Groups only move among groups.
+function dropAllowed(d, key) {
+  if (d.kind === 'group') return true;
+  const s = S.sessions.find(x => x.id === d.id); if (!s) return false;
+  const from = groupKeyOf(s);
+  return key === from || (key === '__pinned' && !s.archived) || (from === '__pinned' && key === folderKey(s));
+}
+function clearDropMarks() { $$('#list .dropbefore, #list .dropafter, #list .dropin, #list .dropdeny').forEach(x => x.classList.remove('dropbefore', 'dropafter', 'dropin', 'dropdeny')); }
+// The drop position under the pointer: { key, el, after } for a chat, { el, after } for a group.
+function dropTarget(e) {
+  const d = S.drag; if (!d) return null;
+  const g = e.target.closest('#list .group'); if (!g) return null;
+  if (d.kind === 'group') {
+    if (g.classList.contains('pinzone')) return null;
+    const r = g.getBoundingClientRect();
+    return { el: g, after: e.clientY > r.top + r.height / 2 };
+  }
+  const key = g.dataset.key;
+  const it = e.target.closest('.item');
+  if (it && g.contains(it)) { const r = it.getBoundingClientRect(); return { key, el: it, after: e.clientY > r.top + r.height / 2, group: g }; }
+  const items = [...g.querySelectorAll('.gitems .item')];
+  return { key, el: items[items.length - 1] || g, after: true, into: !items.length, group: g };
+}
+$('#list').addEventListener('dragstart', e => {
+  if (!S.canDrag || e.target.closest('input')) return;
+  const it = e.target.closest('.item[draggable]'), gh = e.target.closest('.ghead[draggable]');
+  if (it) S.drag = { kind: 'item', id: it.dataset.id };
+  else if (gh) S.drag = { kind: 'group', key: gh.parentElement.dataset.key };
+  else return;
+  e.dataTransfer.effectAllowed = 'move';
+  try { e.dataTransfer.setData('text/plain', S.drag.id || S.drag.key); } catch {}
+  (it || gh.parentElement).classList.add('dragging');
+  $('#list').classList.add('dragging', S.drag.kind === 'item' ? 'dragitem' : 'draggroup');
+});
+$('#list').addEventListener('dragover', e => {
+  if (!S.drag) return;
+  clearDropMarks();
+  const t = dropTarget(e);
+  if (!t) { e.dataTransfer.dropEffect = 'none'; return; }
+  if (S.drag.kind === 'item' && !dropAllowed(S.drag, t.key)) { t.group.classList.add('dropdeny'); e.dataTransfer.dropEffect = 'none'; return; }
+  e.preventDefault(); e.dataTransfer.dropEffect = 'move';
+  if (t.into) t.group.classList.add('dropin'); else t.el.classList.add(t.after ? 'dropafter' : 'dropbefore');
+});
+$('#list').addEventListener('dragleave', e => { if (!e.relatedTarget || !$('#list').contains(e.relatedTarget)) clearDropMarks(); });
+$('#list').addEventListener('drop', e => {
+  const d = S.drag, t = d && dropTarget(e);
+  if (!t) return;
+  e.preventDefault();
+  if (d.kind === 'group') {
+    const keys = visibleGroupKeys().filter(k => k !== d.key);
+    let i = keys.indexOf(t.el.dataset.key); if (i < 0) i = keys.length; else if (t.after) i++;
+    endDrag();
+    if (t.el.dataset.key !== d.key) saveGroupOrder(PLogic.moveTo(keys, d.key, i));
+    return;
+  }
+  if (!dropAllowed(d, t.key)) { endDrag(); return; }
+  const ids = groupIds(t.key).filter(x => x !== d.id);
+  let i = t.into || t.el.classList.contains('group') ? ids.length : ids.indexOf(t.el.dataset.id);
+  if (i < 0) i = ids.length; else if (!t.into && t.after && t.el.classList.contains('item')) i++;
+  endDrag();
+  moveSession(d.id, t.key, i);
+});
+function endDrag() {
+  S.drag = null; clearDropMarks();
+  $$('#list .dragging').forEach(x => x.classList.remove('dragging'));
+  $('#list').classList.remove('dragging', 'dragitem', 'draggroup');
+}
+$('#list').addEventListener('dragend', () => { if (S.drag) { endDrag(); renderList(); } });
+// Keyboard alternative: Alt+Up/Down moves the focused chat within its group, or the focused
+// group header among the groups. (Registered before the list's own arrow-key navigation.)
+$('#list').addEventListener('keydown', e => {
+  if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') || e.target.closest('input')) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  if (!S.canDrag) { toast('Clear the search to reorder'); return; }
+  const dir = e.key === 'ArrowUp' ? -1 : 1;
+  const gh = e.target.closest('.ghead'), it = e.target.closest('.item');
+  if (gh) {
+    const keys = visibleGroupKeys(), key = gh.parentElement.dataset.key, i = keys.indexOf(key);
+    if (i < 0 || i + dir < 0 || i + dir >= keys.length) return;
+    saveGroupOrder(PLogic.moveTo(keys, key, i + dir));
+    $(`#list .group[data-key="${CSS.escape(key)}"] > .ghead`)?.focus();
+  } else if (it) {
+    const s = S.sessions.find(x => x.id === it.dataset.id); if (!s) return;
+    const key = groupKeyOf(s), ids = groupIds(key), i = ids.indexOf(s.id);
+    if (i + dir < 0 || i + dir >= ids.length) return;
+    moveSession(s.id, key, i + dir);
+    const again = $(`#list .item[data-id="${CSS.escape(s.id)}"]`);
+    if (again) { $$('#list .item').forEach(x => x.setAttribute('tabindex', x === again ? '0' : '-1')); again.focus(); again.scrollIntoView({ block: 'nearest' }); }
+  }
+});
 $('#list').addEventListener('click', e => {
   if (e.target.closest('input')) return;
   const more = e.target.closest('[data-more]');
