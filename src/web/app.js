@@ -152,7 +152,7 @@ async function loadLimits() { try { S.limits = (await getJSON('/api/limits')).ra
 async function loadPlan(refresh) {
   if (!PROV().capabilities.planLimits) return;
   try { S.plan = await getJSON('/api/plan' + (refresh ? '?refresh' : '')); store.set('prompter.planCache', S.plan); } catch {}
-  renderLimits(); updateCache();
+  renderLimits(); updateCache(); renderCost();
 }
 // Server prefs win over this window's cached choice (theme.js), so all windows agree.
 function applyThemePref() { if (S.prefs) setAppearance({ theme: S.prefs.theme, mode: S.prefs.mode }); }
@@ -608,6 +608,7 @@ function hideWorking() { $('#working')?.remove(); }
 async function openSession(id) {
   closeStream();
   S.current = id; S.toolEls.clear(); S.seen.clear(); S.live = null; S.ctx = null; S.coldArmed = 0;
+  S.cost = null; S.costMap = null; renderCost(); // never show the previous session's figure while this one loads
   document.body.classList.remove('home');
   markSeen(id); CFG.lastSession = id; saveCfg();
   renderList();
@@ -638,7 +639,7 @@ function newSession(cwd) {
   document.body.classList.add('home');
   document.title = 'Prompter';
   thread().innerHTML = '';
-  renderList(); setBusy(false); setCtx(null); syncPills(); updateCache();
+  renderList(); setBusy(false); setCtx(null); renderCost(); syncPills(); updateCache();
   if (S.view === 'term') setView('chat');
   $('#input').focus();
   renderSetup();
@@ -1198,6 +1199,7 @@ function renderSettings() {
       <div class="sgrid" style="margin-bottom:10px"><label>Theme</label>${themePicker()}
         <label>Mode</label><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><div class="seg" id="modeSeg" style="width:240px">${[['system', 'System'], ['dark', 'Dark'], ['light', 'Light']].map(([v, t]) => `<button data-modepick="${v}">${t}</button>`).join('')}</div><span class="note" id="modeNote"></span></div>
         <label>Cache warning shows</label><select class="fi" id="cacheWarn" style="max-width:340px">${[['both', '% of plan limit with $ in brackets'], ['pct', '% of plan limit only'], ['usd', '$ (API prices) only'], ['off', 'Off (no warning)']].map(([v, t]) => `<option value="${v}" ${warnMode() === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
+        <label>Conversation cost shows</label><select class="fi" id="costShow" style="max-width:340px">${[['both', '% of plan limit ($)'], ['pct', '% only'], ['usd', '$ only'], ['off', 'Hidden']].map(([v, t]) => `<option value="${v}" ${costMode() === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
         <label>Ask before sending when over</label><div style="display:flex;gap:8px;align-items:center"><input class="fi" id="confirmTokens" type="number" min="0" step="10000" style="width:130px" value="${esc(confirmThreshold())}"><span class="note">uncached tokens (0 = never ask)</span></div></div>
       <div class="sgrid" style="margin-bottom:10px"><label>Terminal folder trust</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="autoTrust" ${S.prefs?.autoTrust !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Treat folders you open from Prompter as trusted, so the terminal doesn’t ask again<br><span class="note">Same as answering “Yes, I trust this folder” in the CLI. Chat already runs there without asking.</span></span></label></div>
       <div class="sgrid" style="margin-bottom:10px"><label>Built-in tools</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="mcpServer" ${S.prefs?.mcpServer !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Give sessions Prompter’s tools: browser pane, terminal pane and notifications<br><span class="note">Added to every chat turn and Terminal view as the MCP server “prompter”, next to your own MCP servers. Applies to turns started after the change.</span></span></label></div>
@@ -1243,9 +1245,9 @@ async function saveSetting(key, raw) {
   loadCatalog(true); loadModels();
 }
 $('#setModal').addEventListener('change', async e => {
-  if (e.target.id === 'cacheWarn' || e.target.id === 'confirmTokens') {
-    const body = e.target.id === 'cacheWarn' ? { cacheWarn: e.target.value } : { confirmAboveTokens: Number(e.target.value) };
-    try { S.prefs = await postJSON('/api/prefs', body); toast('Saved'); updateCache(); } catch (err) { toast(err.message); }
+  if (e.target.id === 'cacheWarn' || e.target.id === 'confirmTokens' || e.target.id === 'costShow') {
+    const body = e.target.id === 'cacheWarn' ? { cacheWarn: e.target.value } : e.target.id === 'costShow' ? { costShow: e.target.value } : { confirmAboveTokens: Number(e.target.value) };
+    try { S.prefs = await postJSON('/api/prefs', body); toast('Saved'); updateCache(); renderCost(); } catch (err) { toast(err.message); }
     return;
   }
   if (e.target.id === 'autoTrust') {
@@ -1345,23 +1347,43 @@ RENDER.ctxMenu = () => {
 };
 
 // ---------- conversation cost at API prices ----------
+// The chip shows the share of the plan window this conversation used, dollars in brackets
+// (Settings: "Conversation cost shows"). API billing or uncalibrated windows show dollars only.
+const costMode = () => S.prefs?.costShow || 'both';
+const costUsdByModel = c => Object.fromEntries(Object.entries(c?.byModel || {}).map(([m, r]) => [m, r.priced ? r.usd : 0]));
+function convShare(c) {
+  const p = S.plan;
+  if (!c || !p || p.billing !== 'subscription') return null;
+  return PLogic.planShare(p.limits, costUsdByModel(c));
+}
 function renderCost() {
   const b = $('#costBtn'), c = S.cost;
-  if (!S.current || !c || !(c.total > 0)) { b.style.display = 'none'; return; }
+  const chip = S.current && c && c.total > 0 ? PLogic.costChip({ mode: costMode(), usd: c.total, share: convShare(c), billing: S.plan?.billing }) : null;
+  if (!chip) { b.style.display = 'none'; b.innerHTML = ''; if (menuOpen('costMenu')) closeMenus(); return; }
   b.style.display = '';
-  b.innerHTML = `<span>${money(c.total)}</span>`;
-  b.title = 'What this conversation would cost with API billing';
+  b.innerHTML = `<span>${esc(chip.text)}</span>`;
+  b.title = chip.title;
   if (menuOpen('costMenu')) RENDER.costMenu();
 }
 RENDER.costMenu = () => {
   const c = S.cost, m = $('#costMenu');
   if (!c) { m.innerHTML = '<div class="note">No cost data.</div>'; return; }
+  const share = convShare(c), lim = share?.limit;
+  const rowPct = (model, usd) => {
+    if (!lim || !(usd > 0)) return '';
+    const l = PLogic.countsAgainst(lim, model) ? lim : PLogic.planShare(S.plan.limits, { [model]: usd })?.limit;
+    return l ? PLogic.fmtPct3(usd / l.usdPerPercent) + (l !== lim ? ` <small>${esc(l.short || l.label)}</small>` : '') : '';
+  };
   const rows = Object.entries(c.byModel).sort((a, b) => b[1].usd - a[1].usd);
-  let html = `<div class="ph">At API prices <b>${money(c.total)}</b><span>what this conversation would cost with API billing</span></div><table class="ctab"><tr class="free"><td>Model</td><td>Replies</td><td>In · cached · out</td><td>Cost</td></tr>`;
-  html += rows.map(([model, r]) => `<tr><td>${esc(prettyModel(model))}</td><td>${r.replies}</td><td>${fmtK(r.inp + r.cw)} · ${fmtK(r.cr)} · ${fmtK(r.out)}</td><td>${r.priced ? money(r.usd) : 'no price'}</td></tr>`).join('');
+  const head = share ? `<b>${PLogic.fmtPct3(share.pct)}</b> <span>of your ${esc(share.label)} limit · ${PLogic.usd2(c.total)} at API prices</span>`
+    : `<b>${PLogic.usd2(c.total)}</b><span>what this conversation would cost with API billing${S.plan?.billing === 'subscription' ? ' · % still calibrating' : ''}</span>`;
+  let html = `<div class="ph">${share ? 'Plan limit' : 'At API prices'} ${head}</div><table class="ctab"><tr class="free"><td>Model</td><td>Replies</td><td>In · cached · out</td>${share ? '<td>Limit</td>' : ''}<td>Cost</td></tr>`;
+  html += rows.map(([model, r]) => `<tr><td>${esc(prettyModel(model))}</td><td>${r.replies}</td><td>${fmtK(r.inp + r.cw)} · ${fmtK(r.cr)} · ${fmtK(r.out)}</td>${share ? `<td>${r.priced ? rowPct(model, r.usd) : ''}</td>` : ''}<td>${r.priced ? PLogic.usd2(r.usd) : 'no price'}</td></tr>`).join('');
+  if (rows.length > 1) html += `<tr class="total"><td>Total</td><td>${rows.reduce((n, [, r]) => n + r.replies, 0)}</td><td></td>${share ? `<td>${PLogic.fmtPct3(share.pct)}</td>` : ''}<td>${PLogic.usd2(c.total)}</td></tr>`;
   html += `</table>`;
   if (c.subagentFiles) html += `<div class="note" style="margin-top:8px">Includes ${money(c.subagents)} from ${c.subagentFiles} subagent transcript${c.subagentFiles > 1 ? 's' : ''}.</div>`;
   if (c.unpriced.length) html += `<div class="note warn" style="margin-top:6px">No price data for ${esc(c.unpriced.join(', '))}; not counted.</div>`;
+  if (share) html += `<div class="note" style="margin-top:8px">Limit share is estimated from your own replies since the ${esc(share.label)} window started (≈${money(lim.usdPerPercent)} per 1%); usage from other devices can make it an overestimate.</div>`;
   html += `<div class="note" style="margin-top:8px">Priced per reply from the CLI’s price list (input, cache writes, cache reads, output). On a subscription you aren’t billed this; it is the API equivalent.</div>`;
   m.innerHTML = html;
 };
@@ -1432,15 +1454,7 @@ function coldCostText(c) {
 function limitShare(usd, modelId) {
   const p = S.plan;
   if (!p || p.billing !== 'subscription' || !p.limits?.length || !(usd > 0)) return null;
-  const parts = String(modelId || '').toLowerCase().split(/[^a-z0-9]+/);
-  let best = null;
-  for (const l of p.limits) {
-    if (l.scopeMatch && !parts.includes(l.scopeMatch)) continue;
-    if (!l.usdPerPercent) continue;
-    const pct = usd / l.usdPerPercent;
-    if (!best || pct > best.pct) best = { pct, label: l.short || l.label, limit: l };
-  }
-  return best;
+  return PLogic.planShare(p.limits, { [modelId || '']: usd });
 }
 function confirmSend() {
   const c = cacheState(), thr = confirmThreshold();
@@ -1550,7 +1564,8 @@ async function afterTurn() {
   markSeen(S.current);
   loadPrintCmds(); loadLimits(); updateCache(); syncPills();
   setTimeout(() => loadContext(S.current, true), 300);
-  getJSON(`/api/session/${S.current}/cost`).then(c => { S.cost = c; renderCost(); }).catch(() => {});
+  const id = S.current; // a late answer must not land on a session opened meanwhile
+  if (id) getJSON(`/api/session/${id}/cost`).then(c => { if (S.current !== id) return; S.cost = c; renderCost(); }).catch(() => {});
 }
 // If a reply fails because the model isn't available, remember it so the next reply falls back.
 async function checkModelError(text) {

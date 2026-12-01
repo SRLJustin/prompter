@@ -19,6 +19,7 @@ const STATIC = {
   '/panes.js': ['panes.js', 'text/javascript; charset=utf-8'],
   '/theme.js': ['theme.js', 'text/javascript; charset=utf-8'],
   '/updates.js': ['updates.js', 'text/javascript; charset=utf-8'],
+  '/helpers.js': ['helpers.js', 'text/javascript; charset=utf-8'],
   '/app.css': ['app.css', 'text/css; charset=utf-8'],
   '/themes.css': ['themes.css', 'text/css; charset=utf-8'],
   // Context menus: the core and one file per surface family (src/web/contextmenu/).
@@ -271,6 +272,25 @@ function createRouter(ctx) {
       if (b.cacheWarn != null) {
         if (!['both', 'pct', 'usd', 'off'].includes(b.cacheWarn)) return json(res, 400, { error: 'cacheWarn must be both, pct, usd or off' });
         store.state.prefs.cacheWarn = b.cacheWarn;
+      }
+      if (b.costShow != null) {
+        if (!['both', 'pct', 'usd', 'off'].includes(b.costShow)) return json(res, 400, { error: 'costShow must be both, pct, usd or off' });
+        store.state.prefs.costShow = b.costShow;
+      }
+      // Sidebar order: groupOrder is the list of group keys; sessionOrder maps a group key to its
+      // session ids (null clears one group). Only the groups sent are replaced.
+      const okList = (a, max, len) => Array.isArray(a) && a.length <= max && a.every(x => typeof x === 'string' && x.length > 0 && x.length <= len);
+      if (b.groupOrder != null) {
+        if (!okList(b.groupOrder, 1000, 4096)) return json(res, 400, { error: 'groupOrder must be a list of group keys' });
+        store.state.prefs.groupOrder = [...new Set(b.groupOrder)];
+      }
+      if (b.sessionOrder != null) {
+        const so = b.sessionOrder;
+        if (typeof so !== 'object' || Array.isArray(so) || Object.keys(so).length > 50) return json(res, 400, { error: 'sessionOrder must map group keys to session ids' });
+        for (const [k, v] of Object.entries(so)) if (k.length > 4096 || (v !== null && !okList(v, 2000, 200))) return json(res, 400, { error: 'sessionOrder must map group keys to session ids' });
+        const cur = store.state.prefs.sessionOrder && typeof store.state.prefs.sessionOrder === 'object' ? { ...store.state.prefs.sessionOrder } : {};
+        for (const [k, v] of Object.entries(so)) { if (v === null) delete cur[k]; else cur[k] = [...new Set(v)]; }
+        store.state.prefs.sessionOrder = cur;
       }
       if (b.confirmAboveTokens != null) {
         const n = Number(b.confirmAboveTokens);

@@ -73,3 +73,19 @@ test('prefs validate theme, cache warning and token threshold', async () => {
   assert.strictEqual(r.status, 200);
   assert.deepStrictEqual([r.json.theme, r.json.mode, r.json.cacheWarn, r.json.confirmAboveTokens], ['claude', 'light', 'pct', 0]);
 });
+
+test('prefs validate and merge the cost chip mode and sidebar order', async () => {
+  const { call } = setup();
+  assert.strictEqual((await call('POST', '/api/prefs', { costShow: 'loud' })).status, 400);
+  assert.strictEqual((await call('POST', '/api/prefs', { groupOrder: 'abc' })).status, 400);
+  assert.strictEqual((await call('POST', '/api/prefs', { groupOrder: [1, 2] })).status, 400);
+  assert.strictEqual((await call('POST', '/api/prefs', { sessionOrder: ['a'] })).status, 400);
+  assert.strictEqual((await call('POST', '/api/prefs', { sessionOrder: { '/p': [3] } })).status, 400);
+  let r = await call('POST', '/api/prefs', { costShow: 'pct', groupOrder: ['__pinned', '/p', '/p'], sessionOrder: { '/p': ['a', 'b'], '__pinned': ['c'] } });
+  assert.strictEqual(r.status, 200);
+  assert.strictEqual(r.json.costShow, 'pct');
+  assert.deepStrictEqual(r.json.groupOrder, ['__pinned', '/p']);
+  // Only the groups sent are replaced; null clears one.
+  r = await call('POST', '/api/prefs', { sessionOrder: { '/p': ['b', 'a'], '__pinned': null } });
+  assert.deepStrictEqual(r.json.sessionOrder, { '/p': ['b', 'a'] });
+});

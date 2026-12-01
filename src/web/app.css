@@ -762,3 +762,6 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { box-shadow: 
 .group .ghead { padding: 6px 7px 4px; }
 .group .item:hover { background: var(--active); }
 .group .item.active { background: var(--active); }
+
+/* Conversation cost menu: the total row. */
+.ctab tr.total td { border-top: 1px solid var(--border); font-weight: 500; }

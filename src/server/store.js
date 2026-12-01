@@ -14,7 +14,9 @@ const DEFAULTS = () => ({ rateLimit: null, pins: [], pinnedAt: {}, archived: [],
 // installed. searchEngineUrl: the query is appended URL-encoded. showDevItems: Inspect element
 // and developer tools in context menus of packaged builds. mcpServer: give every agent CLI run
 // Prompter's built-in MCP tools (browser pane, terminal pane, notifications; docs/MCP.md).
-const DEFAULT_PREFS = { mcpServer: true, unpinAfterHours: 24, autoTrust: true, theme: 'roelite', mode: 'system', cacheWarn: 'both', confirmAboveTokens: 50000, editorCommand: '', searchEngineUrl: 'https://duckduckgo.com/?q=', showDevItems: false };
+// costShow: what the conversation-cost chip shows (same values as cacheWarn). groupOrder /
+// sessionOrder: the sidebar's drag-and-drop order (group keys; session ids per group key).
+const DEFAULT_PREFS = { mcpServer: true, unpinAfterHours: 24, autoTrust: true, theme: 'roelite', mode: 'system', cacheWarn: 'both', costShow: 'both', groupOrder: [], sessionOrder: {}, confirmAboveTokens: 50000, editorCommand: '', searchEngineUrl: 'https://duckduckgo.com/?q=', showDevItems: false };
 
 function createStore(dataDir) {
   const file = path.join(dataDir, 'state.json');
