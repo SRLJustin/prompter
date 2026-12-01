@@ -102,10 +102,7 @@ function resumeCommand(cwd, id) {
   return `cd '${dir.replace(/'/g, "'\\''")}' && ${cli} --resume ${id}`;
 }
 const NOFOLDER = '__nofolder';
-// The server answers 401 when this browser has no valid launch cookie (e.g. Prompter restarted).
-function authLost(r) { if (r.status === 401 && !document.body.classList.contains('authlost')) { document.body.classList.add('authlost'); toast('Signed out of Prompter: reopen the link Prompter printed, or restart it'); } }
-async function getJSON(u) { const r = await fetch(u); authLost(r); const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.error || r.status); return d; }
-async function postJSON(u, body) { const r = await fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }); authLost(r); const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.error || r.status); return d; }
+// getJSON / postJSON / getText / openStream: transport.js (IPC to the main process).
 
 const IC = {
   terminal: '<path d="M4 17l6-5-6-5M12 19h8"/>', file: '<path d="M14 3H6a2 2 0 00-2 2v14a2 2 0 002 2h12a2 2 0 002-2V9z"/><path d="M14 3v6h6"/>',
@@ -1703,7 +1700,7 @@ function attachRun(runId, fromHistory) {
   closeStream();
   S.runId = runId; S.replaying = !!fromHistory; S.live = null;
   setBusy(true); showWorking();
-  const es = new EventSource('/api/run/' + runId); S.es = es;
+  const es = openStream('/api/run/' + runId); S.es = es;
   es.onmessage = e => {
     const ev = JSON.parse(e.data);
     switch (ev.type) {
@@ -1733,7 +1730,7 @@ function attachRun(runId, fromHistory) {
         return;
     }
   };
-  es.onerror = () => { if (S.es === es && es.readyState === EventSource.CLOSED) { S.es = null; S.runId = null; setBusy(false); } };
+  es.onerror = () => { if (S.es === es && es.readyState === openStream.CLOSED) { S.es = null; S.runId = null; setBusy(false); } };
 }
 async function afterTurn() {
   await loadSessions();
@@ -1776,7 +1773,7 @@ async function send() {
 }
 $('#sendBtn').onclick = send;
 $('#stopBtn').onclick = stop;
-function stop() { if (S.runId) { fetch('/api/stop/' + S.runId, { method: 'POST' }); toast('Stopping...'); } }
+function stop() { if (S.runId) { postJSON('/api/stop/' + S.runId).catch(() => {}); toast('Stopping...'); } }
 function autosize() { const t = $('#input'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, innerHeight * 0.4) + 'px'; }
 $('#input').addEventListener('input', () => { autosize(); validateSend(); updateSlash(true); });
 $('#input').addEventListener('keydown', e => {
@@ -1860,7 +1857,7 @@ async function openTerminal({ kind = 'claude', label, then } = {}) {
   const full = ['claude', ...(data.args || [])].join(' ');
   $('#termLabel').textContent = label || full.replace(/<\d+ chars>/g, '...') + (term.cwd ? `  ${GL.dot}  ${tilde(term.cwd)}` : '');
   $('#termLabel').title = full;
-  const es = new EventSource(`/api/term/${term.id}/stream`); term.es = es;
+  const es = openStream(`/api/term/${term.id}/stream`); term.es = es;
   es.onmessage = e => {
     const m = JSON.parse(e.data);
     if (m.d) {

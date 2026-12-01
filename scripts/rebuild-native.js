@@ -3,7 +3,7 @@
 // Rebuild node-pty against the installed Electron, so the desktop app can load it.
 // Runs after `npm install`. Loading a node-pty built for plain Node can crash Electron outright
 // (not a catchable error), so this matters. Skipped when Electron or @electron/rebuild isn't
-// installed (e.g. `npm install --omit=dev` for web mode only); the build also still loads in Node.
+// installed (e.g. `npm install --omit=dev`); the build also still loads in Node, for the tests.
 
 const path = require('path');
 

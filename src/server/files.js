@@ -108,7 +108,7 @@ function splitArgs(s) {
   return out;
 }
 
-/** Default openers for web mode (the desktop app passes its own via platform hooks). */
+/** Default openers, for when no platform hooks are passed (unit tests); the app passes its own. */
 const native = {
   open(p) {
     if (process.platform === 'darwin') return detached('open', [p]);

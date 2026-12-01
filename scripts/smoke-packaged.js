@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 'use strict';
-// Launches a packaged Prompter with --smoke and checks its report: the UI loaded with its
-// libraries, a terminal tab opened and printed output (so node-pty loads from app.asar.unpacked),
-// and the browser pane opened a page. Used by CI on every platform after packaging.
+// Launches a packaged Prompter with --smoke and checks its report: the UI loaded from app://
+// with its libraries, the IPC API answered, a terminal tab opened and printed output (so node-pty
+// loads from app.asar.unpacked), the browser pane opened a page, and the built-in MCP server
+// worked over its socket (browser, terminal and app_* tools) and through a separate
+// `prompter --mcp` stdio bridge process. Used by CI on every platform after packaging.
 //
 // Usage: node scripts/smoke-packaged.js <path to the app executable>
 // On Linux CI run it under xvfb-run. Uses a throwaway profile (the app's smoke mode does that).
@@ -28,13 +30,19 @@ child.on('close', code => {
   if (!m) { console.error(`[smoke] no PROMPTER_SMOKE report (exit ${code})`); process.exit(1); }
   const r = JSON.parse(m[1]);
   const ui = r.ui || {};
+  const mcp = ui.mcp || {};
   const checks = {
-    'UI loaded': ui.title === 'Prompter',
+    'UI loaded from app://': ui.title === 'Prompter' && /^app:\/\/prompter\//.test(String(ui.url)),
     'desktop bridge': ui.bridge === true,
+    'IPC API answers': ui.ipc === true,
+    'CSP blocks inline scripts and fetch': ui.csp === true && ui.fetch === 'blocked',
     'UI libraries': !!ui.libs && Object.values(ui.libs).every(t => t !== 'undefined'),
     'pty backend is node-pty': !!ui.app && ui.app.backend === 'node-pty',
     'terminal printed output': !!ui.terminal && ui.terminal.text === true,
     'browser pane opened': !!ui.browser && ui.browser.open === true && ui.browser.tabs.length > 0,
+    'MCP over the socket': mcp.tools > 20 && !!mcp.browser && mcp.browser.readOk === true && mcp.browser.screenshot === true && !!mcp.terminal && mcp.terminal.ranOk === true,
+    'MCP app_* tools': !!mcp.app && mcp.app.title === 'Prompter' && mcp.app.dom === true && mcp.app.screenshot === true,
+    'prompter --mcp bridge': !!ui.mcpStdio && ui.mcpStdio.tools === mcp.tools && !ui.mcpStdio.error,
     'no page errors': Array.isArray(r.errors) && r.errors.length === 0,
   };
   let failed = 0;

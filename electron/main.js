@@ -1,12 +1,15 @@
 'use strict';
 // Prompter desktop app (Electron main process).
 //
-// Starts Prompter's local server in this process (127.0.0.1, per-launch token), then shows the
-// UI in a locked-down window. The server runs the user's own installed agent CLI; nothing here
-// touches the CLI's credentials. Also hosts the in-app browser pane (WebContentsViews), while
-// terminals run in the server's pseudo-terminals (node-pty).
+// One self-contained app, no server: the back end (src/server: agent CLI runs, terminals, Git
+// view, built-in MCP server) runs in this process and the UI reaches it over IPC. The UI is
+// loaded from the app:// protocol, in a locked-down window. Nothing listens on TCP; the built-in
+// MCP server listens on a local per-user socket (src/server/mcp/socket.js) that agents reach
+// through `prompter --mcp` (./mcp-stdio.js). The back end runs the user's own installed agent
+// CLI; nothing here touches the CLI's credentials. Also hosts the in-app browser pane
+// (WebContentsViews), while terminals run in pseudo-terminals (node-pty).
 
-const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeImage, nativeTheme, safeStorage, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeImage, nativeTheme, protocol, safeStorage, session, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { createBrowserPane, isWebUrl, isLocalDevUrl } = require('./browserPane');
@@ -14,7 +17,9 @@ const { createDesktopState } = require('./windowState');
 const { buildMenu } = require('./menu');
 const { importLoginPath } = require('./loginPath');
 const contextMenu = require('./contextMenu');
-const { createMcpBridge, smokeMcp } = require('./mcp-bridge');
+const { createMcpBridge } = require('./mcp-bridge');
+const { createAppControl, captureMainLog } = require('./appControl');
+const { resolveAsset } = require('../src/server/assets');
 const { createUpdater } = require('./updater');
 const { createTray } = require('./tray');
 const { isExecutable } = require('../src/server/files');
@@ -23,19 +28,25 @@ const themes = require('../src/web/theme');
 const APP_ID = 'com.roe69.prompter';
 const ROOT = path.join(__dirname, '..');
 const SMOKE = process.argv.includes('--smoke') || process.env.PROMPTER_SMOKE === '1';
+const MCP_STDIO = process.argv.includes('--mcp');
+const APP_ORIGIN = 'app://prompter';
+const APP_URL = APP_ORIGIN + '/';
 
-let server = null;     // { url, loginUrl, port, close }
-let appOrigin = null;  // http://127.0.0.1:<port>
+let core = null;       // the back end: { request, stream, appToken, mcpSocket, prefs, close } (src/server)
 let win = null;
 let pane = null;
 let appMenus = null;   // native edit menus for the app window (contextMenu.attachAppMenus)
 let tray = null;       // status-area icon (electron/tray.js)
 let updater = null;    // self-updater (electron/updater, docs/UPDATES.md)
 let quitting = false;
+let control = null;    // app_* MCP tools (./appControl.js)
+const mainLog = MCP_STDIO ? null : captureMainLog();
 
 // PROMPTER_DATA_DIR moves all app data (state, scratch folders, window state, browser profile)
 // elsewhere, e.g. for development or a portable install. Must happen before the instance lock.
-if (process.env.PROMPTER_DATA_DIR) app.setPath('userData', path.resolve(process.env.PROMPTER_DATA_DIR));
+if (MCP_STDIO) {
+  // `prompter --mcp`: only the stdio bridge to the running app's MCP socket, no window.
+} else if (process.env.PROMPTER_DATA_DIR) app.setPath('userData', path.resolve(process.env.PROMPTER_DATA_DIR));
 // A smoke run never touches the real profile.
 else if (SMOKE) {
   // Chromium keeps writing to the profile until the process is gone, so a smoke run can't delete
@@ -45,7 +56,9 @@ else if (SMOKE) {
   app.setPath('userData', tmp);
 }
 
-if (require('./squirrel').handleSquirrelEvent(app)) {
+if (MCP_STDIO) {
+  require('./mcp-stdio').runFromElectron(app);
+} else if (require('./squirrel').handleSquirrelEvent(app)) {
   // Windows installer event: shortcuts are being created/removed; the app quits on its own.
 } else if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -56,14 +69,13 @@ if (require('./squirrel').handleSquirrelEvent(app)) {
     win.show();
     win.focus();
   });
+  // The UI's origin: a secure, standard scheme so storage, notifications and the clipboard work.
+  protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: false, corsEnabled: false, stream: true } }]);
   main();
 }
 
 function isAppUrl(u) {
-  try {
-    const x = new URL(u);
-    return x.protocol === 'http:' && (x.hostname === '127.0.0.1' || x.hostname === 'localhost') && Number(x.port) === server.port;
-  } catch { return false; }
+  try { const x = new URL(u); return x.protocol === 'app:' && x.host === 'prompter'; } catch { return false; }
 }
 
 /** IPC must come from Prompter's own page in the main window, nothing else. */
@@ -97,7 +109,7 @@ function existingAbsolute(p) {
   if (!fs.existsSync(p)) throw new Error('Not found');
   return p;
 }
-// shell.openPath runs programs too; the same executable guard as the server's /api/open applies.
+// shell.openPath runs programs too; the same executable guard as the back end's /api/open applies.
 async function openFile(p) {
   existingAbsolute(p);
   if (isExecutable(p)) throw new Error('Executable files are only shown in their folder, never opened');
@@ -108,7 +120,7 @@ function showItemInFolder(p) { shell.showItemInFolder(existingAbsolute(p)); }
 
 // Inspect element / developer tools: always in development, in packaged builds only when the
 // user turned on the developer items preference.
-function devAllowed() { return !app.isPackaged || !!(server && server.prefs && server.prefs().showDevItems); }
+function devAllowed() { return !app.isPackaged || !!(core && core.prefs().showDevItems); }
 
 function send(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
@@ -129,24 +141,78 @@ function routeLink(url, disposition) {
   shell.openExternal(url);
 }
 
-async function startServer(state) {
+/** How an MCP client starts the stdio bridge: this same executable with --mcp. */
+function mcpBridgeCommand() {
+  const args = app.isPackaged ? [] : [app.getAppPath()];
+  // The bridge opens no renderer, so Chromium's sandbox has nothing to protect there, and some
+  // systems (AppImage on Ubuntu 23.10+) cannot start it at all.
+  if (process.platform === 'linux') args.push('--no-sandbox');
+  args.push('--mcp');
+  return { command: process.execPath, args };
+}
+
+async function startCore() {
   const { start } = require(path.join(ROOT, 'src', 'server'));
-  const opts = {
-    host: '127.0.0.1',
+  const bridge = createMcpBridge({ getPane: () => pane });
+  control = createAppControl({
+    getWindow: () => win, getPane: () => pane, log: mainLog,
+    info: () => ({ name: app.getName(), version: app.getVersion(), electron: process.versions.electron, platform: process.platform, arch: process.arch, packaged: app.isPackaged, dataDir: app.getPath('userData') }),
+  });
+  return start({
     dataDir: app.getPath('userData'),
-    // browser: the built-in MCP server's browser tools act on this window's browser pane.
-    platformHooks: { desktop: true, openPath: openFolder, openFile, showItemInFolder, browser: createMcpBridge({ getPane: () => pane }).browser },
-  };
-  // The port is picked at random once, then reused: the UI keeps its preferences in browser
-  // storage, which is per origin, so a new port every launch would forget them.
-  const saved = Number(state.get('port'));
-  let srv;
-  if (saved > 1024 && saved < 65536) {
-    try { srv = await start({ ...opts, port: saved }); } catch (e) { if (e.code !== 'EADDRINUSE' && e.code !== 'EACCES') throw e; }
+    mcpBridge: mcpBridgeCommand(),
+    // browser / app: the built-in MCP server's tools act on this window and its browser pane.
+    platformHooks: { desktop: true, openPath: openFolder, openFile, showItemInFolder, browser: bridge.browser, app: control.app },
+  });
+}
+
+/** Serves the UI's own files (src/server/assets.js) at app://prompter/. */
+function registerAppProtocol() {
+  protocol.handle('app', async req => {
+    let u;
+    try { u = new URL(req.url); } catch { return new Response('bad request', { status: 400 }); }
+    if (u.host !== 'prompter' || req.method !== 'GET') return new Response('not found', { status: 404 });
+    const a = resolveAsset(u.pathname);
+    if (!a) return new Response('not found', { status: 404, headers: { 'Content-Type': 'text/plain' } });
+    try { return new Response(await fs.promises.readFile(a.file), { headers: { 'Content-Type': a.type, ...a.headers } }); }
+    catch { return new Response('not found', { status: 404 }); }
+  });
+}
+
+/**
+ * Versions with a local server kept the UI's browser storage (model picker, sidebar state...)
+ * under http://127.0.0.1:<port>. Copy its prompter.* keys to app://prompter once, without a
+ * server: that origin is answered from here for a moment, read in a hidden window, then let go.
+ */
+let migrating = false; // its hidden windows closing must not count as "all windows closed"
+async function migrateLegacyStorage(state) {
+  const port = state.legacyPort;
+  if (!port) return;
+  migrating = true;
+  try { await copyLegacyStorage(port); } finally { migrating = false; }
+  state.forgetLegacyPort();
+}
+async function copyLegacyStorage(port) {
+  const ses = session.defaultSession;
+  const opts = { show: false, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } };
+  let items = null;
+  try {
+    ses.protocol.handle('http', () => new Response('<!doctype html><title>Prompter</title>', { headers: { 'Content-Type': 'text/html' } }));
+    const w = new BrowserWindow(opts);
+    try {
+      await w.loadURL(`http://127.0.0.1:${port}/`);
+      items = await w.webContents.executeJavaScript('Object.fromEntries(Object.keys(localStorage).filter(k => k.startsWith("prompter.")).map(k => [k, localStorage.getItem(k)]))');
+    } finally { w.destroy(); }
+  } catch (e) { console.warn('[prompter] storage migration skipped:', e.message); }
+  finally { try { ses.protocol.unhandle('http'); } catch {} }
+  if (items && Object.keys(items).length) {
+    const w = new BrowserWindow(opts);
+    try {
+      await w.loadURL(APP_URL + 'icon.svg');
+      await w.webContents.executeJavaScript(`(() => { const items = ${JSON.stringify(items)}; for (const [k, v] of Object.entries(items)) if (localStorage.getItem(k) == null) localStorage.setItem(k, v); })()`);
+    } catch (e) { console.warn('[prompter] storage migration failed:', e.message); }
+    finally { w.destroy(); }
   }
-  if (!srv) srv = await start({ ...opts, port: 0 });
-  if (srv.port !== saved) state.set('port', srv.port);
-  return srv;
 }
 
 function lockDownSession() {
@@ -164,7 +230,7 @@ function lockDownSession() {
 // whenever the Mode is System for a theme with both variants (otherwise System could never flip).
 let appearance = null;
 function applyAppearance(a) {
-  const prefs = (server && server.prefs && server.prefs()) || {};
+  const prefs = (core && core.prefs()) || {};
   const theme = a && Object.hasOwn(themes.THEMES, a.theme) ? a.theme : Object.hasOwn(themes.THEMES, prefs.theme) ? prefs.theme : themes.THEME_DEFAULT;
   const mode = a && themes.MODES.includes(a.mode) ? a.mode : themes.MODES.includes(prefs.mode) ? prefs.mode : themes.MODE_DEFAULT;
   appearance = { theme, mode };
@@ -200,19 +266,62 @@ function createWindow(state) {
   });
   if (state.wasMaximized()) win.maximize();
   state.track(win);
-  pane = createBrowserPane({ window: win, isAppUrl, prefs: () => (server && server.prefs()) || {}, devAllowed });
+  pane = createBrowserPane({ window: win, isAppUrl, prefs: () => (core && core.prefs()) || {}, devAllowed });
   appMenus = contextMenu.attachAppMenus({ win, devAllowed });
+  if (control) control.watch(win);
 
   const wc = win.webContents;
   wc.setWindowOpenHandler(({ url, disposition }) => { routeLink(url, disposition); return { action: 'deny' }; });
   wc.on('will-navigate', (e, url) => { if (!isAppUrl(url)) { e.preventDefault(); routeLink(url, 'foreground-tab'); } });
   wc.on('will-attach-webview', e => e.preventDefault());
-  wc.on('render-process-gone', (_e, d) => { if (d.reason !== 'clean-exit' && !quitting) setTimeout(() => { if (win && !win.isDestroyed()) wc.loadURL(server.loginUrl); }, 500); });
+  wc.on('render-process-gone', (_e, d) => { closeStreams(wc); if (d.reason !== 'clean-exit' && !quitting) setTimeout(() => { if (win && !win.isDestroyed()) wc.loadURL(APP_URL); }, 500); });
+  // A reload or navigation starts a fresh page: its streams from before are gone with it.
+  wc.on('did-start-navigation', details => { if (details.isMainFrame && !details.isSameDocument) closeStreams(wc); });
+  wc.once('destroyed', () => closeStreams(wc));
   win.once('ready-to-show', () => win.show());
   win.on('closed', () => { if (pane) pane.destroy(); pane = null; win = null; });
 
-  // The one-time login URL trades the launch token for an HttpOnly cookie, then redirects to /.
-  wc.loadURL(server.loginUrl);
+  wc.loadURL(APP_URL);
+}
+
+// ---------------------------------------------------------------- API over IPC
+// The window's streams (chat runs, terminals, MCP UI events), per web contents: id -> close().
+const openStreams = new WeakMap();
+const MAX_STREAMS = 200;
+function closeStreams(wc) {
+  const m = openStreams.get(wc);
+  if (!m) return;
+  openStreams.delete(wc);
+  for (const close of m.values()) { try { close(); } catch {} }
+}
+
+/** IPC for the back end's API: one call per request, and the former SSE streams. */
+function registerApiIpc() {
+  ipcMain.handle('prompter:api', async (event, method, p, body) => {
+    if (!fromApp(event)) throw new Error('forbidden');
+    const r = await core.request(String(method), String(p), body == null ? undefined : body);
+    if (/^application\/json/.test(r.type)) {
+      let json; try { json = r.body ? JSON.parse(r.body) : null; } catch { json = null; }
+      return { status: r.status, json };
+    }
+    return { status: r.status, type: r.type, text: r.body };
+  });
+  ipcMain.on('prompter:stream-open', (event, id, p) => {
+    if (!fromApp(event) || typeof id !== 'string' || !/^s\d{1,12}$/.test(id)) return;
+    const wc = event.sender;
+    let m = openStreams.get(wc);
+    if (!m) { m = new Map(); openStreams.set(wc, m); }
+    const send = msg => { if (!wc.isDestroyed()) wc.send('prompter:stream', msg); };
+    if (m.has(id) || m.size >= MAX_STREAMS) { send({ id, end: true, error: { status: 429, error: 'too many streams' } }); return; }
+    const close = core.stream(String(p), data => send({ id, data }), err => { m.delete(id); send({ id, end: true, error: err }); });
+    m.set(id, close);
+  });
+  ipcMain.on('prompter:stream-close', (event, id) => {
+    if (!fromApp(event)) return;
+    const m = openStreams.get(event.sender);
+    const close = m && m.get(id);
+    if (close) { m.delete(id); close(); }
+  });
 }
 
 function registerIpc() {
@@ -296,13 +405,13 @@ function registerShutdown() {
   app.on('before-quit', e => {
     if (quitting) return;
     quitting = true;
-    if (!server) return;
+    if (!core) return;
     e.preventDefault();
     if (pane) pane.destroy();
     const done = () => app.quit();
-    Promise.race([server.close(), new Promise(r => setTimeout(r, 3000))]).then(done, done);
+    Promise.race([core.close(), new Promise(r => setTimeout(r, 3000))]).then(done, done);
   });
-  app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+  app.on('window-all-closed', () => { if (!migrating && process.platform !== 'darwin') app.quit(); });
 }
 
 function main() {
@@ -318,16 +427,19 @@ function main() {
   app.whenReady().then(async () => {
     await importLoginPath().catch(() => false);
     const state = createDesktopState(app.getPath('userData'));
-    try { server = await startServer(state); }
+    registerAppProtocol();
+    try { core = await startCore(); }
     catch (e) {
       dialog.showErrorBox('Prompter could not start', String((e && e.stack) || e));
       app.exit(1);
       return;
     }
-    appOrigin = new URL(server.url).origin;
+    console.log(`[prompter] ${app.getVersion()} started; data in ${app.getPath('userData')}; MCP socket ${core.mcpSocket}`);
     lockDownSession();
+    await migrateLegacyStorage(state);
     updater = createUpdater({ app, dialog, shell, safeStorage, dataDir: app.getPath('userData'), send, getWindow: () => win, smoke: SMOKE });
     registerIpc();
+    registerApiIpc();
     Menu.setApplicationMenu(buildMenu({
       send: name => send('prompter:command', name),
       openDataDir: () => openFolder(app.getPath('userData')).catch(() => {}),
@@ -351,17 +463,25 @@ function main() {
   });
 }
 
-// --smoke (or PROMPTER_SMOKE=1): load the UI, open a terminal tab and a browser tab, print a
-// JSON report on stdout and quit. Used by `npm run smoke` and CI to prove the app starts.
+// --smoke (or PROMPTER_SMOKE=1): load the UI, check the IPC API, open a terminal tab and a
+// browser tab, drive the built-in MCP server over its socket and through the `--mcp` stdio
+// bridge, print a JSON report on stdout and quit. Used by `npm run smoke` and CI to prove the
+// app starts. Nothing listens on TCP, not even here: the browser pane's test page is answered
+// in-process for the made-up host smoke.test.
 function runSmoke() {
-  const http = require('http');
   const wc = win.webContents;
   const errors = [];
-  wc.on('console-message', details => { if (details.level === 'error') errors.push(details.message); });
+  // The CSP probes below are refused on purpose; those console errors are expected.
+  const probe = /(inline script|example\.com).*Content Security Policy/i;
+  wc.on('console-message', details => { if (details.level === 'error' && !probe.test(details.message)) errors.push(details.message); });
   wc.on('did-fail-load', (_e, code, desc, url) => errors.push(`load failed ${code} ${desc} ${url}`));
-  // A stand-in "dev server" for the browser pane.
-  const dev = http.createServer((_q, r) => { r.writeHead(200, { 'Content-Type': 'text/html' }); r.end('<title>smoke page</title>ok'); });
-  dev.listen(0, '127.0.0.1');
+  const { PARTITION } = require('./browserPane');
+  const { net } = require('electron');
+  const paneSes = session.fromPartition(PARTITION);
+  const pageUrl = 'http://smoke.test/';
+  paneSes.protocol.handle('http', req => (new URL(req.url).host === 'smoke.test'
+    ? new Response('<title>smoke page</title>ok', { headers: { 'Content-Type': 'text/html' } })
+    : net.fetch(req, { bypassCustomProtocolHandlers: true })));
   wc.once('did-finish-load', () => setTimeout(async () => {
     let ui = null;
     try {
@@ -370,27 +490,85 @@ function runSmoke() {
         const out = {
           title: document.title, url: location.href, bridge: !!window.prompter, desktop: document.body.classList.contains('desktop'),
           libs: { marked: typeof marked, DOMPurify: typeof DOMPurify, hljs: typeof hljs, Terminal: typeof Terminal, FitAddon: typeof FitAddon },
-          app: await fetch('/api/app').then(r => r.json()).then(j => j.terminal),
+          app: (await window.prompter.api('GET', '/api/app')).json.terminal,
+          ipc: (await window.prompter.api('GET', '/api/prefs')).status === 200 && (await window.prompter.api('GET', '/api/nope')).status === 404,
+          // The page's CSP must refuse an inline script.
+          csp: await new Promise(r => { document.addEventListener('securitypolicyviolation', () => r(true), { once: true }); const s = document.createElement('script'); s.textContent = 'window.__inline = 1'; document.head.appendChild(s); setTimeout(() => r(!window.__inline), 500); }),
+          fetch: typeof fetch === 'function' ? await fetch('https://example.com/').then(() => 'allowed', () => 'blocked') : 'none',
         };
         window.prompter.terminal.newTab();
         // Hosted CI runners can take several seconds to print the first prompt: poll, do not guess.
         const termText = () => [...document.querySelectorAll('#dockHost .xterm-rows')].map(e => e.textContent).join('').trim().length > 0;
         for (let i = 0; i < 40 && !termText(); i++) await sleep(250);
         out.terminal = { open: document.body.classList.contains('dockopen'), tabs: document.querySelectorAll('#dockTabs .ptab').length, text: termText() };
-        await window.prompter.browser.open('http://127.0.0.1:${dev.address().port}/');
+        await window.prompter.browser.open(${JSON.stringify(pageUrl)});
         await sleep(1500);
         const st = await window.prompter.browser.list();
         out.browser = { open: document.body.classList.contains('browseropen'), tabs: st.tabs.map(t => t.title) };
         return out;
       })()`);
     } catch (e) { errors.push(String(e)); }
-    try { ui && (ui.mcp = await smokeMcp({ port: server.port, token: server.token, pageUrl: `http://127.0.0.1:${dev.address().port}/`, cwd: app.getPath('userData') })); }
+    try { ui && (ui.mcp = await smokeMcp({ socket: core.mcpSocket, token: core.appToken, pageUrl, cwd: app.getPath('userData') })); }
     catch (e) { errors.push('mcp: ' + ((e && e.message) || e)); }
+    try { ui && (ui.mcpStdio = await smokeStdio()); }
+    catch (e) { errors.push('mcp --mcp: ' + ((e && e.message) || e)); }
     if (process.env.PROMPTER_SMOKE_SHOT) {
       try { fs.writeFileSync(process.env.PROMPTER_SMOKE_SHOT, (await wc.capturePage()).toPNG()); } catch (e) { errors.push('screenshot: ' + e.message); }
     }
-    console.log('PROMPTER_SMOKE ' + JSON.stringify({ origin: appOrigin, ui, errors }));
-    dev.close();
+    console.log('PROMPTER_SMOKE ' + JSON.stringify({ origin: APP_ORIGIN, ui, errors }));
     app.quit();
   }, 1500));
+}
+
+/** The built-in MCP server over its socket, exactly as the stdio bridge uses it. */
+async function smokeMcp({ socket, token, pageUrl, cwd }) {
+  const { mcpClient } = require('../src/server/mcp/client');
+  const c = await mcpClient({ socket, token });
+  try {
+    const init = await c.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'smoke', version: '1' } });
+    const tools = (await c.rpc('tools/list')).result.tools.length;
+    const opened = JSON.parse((await c.call('browser_open', { url: pageUrl }))[0].text);
+    const read = (await c.call('browser_read', { tabId: opened.tabId }))[0].text;
+    const shot = (await c.call('browser_screenshot', { tabId: opened.tabId }))[0];
+    const term = JSON.parse((await c.call('terminal_open', { cwd }))[0].text);
+    await new Promise(r => setTimeout(r, 1000)); // let the shell print its prompt
+    const ran = (await c.call('terminal_run', { id: term.id, command: 'echo prompter-mcp-$((40+2))', waitMs: 3000 }))[0].text;
+    const tail = (await c.call('terminal_read', { id: term.id, lines: 20 }))[0].text;
+    const notified = (await c.call('notify', { title: 'Smoke test', body: 'MCP notify works' }))[0].text;
+    const state = JSON.parse((await c.call('app_state'))[0].text);
+    const dom = (await c.call('app_dom', { selector: '#side', maxChars: 4000 }))[0].text;
+    const appShot = (await c.call('app_screenshot', { maxWidth: 800 }))[0];
+    return {
+      protocolVersion: init.result.protocolVersion, tools,
+      browser: { tabId: opened.tabId, title: opened.title, readOk: /\n\nok\s*$/.test(read), screenshot: shot.type === 'image' && shot.data.length > 100 },
+      terminal: { ranOk: /prompter-mcp-42/.test(ran), readOk: /prompter-mcp-42/.test(tail) },
+      notify: notified,
+      app: { title: state.ui && state.ui.title, view: state.ui && state.ui.view, dom: /#newBtn/.test(dom), screenshot: appShot.type === 'image' && appShot.data.length > 100 },
+    };
+  } finally { c.close(); }
+}
+
+/** `prompter --mcp` as an MCP client outside the app starts it: a second process, stdio only. */
+function smokeStdio() {
+  const { spawn } = require('child_process');
+  const b = mcpBridgeCommand();
+  return new Promise((resolve, reject) => {
+    const child = spawn(b.command, b.args, { env: { ...process.env, PROMPTER_DATA_DIR: app.getPath('userData'), PROMPTER_SMOKE: '' }, stdio: ['pipe', 'pipe', 'pipe'] });
+    let out = '';
+    const timer = setTimeout(() => { child.kill(); reject(new Error('timed out')); }, 30000);
+    child.on('error', e => { clearTimeout(timer); reject(e); });
+    child.stdout.on('data', d => {
+      out += d;
+      const lines = out.split('\n').filter(Boolean).map(l => { try { return JSON.parse(l); } catch { return null; } });
+      const init = lines.find(m => m && m.id === 1), list = lines.find(m => m && m.id === 2);
+      if (init && list) {
+        clearTimeout(timer);
+        child.stdin.end();
+        resolve({ protocolVersion: init.result && init.result.protocolVersion, tools: list.result ? list.result.tools.length : 0, error: (init.error || list.error || {}).message });
+      }
+    });
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'smoke-stdio', version: '1' } } }) + '\n');
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }) + '\n');
+  });
 }

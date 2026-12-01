@@ -2,146 +2,209 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
+const net = require('net');
 const os = require('os');
 const path = require('path');
-const http = require('http');
 const { createMcp } = require('../src/server/mcp');
 const { createProtocol, ToolError, LATEST } = require('../src/server/mcp/protocol');
-const { createGate } = require('../src/server/security');
+const { listenMcpSocket, socketPathFor, writeEndpointFile, readEndpointFile } = require('../src/server/mcp/socket');
+const { connectMcp, mcpClient } = require('../src/server/mcp/client');
+const { parseKey } = require('../src/server/mcp/appTools');
 const { mcpConfigArgs } = require('../src/server/providers/claude/args');
 const { createRouter } = require('../src/server/routes');
+const { createDispatcher } = require('../src/server/dispatch');
 const { createGitService } = require('../src/server/git/service');
+const { runBridge } = require('../electron/mcp-stdio');
+const { PassThrough } = require('stream');
 
-const TOKEN = 'launch-token-for-tests-0123456789abcdef';
+const TOKEN = 'app-token-for-tests-0123456789abcdef';
+const BRIDGE = { command: process.execPath, args: ['--mcp'] };
 
-// The real MCP module behind the real request gate, without the rest of the server (which would
+function tmpSocket() {
+  if (process.platform === 'win32') return `\\\\.\\pipe\\prompter-test-${process.pid}-${Math.random().toString(36).slice(2)}`;
+  return path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'pmcp-')), 's.sock');
+}
+
+// The real MCP module behind its real socket, without the rest of the back end (which would
 // start the agent CLI for its catalog).
-async function serve({ hooks = {}, startShell } = {}) {
-  let gate = null;
+async function serve({ hooks = {}, startShell, enabled = () => true } = {}) {
   const started = [];
   const terms = { get: () => null, output: () => ({ buf: Buffer.alloc(0), end: 0 }), input() {} };
   const mcp = createMcp({
-    matchesLaunchToken: t => gate.matches(t), hooks: () => hooks, terms,
+    matchesAppToken: t => t === TOKEN, hooks: () => hooks, terms,
     startShell: startShell || (cwd => { started.push(cwd); return { termId: '00000000-0000-4000-8000-000000000001', cwd, shell: 'sh' }; }),
     app: { name: 'Prompter', version: 'test' },
     git: createGitService({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-mcp-git-')) }),
   });
-  const server = http.createServer((req, res) => {
-    const denied = gate.check(req);
-    if (denied) { res.writeHead(denied[0]); return res.end(denied[1]); }
-    const url = new URL(req.url, 'http://localhost');
-    if (url.pathname === '/mcp') return mcp.handle(req, res);
-    if (url.pathname === '/api/mcp/events') return mcp.ui.attach(req, res);
-    res.writeHead(404); res.end();
-  });
-  await new Promise(r => server.listen(0, '127.0.0.1', r));
-  const port = server.address().port;
-  gate = createGate({ token: TOKEN, port });
-  mcp.setBaseUrl(`http://127.0.0.1:${port}`);
-  const close = () => new Promise(r => { mcp.close(); server.closeAllConnections(); server.close(r); });
-  return { port, mcp, started, close };
+  const sock = await listenMcpSocket({ socketPath: tmpSocket(), authorize: t => mcp.authorize(t), protocol: mcp.protocol, enabled });
+  mcp.setEndpoint({ socket: sock.path, bridge: BRIDGE });
+  const clients = [];
+  const client = async (token = TOKEN) => { const c = await mcpClient({ socket: sock.path, token }); clients.push(c); return c; };
+  const close = async () => { for (const c of clients) c.close(); mcp.close(); await sock.close(); };
+  return { mcp, sock, started, client, close };
 }
-
-function post(port, body, headers = {}) {
-  return new Promise((resolve, reject) => {
-    const data = typeof body === 'string' ? body : JSON.stringify(body);
-    const req = http.request({ host: '127.0.0.1', port, path: '/mcp', method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', 'Content-Length': Buffer.byteLength(data), ...headers } }, res => {
-      let b = ''; res.on('data', c => { b += c; });
-      res.on('end', () => { let json = null; try { json = b ? JSON.parse(b) : null; } catch {} resolve({ status: res.statusCode, json, headers: res.headers }); });
-    });
-    req.on('error', reject); req.end(data);
-  });
-}
-const auth = (t = TOKEN) => ({ Authorization: `Bearer ${t}` });
 const rpc = (method, params, id = 1) => ({ jsonrpc: '2.0', id, method, ...(params ? { params } : {}) });
-const call = (port, name, args, headers = auth()) => post(port, rpc('tools/call', { name, arguments: args }), headers);
 
 test('initialize negotiates the protocol version and announces tools', async () => {
   const s = await serve();
   try {
-    let r = await post(s.port, rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } }), auth());
-    assert.strictEqual(r.status, 200);
-    assert.strictEqual(r.json.result.protocolVersion, '2025-06-18');
-    assert.ok(r.json.result.capabilities.tools);
-    assert.strictEqual(r.json.result.serverInfo.name, 'prompter');
-    r = await post(s.port, rpc('initialize', { protocolVersion: '1999-01-01' }), auth());
-    assert.strictEqual(r.json.result.protocolVersion, LATEST);
-    r = await post(s.port, { jsonrpc: '2.0', method: 'notifications/initialized' }, auth());
-    assert.strictEqual(r.status, 202);
-    r = await post(s.port, rpc('ping'), auth());
-    assert.deepStrictEqual(r.json.result, {});
+    const c = await s.client();
+    let r = await c.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } });
+    assert.strictEqual(r.result.protocolVersion, '2025-06-18');
+    assert.ok(r.result.capabilities.tools);
+    assert.strictEqual(r.result.serverInfo.name, 'prompter');
+    r = await c.rpc('initialize', { protocolVersion: '1999-01-01' });
+    assert.strictEqual(r.result.protocolVersion, LATEST);
+    c.notify('notifications/initialized');
+    r = await c.rpc('ping');
+    assert.deepStrictEqual(r.result, {});
   } finally { await s.close(); }
 });
 
 test('git tools are read-only and only read repositories in the Git view', async () => {
   const s = await serve();
   try {
-    const r = await post(s.port, rpc('tools/list'), auth());
-    for (const t of r.json.result.tools.filter(x => x.name.startsWith('git_'))) assert.strictEqual(t.annotations.readOnlyHint, true, t.name);
-    const st = await call(s.port, 'git_status', { repo: os.tmpdir() });
-    assert.strictEqual(st.json.result.isError, true);
-    assert.match(st.json.result.content[0].text, /not a repository/);
-    const list = await call(s.port, 'git_repos', {});
-    assert.ok(!list.json.result.isError);
+    const c = await s.client();
+    const r = await c.rpc('tools/list');
+    for (const t of r.result.tools.filter(x => x.name.startsWith('git_'))) assert.strictEqual(t.annotations.readOnlyHint, true, t.name);
+    const st = await c.rpc('tools/call', { name: 'git_status', arguments: { repo: os.tmpdir() } });
+    assert.strictEqual(st.result.isError, true);
+    assert.match(st.result.content[0].text, /not a repository/);
+    const list = await c.rpc('tools/call', { name: 'git_repos', arguments: {} });
+    assert.ok(!list.result.isError);
   } finally { await s.close(); }
 });
 
 test('tools/list lists every built-in tool with an object schema', async () => {
   const s = await serve();
   try {
-    const r = await post(s.port, rpc('tools/list'), { 'X-Prompter-Token': TOKEN });
-    const names = r.json.result.tools.map(t => t.name).sort();
-    assert.deepStrictEqual(names, ['browser_back', 'browser_forward', 'browser_navigate', 'browser_open', 'browser_read', 'browser_reload', 'browser_screenshot', 'browser_tabs', 'git_log', 'git_repos', 'git_status', 'notify', 'terminal_open', 'terminal_read', 'terminal_run']);
-    for (const t of r.json.result.tools) { assert.strictEqual(t.inputSchema.type, 'object'); assert.ok(t.description.length > 20); }
-    assert.ok(r.json.result.tools.find(t => t.name === 'browser_read').description.includes('web mode'));
+    const r = await (await s.client()).rpc('tools/list');
+    const names = r.result.tools.map(t => t.name).sort();
+    assert.deepStrictEqual(names, [
+      'app_click', 'app_dom', 'app_key', 'app_logs', 'app_navigate', 'app_reload', 'app_screenshot', 'app_state', 'app_type',
+      'browser_back', 'browser_forward', 'browser_navigate', 'browser_open', 'browser_read', 'browser_reload', 'browser_screenshot', 'browser_tabs',
+      'git_log', 'git_repos', 'git_status', 'notify', 'terminal_open', 'terminal_read', 'terminal_run',
+    ]);
+    for (const t of r.result.tools) { assert.strictEqual(t.inputSchema.type, 'object'); assert.ok(t.description.length > 20); assert.ok(!/web mode/.test(t.description), t.name); }
   } finally { await s.close(); }
 });
 
-test('requests without a valid token get 401; revoked grants stop working', async () => {
-  const s = await serve();
+test('the socket refuses missing, wrong and revoked tokens, and everyone while MCP is off', async () => {
+  let on = true;
+  const s = await serve({ enabled: () => on });
   try {
-    assert.strictEqual((await post(s.port, rpc('tools/list'))).status, 401);
-    assert.strictEqual((await post(s.port, rpc('tools/list'), auth('nope'))).status, 401);
-    assert.strictEqual((await post(s.port, rpc('tools/list'), { Cookie: `prompter_token_${s.port}=${TOKEN}` })).status, 401, 'the UI cookie is not an MCP credential');
+    await assert.rejects(connectMcp({ socket: s.sock.path, token: 'nope' }), /unauthorized/);
+    await assert.rejects(connectMcp({ socket: s.sock.path, token: '' }), /unauthorized/);
+    // A client that never authenticates is cut off; one that sends JSON-RPC first is refused.
+    const raw = await new Promise((resolve, reject) => {
+      const sock = net.createConnection(s.sock.path);
+      let b = ''; sock.setEncoding('utf8');
+      sock.on('connect', () => sock.write(JSON.stringify(rpc('tools/list')) + '\n'));
+      sock.on('data', d => { b += d; }); sock.on('close', () => resolve(b)); sock.on('error', reject);
+    });
+    assert.match(raw, /denied/);
+    assert.doesNotMatch(raw, /tools/);
     const g = s.mcp.grant({ cwd: os.tmpdir() });
     const cfg = g.servers.prompter;
-    assert.strictEqual(cfg.type, 'http');
-    assert.strictEqual(cfg.url, `http://127.0.0.1:${s.port}/mcp`);
-    assert.notStrictEqual(cfg.headers['X-Prompter-Token'], TOKEN, 'each run gets its own token');
-    assert.strictEqual((await post(s.port, rpc('tools/list'), cfg.headers)).status, 200);
+    assert.strictEqual(cfg.type, 'stdio');
+    assert.strictEqual(cfg.command, BRIDGE.command);
+    assert.deepStrictEqual(cfg.args, BRIDGE.args);
+    assert.strictEqual(cfg.env.PROMPTER_MCP_SOCKET, s.sock.path);
+    assert.notStrictEqual(cfg.env.PROMPTER_MCP_TOKEN, TOKEN, 'each run gets its own token');
+    const c = await mcpClient({ socket: s.sock.path, token: cfg.env.PROMPTER_MCP_TOKEN });
+    assert.ok((await c.rpc('tools/list')).result.tools.length > 10);
+    c.close();
     g.revoke();
-    assert.strictEqual((await post(s.port, rpc('tools/list'), cfg.headers)).status, 401);
+    await assert.rejects(connectMcp({ socket: s.sock.path, token: cfg.env.PROMPTER_MCP_TOKEN }), /unauthorized/);
+    on = false;
+    await assert.rejects(connectMcp({ socket: s.sock.path, token: TOKEN }), /turned off/);
   } finally { await s.close(); }
 });
 
-test('transport errors: wrong method, content type, origin, protocol header, bad JSON', async () => {
+test('the socket is created owner-only, and the endpoint file is 0600', { skip: process.platform === 'win32' }, async () => {
   const s = await serve();
   try {
-    const get = await new Promise(r => http.get({ host: '127.0.0.1', port: s.port, path: '/mcp', headers: auth() }, res => { res.resume(); r(res.statusCode); }));
-    assert.strictEqual(get, 405);
-    assert.strictEqual((await post(s.port, rpc('ping'), { ...auth(), 'Content-Type': 'text/plain' })).status, 415);
-    assert.strictEqual((await post(s.port, rpc('ping'), { ...auth(), Origin: 'https://evil.example' })).status, 403);
-    assert.strictEqual((await post(s.port, rpc('ping'), { ...auth(), 'MCP-Protocol-Version': '1900-01-01' })).status, 400);
-    const bad = await post(s.port, '{not json', auth());
-    assert.strictEqual(bad.status, 400); assert.strictEqual(bad.json.error.code, -32700);
-    const batch = await post(s.port, [rpc('ping', null, 1), { jsonrpc: '2.0', method: 'notifications/initialized' }, rpc('ping', null, 2)], auth());
-    assert.deepStrictEqual(batch.json.map(x => x.id), [1, 2]);
+    assert.strictEqual(fs.statSync(s.sock.path).mode & 0o777, 0o600);
+    assert.ok(fs.statSync(s.sock.path).isSocket());
+    const f = path.join(path.dirname(s.sock.path), 'mcp-endpoint.json');
+    writeEndpointFile(f, { socket: s.sock.path, token: TOKEN, pid: 1 });
+    assert.strictEqual(fs.statSync(f).mode & 0o777, 0o600);
+    assert.deepStrictEqual(readEndpointFile(f), { socket: s.sock.path, token: TOKEN, pid: 1 });
   } finally { await s.close(); }
+  assert.ok(!fs.existsSync(s.sock.path), 'the socket file is removed on close');
+});
+
+test('socket paths stay short enough and never name a TCP address', () => {
+  const p = socketPathFor(path.join(os.tmpdir(), 'x'.repeat(200)));
+  if (process.platform === 'win32') assert.match(p, /^\\\\\.\\pipe\\prompter-[0-9a-f]{16}-mcp$/);
+  else { assert.ok(Buffer.byteLength(p) <= 104, p); assert.match(p, /prompter-[0-9a-f]{16}\.sock$/); }
+  assert.notStrictEqual(socketPathFor('/a'), socketPathFor('/b'), 'one socket per data dir');
+});
+
+test('transport errors: bad JSON, batches and oversized lines', async () => {
+  const s = await serve();
+  try {
+    const conn = await connectMcp({ socket: s.sock.path, token: TOKEN });
+    const lines = [];
+    conn.onLine(l => lines.push(JSON.parse(l)));
+    conn.write('{not json');
+    conn.write(JSON.stringify([rpc('ping', null, 1), { jsonrpc: '2.0', method: 'notifications/initialized' }, rpc('ping', null, 2)]));
+    conn.write(JSON.stringify([]));
+    await new Promise(r => setTimeout(r, 200));
+    assert.strictEqual(lines[0].error.code, -32700);
+    assert.deepStrictEqual(lines[1].map(x => x.id), [1, 2]);
+    assert.strictEqual(lines[2].error.code, -32600);
+    conn.close();
+  } finally { await s.close(); }
+});
+
+test('prompter --mcp bridges stdio to the socket, and answers errors when the app is not running', async () => {
+  const s = await serve();
+  try {
+    const input = new PassThrough(), output = new PassThrough();
+    let out = '';
+    output.on('data', d => { out += d; });
+    const done = runBridge({ resolveEndpoint: () => ({ socket: s.sock.path, token: TOKEN }), input, output });
+    input.write(JSON.stringify(rpc('initialize', { protocolVersion: '2025-06-18' }, 1)) + '\n');
+    input.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+    input.write(JSON.stringify(rpc('tools/list', null, 2)) + '\n');
+    await new Promise(r => setTimeout(r, 300));
+    input.end();
+    await done;
+    const msgs = out.trim().split('\n').map(l => JSON.parse(l));
+    assert.deepStrictEqual(msgs.map(m => m.id), [1, 2]);
+    assert.strictEqual(msgs[0].result.serverInfo.name, 'prompter');
+    assert.ok(msgs[1].result.tools.length > 10);
+  } finally { await s.close(); }
+  const input = new PassThrough(), output = new PassThrough();
+  let out = '';
+  output.on('data', d => { out += d; });
+  const done = runBridge({ resolveEndpoint: () => null, input, output });
+  input.end(JSON.stringify(rpc('tools/list', null, 7)) + '\n');
+  await done;
+  const m = JSON.parse(out.trim());
+  assert.strictEqual(m.id, 7);
+  assert.match(m.error.message, /not running/);
 });
 
 test('bad requests and params get JSON-RPC errors or isError results', async () => {
   const s = await serve();
   try {
-    let r = await post(s.port, rpc('nope/method'), auth());
-    assert.strictEqual(r.json.error.code, -32601);
-    r = await post(s.port, { jsonrpc: '1.0', id: 1, method: 'ping' }, auth());
-    assert.strictEqual(r.json.error.code, -32600);
-    r = await post(s.port, rpc('tools/call', { name: 'rm_rf' }), auth());
-    assert.strictEqual(r.json.error.code, -32602);
-    r = await post(s.port, rpc('tools/call', { name: 'notify', arguments: 'x' }), auth());
-    assert.strictEqual(r.json.error.code, -32602);
-    r = await post(s.port, rpc('tools/call', { arguments: {} }), auth());
-    assert.strictEqual(r.json.error.code, -32602);
+    const c = await s.client();
+    const call = (name, args) => c.rpc('tools/call', { name, arguments: args });
+    const conn = await connectMcp({ socket: s.sock.path, token: TOKEN });
+    const raw = msg => new Promise(r => { conn.onLine(l => r(JSON.parse(l))); conn.write(JSON.stringify(msg)); });
+    let r = await c.rpc('nope/method');
+    assert.strictEqual(r.error.code, -32601);
+    r = await raw({ jsonrpc: '1.0', id: 1, method: 'ping' });
+    assert.strictEqual(r.error.code, -32600);
+    conn.close();
+    r = await c.rpc('tools/call', { name: 'rm_rf' });
+    assert.strictEqual(r.error.code, -32602);
+    r = await c.rpc('tools/call', { name: 'notify', arguments: 'x' });
+    assert.strictEqual(r.error.code, -32602);
+    r = await c.rpc('tools/call', { arguments: {} });
+    assert.strictEqual(r.error.code, -32602);
     // Argument problems are tool errors the model can read and fix.
     for (const [name, args, re] of [
       ['notify', {}, /title is required/],
@@ -156,60 +219,105 @@ test('bad requests and params get JSON-RPC errors or isError results', async () 
       ['terminal_read', { lines: 0 }, /integer/],
       ['terminal_run', { command: 'ls\nrm -rf /' }, /single line/],
       ['terminal_run', { command: 'ls\x1b[A' }, /control characters/],
+      ['app_click', {}, /selector .* or text/],
+      ['app_click', { selector: '#a', action: 'kick' }, /action must be one of/],
+      ['app_type', {}, /text is required/],
+      ['app_key', { key: 'Hyper+K' }, /unknown modifier/],
+      ['app_key', { key: 'Launch' }, /printable character/],
+      ['app_navigate', { to: 'session' }, /sessionId is required/],
+      ['app_navigate', { to: 'session', sessionId: '../x' }, /not a valid session id/],
+      ['app_navigate', { to: 'moon' }, /to must be one of/],
+      ['app_dom', { maxChars: 5 }, /integer/],
+      ['app_screenshot', { maxWidth: 99999 }, /integer/],
+      ['app_logs', { lines: 0 }, /integer/],
+      ['app_state', {}, /window is not available/],
     ]) {
-      r = await call(s.port, name, args);
-      assert.strictEqual(r.json.result.isError, true, `${name} ${JSON.stringify(args)}`);
-      assert.match(r.json.result.content[0].text, re, `${name} ${JSON.stringify(args)}`);
+      r = await call(name, args);
+      assert.strictEqual(r.result.isError, true, `${name} ${JSON.stringify(args)}`);
+      assert.match(r.result.content[0].text, re, `${name} ${JSON.stringify(args)}`);
     }
   } finally { await s.close(); }
 });
 
-test('browser tools explain that web mode has no browser pane; the desktop hook is used when present', async () => {
+test('browser and app tools use the desktop hooks, with screenshots rate-limited', async () => {
   let s = await serve();
   try {
-    const r = await call(s.port, 'browser_open', { url: 'http://localhost:3000/' });
-    assert.strictEqual(r.json.result.isError, true);
-    assert.match(r.json.result.content[0].text, /web mode/);
+    const r = await (await s.client()).rpc('tools/call', { name: 'browser_open', arguments: { url: 'http://localhost:3000/' } });
+    assert.strictEqual(r.result.isError, true);
+    assert.match(r.result.content[0].text, /window is not open/);
   } finally { await s.close(); }
   const calls = [];
-  s = await serve({ hooks: { browser: async (op, a) => { calls.push([op, a]); return op === 'screenshot' ? { data: 'iVBORw0KGgo=', width: 10, height: 10, url: 'http://x/', tabId: 't' } : { tabId: 't', url: a.url }; } } });
+  const shot = { data: 'iVBORw0KGgo=', width: 10, height: 10, url: 'http://x/', tabId: 't' };
+  s = await serve({ hooks: {
+    browser: async (op, a) => { calls.push([op, a]); return op === 'screenshot' ? shot : { tabId: 't', url: a.url }; },
+    app: async (op, a) => { calls.push(['app:' + op, a]); return op === 'screenshot' ? shot : op === 'logs' ? { lines: ['one'], filtered: false } : op === 'dom' ? { text: 'body', truncated: false } : { ok: true }; },
+  } });
   try {
-    let r = await call(s.port, 'browser_open', { url: 'http://localhost:3000/' });
-    assert.ok(!r.json.result.isError);
+    const c = await s.client();
+    const call = (name, args) => c.rpc('tools/call', { name, arguments: args });
+    let r = await call('browser_open', { url: 'http://localhost:3000/' });
+    assert.ok(!r.result.isError);
     assert.deepStrictEqual(calls[0], ['open', { url: 'http://localhost:3000/' }]);
-    r = await call(s.port, 'browser_screenshot', {});
-    assert.strictEqual(r.json.result.content[0].type, 'image');
-    assert.strictEqual(r.json.result.content[0].mimeType, 'image/png');
-    r = await call(s.port, 'browser_screenshot', {});
-    assert.match(r.json.result.content[0].text, /one per second/, 'screenshots are rate-limited');
+    r = await call('browser_screenshot', {});
+    assert.strictEqual(r.result.content[0].type, 'image');
+    assert.strictEqual(r.result.content[0].mimeType, 'image/png');
+    r = await call('browser_screenshot', {});
+    assert.match(r.result.content[0].text, /one per second/, 'screenshots are rate-limited');
+    r = await call('app_screenshot', {});
+    assert.strictEqual(r.result.content[0].type, 'image');
+    assert.deepStrictEqual(calls.at(-1), ['app:screenshot', { maxWidth: 1280 }]);
+    r = await call('app_screenshot', {});
+    assert.match(r.result.content[0].text, /one per second/);
+    r = await call('app_click', { text: 'New Session', action: 'hover' });
+    assert.deepStrictEqual(calls.at(-1), ['app:click', { selector: null, text: 'New Session', index: 0, action: 'hover' }]);
+    r = await call('app_key', { key: 'ctrl+shift+g' });
+    assert.deepStrictEqual(calls.at(-1), ['app:key', { key: 'g', modifiers: ['control', 'shift'], repeat: 1 }]);
+    r = await call('app_type', { text: 'hi', selector: '#input', enter: true });
+    assert.deepStrictEqual(calls.at(-1), ['app:type', { selector: '#input', text: null, index: 0, value: 'hi', clear: false, enter: true }]);
+    r = await call('app_navigate', { to: 'git', repo: '/r' });
+    assert.deepStrictEqual(calls.at(-1), ['app:navigate', { to: 'git', sessionId: null, repo: '/r' }]);
+    r = await call('app_logs', {});
+    assert.strictEqual(r.result.content[0].text, 'one');
+    r = await call('app_dom', { selector: '#side' });
+    assert.strictEqual(r.result.content[0].text, 'body');
   } finally { await s.close(); }
+});
+
+test('app_key parses keys and modifiers', () => {
+  assert.deepStrictEqual(parseKey('Enter'), { key: 'Enter', modifiers: [] });
+  assert.deepStrictEqual(parseKey('escape'), { key: 'Escape', modifiers: [] });
+  assert.deepStrictEqual(parseKey('Cmd+Alt+k'), { key: 'k', modifiers: ['meta', 'alt'] });
+  assert.deepStrictEqual(parseKey('Mod+J').modifiers, [process.platform === 'darwin' ? 'meta' : 'control']);
+  assert.throws(() => parseKey('Ctrl+'), /look like/);
 });
 
 test('terminal_open stays inside the session folder', async () => {
   const s = await serve();
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-mcp-'));
   fs.mkdirSync(path.join(root, 'sub'));
+  // The window's MCP event stream, through the same dispatcher the UI uses.
+  const { stream } = createDispatcher(async (req, res, url) => { if (url.pathname === '/api/mcp/events') s.mcp.ui.attach(req, res); });
   const events = [];
-  const es = await new Promise(resolve => http.get({ host: '127.0.0.1', port: s.port, path: '/api/mcp/events' }, res => {
-    res.on('data', c => { for (const l of String(c).split('\n')) if (l.startsWith('data: ')) events.push(JSON.parse(l.slice(6))); });
-    resolve(res);
-  }));
+  const close = stream('/api/mcp/events', d => events.push(JSON.parse(d)), () => {});
   try {
     const g = s.mcp.grant({ cwd: root });
-    const h = g.servers.prompter.headers;
-    let r = await call(s.port, 'terminal_open', { cwd: os.homedir() === root ? '/' : os.homedir() }, h);
-    assert.strictEqual(r.json.result.isError, true); assert.match(r.json.result.content[0].text, /session folder/);
-    r = await call(s.port, 'terminal_open', { cwd: '../' }, h);
-    assert.strictEqual(r.json.result.isError, true);
-    r = await call(s.port, 'terminal_open', { cwd: 'sub' }, h);
-    assert.ok(!r.json.result.isError, r.json.result.content[0].text);
-    r = await call(s.port, 'terminal_open', {}, h);
+    const c = await s.client(g.servers.prompter.env.PROMPTER_MCP_TOKEN);
+    const call = (name, args) => c.rpc('tools/call', { name, arguments: args });
+    let r = await call('terminal_open', { cwd: os.homedir() === root ? '/' : os.homedir() });
+    assert.strictEqual(r.result.isError, true); assert.match(r.result.content[0].text, /session folder/);
+    r = await call('terminal_open', { cwd: '../' });
+    assert.strictEqual(r.result.isError, true);
+    r = await call('terminal_open', { cwd: 'sub' });
+    assert.ok(!r.result.isError, r.result.content[0].text);
+    r = await call('terminal_open', {});
     assert.deepStrictEqual(s.started, [fs.realpathSync(path.join(root, 'sub')), fs.realpathSync(root)]);
-    r = await call(s.port, 'notify', { title: 'Done', body: 'Build finished' }, h);
-    assert.match(r.json.result.content[0].text, /1 Prompter window/);
+    r = await call('notify', { title: 'Done', body: 'Build finished' });
+    assert.match(r.result.content[0].text, /1 Prompter window/);
     await new Promise(r2 => setTimeout(r2, 50));
     assert.deepStrictEqual(events.map(e => e.type), ['terminal', 'terminal', 'notify']);
-  } finally { es.destroy(); await s.close(); fs.rmSync(root, { recursive: true, force: true }); }
+    close();
+    assert.strictEqual(s.mcp.ui.count(), 0, 'closing the stream drops the window');
+  } finally { close(); await s.close(); fs.rmSync(root, { recursive: true, force: true }); }
 });
 
 test('terminal_run and terminal_read only reach shells opened through MCP in the session folder', async () => {
@@ -222,7 +330,7 @@ test('terminal_run and terminal_read only reach shells opened through MCP in the
   let s = null;
   const terms = { get: id => live.get(id) || null, output: () => ({ buf: Buffer.alloc(0), end: 0 }), input(t, d) { t.typed.push(d); } };
   const { createMcp: create } = require('../src/server/mcp');
-  s = create({ matchesLaunchToken: () => false, hooks: () => ({}), terms, startShell: cwd => ({ termId: mk(cwd), cwd, shell: 'sh' }), app: { name: 'P', version: 't' } });
+  s = create({ matchesAppToken: () => false, hooks: () => ({}), terms, startShell: cwd => ({ termId: mk(cwd), cwd, shell: 'sh' }), app: { name: 'P', version: 't' } });
   s.ui.count = () => 1; s.ui.emit = () => 1;
   const proto = s.protocol;
   const as = (grant, name, args) => proto.handleMessage(rpc('tools/call', { name, arguments: args }), { grant });
@@ -251,9 +359,9 @@ test('terminal_run and terminal_read only reach shells opened through MCP in the
 test('notify fails clearly when no Prompter window is listening', async () => {
   const s = await serve();
   try {
-    const r = await call(s.port, 'notify', { title: 'hi' });
-    assert.strictEqual(r.json.result.isError, true);
-    assert.match(r.json.result.content[0].text, /No Prompter window/);
+    const r = await (await s.client()).rpc('tools/call', { name: 'notify', arguments: { title: 'hi' } });
+    assert.strictEqual(r.result.isError, true);
+    assert.match(r.result.content[0].text, /No Prompter window/);
   } finally { await s.close(); }
 });
 
@@ -269,19 +377,25 @@ test('a throwing tool becomes an isError result, not a crash', async () => {
   assert.strictEqual(await p.handleMessage({ jsonrpc: '2.0', method: 'whatever' }), null, 'unknown notifications are ignored');
 });
 
-test('the Claude provider gets the server as a 0600 --mcp-config file', () => {
+test('the Claude provider gets the server as a 0600 --mcp-config file (a stdio bridge, no URL)', () => {
   const tmp = [];
-  const args = mcpConfigArgs({ prompter: { type: 'http', url: 'http://127.0.0.1:4747/mcp', headers: { 'X-Prompter-Token': 'abc' } } }, tmp);
+  const cfg = { type: 'stdio', command: process.execPath, args: ['--mcp'], env: { PROMPTER_MCP_SOCKET: '/run/user/1/prompter-x.sock', PROMPTER_MCP_TOKEN: 'abc' } };
+  const args = mcpConfigArgs({ prompter: cfg }, tmp);
   assert.strictEqual(args.length, 1);
   assert.match(args[0], /^--mcp-config=/);
   const file = args[0].slice('--mcp-config='.length);
-  assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { mcpServers: { prompter: { type: 'http', url: 'http://127.0.0.1:4747/mcp', headers: { 'X-Prompter-Token': 'abc' } } } });
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { mcpServers: { prompter: cfg } });
   if (process.platform !== 'win32') assert.strictEqual(fs.statSync(file).mode & 0o777, 0o600);
   assert.deepStrictEqual(tmp, [file]);
   fs.unlinkSync(file);
   assert.deepStrictEqual(mcpConfigArgs(undefined, []), []);
-  assert.throws(() => mcpConfigArgs({ prompter: { type: 'http', url: 'http://evil.example/mcp' } }, []), /bad built-in/);
-  assert.throws(() => mcpConfigArgs({ 'Bad Name': { type: 'http', url: 'http://127.0.0.1:1/mcp' } }, []), /bad built-in/);
+  for (const bad of [
+    { prompter: { type: 'http', url: 'http://127.0.0.1:4747/mcp' } },
+    { prompter: { ...cfg, command: 'relative/prompter' } },
+    { prompter: { ...cfg, env: { ...cfg.env, LD_PRELOAD: '/x.so' } } },
+    { prompter: { ...cfg, args: ['--mcp\n--evil'] } },
+    { 'Bad Name': cfg },
+  ]) assert.throws(() => mcpConfigArgs(bad, []), /bad built-in/, JSON.stringify(bad));
 });
 
 test('routes grant the MCP server per turn, honour the setting, and revoke after the run', async () => {
@@ -297,8 +411,8 @@ test('routes grant the MCP server per turn, honour the setting, and revoke after
     providers: { default: () => provider, list: [provider] },
     store: { state: { pins: [], archived: [], prefs }, save() {} },
     runs: { start: (_p, _b, s) => { spec = s; return 'run1'; } }, terms: {}, activeBySession: new Map(), dataDir: os.tmpdir(), platformHooks: {},
-    webRoot: os.tmpdir(), app: { name: 'Prompter', version: 'test' },
-    mcp: { grant: () => ({ servers: { prompter: { type: 'http', url: 'u', headers: {} } }, revoke: () => { revoked++; } }) },
+    app: { name: 'Prompter', version: 'test' },
+    mcp: { grant: () => ({ servers: { prompter: { type: 'stdio', command: '/p', args: [], env: {} } }, revoke: () => { revoked++; } }) },
   });
   const send = async body => {
     const req = { method: 'POST', headers: {}, on(ev, fn) { if (ev === 'data') fn(JSON.stringify(body)); if (ev === 'end') fn(); return this; } };

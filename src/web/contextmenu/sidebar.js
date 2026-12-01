@@ -63,7 +63,7 @@
       { type: 'header', label: CMA.short(s.title, 40), sub: s.cwd ? tilde(s.cwd) : '' },
       { id: 'open', label: 'Open', icon: 'open', accel: 'Enter', visible: !isCur, run: () => openSession(s.id) },
       { id: 'terminal', label: 'Open in terminal', icon: 'terminal', visible: caps().terminal !== false, enabled: !running, hint: termBusyHint, run: async () => { await openSession(s.id); openTerminal(); } },
-      { id: 'stop', label: 'Stop reply', icon: 'dot', visible: running, run: () => { fetch('/api/stop/' + s.running, { method: 'POST' }); toast('Stopping...'); } },
+      { id: 'stop', label: 'Stop reply', icon: 'dot', visible: running, run: () => { postJSON('/api/stop/' + s.running).catch(() => {}); toast('Stopping...'); } },
       CM.sep(),
       { id: 'pin', label: s.pinned ? 'Unpin' : 'Pin', icon: 'pin', accel: 'Mod+Shift+P', visible: !s.archived, run: () => setPin([s.id], !s.pinned) },
       { id: 'rename', label: 'Rename...', icon: 'rename', accel: 'F2', visible: caps().rename !== false, run: () => { S.renaming = s.id; renderList(); } },

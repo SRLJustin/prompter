@@ -1,43 +1,43 @@
 'use strict';
-// Prompter's local server: serves the UI and drives the agent CLI on the user's behalf.
-// Used by the desktop app (Electron main process) and by headless web mode (bin/web.js).
+// Prompter's back end. Runs inside the Electron main process: it drives the agent CLI on the
+// user's behalf, owns the terminals, the Git view's git/gh calls and the built-in MCP server.
+//
+// There is no HTTP server and nothing listens on TCP. The window reaches the API over IPC
+// (electron/preload.js -> dispatcher below -> ./routes.js); MCP clients reach the built-in MCP
+// server over a local socket (./mcp/socket.js) through the `prompter --mcp` stdio bridge.
 
-const http = require('http');
+const crypto = require('crypto');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const { createStore } = require('./store');
 const { createProviders } = require('./providers');
 const { createRuns } = require('./runs');
 const { createTerminals } = require('./terminals');
-const { createRouter, json, UNAUTHORIZED_PAGE, SECURITY_HEADERS } = require('./routes');
-const { createGate, newToken } = require('./security');
+const { createRouter } = require('./routes');
+const { createDispatcher } = require('./dispatch');
 const { createMcp } = require('./mcp');
+const { listenMcpSocket, socketPathFor, writeEndpointFile, ENDPOINT_FILE } = require('./mcp/socket');
 const { createGitService } = require('./git/service');
 const { defaultShell, shellEnv } = require('./shell');
 
 const pkg = require('../../package.json');
-const LOOPBACK = new Set(['127.0.0.1', 'localhost']);
 
-function defaultDataDir() { return path.join(os.homedir(), '.prompter'); }
+function newToken() { return crypto.randomBytes(32).toString('base64url'); }
 
 /**
- * Start the server.
- * @param {Object} [o]
- * @param {string} [o.host]           Loopback only ('127.0.0.1' default).
- * @param {number} [o.port]           0 picks a free port.
- * @param {string} [o.dataDir]        Writable dir for state, scratch folders and trash.
- * @param {string} [o.token]          Per-launch secret; generated when omitted.
- * @param {Object} [o.platformHooks]  { desktop?: boolean, openPath?(dir), browser?(op, args) } from the desktop shell.
- * @returns {Promise<{ url: string, loginUrl: string, port: number, token: string, prefs: () => object, close: () => Promise<void> }>}
+ * Start the back end.
+ * @param {Object} o
+ * @param {string} o.dataDir          Writable dir for state, scratch folders and trash.
+ * @param {Object} [o.platformHooks]  { desktop?, openPath?(dir), openFile?(p), showItemInFolder?(p), browser?(op, args), app?(op, args) }
+ * @param {{ command:string, args:string[] }} [o.mcpBridge]  How an MCP client starts the stdio bridge
+ *                                    (`prompter --mcp`). Without it the MCP socket is not opened.
+ * @param {string} [o.mcpSocketPath]  Override the socket path (tests).
+ * @returns {Promise<{ request, stream, dataDir, mcpSocket: string|null, prefs: () => object, close: () => Promise<void> }>}
  */
 async function start(o = {}) {
-  const host = o.host || '127.0.0.1';
-  // Never listen beyond this machine: the server can run the CLI with the user's login.
-  if (!LOOPBACK.has(host)) throw new Error(`Prompter only binds to loopback (got ${host})`);
-  const dataDir = o.dataDir || defaultDataDir();
+  if (!o.dataDir) throw new Error('dataDir is required');
+  const dataDir = o.dataDir;
   fs.mkdirSync(dataDir, { recursive: true });
-  const token = o.token || newToken();
 
   const store = createStore(dataDir);
   const activeBySession = new Map(); // sessionId -> runId | 'term:<id>'
@@ -45,7 +45,6 @@ async function start(o = {}) {
   const runs = createRuns({ store, activeBySession });
   const terms = createTerminals({ activeBySession });
   const platformHooks = o.platformHooks || {};
-  let gate = null; // created once the real port is known
   // A plain shell in the terminal pane (also used by the built-in MCP server's terminal tools).
   function startShell(cwd, { cols, rows } = {}) {
     const sh = defaultShell();
@@ -55,63 +54,48 @@ async function start(o = {}) {
   }
   // Git view (src/server/git): scans the parent folders of the folders sessions use.
   const git = createGitService({ dataDir, sessionFolders: () => { try { return providers.default().listSessions(400).map(s => s.cwd).filter(Boolean); } catch { return []; } } });
+
+  // The app token: for MCP clients the user registers outside Prompter (docs/MCP.md).
+  const appToken = newToken();
+  const appTokenBuf = Buffer.from(appToken);
+  const matchesAppToken = t => { const b = Buffer.from(String(t)); return b.length === appTokenBuf.length && crypto.timingSafeEqual(b, appTokenBuf); };
   const mcp = createMcp({
-    matchesLaunchToken: t => !!gate && gate.matches(t), hooks: () => platformHooks, terms, git,
+    matchesAppToken, hooks: () => platformHooks, terms, git,
     startShell: cwd => startShell(cwd, { cols: 120, rows: 30 }), app: { name: 'Prompter', version: pkg.version },
   });
   const route = createRouter({
     providers, store, runs, terms, activeBySession, dataDir, platformHooks, mcp, startShell, git,
-    webRoot: path.join(__dirname, '..', 'web'), app: { name: 'Prompter', version: pkg.version },
+    app: { name: 'Prompter', version: pkg.version },
   });
+  const { request, stream } = createDispatcher(route);
 
-  const server = http.createServer(async (req, res) => {
-    try {
-      const denied = gate.check(req);
-      if (denied) return json(res, denied[0], { error: denied[1] });
-      const url = new URL(req.url, 'http://localhost');
-      // The built-in MCP server authenticates on its own (per-run bearer tokens, see mcp/index.js).
-      if (url.pathname === '/mcp') return await mcp.handle(req, res);
-      // One-time login link: trade the token in the URL for a cookie, then drop it from the URL.
-      if (req.method === 'GET' && url.pathname === '/' && url.searchParams.has('token')) {
-        if (!gate.matches(url.searchParams.get('token'))) { res.writeHead(401, { 'Content-Type': 'text/html; charset=utf-8', ...SECURITY_HEADERS }); return res.end(UNAUTHORIZED_PAGE); }
-        res.writeHead(302, { 'Set-Cookie': gate.setCookieHeader(), Location: '/', 'Cache-Control': 'no-store', ...SECURITY_HEADERS });
-        return res.end();
-      }
-      if (!gate.authorized(req)) {
-        if (url.pathname.startsWith('/api/')) return json(res, 401, { error: 'unauthorized' });
-        if (url.pathname === '/' || url.pathname === '/index.html') { res.writeHead(401, { 'Content-Type': 'text/html; charset=utf-8', ...SECURITY_HEADERS }); return res.end(UNAUTHORIZED_PAGE); }
-        // Static assets (icon, CSS, JS) hold no secrets; serve them so the 401 page and manifest work.
-      }
-      await route(req, res, url);
-    } catch (e) {
-      if (!res.headersSent) json(res, 500, { error: String((e && e.message) || e) });
-      else try { res.end(); } catch {}
-    }
-  });
-
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(o.port == null ? 4747 : o.port, host, () => { server.off('error', reject); resolve(); });
-  });
-  const port = server.address().port;
-  gate = createGate({ token, port });
-  const base = `http://${host}:${port}`;
-  mcp.setBaseUrl(`http://127.0.0.1:${port}`);
+  let socket = null;
+  const endpointFile = path.join(dataDir, ENDPOINT_FILE);
+  if (o.mcpBridge) {
+    socket = await listenMcpSocket({
+      socketPath: o.mcpSocketPath || socketPathFor(dataDir),
+      authorize: tok => mcp.authorize(tok), protocol: mcp.protocol,
+      enabled: () => store.state.prefs.mcpServer !== false,
+    });
+    mcp.setEndpoint({ socket: socket.path, bridge: o.mcpBridge });
+    writeEndpointFile(endpointFile, { socket: socket.path, token: appToken, pid: process.pid, version: pkg.version });
+  }
 
   const provider = providers.default();
   if (provider.catalog) provider.catalog().catch(() => {});
 
   return {
-    url: base + '/',
-    loginUrl: `${base}/?token=${encodeURIComponent(token)}`,
-    port, token, dataDir,
+    request, stream, dataDir, appToken,
+    mcpSocket: socket ? socket.path : null,
     prefs: () => store.state.prefs, // read-only view for the desktop shell (window background colour)
-    close: () => new Promise(resolve => {
+    async close() {
       runs.stopAll(); terms.killAll(); mcp.close();
-      server.close(() => resolve());
-      if (server.closeAllConnections) server.closeAllConnections(); // SSE streams would keep it open
-    }),
+      if (socket) {
+        try { const cur = JSON.parse(fs.readFileSync(endpointFile, 'utf8')); if (cur.pid === process.pid) fs.unlinkSync(endpointFile); } catch {}
+        await socket.close();
+      }
+    },
   };
 }
 
-module.exports = { start, defaultDataDir };
+module.exports = { start };

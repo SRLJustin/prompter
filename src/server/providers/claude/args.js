@@ -71,15 +71,22 @@ function promptArg(text, tempFiles) {
 }
 
 // Prompter's built-in MCP server (docs/MCP.md), handed to the CLI as an --mcp-config file next to
-// the user's own MCP servers (no --strict-mcp-config). A file rather than inline JSON keeps the
-// per-run token out of the process list; it is mode 0600 and removed when the CLI exits.
+// the user's own MCP servers (no --strict-mcp-config). It is a stdio server: the CLI starts the
+// bridge (`prompter --mcp`), which talks to the app over its local socket. A file rather than
+// inline JSON keeps the per-run token out of the process list; it is mode 0600 and removed when
+// the CLI exits.
 const MCP_NAME_RE = /^[a-z][a-z0-9_-]{0,30}$/;
+const MCP_ENV_KEYS = new Set(['PROMPTER_MCP_SOCKET', 'PROMPTER_MCP_TOKEN']);
 function mcpConfigArgs(servers, tempFiles) {
   if (!servers || typeof servers !== 'object') return [];
   const out = {};
+  const plain = v => typeof v === 'string' && v.length > 0 && v.length <= 4096 && !/[\0\r\n]/.test(v);
   for (const [name, s] of Object.entries(servers)) {
-    if (!MCP_NAME_RE.test(name) || !s || s.type !== 'http' || !/^http:\/\/127\.0\.0\.1:\d{1,5}\/mcp$/.test(String(s.url))) throw new Error('bad built-in MCP server config');
-    out[name] = { type: 'http', url: s.url, headers: { ...(s.headers || {}) } };
+    const ok = MCP_NAME_RE.test(name) && s && s.type === 'stdio' && plain(s.command) && path.isAbsolute(s.command)
+      && Array.isArray(s.args) && s.args.length <= 8 && s.args.every(plain)
+      && s.env && typeof s.env === 'object' && Object.entries(s.env).every(([k, v]) => MCP_ENV_KEYS.has(k) && plain(v));
+    if (!ok) throw new Error('bad built-in MCP server config');
+    out[name] = { type: 'stdio', command: s.command, args: s.args.slice(), env: { ...s.env } };
   }
   if (!Object.keys(out).length) return [];
   const f = path.join(os.tmpdir(), `prompter-mcp-${crypto.randomUUID()}.json`);

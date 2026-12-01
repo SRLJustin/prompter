@@ -6,6 +6,32 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 const invoke = (channel, ...args) => ipcRenderer.invoke(channel, ...args);
+
+// The back end's API (src/server/routes.js), in the main process. api() answers
+// { status, json } for JSON or { status, text, type } for anything else.
+function api(method, path, body) {
+  return invoke('prompter:api', String(method || ''), String(path || ''), body == null ? null : body);
+}
+// The former Server-Sent Events streams (chat runs, terminals, MCP UI events). Each stream gets
+// an id chosen here, so no message can arrive before its listener exists.
+const streams = new Map(); // id -> { onData, onEnd }
+let streamSeq = 0;
+ipcRenderer.on('prompter:stream', (_event, msg) => {
+  const s = msg && streams.get(msg.id);
+  if (!s) return;
+  if (msg.end) { streams.delete(msg.id); s.onEnd(msg.error || null); return; }
+  s.onData(String(msg.data));
+});
+function stream(path, onData, onEnd) {
+  if (typeof onData !== 'function') throw new TypeError('onData must be a function');
+  const id = `s${++streamSeq}`;
+  streams.set(id, { onData, onEnd: typeof onEnd === 'function' ? onEnd : () => {} });
+  ipcRenderer.send('prompter:stream-open', id, String(path || ''));
+  return function close() {
+    if (!streams.delete(id)) return;
+    ipcRenderer.send('prompter:stream-close', id);
+  };
+}
 const browser = (op, ...args) => invoke('prompter:browser', op, ...args);
 
 function subscribe(channel, cb) {
@@ -38,6 +64,10 @@ function plainItems(items, depth = 0) {
 contextBridge.exposeInMainWorld('prompter', {
   desktop: true,
   platform: process.platform,
+  /** One API call: api('GET' | 'POST', '/api/...', body?) -> { status, json } or { status, text, type }. */
+  api,
+  /** Open an event stream ('/api/run/<id>', '/api/term/<id>/stream', '/api/mcp/events'); returns close(). */
+  stream,
   /** @returns {Promise<{ name, version, electron, chrome, platform, arch, dataDir }>} */
   appInfo: () => invoke('prompter:app-info'),
   /** Open a folder in Finder / Explorer / the file manager. Directories only. */

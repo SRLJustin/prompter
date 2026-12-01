@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 // Checks a packaged Prompter app before it is shipped:
-//   - app.asar holds the server, the web UI and the runtime UI libraries,
+//   - app.asar holds the back end, the web UI and the runtime UI libraries,
 //   - node-pty's native binaries are unpacked next to it and built for the target platform/arch,
 //   - no credentials or signing material slipped into the package,
 //   - the Electron binary's fuses are flipped (scripts/packaging/fuses.js).
@@ -28,7 +28,11 @@ const REQUIRED = [
   'src/server/index.js',
   'src/server/routes.js',
   'src/server/pty.js',
-  'src/server/ptybridge.py',
+  'src/server/dispatch.js',
+  'src/server/assets.js',
+  'src/server/mcp/socket.js',
+  'electron/mcp-stdio.js',
+  'src/web/transport.js',
   'src/web/index.html',
   'src/web/app.js',
   'src/web/updates.js',

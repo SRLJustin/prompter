@@ -1,7 +1,7 @@
 'use strict';
 // /api/git/* for the Git view. Reads are GET, everything that changes a repository, an account
-// or Git view settings is POST. The server's request gate (Host / Origin checks and the launch
-// token, ../security.js) has already run before these handlers.
+// or Git view settings is POST. Calls come from Prompter's own window over IPC (../dispatch.js);
+// the main process has already checked the sender.
 
 /**
  * @param {Object} o

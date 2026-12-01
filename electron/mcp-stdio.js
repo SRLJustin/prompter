@@ -1,0 +1,112 @@
+'use strict';
+// `prompter --mcp`: Prompter's built-in MCP server as a stdio MCP server, for any MCP client.
+//
+// This process is only a bridge. It finds the running app's MCP socket (src/server/mcp/socket.js),
+// authenticates, then copies newline-delimited JSON-RPC between stdin/stdout and the socket. The
+// agent CLIs Prompter starts get it with PROMPTER_MCP_SOCKET / PROMPTER_MCP_TOKEN in their MCP
+// config (a per-run grant). Started any other way (an MCP client the user configured, a CI smoke
+// test) it reads <data dir>/mcp-endpoint.json, which the running app writes with mode 0600, and
+// uses the app token from there. If Prompter is not running, requests get a JSON-RPC error and
+// the next request tries again.
+//
+// The bridge never opens a window and never touches the app's profile: Electron's own data goes
+// to a temporary folder that is removed on exit.
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { connectMcp } = require('../src/server/mcp/client');
+const { readEndpointFile, ENDPOINT_FILE } = require('../src/server/mcp/socket');
+
+const NOT_RUNNING = -32000;
+
+/**
+ * @param {Object} o
+ * @param {() => ({ socket:string, token:string }|null)} o.resolveEndpoint
+ * @param {NodeJS.ReadableStream} o.input
+ * @param {NodeJS.WritableStream} o.output
+ * @param {(msg:string) => void} [o.log]   stderr diagnostics
+ * @returns {Promise<void>} resolves when input ends
+ */
+function runBridge({ resolveEndpoint, input, output, log = () => {} }) {
+  let conn = null, connecting = null;
+  const inflight = new Set(); // ids sent to the app and not answered yet
+  const out = obj => output.write((typeof obj === 'string' ? obj : JSON.stringify(obj)) + '\n');
+  const fail = (id, message) => out({ jsonrpc: '2.0', id, error: { code: NOT_RUNNING, message } });
+
+  function connect() {
+    if (conn) return Promise.resolve(conn);
+    if (connecting) return connecting;
+    const ep = resolveEndpoint();
+    if (!ep) return Promise.reject(new Error('Prompter is not running (no MCP endpoint found). Start Prompter, or turn on its built-in tools in Settings.'));
+    connecting = connectMcp(ep).then(c => {
+      conn = c; connecting = null;
+      c.onLine(line => {
+        try { const m = JSON.parse(line); for (const r of Array.isArray(m) ? m : [m]) if (r && r.id != null) inflight.delete(r.id); } catch {}
+        out(line);
+      });
+      c.onClose(() => {
+        conn = null;
+        for (const id of inflight) fail(id, 'Prompter closed the connection (it may have quit or restarted); try again.');
+        inflight.clear();
+      });
+      return c;
+    }, e => {
+      connecting = null;
+      throw new Error(/ENOENT|ECONNREFUSED/.test(e.code || e.message) ? 'Prompter is not running. Start Prompter and try again.' : `Could not reach Prompter: ${e.message}`);
+    });
+    return connecting;
+  }
+
+  let chain = Promise.resolve();
+  function onLine(line) {
+    if (!line.trim()) return;
+    let msg = null;
+    try { msg = JSON.parse(line); } catch {}
+    const ids = (Array.isArray(msg) ? msg : [msg]).filter(m => m && typeof m === 'object' && m.method && m.id != null).map(m => m.id);
+    chain = chain.then(() => connect()).then(c => { for (const id of ids) inflight.add(id); c.write(line); }, e => {
+      log(String(e.message));
+      for (const id of ids) fail(id, e.message);
+    });
+  }
+
+  return new Promise(resolve => {
+    let buf = '';
+    input.setEncoding('utf8');
+    input.on('data', chunk => {
+      buf += chunk;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) { const l = buf.slice(0, i); buf = buf.slice(i + 1); onLine(l); }
+    });
+    input.on('end', () => { if (buf) onLine(buf); chain.then(() => setTimeout(() => { if (conn) conn.close(); resolve(); }, 50)); });
+  });
+}
+
+/** Where the endpoint is: the grant in the environment, else the running app's endpoint file. */
+function endpointResolver(dataDir) {
+  const sock = process.env.PROMPTER_MCP_SOCKET, tok = process.env.PROMPTER_MCP_TOKEN;
+  if (sock && tok) return () => ({ socket: sock, token: tok });
+  return () => readEndpointFile(path.join(dataDir, ENDPOINT_FILE));
+}
+
+/** Entry point from electron/main.js when started with --mcp. */
+function runFromElectron(app) {
+  // The app's own data dir, before it is pointed elsewhere below.
+  const dataDir = process.env.PROMPTER_DATA_DIR ? path.resolve(process.env.PROMPTER_DATA_DIR) : app.getPath('userData');
+  // Keep Chromium's profile files out of the real data dir (and away from the running app).
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-mcp-'));
+  app.setPath('userData', scratch);
+  app.setPath('sessionData', scratch);
+  if (app.dock) app.dock.hide();
+  // No display and no GPU needed: keep Chromium from probing either.
+  app.disableHardwareAcceleration();
+  if (process.platform === 'linux') app.commandLine.appendSwitch('ozone-platform', 'headless');
+  // No windows, so nothing should make the app quit on its own; stdin ending does.
+  app.on('window-all-closed', () => {});
+  const cleanup = () => { try { fs.rmSync(scratch, { recursive: true, force: true }); } catch {} };
+  process.stdout.on('error', () => { cleanup(); app.exit(0); });
+  runBridge({ resolveEndpoint: endpointResolver(dataDir), input: process.stdin, output: process.stdout, log: m => process.stderr.write(`[prompter --mcp] ${m}\n`) })
+    .then(() => { cleanup(); app.exit(0); });
+}
+
+module.exports = { runBridge, runFromElectron, endpointResolver };

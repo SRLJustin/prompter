@@ -1,12 +1,12 @@
 'use strict';
 // Browser-pane side of Prompter's built-in MCP server (src/server/mcp/).
 //
-// The server runs in this process and calls platformHooks.browser(op, args) directly: no
-// network hop, no IPC to the renderer. Arguments are validated by the server's tool layer and
+// The MCP server runs in this process and calls platformHooks.browser(op, args) directly: no
+// network hop, no IPC to the renderer. Arguments are validated by the MCP tool layer and
 // again here where it matters (URLs go through the pane's own checks, which also keep
 // Prompter's own address out). Every operation brings its tab to the front of the visible pane.
-// Pages are only read (innerText in an isolated world) and captured; nothing from Prompter,
-// least of all its token, is ever handed to page content.
+// Pages are only read (innerText in an isolated world) and captured; nothing from Prompter is
+// ever handed to page content.
 
 const LOAD_TIMEOUT_MS = 15000;
 const SHOW_TIMEOUT_MS = 1500;
@@ -112,43 +112,3 @@ function createMcpBridge({ getPane }) {
 }
 
 module.exports = { createMcpBridge };
-
-/**
- * Self-test for `npm run smoke`: drives the built-in MCP server over HTTP with the launch token,
- * exactly like an agent CLI would, against a local test page. Returns a small report.
- */
-async function smokeMcp({ port, token, pageUrl, cwd }) {
-  const http = require('http');
-  let id = 0;
-  const rpc = (method, params) => new Promise((resolve, reject) => {
-    const body = JSON.stringify({ jsonrpc: '2.0', id: ++id, method, params });
-    const req = http.request({ host: '127.0.0.1', port, path: '/mcp', method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, 'Content-Length': Buffer.byteLength(body) } }, res => {
-      let b = ''; res.on('data', c => { b += c; }); res.on('end', () => { try { resolve(JSON.parse(b)); } catch (e) { reject(e); } });
-    });
-    req.on('error', reject); req.end(body);
-  });
-  const call = async (name, args) => {
-    const r = await rpc('tools/call', { name, arguments: args });
-    if (r.error) throw new Error(`${name}: ${r.error.message}`);
-    if (r.result.isError) throw new Error(`${name}: ${r.result.content[0].text}`);
-    return r.result.content;
-  };
-  const init = await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'smoke', version: '1' } });
-  const tools = (await rpc('tools/list')).result.tools.length;
-  const opened = JSON.parse((await call('browser_open', { url: pageUrl }))[0].text);
-  const read = (await call('browser_read', { tabId: opened.tabId }))[0].text;
-  const shot = (await call('browser_screenshot', { tabId: opened.tabId }))[0];
-  const term = JSON.parse((await call('terminal_open', { cwd }))[0].text);
-  await sleep(1000); // let the shell print its prompt
-  const ran = (await call('terminal_run', { id: term.id, command: 'echo prompter-mcp-$((40+2))', waitMs: 3000 }))[0].text;
-  const tail = (await call('terminal_read', { id: term.id, lines: 20 }))[0].text;
-  const notified = (await call('notify', { title: 'Smoke test', body: 'MCP notify works' }))[0].text;
-  return {
-    protocolVersion: init.result.protocolVersion, tools,
-    browser: { tabId: opened.tabId, title: opened.title, readOk: /\n\nok\s*$/.test(read), screenshot: shot.type === 'image' && shot.data.length > 100 },
-    terminal: { ranOk: /prompter-mcp-42/.test(ran), readOk: /prompter-mcp-42/.test(tail) },
-    notify: notified,
-  };
-}
-
-module.exports.smokeMcp = smokeMcp;

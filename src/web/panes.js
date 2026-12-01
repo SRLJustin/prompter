@@ -1,7 +1,7 @@
 // Side panes, modeled on Claude desktop's Code tab:
-//  - Terminal pane (bottom): tabs of plain shells in the current session's folder. Works in the
-//    desktop app and in web mode; the shells run in the local server's pseudo-terminals.
-//  - Browser pane (right): desktop app only. The page is a native Electron view that the main
+//  - Terminal pane (bottom): tabs of plain shells in the current session's folder. The shells
+//    run in pseudo-terminals in the Electron main process.
+//  - Browser pane (right): the page is a native Electron view that the main
 //    process lays over #browserHost; this file draws the tabs and URL bar and reports where the
 //    view should sit.
 // Uses helpers from app.js ($, $$, esc, toast, store, postJSON, getJSON, base, tilde, S, CFG, xtermTheme).
@@ -89,7 +89,7 @@
       pending += data;
       chain = chain.then(() => { if (!pending) return; const d = pending; pending = ''; return postJSON(`/api/term/${termId}/input`, { data: d }); }).catch(() => {});
     });
-    const es = new EventSource(`/api/term/${termId}/stream`);
+    const es = openStream(`/api/term/${termId}/stream`);
     t.es = es;
     es.onmessage = e => {
       const m = JSON.parse(e.data);
@@ -236,10 +236,10 @@
     }
   }
   (function listenMcp() {
-    const es = new EventSource('/api/mcp/events');
+    const es = openStream('/api/mcp/events');
     es.onmessage = e => { try { mcpEvent(JSON.parse(e.data)); } catch {} };
-    // EventSource reconnects by itself; only a hard failure (e.g. 401 after a restart) closes it.
-    es.onerror = () => { if (es.readyState === EventSource.CLOSED) setTimeout(listenMcp, 5000); };
+    // The stream only ends when the back end shuts it; listen again after a pause.
+    es.onerror = () => setTimeout(listenMcp, 5000);
   })();
 
   // ========================================================== browser pane

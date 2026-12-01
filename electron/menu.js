@@ -1,8 +1,8 @@
 'use strict';
 // Application menu: the standard Edit/View/Window menus plus Prompter's pane toggles and help links.
 //
-// Pane shortcuts are handled by the page itself (so they work the same in web mode); the menu
-// items show the accelerator but don't register it, to avoid firing twice.
+// Pane shortcuts are handled by the page itself; the menu items show the accelerator but don't
+// register it, to avoid firing twice.
 
 const { app, Menu, shell } = require('electron');
 

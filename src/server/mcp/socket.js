@@ -1,0 +1,142 @@
+'use strict';
+// The built-in MCP server's only transport: a local socket owned by the app.
+//
+//   Linux / macOS: a Unix domain socket created with mode 0600 (owner only), in the data dir
+//                  or, when that path is too long for a socket, the per-user runtime dir.
+//   Windows:       a named pipe whose name is derived from the user and data dir.
+//
+// Nothing listens on TCP. The wire format is newline-delimited JSON, the same as MCP's stdio
+// transport, so the bridge (electron/mcp-stdio.js) only has to copy lines. The first line a
+// client sends must be {"prompter-auth":"<token>"}: a per-run grant token or the app token.
+// Anything else, a wrong token, or a client that says nothing for 5 seconds, is disconnected.
+
+const crypto = require('crypto');
+const fs = require('fs');
+const net = require('net');
+const os = require('os');
+const path = require('path');
+const { rpcError, ERR } = require('./protocol');
+
+const MAX_LINE = 1024 * 1024;
+const AUTH_TIMEOUT_MS = 5000;
+const MAX_CLIENTS = 64;
+const UNIX_PATH_MAX = 100; // sun_path is 104 bytes on macOS, 108 on Linux
+
+/** Where the socket (or pipe) for a data dir lives. */
+function socketPathFor(dataDir) {
+  let user = '';
+  try { user = os.userInfo().username || ''; } catch {}
+  const id = crypto.createHash('sha256').update(path.resolve(dataDir) + '\0' + user).digest('hex').slice(0, 16);
+  if (process.platform === 'win32') return `\\\\.\\pipe\\prompter-${id}-mcp`;
+  const inData = path.join(dataDir, 'mcp.sock');
+  if (Buffer.byteLength(inData) <= UNIX_PATH_MAX) return inData;
+  const runtime = process.env.XDG_RUNTIME_DIR && path.isAbsolute(process.env.XDG_RUNTIME_DIR) ? process.env.XDG_RUNTIME_DIR : os.tmpdir();
+  return path.join(runtime, `prompter-${id}.sock`);
+}
+
+/**
+ * @param {Object} o
+ * @param {string} o.socketPath
+ * @param {(token:string) => object|null} o.authorize   mcp.authorize
+ * @param {{ handleMessage: (msg, ctx) => Promise<object|null> }} o.protocol
+ * @param {() => boolean} [o.enabled]   The MCP setting; when off every client is turned away.
+ * @returns {Promise<{ path:string, close:() => Promise<void>, clients:() => number }>}
+ */
+async function listenMcpSocket({ socketPath, authorize, protocol, enabled = () => true }) {
+  const sockets = new Set();
+  const server = net.createServer({ allowHalfOpen: false }, sock => {
+    if (sockets.size >= MAX_CLIENTS) { sock.destroy(); return; }
+    sockets.add(sock);
+    sock.on('close', () => sockets.delete(sock));
+    sock.on('error', () => {});
+    sock.setEncoding('utf8');
+    let grant = null, buf = '', chain = Promise.resolve();
+    const write = obj => { if (!sock.destroyed) sock.write(JSON.stringify(obj) + '\n'); };
+    const authTimer = setTimeout(() => { if (!grant) sock.destroy(); }, AUTH_TIMEOUT_MS);
+    authTimer.unref();
+
+    function onLine(line) {
+      if (!line.trim()) return;
+      if (!grant) {
+        let m = null;
+        try { m = JSON.parse(line); } catch {}
+        const tok = m && typeof m === 'object' && !Array.isArray(m) ? m['prompter-auth'] : null;
+        const g = typeof tok === 'string' ? authorize(tok) : null;
+        clearTimeout(authTimer);
+        if (!g) { write({ 'prompter-auth': 'denied', error: 'unauthorized' }); sock.end(); return; }
+        if (!enabled()) { write({ 'prompter-auth': 'denied', error: "Prompter's built-in tools are turned off in Settings" }); sock.end(); return; }
+        grant = g;
+        write({ 'prompter-auth': 'ok' });
+        return;
+      }
+      // One message at a time per client, in order, like the stdio transport.
+      chain = chain.then(async () => {
+        let msg;
+        try { msg = JSON.parse(line); } catch { write(rpcError(null, ERR.PARSE, 'parse error: not valid JSON')); return; }
+        if (!enabled()) { if (msg && msg.id != null) write(rpcError(msg.id, ERR.INVALID_REQUEST, "Prompter's built-in tools are turned off in Settings")); return; }
+        const ctx = { grant };
+        if (Array.isArray(msg)) {
+          if (!msg.length || msg.length > 50) { write(rpcError(null, ERR.INVALID_REQUEST, 'batch must hold 1 to 50 messages')); return; }
+          const out = [];
+          for (const m of msg) { const r = await protocol.handleMessage(m, ctx); if (r) out.push(r); }
+          if (out.length) write(out);
+          return;
+        }
+        const r = await protocol.handleMessage(msg, ctx);
+        if (r) write(r);
+      }).catch(() => {});
+    }
+
+    sock.on('data', chunk => {
+      buf += chunk;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, i); buf = buf.slice(i + 1); onLine(line); }
+      if (buf.length > MAX_LINE) { write(rpcError(null, ERR.INVALID_REQUEST, 'message too large')); sock.destroy(); }
+    });
+  });
+  server.on('error', () => {});
+
+  if (process.platform !== 'win32') {
+    // A stale socket file from a crashed run. The single-instance lock means nobody else owns it.
+    try { if (fs.lstatSync(socketPath).isSocket()) fs.unlinkSync(socketPath); } catch {}
+    fs.mkdirSync(path.dirname(socketPath), { recursive: true });
+  }
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    // The socket file is created by bind() inside listen(), with the umask applied: 0177 makes
+    // it 0600 from the first moment, not only after a chmod.
+    const old = process.platform === 'win32' ? null : process.umask(0o177);
+    try { server.listen(socketPath, () => { server.off('error', reject); resolve(); }); }
+    finally { if (old != null) process.umask(old); }
+  });
+  if (process.platform !== 'win32') fs.chmodSync(socketPath, 0o600);
+
+  return {
+    path: socketPath,
+    clients: () => sockets.size,
+    close: () => new Promise(resolve => {
+      for (const s of sockets) s.destroy();
+      server.close(() => resolve());
+      if (process.platform !== 'win32') { try { fs.unlinkSync(socketPath); } catch {} }
+    }),
+  };
+}
+
+/**
+ * The endpoint file: where the socket is and the app token, for `prompter --mcp` started by an
+ * MCP client outside Prompter. Written 0600 next to the app's other private state.
+ */
+function writeEndpointFile(file, info) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(info), { mode: 0o600 });
+  if (process.platform !== 'win32') fs.chmodSync(tmp, 0o600);
+  fs.renameSync(tmp, file);
+}
+function readEndpointFile(file) {
+  try {
+    const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return j && typeof j.socket === 'string' && typeof j.token === 'string' ? j : null;
+  } catch { return null; }
+}
+
+module.exports = { listenMcpSocket, socketPathFor, writeEndpointFile, readEndpointFile, ENDPOINT_FILE: 'mcp-endpoint.json' };

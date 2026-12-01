@@ -2,7 +2,7 @@
 // Read-only git tools for the built-in MCP server (src/server/mcp): list the Git view's
 // repositories, a repository's status and its recent history. Nothing here changes a repository.
 // A session's grant may only look at repositories inside its own folder (or the one containing
-// it); the launch token may look at any repository in the Git view.
+// it); the app token may look at any repository in the Git view.
 
 const fs = require('fs');
 const path = require('path');

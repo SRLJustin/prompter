@@ -1,48 +1,24 @@
 'use strict';
-// HTTP routes: static UI files and the JSON/SSE API the UI talks to.
+// The API the UI talks to: JSON requests and event streams. There is no HTTP server: the
+// dispatcher (./dispatch.js) hands each IPC call from the window to route() with small
+// request/response objects shaped like Node's. Event streams use the Server-Sent Events framing
+// (`data: ...` blocks), which the dispatcher turns back into messages.
 
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { makeScratch } = require('./scratch');
 const { ptyBackend } = require('./pty');
-const { resolveVendor } = require('./vendor');
 const { defaultShell, shellCwd } = require('./shell');
 const files = require('./files');
 const { createGitService } = require('./git/service');
 const { createGitRoutes } = require('./git/routes');
 const { THEMES, MODES } = require('../web/theme');
 
-const STATIC = {
-  '/icon.svg': ['icon.svg', 'image/svg+xml'],
-  '/favicon.ico': ['icon.svg', 'image/svg+xml'],
-  '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json'],
-  '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
-  '/panes.js': ['panes.js', 'text/javascript; charset=utf-8'],
-  '/resize.js': ['resize.js', 'text/javascript; charset=utf-8'],
-  '/theme.js': ['theme.js', 'text/javascript; charset=utf-8'],
-  '/updates.js': ['updates.js', 'text/javascript; charset=utf-8'],
-  '/helpers.js': ['helpers.js', 'text/javascript; charset=utf-8'],
-  '/app.css': ['app.css', 'text/css; charset=utf-8'],
-  '/themes.css': ['themes.css', 'text/css; charset=utf-8'],
-  '/git.js': ['git.js', 'text/javascript; charset=utf-8'],
-  '/git.css': ['git.css', 'text/css; charset=utf-8'],
-  // Context menus: the core and one file per surface family (src/web/contextmenu/).
-  ...Object.fromEntries(['menu', 'actions', 'sidebar', 'thread', 'composer', 'panes'].map(n => [`/contextmenu/${n}.js`, [`contextmenu/${n}.js`, 'text/javascript; charset=utf-8']])),
-};
-const SECURITY_HEADERS = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY' };
-// Everything the UI needs is served from this origin (libraries come from /vendor). Inline
-// style attributes are used by the UI's templates; inline scripts are not allowed. Remote
-// images in replies are blocked so viewing a transcript can't ping third-party servers.
-const CSP = [
-  "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob:",
-  "font-src 'self' data:", "connect-src 'self'", "object-src 'none'", "base-uri 'none'", "frame-ancestors 'none'", "form-action 'none'",
-].join('; ');
-
 // Working folders from the UI must be absolute paths to existing directories (a relative path
 // would resolve against wherever Prompter happened to start).
 function isDir(p) { try { return typeof p === 'string' && path.isAbsolute(p) && fs.statSync(p).isDirectory(); } catch { return false; } }
-function json(res, code, obj) { res.writeHead(code, { 'Content-Type': 'application/json', ...SECURITY_HEADERS }); res.end(JSON.stringify(obj)); }
+function json(res, code, obj) { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); }
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let b = '';
@@ -51,13 +27,9 @@ function readBody(req) {
     req.on('error', reject);
   });
 }
-const UNAUTHORIZED_PAGE = `<!doctype html><meta charset="utf-8"><title>Prompter</title>
-<body style="font:15px system-ui;padding:40px;max-width:560px;margin:auto">
-<h2>Prompter</h2><p>This page needs the link Prompter printed when it started (it includes a one-time token).
-Open that link, or restart Prompter.</p></body>`;
 
 function createRouter(ctx) {
-  const { providers, store, runs, terms, activeBySession, dataDir, platformHooks, webRoot, app, mcp } = ctx;
+  const { providers, store, runs, terms, activeBySession, dataDir, platformHooks, app, mcp } = ctx;
   const scratchRoot = path.join(dataDir, 'scratch');
   const P = () => providers.default();
   const gitRoute = createGitRoutes({ git: ctx.git || createGitService({ dataDir }), json, readBody });
@@ -122,20 +94,6 @@ function createRouter(ctx) {
     const lacks = (...names) => names.some(n => typeof provider[n] !== 'function');
     const unsupported = () => json(res, 501, { error: `not supported by ${provider.displayName || provider.id}` });
 
-    if (req.method === 'GET' && (p === '/' || p === '/index.html')) {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache', 'Content-Security-Policy': CSP, ...SECURITY_HEADERS });
-      return fs.createReadStream(path.join(webRoot, 'index.html')).pipe(res);
-    }
-    if (req.method === 'GET' && p.startsWith('/vendor/')) {
-      const v = resolveVendor(p);
-      if (!v) return json(res, 404, { error: 'not found' });
-      res.writeHead(200, { 'Content-Type': v.type, 'Cache-Control': 'max-age=86400', ...SECURITY_HEADERS });
-      return fs.createReadStream(v.file).pipe(res);
-    }
-    if (req.method === 'GET' && STATIC[p]) {
-      res.writeHead(200, { 'Content-Type': STATIC[p][1], 'Cache-Control': 'no-cache', ...SECURITY_HEADERS });
-      return fs.createReadStream(path.join(webRoot, STATIC[p][0])).pipe(res);
-    }
     if (p.startsWith('/api/git/') && await gitRoute(req, res, url)) return;
     if (req.method === 'GET' && p === '/api/app') return json(res, 200, appInfo());
     if (req.method === 'GET' && p === '/api/provider/detect') return json(res, 200, await provider.detect());
@@ -370,7 +328,7 @@ function createRouter(ctx) {
         const format = url.searchParams.get('format') === 'jsonl' ? 'jsonl' : 'md';
         const x = provider.exportSession(h, format);
         const name = `${id}.${x.ext}`;
-        res.writeHead(200, { 'Content-Type': x.type + '; charset=utf-8', 'Content-Disposition': `attachment; filename="${name}"`, 'Cache-Control': 'no-store', ...SECURITY_HEADERS });
+        res.writeHead(200, { 'Content-Type': x.type + '; charset=utf-8', 'Content-Disposition': `attachment; filename="${name}"` });
         return res.end(x.text);
       }
       return json(res, 200, { ...provider.transcript(h), running: activeBySession.get(id) || null });
@@ -449,4 +407,4 @@ function createRouter(ctx) {
   };
 }
 
-module.exports = { createRouter, json, UNAUTHORIZED_PAGE, SECURITY_HEADERS };
+module.exports = { createRouter, json, readBody };

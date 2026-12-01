@@ -245,7 +245,7 @@ const CMA = (() => {
   }
   function exportSession(id, format) {
     const name = `${short(sessionTitle(id), 60).replace(/[\\/:*?"<>|]+/g, ' ').trim() || id}.${format === 'jsonl' ? 'jsonl' : 'md'}`;
-    return fetch(`/api/session/${id}/export?format=${format}`).then(r => { authLost(r); if (!r.ok) throw new Error('Export failed'); return r.text(); })
+    return getText(`/api/session/${id}/export?format=${format}`)
       .then(t => saveTextFile(name, t, format === 'jsonl' ? 'application/x-ndjson' : 'text/markdown'));
   }
 

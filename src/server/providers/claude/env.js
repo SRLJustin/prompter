@@ -4,7 +4,7 @@
 // When Prompter is started from inside another Claude session (e.g. the desktop app), that
 // session's CLAUDE_* variables would leak into every CLI run and change its behaviour
 // (entrypoint, effort, host session ids). Strip them so runs behave like a plain terminal.
-// Prompter's own PROMPTER_* variables (e.g. the launch token) never reach child processes.
+// Prompter's own PROMPTER_* variables (e.g. PROMPTER_DATA_DIR, PROMPTER_MCP_TOKEN) never reach child processes.
 
 const { stripAppImageEnv } = require('../../hostEnv');
 

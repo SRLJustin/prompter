@@ -1,6 +1,6 @@
 'use strict';
-// Remembers the app window's size, position and maximized state between launches, plus the
-// server port (see main.js), in <userData>/desktop.json.
+// Remembers the app window's size, position and maximized state between launches, in
+// <userData>/desktop.json.
 
 const fs = require('fs');
 const path = require('path');
@@ -10,6 +10,9 @@ function createDesktopState(dir) {
   const file = path.join(dir, 'desktop.json');
   let data = {};
   try { data = JSON.parse(fs.readFileSync(file, 'utf8')) || {}; } catch { data = {}; }
+  // Versions with a local HTTP server kept its port here; the UI's browser storage lived under
+  // http://127.0.0.1:<port>. Handed out once (main.js copies that storage over), then dropped.
+  const legacyPort = Number(data.port) > 1024 && Number(data.port) < 65536 ? Number(data.port) : null;
 
   function save() {
     try {
@@ -50,6 +53,8 @@ function createDesktopState(dir) {
 
   return {
     windowBounds,
+    legacyPort,
+    forgetLegacyPort: () => { if ('port' in data) { delete data.port; save(); } },
     wasMaximized: () => !!(data.window && data.window.maximized),
     track,
     get: k => data[k],
