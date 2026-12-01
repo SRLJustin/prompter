@@ -1,0 +1,75 @@
+# Prompter FAQ, privacy and security
+
+Prompter is an independent project. It is not affiliated with, endorsed by or
+sponsored by Anthropic. "Claude" and "Claude Code" are trademarks of Anthropic,
+used here only to name the CLI that Prompter works with.
+
+## Privacy and security
+
+- **It only runs your own, unmodified `claude` binary.** Prompter does not
+  bundle, patch or replace the CLI. Every model request comes from the CLI
+  itself; Prompter never calls a model API.
+- **It never reads your Claude credentials or tokens.** Sign in and sign out
+  run the CLI's own `claude auth login` / `claude auth logout`. Prompter never
+  reads, copies, stores or sends `~/.claude/.credentials.json`, the keychain or
+  any OAuth token.
+- **It is local only.** Prompter's server binds to `127.0.0.1`, checks the Host
+  and Origin of every request and requires a random per-launch token. Apart
+  from the CLI's own traffic, pages you open in the browser pane and the
+  update check against GitHub, Prompter itself sends nothing anywhere.
+- **What it reads and writes:** session transcripts under `~/.claude/projects`,
+  `~/.claude/settings.json` (written only when you change a setting, with a
+  `*.prompter-backup` copy first), and from `~/.claude.json` only the model
+  price cache and per-folder trust flags. Its own state (pins, archive,
+  preferences) lives in its data folder: `%APPDATA%\Prompter` on Windows,
+  `~/.config/Prompter` on Linux, `~/Library/Application Support/Prompter` on
+  macOS.
+
+Costs are estimates: token usage from your transcripts priced at API rates. On a
+subscription plan you are not billed these amounts.
+
+Found a security problem? See [SECURITY.md](../SECURITY.md).
+
+## Questions
+
+### Is there a Claude Code GUI?
+Yes, Prompter is one. It is a desktop app that drives the official Claude Code
+CLI, so you get a chat window, a session list and cost tracking while keeping
+everything the CLI does: your settings, `CLAUDE.md`, MCP servers, plugins and
+hooks.
+
+### Is there a Claude Code desktop app for Linux?
+Prompter runs on Linux (x64 and ARM) as an AppImage, a .deb, an .rpm or a
+tar.gz for a home-folder install, as well as on Windows and macOS.
+
+### How do I see Claude Code cost per conversation?
+Open the conversation in Prompter and look at the cost next to the model
+picker. Click it for a breakdown by model with input, cache and output tokens.
+The numbers are API-equivalent prices from the CLI's own price data.
+
+### How do I see my Claude Code plan usage limit percentage?
+The sidebar footer shows your 5-hour session and weekly limits as bars with
+percentages, taken from the CLI. On a subscription plan Prompter also estimates
+how much of your limit each conversation used.
+
+### Is this allowed?
+Prompter uses the official Claude Code CLI exactly as you would in a terminal:
+your own installation, your own login, on your own computer. It does not touch
+your credentials, does not call the model API itself and does not share your
+account with anyone. Your use of Claude Code is still subject to Anthropic's
+terms for your account, so check them if you are unsure.
+
+### Does it work with an API key, Bedrock or Vertex?
+Yes, whatever the CLI is set up to use. Plan limits only show for Claude plan
+logins; costs show for every setup.
+
+### Does it replace the CLI?
+No. Prompter needs the CLI and uses it for everything. You can keep using
+`claude` in your terminal; both see the same sessions.
+
+### Does it support Codex, Gemini CLI or Aider?
+Not yet. Prompter is built around provider plugins, and Claude Code is the
+first one. Pull requests adding other agent CLIs are welcome, see below.
+
+### Is it free?
+Yes. MIT licensed and open source.
