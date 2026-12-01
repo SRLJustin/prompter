@@ -1,0 +1,48 @@
+#!/bin/sh
+# Runs the same gate as CI's "Syntax check" and "Unit tests" steps (npm run check && npm test)
+# before a push leaves this machine, so a broken main never starts a prerelease build.
+#
+# Only when the pushed commits touch code or its inputs: src/, electron/, test/, bin/,
+# scripts/, forge.config.js or package*.json. A docs-only push (README, docs/**, .github/**) skips it.
+#
+# Enabled by `npm install` (scripts/setup-hooks.js); by hand: git config core.hooksPath .githooks
+# A failure aborts the push (exit 1); fix it and push again. `git push --no-verify` skips this
+# if you ever truly need to.
+
+zero=0000000000000000000000000000000000000000
+need_check=0
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+	[ "$local_sha" = "$zero" ] && continue # branch deletion: nothing to check
+
+	if [ "$remote_sha" = "$zero" ]; then
+		# New branch on the remote: diff against main if we have it, else this commit alone.
+		base=$(git merge-base "$local_sha" origin/main 2>/dev/null || echo "")
+	else
+		base="$remote_sha"
+	fi
+
+	if [ -n "$base" ]; then
+		changed=$(git diff --name-only "$base" "$local_sha")
+	else
+		changed=$(git diff-tree --no-commit-id --name-only -r "$local_sha")
+	fi
+
+	if printf '%s\n' "$changed" | grep -Eq '^(src/|electron/|test/|bin/|scripts/|package(-lock)?\.json$|forge\.config\.js$)'; then
+		need_check=1
+	fi
+done
+
+if [ "$need_check" -eq 0 ]; then
+	echo "pre-push: no code changes - skipping npm run check and npm test."
+	exit 0
+fi
+
+echo "pre-push: running npm run check && npm test before push..."
+if npm run --silent check && npm test --silent; then
+	echo "pre-push: checks OK - pushing."
+	exit 0
+fi
+
+echo "pre-push: checks FAILED - push aborted. Fix them, then push again (or --no-verify to skip)."
+exit 1

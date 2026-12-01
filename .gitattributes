@@ -1,0 +1,34 @@
+# LF in the repo and LF in the working tree, on every machine. Git for Windows ships
+# core.autocrlf=true in its system config, which would check the hook scripts out with CRLF,
+# and /bin/sh then fails on them ("\r: not found"). eol=lf settles it here, so nothing depends
+# on per-machine config. A file already committed with CRLF keeps it; git does not renormalize.
+* text=auto eol=lf
+*.sh text eol=lf
+.githooks/* text eol=lf
+
+# Binaries are declared, not sniffed.
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.gif   binary
+*.ico   binary
+*.icns  binary
+*.webp  binary
+*.pdf   binary
+*.ttf   binary
+*.otf   binary
+*.woff  binary
+*.woff2 binary
+*.zip   binary
+*.gz    binary
+*.asar  binary
+*.exe   binary
+*.dll   binary
+*.dylib binary
+*.so    binary
+*.node  binary
+*.pem   binary
+
+# Windows batch files need CRLF for cmd.exe label lookups.
+*.bat text eol=crlf
+*.cmd text eol=crlf
