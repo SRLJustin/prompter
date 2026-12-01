@@ -13,7 +13,7 @@
     squirrel: 'Windows installer', 'win-other': 'unpacked Windows build', appimage: 'AppImage', 'linux-dir': 'unpacked Linux build (updated in place)', deb: '.deb package', rpm: '.rpm package',
     linux: 'unpacked Linux build (updates are downloaded from the release page)', mac: 'macOS app', 'mac-dmg': 'macOS app (opens the disk image to update)', source: 'running from source (use git pull)', unsupported: 'unsupported platform',
   };
-  const CHANNELS = [['latest', 'Latest release'], ['prerelease', 'Prerelease (newest build of main)']];
+  const CHANNELS = [['latest', 'Latest release'], ['prerelease', 'Prerelease (newest test build)']];
   const pct = p => (p && p.total ? Math.min(100, Math.round(p.received / p.total * 100)) : 0);
   const ago = t => { if (!t) return ''; const s = Math.round((Date.now() - t) / 1000); return s < 60 ? 'just now' : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : new Date(t).toLocaleString(); };
 

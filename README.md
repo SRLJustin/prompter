@@ -40,7 +40,7 @@ Prompter and choose **Open**. More install help is in the [guide](docs/GUIDE.md#
   agent can look at and drive Prompter itself (`prompter --mcp`, see [MCP](docs/MCP.md)).
 - **One self-contained app**: no local web server and no network port.
 - **Themes**, in dark and light.
-- **Automatic updates**, from stable releases or every new build.
+- **Automatic updates**, from stable releases or pre-releases.
 
 ## More
 

@@ -11,11 +11,13 @@ name: Build All Installers
 # jsign + kmsp11, see docs/SIGNING.md). macOS is intentionally neither signed nor notarized.
 #
 # Channels (the in-app updater's "Update channel", electron/updater/releases.js):
-#   push to main          -> PRE-RELEASE v<next>-pre<run number, 6 digits>, e.g. v0.1.1-pre000123,
+#   Run workflow (workflow_dispatch, default "prerelease")
+#                         -> PRE-RELEASE v<next>-pre<run number, 6 digits>, e.g. v0.1.1-pre000123,
 #                            where <next> is package.json's version, or its next patch once that
 #                            version has a stable release. The "Prerelease" channel follows these.
+#                            "release" builds the stable release instead, "none" builds only.
 #   push of a tag v<ver>  -> RELEASE v<ver> (must equal package.json's version), marked latest.
-#   workflow_dispatch     -> either of the above for the current main, or a build with no release.
+#   push to main          -> nothing.
 # The built app carries the release's version, so the updater compares like with like.
 #
 # Runners. The repository is public, so GitHub-hosted runners are free: every job runs on them
@@ -33,11 +35,10 @@ concurrency:
   cancel-in-progress: false
 
 on:
+  # Pushes to main build nothing (the pre-push hook runs the checks and tests). Prereleases are
+  # built on demand with Run workflow; a version tag builds a stable release.
   push:
-    branches: [main]
     tags: ['v*']
-    # Documentation-only pushes do not need ten installers.
-    paths-ignore: ['**.md', 'docs/**', '.github/ISSUE_TEMPLATE/**', 'LICENSE*']
   workflow_dispatch:
     inputs:
       # prerelease: public, offered only to the "Prerelease" update channel, and never returned

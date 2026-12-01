@@ -105,6 +105,6 @@ Install automatically**. A .deb or .rpm install, and macOS, still ask first.
 **Settings, Updates, Update channel** picks what you get:
 
 - **Latest release** (default): stable versions only.
-- **Prerelease**: every build of `main`, the newest changes first.
+- **Prerelease**: test builds published between releases, the newest changes first.
 
 Details per platform are in [docs/UPDATES.md](UPDATES.md).

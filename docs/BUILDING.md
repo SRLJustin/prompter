@@ -17,11 +17,13 @@ Every release also carries `sha256sums.txt`.
 
 | Workflow | Trigger | What it does |
 | --- | --- | --- |
-| `build-all.yml` | push to `main` (not docs-only), push of a `v*` tag, manual (channel `prerelease`, `release` or `none`) | `lint` (syntax check + unit tests) and `preflight` (channel, version and tag; refuses to overwrite a published release) run side by side. Then `build-windows`, `build-macos` and `build-linux` (two arches each), each built as the release's version. `package` requires all twelve installers (including the Linux `.tar.gz` trees) plus each Windows arch's Squirrel feed (`squirrel-<arch>-RELEASES`, `squirrel-<arch>-*-full.nupkg`, used by the in-app updater, see [UPDATES.md](UPDATES.md)), writes `sha256sums.txt` and publishes. A push to `main` publishes the **pre-release** `v<next>-pre<run>`; a `v<version>` tag publishes the **release** `v<version>`, marked latest. With channel `none` the bundle is attached to the run instead. `cleanup-artifacts` deletes the intermediate artifacts. |
+| `build-all.yml` | manual (Run workflow: channel `prerelease`, `release` or `none`), push of a `v*` tag | `lint` (syntax check + unit tests) and `preflight` (channel, version and tag; refuses to overwrite a published release) run side by side. Then `build-windows`, `build-macos` and `build-linux` (two arches each), each built as the release's version. `package` requires all twelve installers (including the Linux `.tar.gz` trees) plus each Windows arch's Squirrel feed (`squirrel-<arch>-RELEASES`, `squirrel-<arch>-*-full.nupkg`, used by the in-app updater, see [UPDATES.md](UPDATES.md)), writes `sha256sums.txt` and publishes. A push to `main` publishes the **pre-release** `v<next>-pre<run>`; a `v<version>` tag publishes the **release** `v<version>`, marked latest. With channel `none` the bundle is attached to the run instead. `cleanup-artifacts` deletes the intermediate artifacts. |
 | `build-exe.yml`, `build-dmg.yml`, `build-linux.yml` | manual | One platform only, unsigned, with a checksummed bundle attached to the run. Nothing is published. |
 | `prune-releases.yml` | daily, manual | Deletes pre-releases (release and tag) beyond the newest 5, and the assets of published releases older than the newest 3. It keeps those releases, notes and tags, refuses to strip anything if the newest release is incomplete, and previews only (dry run) on a manual run by default. |
 
-Every push to `main` becomes a pre-release, offered to the in-app **Prerelease** update channel.
+Pushes to `main` build nothing. To publish a pre-release (offered to the in-app **Prerelease** update
+channel), run **Build All Installers** from the Actions tab (channel `prerelease`, the default) or
+`gh workflow run build-all.yml -f channel=prerelease`.
 To release to everyone: set `version` in `package.json` (plain `x.y.z`), commit to `main`, then
 push the tag: `git tag v<version> && git push origin v<version>` (or run **Build All Installers**
 with channel `release`). Windows signing only works for refs that the Google Cloud provider

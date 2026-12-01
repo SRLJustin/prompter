@@ -110,8 +110,8 @@ npm test           # unit tests (node --test, files in test/)
 npm run smoke      # self-test: UI and IPC, a terminal and a browser tab, the MCP tools over the socket and `--mcp`; prints JSON, quits
 ```
 
-CI runs `npm run check` and `npm test` on every push to `main` before it builds
-anything, and the pre-push hook runs them locally first (see below).
+The pre-push hook runs `npm run check` and `npm test` before anything leaves your
+machine (see below), and every release build runs them again first.
 
 ## Git hooks
 
@@ -367,8 +367,10 @@ npm run package:linux:x64  # on Linux: unpacked app only, in dist/linux-unpacked
 
 Releases come from the **Build All Installers** workflow (`.github/workflows/build-all.yml`):
 
-- **Prerelease on every push to `main`** (not docs-only): it is published as
+- **Prerelease on demand**: run **Build All Installers** (Actions tab, or
+  `gh workflow run build-all.yml -f channel=prerelease`). It is published as
   `v<next>-pre<run>` and offered to the in-app **Prerelease** update channel.
+  Pushes to `main` build nothing.
 - **Stable release on a `v*` tag**: set `version` in `package.json` (plain
   `x.y.z`), commit to `main`, then
   `git tag v<version> && git push origin v<version>`. The release is marked

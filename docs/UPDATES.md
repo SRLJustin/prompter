@@ -34,12 +34,12 @@ checksums, handling auth on redirects) are pure functions tested by `test/update
 | Setting | Offers |
 | --- | --- |
 | Latest release (default) | The highest release with **Set as a pre-release** unticked and no `-suffix` in the tag. |
-| Prerelease | The highest version of any kind, so the newest build of `main`. |
+| Prerelease | The highest version of any kind, so the newest pre-release. |
 
 `build-all.yml` publishes:
 
 - a **pre-release** `v<next>-pre<run number, 6 digits>` (for example `v0.1.1-pre000123`) on
-  every push to `main`. `<next>` is `package.json`'s version, or its next patch once that
+  each manual run of Build All Installers. `<next>` is `package.json`'s version, or its next patch once that
   version has a stable release, so a pre-release always sorts above the last stable release.
   The fixed-width number keeps semver and Squirrel's NuGet ordering the same.
 - a **release** `v<version>` when a tag `v<version>` matching `package.json` is pushed, or from
