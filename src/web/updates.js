@@ -10,10 +10,10 @@
   let st = null;
 
   const KIND = {
-    squirrel: 'Windows installer', 'win-other': 'unpacked Windows build', appimage: 'AppImage', deb: '.deb package', rpm: '.rpm package',
+    squirrel: 'Windows installer', 'win-other': 'unpacked Windows build', appimage: 'AppImage', 'linux-dir': 'unpacked Linux build (updated in place)', deb: '.deb package', rpm: '.rpm package',
     linux: 'unpacked Linux build (updates are downloaded from the release page)', mac: 'macOS app', 'mac-dmg': 'macOS app (opens the disk image to update)', source: 'running from source (use git pull)', unsupported: 'unsupported platform',
   };
-  const CHANNELS = [['auto', 'Automatic: stable once one exists, pre-releases until then'], ['stable', 'Stable releases only'], ['prerelease', 'Pre-releases too']];
+  const CHANNELS = [['latest', 'Latest release'], ['prerelease', 'Prerelease (newest build of main)']];
   const pct = p => (p && p.total ? Math.min(100, Math.round(p.received / p.total * 100)) : 0);
   const ago = t => { if (!t) return ''; const s = Math.round((Date.now() - t) / 1000); return s < 60 ? 'just now' : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : new Date(t).toLocaleString(); };
 
@@ -67,7 +67,7 @@
     if (a.token) now = 'Saved token (encrypted in the data folder)';
     else if (a.ghSignedIn) now = 'GitHub CLI login (<code>gh</code>)';
     else if (a.ghInstalled) now = 'Anonymous: GitHub CLI installed but signed out (run <code>gh auth login</code>)';
-    else now = 'Anonymous (enough once the repository is public)';
+    else now = 'Anonymous (public repository)';
     return `${now}${used ? `<br><span class="note">The last check used ${used}.</span>` : ''}`;
   }
 
@@ -80,6 +80,9 @@
     const typed = document.getElementById('updToken'), keep = typed ? typed.value : '', hadFocus = typed && document.activeElement === typed;
     if (!s.enabled) { el.innerHTML = '<h4>Updates</h4><div class="note">Updates are turned off (PROMPTER_UPDATE_DISABLE=1).</div>'; return; }
     const kind = s.install ? KIND[s.install.kind] || s.install.kind : '';
+    // The repository is public, so no token is needed. The token field appears only when GitHub
+    // answered an anonymous check with 404/401 (private) or a rate limit, or a token is saved.
+    const showToken = !!(a.token || a.needed);
     const tokenRow = a.token
       ? `<div style="display:flex;gap:8px;align-items:center"><span class="note">A token is saved.</span><button class="linkbtn" id="updTokenClear">Remove token</button></div>`
       : a.tokenStorage
@@ -88,13 +91,13 @@
     el.innerHTML = `<h4>Updates <span>GitHub Releases of ${esc(s.repo)}${s.repoFrom === 'env' ? ' (PROMPTER_UPDATE_REPO)' : ''}</span></h4>
       <div class="sgrid" style="margin-bottom:10px">
         <label>Version</label><div>${esc(s.current)}${kind ? ` <span class="note">· ${esc(kind)}</span>` : ''}</div>
-        <label>Channel</label><select class="fi" id="updChannel" style="max-width:420px">${CHANNELS.map(([v, t]) => `<option value="${v}" ${s.channel === v ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
+        <label>Update channel</label><select class="fi" id="updChannel" style="max-width:420px">${CHANNELS.map(([v, t]) => `<option value="${v}" ${s.channel === v ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
         <label>Check automatically</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="updAuto" ${s.autoCheck ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>At startup and every 6 hours<br><span class="note">Prompter only tells you; it never installs without your click.</span></span></label>
         <label>GitHub access</label><div>${authLine(s)}</div>
-        <label>GitHub token</label>${tokenRow}
+        ${showToken ? `<label>GitHub token</label>${tokenRow}` : ''}
         <label>Last check</label><div class="${lc && !lc.ok ? 'note warn' : ''}">${lc ? `${esc(lc.message)} <span class="note">· ${esc(ago(lc.at))}${s.effectiveChannel ? ` · ${esc(s.effectiveChannel)} channel` : ''}</span>` : '<span class="note">Not checked yet</span>'}</div>
       </div>
-      <div class="acctrow"><div class="note">A private repository needs read access: sign in with <code>gh auth login</code>, or paste a fine-grained token with Contents: read on ${esc(s.repo)}. The token is encrypted with the system keychain and only sent to api.github.com.</div><span class="sp"></span><button class="pill" id="updCheck">${icon('refresh')}${s.phase === 'checking' ? 'Checking…' : 'Check for updates'}</button></div>`;
+      <div class="acctrow"><div class="note">${showToken ? `${a.needed === 'rate-limited' ? 'GitHub limits anonymous checks. A token raises the limit:' : 'GitHub did not show the releases of ' + esc(s.repo) + ' without signing in (private repository?).'} Sign in with <code>gh auth login</code>, or paste a fine-grained token with Contents: read on ${esc(s.repo)}. The token is encrypted with the system keychain and only sent to api.github.com.` : 'Updates come from the public GitHub releases; no sign-in needed.'}</div><span class="sp"></span><button class="pill" id="updCheck">${icon('refresh')}${s.phase === 'checking' ? 'Checking…' : 'Check for updates'}</button></div>`;
     const again = document.getElementById('updToken');
     if (again && keep) { again.value = keep; if (hadFocus) again.focus(); }
   }

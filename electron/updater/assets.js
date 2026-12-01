@@ -9,12 +9,13 @@
 //   Linux    PrompterInstaller.AppImage   PrompterInstaller-arm64.AppImage
 //            PrompterInstaller.deb        PrompterInstaller-arm64.deb
 //            PrompterInstaller.rpm        PrompterInstaller-arm64.rpm
+//            PrompterInstaller.tar.gz     PrompterInstaller-arm64.tar.gz     (unpacked tree)
 //   all      sha256sums.txt
 //
 // x64 carries no suffix, arm64 carries "-arm64". Other architectures get no updates.
 
 const CHECKSUM_ASSET = 'sha256sums.txt';
-const LINUX_EXT = { appimage: 'AppImage', deb: 'deb', rpm: 'rpm' };
+const LINUX_EXT = { appimage: 'AppImage', deb: 'deb', rpm: 'rpm', tarball: 'tar.gz' };
 
 function archSuffix(arch) {
   if (arch === 'x64') return '';
@@ -24,7 +25,7 @@ function archSuffix(arch) {
 
 /**
  * The installer asset name for a platform/arch/install kind, or null when there is none.
- * kind matters on Linux only: 'appimage' | 'deb' | 'rpm'.
+ * kind matters on Linux only: 'appimage' | 'deb' | 'rpm' | 'tarball'.
  */
 function installerAssetName(platform, arch, kind) {
   const s = archSuffix(arch);

@@ -1,18 +1,26 @@
 'use strict';
 // Picking the release to offer from GET /repos/{owner}/{repo}/releases.
 //
-// Channels:
-//   'stable'      the highest non-pre-release (GitHub's "Set as a pre-release" unticked and no
-//                 semver pre-release part in the tag)
-//   'prerelease'  the highest release of any kind, pre-releases included
-//   'auto'        (the default) 'stable' as soon as the repository has one stable release,
-//                 'prerelease' until then. Every release so far is a pre-release, so without
-//                 this nobody on the default setting would ever be offered anything.
+// Channels (Settings > Updates > Update channel):
+//   'latest'      the highest non-pre-release: GitHub's "Set as a pre-release" unticked and no
+//                 semver pre-release part in the tag. The release workflow publishes these from
+//                 version tags (v1.2.3) and manual "release" dispatches.
+//   'prerelease'  the highest release of any kind, pre-releases included. The release workflow
+//                 publishes one from every push to main (v1.2.4-pre000123), so this channel
+//                 carries the newest main.
+// Older settings files may hold 'stable' or 'auto'; both read as 'latest' (normalizeChannel).
 // Drafts are never offered. Tags that are not semantic versions are skipped.
 
 const semver = require('./semver');
 
-const CHANNELS = ['auto', 'stable', 'prerelease'];
+const CHANNELS = ['latest', 'prerelease'];
+const DEFAULT_CHANNEL = 'latest';
+
+/** A stored or requested channel value as one of CHANNELS. */
+function normalizeChannel(c) {
+  if (c === 'prerelease') return 'prerelease';
+  return DEFAULT_CHANNEL; // 'latest', and the retired 'stable' / 'auto'
+}
 
 function isStable(r, v) { return !r.prerelease && v.pre.length === 0; }
 
@@ -27,21 +35,15 @@ function usable(releases) {
   return out;
 }
 
-/** 'stable' or 'prerelease' for a channel setting, given what the repository has. */
-function effectiveChannel(channel, releases) {
-  if (channel === 'stable' || channel === 'prerelease') return channel;
-  return usable(releases).some(x => isStable(x.release, x.version)) ? 'stable' : 'prerelease';
-}
-
 /**
  * The newest release on the channel, and whether it is newer than current.
  * @returns {{ channel: string, latest: { release: object, version: string } | null, newer: boolean }}
  */
-function pickRelease(releases, { channel = 'auto', current }) {
-  const eff = effectiveChannel(channel, releases);
+function pickRelease(releases, { channel = DEFAULT_CHANNEL, current }) {
+  const eff = normalizeChannel(channel);
   let best = null;
   for (const x of usable(releases)) {
-    if (eff === 'stable' && !isStable(x.release, x.version)) continue;
+    if (eff === 'latest' && !isStable(x.release, x.version)) continue;
     if (!best || semver.compare(x.version, best.version) > 0) best = x;
   }
   if (!best) return { channel: eff, latest: null, newer: false };
@@ -50,4 +52,4 @@ function pickRelease(releases, { channel = 'auto', current }) {
   return { channel: eff, latest: { release: best.release, version: best.version.raw }, newer };
 }
 
-module.exports = { CHANNELS, effectiveChannel, pickRelease };
+module.exports = { CHANNELS, DEFAULT_CHANNEL, normalizeChannel, pickRelease };

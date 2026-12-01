@@ -4,7 +4,7 @@
 const http = require('./http');
 
 const REPO_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/;
-const AUTH_HELP = 'Sign in to GitHub (gh auth login) or add a token in Settings to receive updates';
+const AUTH_HELP = 'The update repository is private or missing. Sign in to GitHub (gh auth login) or add a token in Settings to receive updates';
 
 function validRepo(repo) { return typeof repo === 'string' && REPO_RE.test(repo) && !repo.includes('..'); }
 
@@ -33,7 +33,8 @@ function classifyError(err, source, repo) {
     if (String(h['x-ratelimit-remaining']) === '0' || s === 429) {
       const reset = Number(h['x-ratelimit-reset']);
       const when = reset ? ` Try again after ${new Date(reset * 1000).toLocaleTimeString()}.` : '';
-      return { code: 'rate-limited', message: `GitHub's API rate limit was reached${source === 'anonymous' ? ' (signing in raises it)' : ''}.${when}`, tryNext: source === 'anonymous' ? false : true };
+      // Anonymous: a saved token or gh login (if there is one) has its own, higher limit.
+      return { code: 'rate-limited', message: `GitHub's API rate limit was reached${source === 'anonymous' ? ' (signing in raises it)' : ''}.${when}`, tryNext: true };
     }
     return { code: 'forbidden', message: source === 'token' ? 'The saved token is not allowed to read this repository\'s contents. It needs Contents: read on it.' : `GitHub refused the request (403) for ${repo}.`, tryNext: true };
   }
@@ -58,4 +59,25 @@ function assetUrl(repo, assetId) {
 
 function assetHeaders(userAgent) { return baseHeaders(userAgent, 'application/octet-stream'); }
 
-module.exports = { AUTH_HELP, validRepo, classifyError, listReleases, assetUrl, assetHeaders, baseHeaders };
+/**
+ * Where to fetch a release asset's bytes from.
+ * Anonymous (public repository): the asset's browser_download_url on github.com, which is not
+ * counted against the 60-an-hour API limit. It is used only when it is exactly
+ * https://github.com/<repo>/releases/download/<tag>/<asset name>.
+ * With a token (private repository): the API asset URL, the only one a token opens (http.js
+ * sends the token to api.github.com only, never along a redirect).
+ */
+function assetDownloadUrl(repo, asset, { anonymous }) {
+  if (anonymous && asset && typeof asset.browser_download_url === 'string') {
+    let u = null;
+    try { u = new URL(asset.browser_download_url); } catch {}
+    const prefix = `/${repo}/releases/download/`;
+    if (u && u.protocol === 'https:' && u.hostname === 'github.com' && (u.port === '' || u.port === '443') && !u.username && !u.password && !u.search
+      && u.pathname.startsWith(prefix) && u.pathname.endsWith('/' + encodeURIComponent(asset.name))) {
+      return u.toString();
+    }
+  }
+  return assetUrl(repo, asset && asset.id);
+}
+
+module.exports = { AUTH_HELP, validRepo, classifyError, listReleases, assetUrl, assetDownloadUrl, assetHeaders, baseHeaders };

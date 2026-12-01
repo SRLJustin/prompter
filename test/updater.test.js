@@ -8,7 +8,7 @@ const path = require('path');
 const http = require('http');
 
 const semver = require('../electron/updater/semver');
-const { pickRelease, effectiveChannel } = require('../electron/updater/releases');
+const { pickRelease, normalizeChannel, CHANNELS } = require('../electron/updater/releases');
 const assets = require('../electron/updater/assets');
 const { parseSha256Sums, expectedSha256, sameDigest } = require('../electron/updater/checksums');
 const uhttp = require('../electron/updater/http');
@@ -33,31 +33,60 @@ test('semver: precedence per semver.org, leading v accepted', () => {
 
 const rel = (tag, o = {}) => ({ tag_name: tag, draft: false, prerelease: false, html_url: `https://github.com/roe69/prompter/releases/tag/${tag}`, assets: [], ...o });
 
-test('releases: auto channel follows pre-releases until a stable one exists', () => {
-  const onlyPre = [rel('0.1.0', { prerelease: true }), rel('0.2.0', { prerelease: true })];
-  assert.strictEqual(effectiveChannel('auto', onlyPre), 'prerelease');
-  const p = pickRelease(onlyPre, { channel: 'auto', current: '0.1.0' });
-  assert.strictEqual(p.latest.version, '0.2.0');
-  assert.strictEqual(p.newer, true);
-  // Stable channel with no stable release: nothing to offer.
-  assert.deepStrictEqual(pickRelease(onlyPre, { channel: 'stable', current: '0.1.0' }).latest, null);
-
-  const mixed = [rel('0.3.0', { prerelease: true }), rel('0.2.1'), rel('0.2.0')];
-  assert.strictEqual(effectiveChannel('auto', mixed), 'stable');
-  assert.strictEqual(pickRelease(mixed, { channel: 'auto', current: '0.1.0' }).latest.version, '0.2.1');
-  assert.strictEqual(pickRelease(mixed, { channel: 'prerelease', current: '0.1.0' }).latest.version, '0.3.0');
+test('semver: the workflow\'s pre-release versions order by run number and below their release', () => {
+  // build-all.yml: v<next>-pre<6-digit run number>
+  const order = ['0.1.0', '0.1.1-pre000099', '0.1.1-pre000100', '0.1.1-pre001000', '0.1.1', '0.1.2-pre000101', '0.2.0'];
+  for (let i = 0; i < order.length - 1; i++) assert.strictEqual(semver.compare(order[i], order[i + 1]), -1, `${order[i]} < ${order[i + 1]}`);
+  assert.strictEqual(semver.compare('v0.1.1-pre000123', '0.1.1-pre000123'), 0);
+  assert.deepStrictEqual(semver.parse('v0.1.1-pre000123').pre, ['pre000123']);
 });
 
-test('releases: drafts, bad tags and semver pre-release tags on the stable channel are skipped; not newer is not offered', () => {
+test('releases: channel setting is latest or prerelease; old values read as latest', () => {
+  assert.deepStrictEqual(CHANNELS, ['latest', 'prerelease']);
+  for (const c of ['latest', 'stable', 'auto', undefined, null, 'bogus']) assert.strictEqual(normalizeChannel(c), 'latest', String(c));
+  assert.strictEqual(normalizeChannel('prerelease'), 'prerelease');
+});
+
+test('releases: Latest picks the newest non-prerelease, Prerelease the newest of all', () => {
+  const list = [
+    rel('v0.1.0'),
+    rel('v0.1.1-pre000120', { prerelease: true }),
+    rel('v0.1.1'),
+    rel('v0.1.2-pre000130', { prerelease: true }),
+    rel('v0.1.2-pre000129', { prerelease: true }),
+    rel('v0.1.3', { draft: true }),
+  ];
+  const latest = pickRelease(list, { channel: 'latest', current: '0.1.0' });
+  assert.strictEqual(latest.channel, 'latest');
+  assert.strictEqual(latest.latest.version, '0.1.1');
+  assert.strictEqual(latest.newer, true);
+  const pre = pickRelease(list, { channel: 'prerelease', current: '0.1.0' });
+  assert.strictEqual(pre.latest.version, '0.1.2-pre000130');
+  assert.strictEqual(pre.newer, true);
+  // A prerelease build is offered the next prerelease, and the stable release of its version.
+  assert.strictEqual(pickRelease(list, { channel: 'prerelease', current: '0.1.2-pre000129' }).newer, true);
+  assert.strictEqual(pickRelease(list, { channel: 'prerelease', current: '0.1.2-pre000130' }).newer, false);
+  assert.strictEqual(pickRelease([rel('v0.1.1')], { channel: 'latest', current: '0.1.1-pre000120' }).newer, true);
+  // Switching back to Latest never offers a downgrade.
+  assert.strictEqual(pickRelease(list, { channel: 'latest', current: '0.1.2-pre000130' }).newer, false);
+  // Only pre-releases and the Latest channel: nothing to offer.
+  assert.strictEqual(pickRelease([rel('v0.2.0-pre000001', { prerelease: true })], { channel: 'latest', current: '0.1.0' }).latest, null);
+  // The retired values behave as Latest.
+  assert.strictEqual(pickRelease(list, { channel: 'auto', current: '0.1.0' }).latest.version, '0.1.1');
+  // GitHub's pre-release flag alone keeps a plain tag off Latest.
+  assert.strictEqual(pickRelease([rel('v0.3.0', { prerelease: true }), rel('v0.2.0')], { channel: 'latest', current: '0.1.0' }).latest.version, '0.2.0');
+});
+
+test('releases: drafts, bad tags and semver pre-release tags on the latest channel are skipped; not newer is not offered', () => {
   const list = [rel('9.9.9', { draft: true }), rel('nightly'), rel('1.0.0-rc.1'), rel('0.5.0')];
-  const p = pickRelease(list, { channel: 'stable', current: '0.5.0' });
+  const p = pickRelease(list, { channel: 'latest', current: '0.5.0' });
   assert.strictEqual(p.latest.version, '0.5.0');
   assert.strictEqual(p.newer, false);
   assert.strictEqual(pickRelease(list, { channel: 'prerelease', current: '0.5.0' }).latest.version, '1.0.0-rc.1');
   assert.strictEqual(pickRelease(list, { channel: 'prerelease', current: '2.0.0' }).newer, false);
-  assert.strictEqual(pickRelease([rel('0.2.0')], { channel: 'stable', current: 'garbage' }).newer, false);
+  assert.strictEqual(pickRelease([rel('0.2.0')], { channel: 'latest', current: 'garbage' }).newer, false);
   // highest version wins, not list order
-  assert.strictEqual(pickRelease([rel('0.2.0'), rel('0.10.0'), rel('0.9.0')], { channel: 'stable', current: '0.1.0' }).latest.version, '0.10.0');
+  assert.strictEqual(pickRelease([rel('0.2.0'), rel('0.10.0'), rel('0.9.0')], { channel: 'latest', current: '0.1.0' }).latest.version, '0.10.0');
 });
 
 test('assets: names match the release workflow exactly', () => {
@@ -68,13 +97,15 @@ test('assets: names match the release workflow exactly', () => {
   assert.strictEqual(assets.installerAssetName('linux', 'x64', 'appimage'), 'PrompterInstaller.AppImage');
   assert.strictEqual(assets.installerAssetName('linux', 'arm64', 'deb'), 'PrompterInstaller-arm64.deb');
   assert.strictEqual(assets.installerAssetName('linux', 'x64', 'rpm'), 'PrompterInstaller.rpm');
+  assert.strictEqual(assets.installerAssetName('linux', 'x64', 'tarball'), 'PrompterInstaller.tar.gz');
+  assert.strictEqual(assets.installerAssetName('linux', 'arm64', 'tarball'), 'PrompterInstaller-arm64.tar.gz');
   assert.strictEqual(assets.installerAssetName('linux', 'x64', undefined), null);
   assert.strictEqual(assets.installerAssetName('linux', 'ia32', 'deb'), null);
   assert.strictEqual(assets.squirrelAssetName('arm64', 'RELEASES'), 'squirrel-arm64-RELEASES');
 
   // The workflow's own list must agree with these names.
   const wf = fs.readFileSync(path.join(__dirname, '..', '.github', 'workflows', 'build-all.yml'), 'utf8');
-  for (const [p, a, k] of [['win32', 'x64'], ['win32', 'arm64'], ['darwin', 'x64'], ['darwin', 'arm64'], ['linux', 'x64', 'appimage'], ['linux', 'arm64', 'appimage'], ['linux', 'x64', 'deb'], ['linux', 'arm64', 'deb'], ['linux', 'x64', 'rpm'], ['linux', 'arm64', 'rpm']]) {
+  for (const [p, a, k] of [['win32', 'x64'], ['win32', 'arm64'], ['darwin', 'x64'], ['darwin', 'arm64'], ['linux', 'x64', 'appimage'], ['linux', 'arm64', 'appimage'], ['linux', 'x64', 'deb'], ['linux', 'arm64', 'deb'], ['linux', 'x64', 'rpm'], ['linux', 'arm64', 'rpm'], ['linux', 'x64', 'tarball'], ['linux', 'arm64', 'tarball']]) {
     assert.ok(wf.includes(assets.installerAssetName(p, a, k)), `workflow publishes ${assets.installerAssetName(p, a, k)}`);
   }
   assert.ok(wf.includes(assets.CHECKSUM_ASSET));
@@ -181,11 +212,26 @@ test('http: a real local server never sees a token over plain HTTP', async () =>
 
 test('github: error classification gives the private-repo hint', () => {
   assert.strictEqual(github.classifyError({ status: 404 }, 'anonymous', 'roe69/prompter').message, github.AUTH_HELP);
-  assert.strictEqual(github.AUTH_HELP, 'Sign in to GitHub (gh auth login) or add a token in Settings to receive updates');
+  assert.strictEqual(github.AUTH_HELP, 'The update repository is private or missing. Sign in to GitHub (gh auth login) or add a token in Settings to receive updates');
   assert.strictEqual(github.classifyError({ status: 404 }, 'gh', 'roe69/prompter').code, 'no-access');
   assert.strictEqual(github.classifyError({ status: 401 }, 'token', 'r/r').code, 'bad-credentials');
   assert.strictEqual(github.classifyError({ status: 403, headers: { 'x-ratelimit-remaining': '0' } }, 'anonymous', 'r/r').code, 'rate-limited');
   assert.strictEqual(github.classifyError({ code: 'ENOTFOUND' }, 'anonymous', 'r/r').code, 'offline');
+  // Anonymous is tried first; a 404 or a rate limit moves on to a saved token / gh login.
+  assert.strictEqual(github.classifyError({ status: 404 }, 'anonymous', 'r/r').tryNext, true);
+  assert.strictEqual(github.classifyError({ status: 429 }, 'anonymous', 'r/r').tryNext, true);
+  assert.strictEqual(github.classifyError({ status: 500 }, 'anonymous', 'r/r').tryNext, false);
+});
+
+test('github: anonymous downloads use the github.com release URL, token downloads the API URL', () => {
+  const a = { id: 7, name: 'PrompterInstaller.tar.gz', browser_download_url: 'https://github.com/roe69/prompter/releases/download/v0.1.1-pre000123/PrompterInstaller.tar.gz' };
+  assert.strictEqual(github.assetDownloadUrl('roe69/prompter', a, { anonymous: true }), a.browser_download_url);
+  assert.strictEqual(github.assetDownloadUrl('roe69/prompter', a, { anonymous: false }), 'https://api.github.com/repos/roe69/prompter/releases/assets/7');
+  for (const bad of ['https://evil.com/roe69/prompter/releases/download/v1/PrompterInstaller.tar.gz', 'http://github.com/roe69/prompter/releases/download/v1/PrompterInstaller.tar.gz',
+    'https://github.com/other/repo/releases/download/v1/PrompterInstaller.tar.gz', 'https://github.com/roe69/prompter/releases/download/v1/Other.tar.gz',
+    'https://u:p@github.com/roe69/prompter/releases/download/v1/PrompterInstaller.tar.gz', 'not a url']) {
+    assert.strictEqual(github.assetDownloadUrl('roe69/prompter', { ...a, browser_download_url: bad }, { anonymous: true }), 'https://api.github.com/repos/roe69/prompter/releases/assets/7', bad);
+  }
   assert.ok(github.validRepo('roe69/prompter'));
   for (const bad of ['roe69', 'a/b/c', '../x', 'a/..', 'a b/c', '']) assert.ok(!github.validRepo(bad), bad);
   assert.strictEqual(github.assetUrl('roe69/prompter', 42), 'https://api.github.com/repos/roe69/prompter/releases/assets/42');
@@ -275,6 +321,46 @@ test('install: $APPIMAGE is only trusted when Prompter runs from inside $APPDIR'
     const noDir = await install.detectInstall({ platform: 'linux', execPath: '/tmp/.mount_PrXYZ/prompter', env: { APPIMAGE: img, PATH: '' } });
     assert.notStrictEqual(noDir.kind, 'appimage');
   } finally { fs.rmSync(d, { recursive: true, force: true }); }
+});
+
+test('install: a user-owned unpacked Linux tree is updated in place by swapping folders', { skip: process.platform === 'win32' }, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-dir-'));
+  try {
+    const dir = path.join(root, 'Prompter');
+    fs.mkdirSync(path.join(dir, 'resources'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'prompter.bin'), 'old', { mode: 0o755 });
+    fs.writeFileSync(path.join(dir, 'resources', 'app.asar'), 'old');
+    fs.writeFileSync(path.join(dir, 'stale-file'), 'x');
+    assert.strictEqual(install.linuxDirInstall(path.join(dir, 'prompter.bin')), dir);
+    assert.strictEqual(install.linuxDirInstall(path.join(root, 'prompter.bin')), null, 'no resources/app.asar');
+    assert.strictEqual(install.linuxDirInstall(path.join(dir, 'prompter.bin'), { uid: 123456789 }), null, 'someone else\'s tree');
+    assert.strictEqual(install.assetKind('linux-dir'), 'tarball');
+    assert.ok(install.canSelfInstall('linux-dir'));
+
+    // A tarball laid out like the workflow's: the unpacked tree at its root.
+    const src = path.join(root, 'src');
+    fs.mkdirSync(path.join(src, 'resources'), { recursive: true });
+    fs.writeFileSync(path.join(src, 'prompter.bin'), 'new', { mode: 0o755 });
+    fs.writeFileSync(path.join(src, 'resources', 'app.asar'), 'new');
+    const tgz = path.join(root, 'PrompterInstaller.tar.gz');
+    require('child_process').execFileSync('tar', ['-czf', tgz, '-C', src, '.']);
+    await install.replaceLinuxDir(tgz, dir, { exeName: 'prompter.bin', pid: 42 });
+    assert.strictEqual(fs.readFileSync(path.join(dir, 'prompter.bin'), 'utf8'), 'new');
+    assert.strictEqual(fs.readFileSync(path.join(dir, 'resources', 'app.asar'), 'utf8'), 'new');
+    assert.ok(fs.statSync(path.join(dir, 'prompter.bin')).mode & 0o100, 'stays executable');
+    assert.ok(!fs.existsSync(path.join(dir, 'stale-file')), 'whole folder replaced');
+    assert.deepStrictEqual(fs.readdirSync(root).sort(), ['Prompter', 'PrompterInstaller.tar.gz', 'src']);
+
+    // A tarball without the executable is refused and the install is left alone.
+    const empty = path.join(root, 'empty');
+    fs.mkdirSync(empty);
+    fs.writeFileSync(path.join(empty, 'readme'), 'x');
+    const bad = path.join(root, 'bad.tar.gz');
+    require('child_process').execFileSync('tar', ['-czf', bad, '-C', empty, '.']);
+    await assert.rejects(install.replaceLinuxDir(bad, dir, { exeName: 'prompter.bin', pid: 43 }), /no prompter\.bin/);
+    assert.strictEqual(fs.readFileSync(path.join(dir, 'prompter.bin'), 'utf8'), 'new');
+    assert.ok(!fs.existsSync(install.linuxDirPaths(dir, 43).staging));
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
 test('config: update repo from env, then build, then default', () => {

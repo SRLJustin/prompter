@@ -7,7 +7,10 @@
 //   win-other  Windows without Update.exe (an unpacked build): run the downloaded Setup.
 //   appimage   $APPIMAGE: write the new AppImage next to the old one, rename over it, relaunch.
 //   deb / rpm  the package manager owns the executable: pkexec apt-get/dpkg or dnf/rpm.
-//   linux      anything else on Linux (a tarball, an unpacked tree): download link only.
+//   linux-dir  an unpacked tree the user owns and can write, e.g. the per-user install in
+//              ~/.local/opt/Prompter (no root): unpack the release tarball next to it, swap the
+//              two folders with rename(), relaunch.
+//   linux      anything else on Linux (an unpacked tree Prompter can't write): download link only.
 //   mac        an .app bundle: a detached helper mounts the DMG, copies the app over this one
 //              with ditto once Prompter has quit, and opens it again. Falls back to opening
 //              the DMG for the user (drag to Applications) if it can't.
@@ -82,19 +85,42 @@ async function detectInstall({ platform = process.platform, execPath = process.e
     if (dpkg && (await run(dpkg, ['-S', real])).code === 0) return { kind: 'deb' };
     const rpm = which('rpm', env);
     if (rpm && (await run(rpm, ['-qf', real])).code === 0) return { kind: 'rpm' };
+    const dir = linuxDirInstall(real);
+    if (dir) return { kind: 'linux-dir', detail: { dir } };
     return { kind: 'linux' };
   }
   return { kind: 'unsupported' };
 }
 
+/**
+ * The folder of an unpacked Linux build this user may replace, or null: the executable's own
+ * folder holds resources/app.asar, and the user owns and can write both it and its parent (the
+ * swap renames the folder). Root-owned trees (/opt from a tarball unpacked with sudo) are left
+ * to the download link.
+ */
+function linuxDirInstall(realExec, { uid = typeof process.getuid === 'function' ? process.getuid() : -1 } = {}) {
+  if (!path.isAbsolute(realExec)) return null;
+  const dir = path.dirname(realExec);
+  const parent = path.dirname(dir);
+  if (dir === parent) return null;
+  try {
+    if (!fs.statSync(path.join(dir, 'resources', 'app.asar')).isFile()) return null;
+    const st = fs.statSync(dir);
+    if (!st.isDirectory() || st.uid !== uid) return null;
+    fs.accessSync(dir, fs.constants.W_OK);
+    fs.accessSync(parent, fs.constants.W_OK);
+    return dir;
+  } catch { return null; }
+}
+
 /** The installer asset kind (assets.installerAssetName's `kind`) for an install kind. */
 function assetKind(kind) {
-  return { appimage: 'appimage', deb: 'deb', rpm: 'rpm' }[kind] || undefined;
+  return { appimage: 'appimage', deb: 'deb', rpm: 'rpm', 'linux-dir': 'tarball' }[kind] || undefined;
 }
 
 /** Whether the app can install this kind itself (else it offers a download link). */
 function canSelfInstall(kind) {
-  return ['squirrel', 'win-other', 'appimage', 'deb', 'rpm', 'mac', 'mac-dmg'].includes(kind);
+  return ['squirrel', 'win-other', 'appimage', 'linux-dir', 'deb', 'rpm', 'mac', 'mac-dmg'].includes(kind);
 }
 
 // ---------- Linux packages ----------
@@ -171,6 +197,53 @@ async function replaceAppImage(src, target) {
   }
 }
 
+// ---------- unpacked Linux folder ----------
+
+/** The sibling folders the swap uses: same parent, so rename() is atomic. */
+function linuxDirPaths(dir, pid = process.pid) {
+  const parent = path.dirname(dir), base = path.basename(dir);
+  return { staging: path.join(parent, `.${base}.update-${pid}`), old: path.join(parent, `.${base}.old-${pid}`) };
+}
+
+/**
+ * Unpack a verified release tarball (the unpacked tree at its root, or under one top folder) next
+ * to dir, check it holds exeName and resources/app.asar, and swap it in: dir -> old, new -> dir,
+ * old deleted. If the second rename fails the old folder is put back. The running process keeps
+ * its open files from the old tree until it quits.
+ */
+async function replaceLinuxDir(tarball, dir, { exeName, pid = process.pid, tar = whichSystem('tar') } = {}) {
+  if (!path.isAbsolute(dir) || !path.isAbsolute(tarball)) throw new Error('paths must be absolute');
+  if (!exeName || exeName.includes('/')) throw new Error('invalid executable name');
+  if (!tar) throw new Error('tar is not installed, so Prompter cannot unpack the update. Download it from the release page.');
+  const { staging, old } = linuxDirPaths(dir, pid);
+  const fail = e => {
+    if (e && (e.code === 'EACCES' || e.code === 'EPERM' || e.code === 'EROFS')) return new Error(`Prompter can't write to ${path.dirname(dir)}. Download the new version and unpack it yourself.`);
+    return e;
+  };
+  try {
+    await fs.promises.rm(staging, { recursive: true, force: true });
+    await fs.promises.mkdir(staging, { mode: 0o755 });
+    const r = await run(tar, ['-xzf', tarball, '-C', staging, '--no-same-owner'], { timeout: 180000 });
+    if (r.code !== 0) throw new Error(`Unpacking the update failed: ${(r.stderr || (r.error && r.error.message) || '').trim().split('\n').slice(-1)[0]}`);
+    let root = staging;
+    const top = await fs.promises.readdir(staging);
+    if (top.length === 1 && (await fs.promises.lstat(path.join(staging, top[0]))).isDirectory()) root = path.join(staging, top[0]);
+    for (const need of [exeName, path.join('resources', 'app.asar')]) {
+      const st = await fs.promises.lstat(path.join(root, need)).catch(() => null);
+      if (!st || !st.isFile()) throw new Error(`The update has no ${need}. It was not installed.`);
+    }
+    await fs.promises.rm(old, { recursive: true, force: true });
+    await fs.promises.rename(dir, old);
+    try { await fs.promises.rename(root, dir); }
+    catch (e) { await fs.promises.rename(old, dir).catch(() => {}); throw e; }
+  } catch (e) {
+    await fs.promises.rm(staging, { recursive: true, force: true }).catch(() => {});
+    throw fail(e);
+  }
+  await fs.promises.rm(staging, { recursive: true, force: true }).catch(() => {});
+  await fs.promises.rm(old, { recursive: true, force: true }).catch(() => {});
+}
+
 // ---------- macOS ----------
 
 // Run detached as: /bin/sh <script> <pid> <dmg> <bundle> <log>. All values are positional
@@ -226,4 +299,4 @@ function squirrelApply(updateExe, feedDir) {
   });
 }
 
-module.exports = { which, whichSystem, macBundle, squirrelUpdateExe, detectInstall, assetKind, canSelfInstall, packageInstallArgv, pkexec, appImageStagingPath, replaceAppImage, MAC_HELPER, startMacHelper, squirrelApply };
+module.exports = { which, whichSystem, macBundle, squirrelUpdateExe, detectInstall, linuxDirInstall, linuxDirPaths, replaceLinuxDir, assetKind, canSelfInstall, packageInstallArgv, pkexec, appImageStagingPath, replaceAppImage, MAC_HELPER, startMacHelper, squirrelApply };

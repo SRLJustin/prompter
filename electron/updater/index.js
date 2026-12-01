@@ -13,7 +13,7 @@ const { resolveRepo, disabled } = require('./config');
 const { createTokenStore, ghToken, ghInstalled } = require('./auth');
 const github = require('./github');
 const http = require('./http');
-const { pickRelease, CHANNELS } = require('./releases');
+const { pickRelease, CHANNELS, DEFAULT_CHANNEL, normalizeChannel } = require('./releases');
 const assets = require('./assets');
 const { expectedSha256, sameDigest } = require('./checksums');
 const verify = require('./verify');
@@ -21,7 +21,7 @@ const install = require('./install');
 
 const FIRST_CHECK_MS = 30 * 1000;
 const EVERY_MS = 6 * 3600 * 1000;
-const DEFAULTS = { channel: 'auto', autoCheck: true, lastCheck: null };
+const DEFAULTS = { channel: DEFAULT_CHANNEL, autoCheck: true, lastCheck: null };
 
 function createUpdater({ app, dialog, shell, safeStorage, dataDir, send, getWindow, smoke = false }) {
   const dir = path.join(dataDir, 'updater');
@@ -33,11 +33,14 @@ function createUpdater({ app, dialog, shell, safeStorage, dataDir, send, getWind
 
   let settings = { ...DEFAULTS };
   try { settings = { ...DEFAULTS, ...JSON.parse(fs.readFileSync(settingsFile, 'utf8')) }; } catch {}
-  if (!CHANNELS.includes(settings.channel)) settings.channel = 'auto';
+  settings.channel = normalizeChannel(settings.channel);
 
   let installInfo = null;   // { kind, detail }
   let gh = { installed: null, signedIn: null, at: 0 };
-  const state = { phase: 'idle', available: null, release: null, effectiveChannel: null, progress: null, error: null, dismissedVersion: null, authSource: null };
+  // needsAuth: why an anonymous request was not enough on the last check - 'private' (GitHub
+  // answered 404/401, so the repository is private or gone) or 'rate-limited' - else null. The
+  // Settings page shows the token field only then.
+  const state = { phase: 'idle', available: null, release: null, effectiveChannel: null, progress: null, error: null, dismissedVersion: null, authSource: null, needsAuth: null };
   let timers = [];
   let checking = null;
 
@@ -58,7 +61,7 @@ function createUpdater({ app, dialog, shell, safeStorage, dataDir, send, getWind
       effectiveChannel: state.effectiveChannel,
       autoCheck: settings.autoCheck,
       lastCheck: settings.lastCheck,
-      auth: { token: tokens.has(), tokenStorage: tokens.encryptionAvailable(), ghInstalled: gh.installed, ghSignedIn: gh.signedIn, lastSource: state.authSource },
+      auth: { token: tokens.has(), tokenStorage: tokens.encryptionAvailable(), ghInstalled: gh.installed, ghSignedIn: gh.signedIn, lastSource: state.authSource, needed: state.needsAuth },
       install: installInfo ? { kind: installInfo.kind, selfInstall: install.canSelfInstall(installInfo.kind) } : null,
       phase: state.phase,
       available: state.available,
@@ -86,27 +89,33 @@ function createUpdater({ app, dialog, shell, safeStorage, dataDir, send, getWind
     gh = { installed, signedIn: !!token, at: Date.now() };
   }
 
-  /** Credential sources in order of preference; tokens stay in memory only for this call. */
-  async function credentials() {
-    const out = [];
-    const t = tokens.load();
-    if (t) out.push({ source: 'token', token: t });
+  /**
+   * One credential source, read when it is needed; tokens stay in memory only for the call.
+   * Anonymous comes first: a public repository needs nothing, and a token is only a fallback for
+   * a private repository or GitHub's anonymous rate limit.
+   */
+  const SOURCES = ['anonymous', 'token', 'gh'];
+  async function credential(source) {
+    if (source === 'anonymous') return { source, token: null };
+    if (source === 'token') { const t = tokens.load(); return t ? { source, token: t } : null; }
     const g = await ghToken();
     gh = { installed: g ? true : gh.installed, signedIn: !!g, at: Date.now() };
-    if (g) out.push({ source: 'gh', token: g });
-    out.push({ source: 'anonymous', token: null });
-    return out;
+    return g ? { source, token: g } : null;
   }
 
   async function fetchReleases() {
     const errors = [];
-    for (const cred of await credentials()) {
+    for (const source of SOURCES) {
+      const cred = await credential(source);
+      if (!cred) continue;
       try {
         const releases = await github.listReleases(repo, { token: cred.token, userAgent });
+        if (source === 'anonymous') state.needsAuth = null;
         return { releases, cred };
       } catch (e) {
         const c = github.classifyError(e, cred.source, repo);
         errors.push({ ...c, source: cred.source });
+        if (source === 'anonymous') state.needsAuth = c.code === 'auth-required' || e.status === 401 ? 'private' : c.code === 'rate-limited' ? 'rate-limited' : null;
         if (!c.tryNext) break;
       }
     }
@@ -164,8 +173,10 @@ function createUpdater({ app, dialog, shell, safeStorage, dataDir, send, getWind
 
   // ---------- download + verify ----------
 
+  const assetSrc = (cred, asset) => github.assetDownloadUrl(repo, asset, { anonymous: !cred.token });
+
   async function fetchAsset(cred, asset, dest, onProgress) {
-    await http.download(github.assetUrl(repo, asset.id), dest, {
+    await http.download(assetSrc(cred, asset), dest, {
       token: cred.token, headers: github.assetHeaders(userAgent), maxBytes: (asset.size || 0) + 1024 * 1024,
       onProgress,
     });
@@ -175,7 +186,7 @@ function createUpdater({ app, dialog, shell, safeStorage, dataDir, send, getWind
 
   async function fetchText(cred, asset) {
     if (asset.size > 1024 * 1024) throw new Error(`${asset.name} is unexpectedly large`);
-    return http.getText(github.assetUrl(repo, asset.id), { token: cred.token, headers: github.assetHeaders(userAgent), limit: 1024 * 1024 });
+    return http.getText(assetSrc(cred, asset), { token: cred.token, headers: github.assetHeaders(userAgent), limit: 1024 * 1024 });
   }
 
   async function checkSha256(file, sums, name) {
@@ -192,8 +203,7 @@ function createUpdater({ app, dialog, shell, safeStorage, dataDir, send, getWind
 
   /** The credential source that worked for the last check (tokens re-read, never cached). */
   async function credentialFor(source) {
-    const all = await credentials();
-    return all.find(c => c.source === source) || all[all.length - 1];
+    return (SOURCES.includes(source) && await credential(source)) || credential('anonymous');
   }
 
   async function confirm(message, detail, ok) {
@@ -270,6 +280,14 @@ function createUpdater({ app, dialog, shell, safeStorage, dataDir, send, getWind
         fs.rmSync(file, { force: true });
         app.relaunch({ execPath: info.detail.file, args: [] });
         app.quit();
+      } else if (info.kind === 'linux-dir') {
+        // A per-user unpacked install (~/.local/opt/Prompter): unpack the verified tarball next
+        // to it and swap the folders, then start the same path again.
+        state.phase = 'installing'; emit();
+        await install.replaceLinuxDir(file, info.detail.dir, { exeName: path.basename(process.execPath) });
+        fs.rmSync(file, { force: true });
+        app.relaunch();
+        app.quit();
       } else if (info.kind === 'deb' || info.kind === 'rpm') {
         const argv = install.packageInstallArgv(info.kind, file);
         if (!argv) throw new Error(`No package manager found to install ${sel.installer.name}.`);
@@ -322,6 +340,8 @@ function createUpdater({ app, dialog, shell, safeStorage, dataDir, send, getWind
           if (!CHANNELS.includes(p.channel)) throw new Error('Unknown channel');
           recheck = p.channel !== settings.channel;
           settings.channel = p.channel;
+          // The offer from the other channel no longer applies.
+          if (recheck && !['downloading', 'verifying', 'installing'].includes(state.phase)) { state.available = null; state.release = null; if (state.phase === 'available') state.phase = 'idle'; }
         }
         if (p.autoCheck != null) settings.autoCheck = !!p.autoCheck;
         saveSettings(); schedule();

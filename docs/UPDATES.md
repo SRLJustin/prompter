@@ -1,9 +1,8 @@
 # Updates
 
-The desktop app updates itself from the GitHub Releases of `roe69/prompter`. The same code
-works while the repository is private (for the owner and anyone given read access) and after
-it goes public (for everyone, without signing in). No code change is needed when it goes
-public.
+The desktop app updates itself from the GitHub Releases of `roe69/prompter`. The repository is
+public, so updates need no sign-in and no token. A token (or a `gh` login) is only a fallback:
+for a private fork set with `PROMPTER_UPDATE_REPO`, or when GitHub's anonymous rate limit is hit.
 
 The code is in `electron/updater/`. Its rules (picking assets, comparing versions, parsing
 checksums, handling auth on redirects) are pure functions tested by `test/updater.test.js`.
@@ -21,24 +20,36 @@ checksums, handling auth on redirects) are pure functions tested by `test/update
   Errors are shown in plain words. **Retry** tries again.
 - **Settings > Updates** shows:
   - the installed version and how it was installed
-  - the channel
+  - the update channel
   - automatic checks on or off
-  - where GitHub access comes from (saved token, GitHub CLI, or anonymous)
-  - a field to save or remove a token
+  - where GitHub access comes from (anonymous, saved token, or GitHub CLI)
+  - a field to save a token, shown only when an anonymous check got 404/401 (private
+    repository) or hit the rate limit, or when a token is already saved (to remove it)
   - the result of the last check
 
 ## Channels
 
+**Settings > Updates > Update channel**, saved in `<data dir>/updater/settings.json`:
+
 | Setting | Offers |
 | --- | --- |
-| Automatic (default) | Stable releases once the repository has at least one. Until then, pre-releases. |
-| Stable | Only releases with **Set as a pre-release** unticked and no `-suffix` in the tag. |
-| Pre-release | The highest version of any kind. |
+| Latest release (default) | The highest release with **Set as a pre-release** unticked and no `-suffix` in the tag. |
+| Prerelease | The highest version of any kind, so the newest build of `main`. |
 
-`build-all.yml` publishes every build as a pre-release, so today every release is a
-pre-release. With a plain "Stable" default, nobody would be offered anything. The Automatic
-default switches to stable releases by itself once you publish the first one: untick **Set as
-a pre-release** on GitHub.
+`build-all.yml` publishes:
+
+- a **pre-release** `v<next>-pre<run number, 6 digits>` (for example `v0.1.1-pre000123`) on
+  every push to `main`. `<next>` is `package.json`'s version, or its next patch once that
+  version has a stable release, so a pre-release always sorts above the last stable release.
+  The fixed-width number keeps semver and Squirrel's NuGet ordering the same.
+- a **release** `v<version>` when a tag `v<version>` matching `package.json` is pushed, or from
+  a manual run with channel `release`. It is marked latest.
+
+Every build carries the version of the release it goes into (`npm pkg set version=...` in each
+build job), so `app.getVersion()` and the tag compare exactly. `prune-releases.yml` deletes all
+but the newest 5 pre-releases (release and tag).
+
+Settings files from older versions may hold `auto` or `stable`; both read as Latest release.
 
 Versions compare by Semantic Versioning against `app.getVersion()`. Tags may have a leading
 `v`. Drafts and tags that are not semantic versions are ignored. The highest version wins, not
@@ -57,29 +68,35 @@ the newest by date.
 The updater uses the REST API only:
 
 - `GET https://api.github.com/repos/{repo}/releases?per_page=50` lists the releases.
-- `GET https://api.github.com/repos/{repo}/releases/assets/{id}` with
-  `Accept: application/octet-stream` downloads an asset. GitHub answers with a redirect to a
-  pre-signed URL on `*.githubusercontent.com`.
+- Anonymous downloads use the asset's `browser_download_url`
+  (`https://github.com/{repo}/releases/download/{tag}/{name}`, checked to be exactly that),
+  which does not count against the API rate limit.
+- With a token, `GET https://api.github.com/repos/{repo}/releases/assets/{id}` with
+  `Accept: application/octet-stream` downloads an asset.
+
+Either way GitHub answers with a redirect to a pre-signed URL on `*.githubusercontent.com`.
 
 ## Private and public repositories
 
-Credentials are tried in this order. If one is rejected (401, 403, or 404), the next one is
-tried:
+Credentials are tried in this order. If one is rejected (401, 403, 404 or a rate limit), the
+next one is tried:
 
-1. **A token saved in Settings.** It is encrypted with Electron `safeStorage` (Keychain on
+1. **Anonymous.** Enough for the public repository. It is limited to 60 API requests an hour
+   per IP address, which is plenty for one check every 6 hours.
+2. **A token saved in Settings.** It is encrypted with Electron `safeStorage` (Keychain on
    macOS, DPAPI on Windows, the Secret Service keyring on Linux) and stored in
    `<data dir>/updater/github-token.bin`. If Linux has no keyring, safeStorage would only use a
    built-in key, so Prompter refuses to save the token and points you to `gh` instead.
-2. **The GitHub CLI login.** Prompter runs `gh auth token --hostname github.com` with an
+3. **The GitHub CLI login.** Prompter runs `gh auth token --hostname github.com` with an
    argument array, never through a shell. This only works when `gh` is installed and signed in.
-3. **Anonymous.** This works once the repository is public. It is limited to 60 API requests an
-   hour per IP address, which is plenty for one check every 6 hours.
 
-A private repository returns 404 to anyone without access. If the anonymous request gets a 404,
-the UI says: "Sign in to GitHub (gh auth login) or add a token in Settings to receive updates".
-If a signed-in source gets a 404, the UI says that account can't see the repository.
+A private repository returns 404 to anyone without access. If the anonymous request gets a 404
+or 401 and nothing else works, the UI says: "The update repository is private or missing. Sign
+in to GitHub (gh auth login) or add a token in Settings to receive updates", and Settings shows
+the token field. If a signed-in source gets a 404, the UI says that account can't see the
+repository.
 
-### Giving someone access while the repository is private
+### Updating from a private repository (a fork)
 
 1. Give their GitHub account read access to `roe69/prompter`: **Settings > Collaborators**, or
    a team with Read.
@@ -90,8 +107,7 @@ If a signed-in source gets a 404, the UI says that account can't see the reposit
      Read-only**. Then paste it into **Settings > Updates > GitHub token**. A classic token
      with the `repo` scope also works, but it grants much more than needed.
 
-When the repository goes public, these users keep working, and everyone else gets updates
-anonymously.
+A saved token is ignored while anonymous requests work.
 
 ## Integrity
 
@@ -119,7 +135,8 @@ write access to the repository.
 | Windows, anything else | Downloads and verifies `PrompterInstaller[-arm64].exe`, then runs it once Prompter has exited. Squirrel's Setup installs the update and starts it. |
 | Linux AppImage (`$APPIMAGE` set, and Prompter running from inside `$APPDIR`) | Downloads `PrompterInstaller[-arm64].AppImage` and copies it to a hidden file in the same folder. It sets mode 755, calls `fsync`, and then `rename()`s it over the old file, which is atomic. Prompter then relaunches. If the folder is read-only, you get an error asking you to replace the file yourself. |
 | Linux `.deb` / `.rpm` (`dpkg-query -S` or `rpm -qf` owns the executable) | Downloads and verifies the matching package. A dialog shows the exact command. After you confirm, Prompter runs `pkexec apt-get install -y --no-install-recommends <file>`, or falls back to `dpkg -i`. For RPM it runs `pkexec dnf install -y <file>`, or falls back to `zypper` or `rpm -U`. Prompter relaunches on success. A dismissed polkit dialog (exit 126/127) is reported as "not granted". |
-| Linux, other (unpacked tree) | **Download** opens the release page. |
+| Linux, unpacked tree the user owns and can write (for example `~/.local/opt/Prompter`, no root) | Downloads and verifies `PrompterInstaller[-arm64].tar.gz` (the unpacked tree at its root). Unpacks it with `tar --no-same-owner` into a hidden sibling folder, checks it holds the executable and `resources/app.asar`, then swaps the folders with two `rename()`s (the old folder is put back if the second fails) and deletes the old one. Prompter relaunches from the same path. |
+| Linux, other unpacked tree (root-owned or read-only) | **Download** opens the release page. |
 | macOS `.app` in a writable folder | Downloads and verifies `PrompterInstaller[-arm64].dmg` and asks you to confirm. Then a detached `/bin/sh` helper takes the PID, DMG and bundle path as arguments and waits for Prompter to quit. It attaches the DMG with `hdiutil` (`-nobrowse -readonly`) and copies the new app next to the old one with `ditto`. It swaps the two with `mv` (restoring the old app if the swap fails), detaches the DMG, clears quarantine and opens the new app. If any step fails, it opens the DMG instead. The helper logs to `<data dir>/updater/download/install-update.log`. |
 | macOS, read-only or translocated app (for example run from the DMG or Downloads) | Opens the verified DMG and asks you to drag Prompter to Applications. |
 | Running from source | Checks and shows the banner. **Download** opens the release page. Update with `git pull`. |
@@ -137,7 +154,7 @@ exact names:
 - `squirrel-x64-RELEASES`, `squirrel-arm64-RELEASES`
 - `squirrel-x64-Prompter-<version>-full.nupkg`, `squirrel-arm64-Prompter-<version>-full.nupkg`
   (Forge's Squirrel maker output, renamed per arch because both arches use the same names)
-- `PrompterInstaller[-arm64].dmg`, `.AppImage`, `.deb`, `.rpm`
+- `PrompterInstaller[-arm64].dmg`, `.AppImage`, `.deb`, `.rpm`, `.tar.gz`
 - `sha256sums.txt`, which covers all of the above
 
 The build makes full packages only. Squirrel delta packages would need the previous release's
@@ -167,6 +184,6 @@ packages at build time (`remoteReleases`), so they are not built.
 - `npm test` runs `test/updater.test.js`. It covers semver order, channel picking, asset names
   against `build-all.yml`, RELEASES and checksum parsing, auth stripping on redirects, error
   messages, the signature subject rule, the token store, the `gh` argv, the package-manager
-  argv and AppImage replacement.
+  argv, AppImage replacement and the in-place swap of an unpacked Linux folder.
 - To try it against a fork, set `PROMPTER_UPDATE_REPO=you/prompter-fork` and publish a
   pre-release there with the asset names above.
