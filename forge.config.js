@@ -123,6 +123,19 @@ module.exports = {
     },
   ],
   hooks: {
+    // node-pty's npm tarball ships prebuilds/darwin-*/spawn-helper as 0644, so every macOS
+    // terminal failed with "posix_spawnp failed". Make the helper executable in the copied app
+    // before asar packing (the unpacked copy keeps the mode).
+    packageAfterCopy: async (_forgeConfig, buildPath) => {
+      const fs = require('fs');
+      const pre = path.join(buildPath, 'node_modules', 'node-pty', 'prebuilds');
+      const dirs = fs.existsSync(pre) ? fs.readdirSync(pre).map(d => path.join(pre, d)) : [];
+      dirs.push(path.join(buildPath, 'node_modules', 'node-pty', 'build', 'Release'));
+      for (const d of dirs) {
+        const helper = path.join(d, 'spawn-helper');
+        if (fs.existsSync(helper)) fs.chmodSync(helper, 0o755);
+      }
+    },
     postMake: async (forgeConfig, makeResults) => {
       for (const result of makeResults) {
         if (result.platform !== 'win32') continue;
