@@ -89,3 +89,16 @@ test('prefs validate and merge the cost chip mode and sidebar order', async () =
   r = await call('POST', '/api/prefs', { sessionOrder: { '/p': ['b', 'a'], '__pinned': null } });
   assert.deepStrictEqual(r.json.sessionOrder, { '/p': ['b', 'a'] });
 });
+
+test('prefs validate and clear sidebar widths and the right sidebar state', async () => {
+  const { call } = setup();
+  assert.strictEqual((await call('POST', '/api/prefs', { sideWidth: 20 })).status, 400);
+  assert.strictEqual((await call('POST', '/api/prefs', { rightWidth: 'wide' })).status, 400);
+  assert.strictEqual((await call('POST', '/api/prefs', { rightSidebar: 'maybe' })).status, 400);
+  let r = await call('POST', '/api/prefs', { sideWidth: 333.4, rightWidth: 500, rightOpen: 1, rightSidebar: 'hide' });
+  assert.strictEqual(r.status, 200);
+  assert.deepStrictEqual([r.json.sideWidth, r.json.rightWidth, r.json.rightOpen, r.json.rightSidebar], [333, 500, true, 'hide']);
+  r = await call('POST', '/api/prefs', { sideWidth: null });
+  assert.ok(!('sideWidth' in r.json));
+  assert.strictEqual(r.json.rightWidth, 500);
+});

@@ -1361,6 +1361,7 @@ function renderSettings() {
       <div class="sgrid" style="margin-bottom:10px"><label>Terminal folder trust</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="autoTrust" ${S.prefs?.autoTrust !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Treat folders you open from Prompter as trusted, so the terminal doesn’t ask again<br><span class="note">Same as answering “Yes, I trust this folder” in the CLI. Chat already runs there without asking.</span></span></label></div>
       <div class="sgrid" style="margin-bottom:10px"><label>Built-in tools</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="mcpServer" ${S.prefs?.mcpServer !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Give sessions Prompter’s tools: browser pane, terminal pane and notifications<br><span class="note">Added to every chat turn and Terminal view as the MCP server “prompter”, next to your own MCP servers. Applies to turns started after the change.</span></span></label></div>
       <div class="sgrid" style="margin-bottom:10px"><label>Unpin sessions after</label><div style="display:flex;gap:8px;align-items:center"><input class="fi" id="unpinHours" type="number" min="0" step="1" style="width:110px" value="${esc(S.prefs?.unpinAfterHours ?? 24)}"><span class="note">hours without activity (0 = never)</span></div></div>
+      ${window.Resize ? Resize.settingsRow() : ''}
       <div class="acctrow"><div class="note">Prompter’s own state (pins, archive, model checks, usage) is in ${esc(APP ? tilde(APP.paths.state) : 'state.json')}. Run options live in this window.</div><span class="sp"></span><button class="pill" id="setRecheck">${icon('refresh')}Check model access</button></div></section>
     ${BRIDGE?.updates ? '<section id="updSection"></section>' : ''}`;
   if (window.renderUpdatesSection) window.renderUpdatesSection();
@@ -1884,7 +1885,7 @@ document.addEventListener('keydown', e => {
   }
   const mod = e.ctrlKey || e.metaKey;
   if (mod && !inTerm && e.key.toLowerCase() === 'k') { e.preventDefault(); newSession(); }
-  if (mod && !inTerm && !e.shiftKey && e.key.toLowerCase() === 'b') { e.preventDefault(); setCollapsed(!document.body.classList.contains('collapsed')); }
+  if (mod && !inTerm && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b') { e.preventDefault(); setCollapsed(!document.body.classList.contains('collapsed')); }
   if (mod && e.key === '`') { e.preventDefault(); if (S.view === 'term') setView('chat'); else if (S.term && !S.term.done) setView('term'); else openTerminal(); }
 });
 window.addEventListener('resize', () => { if (S.view === 'term' && S.doFit) S.doFit(); });

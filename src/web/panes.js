@@ -243,21 +243,17 @@
   })();
 
   // ========================================================== browser pane
-  const B = { tabs: [], activeId: null, resizing: false };
+  const B = { tabs: [], activeId: null };
   const browserHost = $('#browserHost');
   const browserOpen = () => document.body.classList.contains('browseropen');
 
-  function setBrowserWidth(px) {
-    const w = Math.max(280, Math.min(Math.round(px), Math.round(innerWidth * 0.8)));
-    document.documentElement.style.setProperty('--browserW', w + 'px');
-  }
-
   // The native view always paints above the page, so hide it whenever something of ours has to
-  // show on top (dialogs) or while the divider is dragged (the view would swallow the pointer).
+  // show on top (dialogs). The pane's width belongs to the right sidebar (resize.js); while its
+  // divider is dragged the view follows the new bounds live (ResizeObserver below).
   function syncBrowserView() {
     if (!bridge) return;
     const r = browserHost.getBoundingClientRect();
-    const blocked = B.resizing || $$('.modal.on').length > 0;
+    const blocked = $$('.modal.on').length > 0;
     bridge.browser.setLayout({
       open: browserOpen(),
       visible: browserOpen() && !blocked && r.width > 0 && r.height > 0,
@@ -340,14 +336,6 @@
     });
     $('#browserTabs').addEventListener('auxclick', e => { const el = e.target.closest('.ptab'); if (el && e.button === 1) bridge.browser.close(el.dataset.id); });
 
-    let startX = 0, startW = 0;
-    dragResize($('#browserResizer'), 'v', {
-      onStart: () => { B.resizing = true; startX = 0; startW = $('#browserPane').getBoundingClientRect().width; syncBrowserView(); },
-      onMove: e => { if (!startX) startX = e.clientX; setBrowserWidth(startW + (startX - e.clientX)); },
-      onEnd: () => { B.resizing = false; store.set('prompter.browserW', $('#browserPane').getBoundingClientRect().width); syncBrowserView(); },
-    });
-    const w = store.get('prompter.browserW', null);
-    if (w) setBrowserWidth(w);
     new ResizeObserver(() => syncBrowserView()).observe(browserHost);
     window.addEventListener('resize', syncBrowserView);
     const mo = new MutationObserver(syncBrowserView);

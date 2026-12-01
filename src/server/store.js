@@ -16,7 +16,9 @@ const DEFAULTS = () => ({ rateLimit: null, pins: [], pinnedAt: {}, archived: [],
 // Prompter's built-in MCP tools (browser pane, terminal pane, notifications; docs/MCP.md).
 // costShow: what the conversation-cost chip shows (same values as cacheWarn). groupOrder /
 // sessionOrder: the sidebar's drag-and-drop order (group keys; session ids per group key).
-const DEFAULT_PREFS = { mcpServer: true, unpinAfterHours: 24, autoTrust: true, theme: 'roelite', mode: 'system', cacheWarn: 'both', costShow: 'both', groupOrder: [], sessionOrder: {}, confirmAboveTokens: 50000, editorCommand: '', searchEngineUrl: 'https://duckduckgo.com/?q=', showDevItems: false };
+// sideWidth / rightWidth: dragged sidebar widths in CSS px (absent = default). rightOpen: the
+// right sidebar's last state; rightSidebar: 'last' (restore it), 'show' or 'hide' at startup.
+const DEFAULT_PREFS = { mcpServer: true, unpinAfterHours: 24, autoTrust: true, theme: 'roelite', mode: 'system', cacheWarn: 'both', costShow: 'both', groupOrder: [], sessionOrder: {}, confirmAboveTokens: 50000, editorCommand: '', searchEngineUrl: 'https://duckduckgo.com/?q=', showDevItems: false, rightOpen: false, rightSidebar: 'last' };
 
 function createStore(dataDir) {
   const file = path.join(dataDir, 'state.json');

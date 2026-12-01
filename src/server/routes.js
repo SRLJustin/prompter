@@ -17,6 +17,7 @@ const STATIC = {
   '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/panes.js': ['panes.js', 'text/javascript; charset=utf-8'],
+  '/resize.js': ['resize.js', 'text/javascript; charset=utf-8'],
   '/theme.js': ['theme.js', 'text/javascript; charset=utf-8'],
   '/updates.js': ['updates.js', 'text/javascript; charset=utf-8'],
   '/helpers.js': ['helpers.js', 'text/javascript; charset=utf-8'],
@@ -315,6 +316,19 @@ function createRouter(ctx) {
         const h = Number(b.unpinAfterHours);
         if (!(h >= 0 && h <= 24 * 365)) return json(res, 400, { error: 'hours must be 0 or more' });
         store.state.prefs.unpinAfterHours = h;
+      }
+      // Sidebar widths in CSS px (null = back to the default) and the right sidebar's state.
+      for (const k of ['sideWidth', 'rightWidth']) {
+        if (!(k in b)) continue;
+        if (b[k] === null) { delete store.state.prefs[k]; continue; }
+        const n = Number(b[k]);
+        if (!(Number.isFinite(n) && n >= 100 && n <= 5000)) return json(res, 400, { error: `${k} must be between 100 and 5000` });
+        store.state.prefs[k] = Math.round(n);
+      }
+      if (b.rightOpen != null) store.state.prefs.rightOpen = !!b.rightOpen;
+      if (b.rightSidebar != null) {
+        if (!['last', 'show', 'hide'].includes(b.rightSidebar)) return json(res, 400, { error: 'rightSidebar must be last, show or hide' });
+        store.state.prefs.rightSidebar = b.rightSidebar;
       }
       store.save();
       return json(res, 200, store.state.prefs);

@@ -40,6 +40,7 @@ function buildMenu({ send, openDataDir, checkForUpdates }) {
       submenu: [
         cmd('Terminal Pane', 'CmdOrCtrl+J', 'toggle-terminal'),
         cmd('Browser Pane', 'CmdOrCtrl+Shift+B', 'toggle-browser'),
+        cmd('Right Sidebar', 'CmdOrCtrl+Alt+B', 'toggle-right-sidebar'),
         { type: 'separator' },
         { role: 'reload' },
         { role: 'forceReload' },
