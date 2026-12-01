@@ -7,6 +7,22 @@
 //   { onData(cb(Buffer)), onExit(cb(code)), write(str), resize(cols, rows), kill(), pid, process? }
 
 let nodePty = null, nodePtyError = null;
+// node-pty's Windows kill() forks conpty_console_list_agent with child_process.fork, which
+// Electron refuses while the RunAsNode fuse is off (an unhandled rejection, and the shell's
+// child processes are left running). Route exactly that fork to an Electron utility process.
+if (process.platform === 'win32' && process.versions.electron) {
+  const cp = require('child_process');
+  const origFork = cp.fork;
+  cp.fork = function (modulePath, args, opts) {
+    if (typeof modulePath === 'string' && /conpty_console_list_agent(\.js)?$/.test(modulePath)) {
+      const { utilityProcess } = require('electron');
+      const child = utilityProcess.fork(require.resolve('./conpty-list-agent'), (args || []).map(String), { stdio: 'ignore' });
+      const agent = { on: (ev, cb) => { child.on(ev, cb); return agent; }, kill: () => child.kill() };
+      return agent;
+    }
+    return origFork.apply(this, arguments);
+  };
+}
 try { nodePty = require('node-pty'); } catch (e) { nodePty = null; nodePtyError = e; }
 
 function viaNodePty({ file, args, verbatim, cwd, env, cols, rows }) {

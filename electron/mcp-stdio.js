@@ -122,9 +122,17 @@ function runFromElectron(app) {
   app.on('window-all-closed', () => {});
   const cleanup = () => { try { fs.rmSync(scratch, { recursive: true, force: true }); } catch {} };
   process.stdout.on('error', () => { cleanup(); app.exit(0); });
-  runBridge({ resolveEndpoint: endpointResolver(dataDir), input: process.stdin, output: process.stdout, log: m => process.stderr.write(`[prompter --mcp] ${m}\n`) })
+  // Electron's main process on Windows is a GUI-subsystem program: process.stdin there does not
+  // reliably deliver data from a pipe. Read and write the inherited handles directly instead.
+  const { Writable } = require('stream');
+  const win = process.platform === 'win32';
+  const input = win ? fs.createReadStream(null, { fd: 0, autoClose: false }) : process.stdin;
+  const output = win
+    ? new Writable({ write(chunk, _enc, cb) { fs.write(1, chunk, err => cb(err)); } })
+    : process.stdout;
+  runBridge({ resolveEndpoint: endpointResolver(dataDir), input, output, log: m => process.stderr.write(`[prompter --mcp] ${m}\n`) })
     // Flush the last replies (stdout to a pipe is asynchronous) before exiting.
-    .then(() => { cleanup(); process.stdout.write('', () => app.exit(0)); });
+    .then(() => { cleanup(); output.write('', () => app.exit(0)); });
 }
 
 module.exports = { runBridge, runFromElectron, endpointResolver };
