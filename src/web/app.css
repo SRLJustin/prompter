@@ -780,5 +780,29 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { box-shadow: 
 .ghead[draggable="true"] { cursor: grab; }
 .ghead[draggable="true"]:active { cursor: grabbing; }
 
+/* Compact sidebar footer: one row - Chat/Terminal icons, plan usage as thin bars, account. */
+#sidefoot { flex-direction: row; align-items: center; gap: 8px; padding: 7px 8px; min-height: 0; }
+#sidefoot .viewseg { flex: none; padding: 2px; gap: 2px; }
+#sidefoot .viewseg button { flex: none; width: 28px; height: 26px; padding: 0; }
+#sidefoot .viewseg svg { width: 15px; height: 15px; }
+.limwrap { flex: 1; min-width: 0; }
+.limwrap[hidden] { display: block; visibility: hidden; }
+#limits { width: 100%; display: flex; flex-direction: column; gap: 2px; padding: 3px 6px; border-radius: var(--pr-radius-sm); font-size: 10.5px; line-height: 1.25; text-align: left; color: var(--text2); }
+#limits:hover, #limits.open { background: var(--hover); color: var(--text); }
+.lmini { display: grid; grid-template-columns: minmax(0, auto) 1fr 30px; align-items: center; gap: 6px; }
+.lmini.empty { display: block; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lmini .ln { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 70px; color: var(--muted); }
+.lmini.active .ln { color: var(--text2); }
+.lmini .lbar { height: 3px; border-radius: 3px; background: var(--active); overflow: hidden; min-width: 20px; }
+.lmini .lbar span { display: block; height: 100%; background: var(--gold); border-radius: 3px; }
+.lmini .lbar span.warm { background: var(--warn); } .lmini .lbar span.hot { background: var(--err); }
+.lmini .lp { text-align: right; font-variant-numeric: tabular-nums; font-weight: 500; color: var(--text2); }
+#limitsPop { min-width: 270px; left: -72px; padding: 10px 12px; font-size: 12px; }
+#limitsPop .lh { display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; margin-bottom: 6px; }
+#account { flex: none; gap: 2px; padding: 0; }
+#account .avatar { width: 26px; height: 26px; border-radius: var(--pr-radius-pill); display: grid; place-items: center; background: var(--accentSoft); color: var(--accentText); font-size: 12px; font-weight: 600; }
+#account .avatar:hover { box-shadow: var(--focus); }
+#account .iconbtn { width: 28px; height: 28px; }
+
 /* Conversation cost menu: the total row. */
 .ctab tr.total td { border-top: 1px solid var(--border); font-weight: 500; }

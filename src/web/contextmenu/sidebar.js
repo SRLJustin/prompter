@@ -234,7 +234,7 @@
     return ws.map(w => `${w.label}: ${Math.round(w.percent || 0)}%${w.resetsAt ? ', ' + until(w.resetsAt) : ''}`).join('\n');
   }
   CM.register('limits', {
-    priority: 50, match: t => t.closest('#limits'), label: 'Plan usage',
+    priority: 50, match: t => t.closest('#limits, #limitsPop'), label: 'Plan usage',
     build: () => [
       { id: 'refresh', label: 'Refresh now', icon: 'refresh', run: () => { loadLimits(); loadPlan(true); if (S.current && !S.runId) loadContext(S.current, true); } },
       { id: 'copy', label: 'Copy usage summary', icon: 'copy', enabled: !!usageSummary(), hint: 'No usage yet', run: () => copyText(usageSummary(), 'usage') },

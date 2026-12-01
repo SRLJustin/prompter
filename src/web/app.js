@@ -411,21 +411,38 @@ function limitRow(w, title) {
   return `<div class="lim${w.active ? ' active' : ''}"${title ? ` title="${esc(title)}"` : ''}><span class="ln">${esc(w.label)}${w.active ? '<i class="ldot" title="The limit that applies right now"></i>' : ''}</span><span class="lp">${pct}%</span><div class="lbar"><span style="width:${Math.min(100, pct)}%" class="${pct >= 90 ? 'hot' : pct >= 70 ? 'warm' : ''}"></span></div><span class="lr">${esc(until(w.resetsAt))}</span></div>`;
 }
 // Both sources are already 0..100 (the server normalizes on ingest), so percents are never rescaled here.
+// The footer shows each window as one compact line (short label, thin bar, %); the full rows with
+// reset times and calibration are in the popover (#limitsPop, opened by clicking the summary).
+const usageWindows = () => { const plan = S.plan?.limits?.length ? S.plan : null; return { plan, ws: plan ? plan.limits : (S.limits?.windows || []), at: plan ? plan.at : S.limits?.at }; };
+const shortLabel = w => String(w.label || w.short || '').replace(/^Current\s+/i, '').replace(/\s*\(.*\)$/, '') || '?';
 function renderLimits() {
-  const plan = S.plan?.limits?.length ? S.plan : null;
-  const ws = plan ? plan.limits : (S.limits?.windows || []);
-  const at = plan ? plan.at : S.limits?.at;
+  const { ws } = usageWindows(), el = $('#limits');
+  const cls = pct => pct >= 90 ? 'hot' : pct >= 70 ? 'warm' : '';
+  el.innerHTML = ws.length ? ws.slice(0, 3).map(w => {
+    const pct = Math.round(w.percent || 0);
+    return `<span class="lmini${w.active ? ' active' : ''}"><span class="ln">${esc(shortLabel(w))}</span><span class="lbar"><span style="width:${Math.min(100, pct)}%" class="${cls(pct)}"></span></span><span class="lp">${pct}%</span></span>`;
+  }).join('') : '<span class="lmini empty">Usage appears after a reply</span>';
+  el.title = ws.length ? ws.map(w => `${w.label}: ${Math.round(w.percent || 0)}%${w.resetsAt ? ', ' + until(w.resetsAt) : ''}`).join('\n') + '\nClick for details' : 'Plan usage';
+  $('.limwrap').hidden = CFG.showLimits === false;
+  if (menuOpen('limitsPop')) renderLimitsPop();
+}
+function renderLimitsPop() {
+  const { plan, ws, at } = usageWindows();
   let html = `<div class="lh"><span>Plan usage</span><span>${at ? 'updated ' + ago(at) + (ago(at) === 'now' ? '' : ' ago') : ''}</span></div>`;
   if (!ws.length) html += `<div class="note">Appears after your next reply.</div>`;
   for (const w of ws) html += limitRow(w, plan ? (w.usdPerPercent ? `≈${money(w.usdPerPercent)} of API-priced use per 1%` : 'Calibrating: needs a few percent of use in this window') : '');
-  $('#limits').innerHTML = html;
-  $('#limits').hidden = CFG.showLimits === false;
+  if (plan) html += `<div class="note" style="margin-top:6px">${ws.map(w => `${esc(w.label)}: ${w.usdPerPercent ? `≈${money(w.usdPerPercent)} per 1%` : 'calibrating'}`).join(' · ')}</div>`;
+  $('#limitsPop').innerHTML = html;
 }
 function renderAccount() {
   const a = S.auth?.json;
-  $('#account').innerHTML = `<div class="who"><b>${esc(a?.email || (S.auth ? 'Not signed in' : '…'))}</b><span>${esc([S.catalog?.subscriptionType, a?.authMethod].filter(Boolean).join(' · '))}</span></div>
+  const email = a?.email || (S.auth ? 'Not signed in' : '…');
+  const sub = [S.catalog?.subscriptionType, a?.authMethod].filter(Boolean).join(' · ');
+  const initial = (a?.email || '?').trim()[0]?.toUpperCase() || '?';
+  $('#account').innerHTML = `<button class="avatar" id="acctAvatar" title="${esc(email + (sub ? '\n' + sub : '') + '\nClick for account settings')}" aria-label="Account: ${esc(email)}">${esc(initial)}</button>
     <button class="iconbtn" id="acctSettings" title="Settings">${icon('gear')}</button>`;
   $('#acctSettings').onclick = openSettings;
+  $('#acctAvatar').onclick = openSettings;
 }
 function setCollapsed(c) {
   if (innerWidth <= 760) { document.body.classList.toggle('sideopen', !c); return; }
@@ -797,8 +814,8 @@ function renderSetup() {
 $('#newBtn').onclick = () => newSession();
 
 // ============================================================ menus (dropups)
-const MENUS = ['folderMenu', 'instrMenu', 'costMenu', 'ctxMenu', 'permMenu', 'modelMenu'];
-const RENDER = {};
+const MENUS = ['folderMenu', 'instrMenu', 'costMenu', 'ctxMenu', 'permMenu', 'modelMenu', 'limitsPop'];
+const RENDER = { limitsPop: renderLimitsPop };
 function menuOpen(id) { return $('#' + id).classList.contains('on'); }
 function closeMenus(except) {
   for (const id of MENUS) if (id !== except) { $('#' + id).classList.remove('on'); $('#' + id).previousElementSibling?.classList.remove('open'); }
@@ -827,7 +844,7 @@ for (const id of MENUS) {
   btn.addEventListener('click', e => { e.stopPropagation(); toggleMenu(id); });
   $('#' + id).addEventListener('click', e => e.stopPropagation());
 }
-document.addEventListener('click', e => { if (!e.target.closest('.menu') && !e.target.closest('.pill')) closeMenus(); });
+document.addEventListener('click', e => { if (!e.target.closest('.menu') && !e.target.closest('.pill') && !e.target.closest('#limits')) closeMenus(); });
 
 // ---------- folder ----------
 function syncFolder() {
