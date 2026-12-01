@@ -10,7 +10,7 @@ contains no colour values. `test/themes.test.js` enforces this.
 - **Mode**: System / Dark / Light. Only themes with both variants (Claude, Solarized) use it; the
   others have one variant and Settings shows the Mode switch as fixed to it.
 
-Both are stored in the server's prefs (`state.json`: `theme`, `mode`), so every window agrees.
+Both are stored in the back end's prefs (`state.json`: `theme`, `mode`), so every window agrees.
 `src/web/theme.js` runs in `<head>` and sets `<html data-theme="<id>" data-mode="dark|light">`
 before the first paint (it keeps a copy of the last choice in browser storage for that). In the
 desktop app it also tells the main process, which sets the window background and the native title
@@ -32,7 +32,7 @@ bar (`nativeTheme.themeSource`) to match. Open terminals are recoloured live.
    `[data-theme="ocean"][data-mode="dark"] { ... }` and `[data-theme="ocean"][data-mode="light"] { ... }`.
    Set `color-scheme` to the variant.
 
-3. Nothing else to register: the server validates the Theme setting against `THEMES`
+3. Nothing else to register: the back end validates the Theme setting against `THEMES`
    in `theme.js`, and Settings lists every entry.
 
 4. Run `npm test`. It checks that every variant has a block, the block defines every required

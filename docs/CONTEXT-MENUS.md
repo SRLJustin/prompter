@@ -10,7 +10,7 @@ Every object in Prompter that you can act on has a right-click menu. The first i
 | Shift+F10 or the ContextMenu key | The focused element: sidebar sessions, messages (`role="article"`), code blocks, tool rows, tabs |
 | Long-press | Touch screens (Chromium's own long-press, with a 550 ms fallback timer) |
 | `...` / `+` buttons | Sidebar sessions (`...`), the composer's insert menu (`+`) |
-| Shift+right-click | Escape hatch: the browser's own menu in web mode; in the desktop app, Inspect element in development builds or with the `showDevItems` pref |
+| Shift+right-click | Escape hatch: Inspect element in development builds or with the `showDevItems` pref |
 
 Inside a menu: Up/Down, Home/End, Right opens a submenu, Left closes it, Enter/Space activates, Escape closes one level (focus returns to the invoking element), Tab closes, letters jump to the next item that starts with them.
 
@@ -33,7 +33,7 @@ Inside a menu: Up/Down, Home/End, Right opens a submenu, Left closes it, Enter/S
 ```
 
 - Items that make no sense for the object are hidden (`visible: false`); items that apply but can't run right now are disabled with a `hint` (shown as the tooltip, and as a toast when chosen).
-- `electronOnly` items are hidden in web mode, never shown disabled.
+- `electronOnly` items need the desktop bridge (`window.prompter`); they are hidden, never shown disabled, if it is missing.
 - `accel` is display only and must name a shortcut that really works in that place. `Mod` is Ctrl, or Cmd on macOS.
 - `submenu` can be a function (built when opened, may be async).
 - `confirm` (object or function returning one, or null for no confirmation) shows the in-app confirmation dialog first.
@@ -65,8 +65,6 @@ The DOM menu is used everywhere it can be drawn. Native Electron menus are used 
 
 Items cross the bridge as plain data and are validated in the main process (types, label and id length, accelerator characters, depth 3, 80 items per level). The main process never runs an action named by the page: it returns the chosen item's id and the renderer runs it.
 
-In web mode editable fields keep the browser's own menu (with its spellcheck); the composer's extras are on the `+` button.
-
 ## Safety
 
 | Action | Treatment |
@@ -78,9 +76,9 @@ In web mode editable fields keep the browser's own menu (with its spellcheck); t
 | Paste into terminal | Uses bracketed paste; several lines into a shell ask first |
 | Close or kill a terminal tab with a program running | Confirm naming the program |
 | Switch to Bypass permissions, or make it the default | Confirm |
-| Open with default app | Never for executables or scripts (exec bit, or `.exe .bat .cmd .ps1 .js .sh .app .desktop ...`): the server and the desktop main process both refuse and reveal the file instead |
+| Open with default app | Never for executables or scripts (exec bit, or `.exe .bat .cmd .ps1 .js .sh .app .desktop ...`): the back end's `/api/open` and the main process's shell calls both refuse and reveal the file instead |
 | Open links | Only http(s) and mailto leave the app; other schemes only offer Copy |
-| Save code, pages, images | Always through a save dialog (or a browser download in web mode) |
+| Save code, pages, images | Always through a save dialog |
 | Inspect element / developer tools | Development builds, or with the `showDevItems` pref |
 
 ## Server endpoints used by the menus

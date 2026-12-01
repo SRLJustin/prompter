@@ -4,7 +4,16 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Changed
+
+- Prompter is one self-contained Electron app: no local HTTP server and no browser "web mode". The UI loads from the app's own `app://prompter/` protocol with a strict CSP (`connect-src 'none'`) and reaches the back end over IPC (`window.prompter.api` / `window.prompter.stream`), handled in the main process by the same route code through an in-process dispatcher. Nothing listens on TCP; the per-launch token cookie, Host / Origin checks and the saved port are gone. `npm run web`, `bin/web.js` and the Python terminal fallback are removed.
+- The built-in MCP server moved from HTTP to a local per-user socket (a 0600 Unix domain socket, or a named pipe on Windows) that the agent CLI reaches through a stdio bridge, `prompter --mcp`, authenticated with a per-run token as before.
+- Browser storage (model picker, sidebar state and other UI choices) is copied once from the old `http://127.0.0.1:<port>` origin, so it survives the move.
+
 ### Added
+
+- `app_*` MCP tools for Prompter's own window: `app_state`, `app_screenshot`, `app_dom`, `app_click`, `app_type`, `app_key`, `app_navigate`, `app_reload` and `app_logs`. They are on by default, behind the existing Built-in tools setting.
+- `prompter --mcp`: register Prompter's MCP server with any MCP client (Claude Code: `claude mcp add prompter -- prompter --mcp`). It replaces web mode as the way agents and CI smoke tests look at and fix the UI. See docs/MCP.md.
 
 - Public-repo docs: a rewritten README with downloads and FAQ, CONTRIBUTING (build, tests, layout, providers, releases), SECURITY.md, issue and pull request templates, the MIT license and a demo screenshot.
 - Git hooks (`.githooks`, enabled by `npm install`): commits and added lines must be plain ASCII with no AI credit lines; `npm run check && npm test` run before a push that touches code.
@@ -30,7 +39,7 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 ### Added
 
 - Desktop app (Electron) for Windows, macOS and Linux, with the server running in the main process, a locked-down sandboxed window, an app menu and remembered window state. `npm run smoke` self-test.
-- Headless web mode (`npm run web`) for development.
+- Headless web mode (`npm run web`) for development (removed since; see Unreleased).
 - Provider interface (`src/server/providers/`) so other agent CLIs can be added; Claude Code is the first provider.
 - Claude Code provider: chat turns over `stream-json` with live streaming, session list and transcripts from the CLI's own files, rename, archive, pin and trash, captured system prompts and instruction sets, model picker from the account catalog with optional access checks, context usage, plan usage bars, API-equivalent cost estimates, advanced CLI flags, permission modes, effort and fast mode, folder trust, `settings.json` editor with backups, sign in / out through the CLI's own commands.
 - Terminal view running the interactive CLI in a pseudo-terminal (node-pty; Python bridge fallback in web mode on macOS/Linux).

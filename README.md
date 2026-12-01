@@ -36,7 +36,9 @@ Prompter and choose **Open**. More install help is in the [guide](docs/GUIDE.md#
 - **Git view** (Ctrl+Shift+G): repositories, changes, history, branches,
   pull requests and Actions runs. Switch GitHub accounts in a click.
 - **Browser and terminal panes** next to the chat, for your dev server and shell.
-- **Built-in MCP server**, so the agent can use those panes too.
+- **Built-in MCP server**, so the agent can use those panes too, and any AI
+  agent can look at and drive Prompter itself (`prompter --mcp`, see [MCP](docs/MCP.md)).
+- **One self-contained app**: no local web server and no network port.
 - **Themes**, in dark and light.
 - **Automatic updates**, from stable releases or every new build.
 

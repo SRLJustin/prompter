@@ -1,6 +1,6 @@
 # Provider interface reference
 
-A **provider** adapts one coding-agent CLI to Prompter's server and UI. The interface is defined by JSDoc typedefs in [`src/server/providers/index.js`](../src/server/providers/index.js); this page explains each member and how the server uses it. The Claude Code provider in [`src/server/providers/claude/`](../src/server/providers/claude/) is the reference implementation.
+A **provider** adapts one coding-agent CLI to Prompter's back end and UI. The interface is defined by JSDoc typedefs in [`src/server/providers/index.js`](../src/server/providers/index.js); this page explains each member and how the back end uses it. The Claude Code provider in [`src/server/providers/claude/`](../src/server/providers/claude/) is the reference implementation.
 
 Only the Claude Code provider exists today. Providers for other agents (Codex CLI, Gemini CLI, Aider, OpenCode, ...) are very welcome; see [CONTRIBUTING.md](../CONTRIBUTING.md#adding-a-provider) for a walkthrough and a skeleton.
 
@@ -45,7 +45,7 @@ What `src/server/providers/<id>/index.js` exports.
 
 | Member | Meaning |
 | --- | --- |
-| `dataDir` | Prompter's writable data dir (`~/.prompter` in web mode, the OS app-data folder in the desktop app). Put anything your provider must write here (e.g. `path.join(ctx.dataDir, 'trash')`), never next to the code: the packaged app is read-only. |
+| `dataDir` | Prompter's writable data dir (the OS app-data folder, or `PROMPTER_DATA_DIR`). Put anything your provider must write here (e.g. `path.join(ctx.dataDir, 'trash')`), never next to the code: the packaged app is read-only. |
 | `store` | `{ state, save() }`. Prompter's persisted state (`<dataDir>/state.json`). Mutate `state`, then call `save()`. Prefer your own key (`state.<providerId>...`) for provider data. |
 
 ## `Provider`: identity
@@ -94,11 +94,11 @@ Strict validation of a session id. Route handlers call it before using an id fro
 
 ### `listSessions(limit) => Object[]`
 
-Session metadata, newest first, at most `limit`. Each item is what `sessionMeta` returns. The server adds `running`, `pinned`, `archived` and `provider` before sending the list to the UI. This runs on every sidebar refresh, so cache per file (the Claude provider caches by mtime and size).
+Session metadata, newest first, at most `limit`. Each item is what `sessionMeta` returns. The back end adds `running`, `pinned`, `archived` and `provider` before sending the list to the UI. This runs on every sidebar refresh, so cache per file (the Claude provider caches by mtime and size).
 
 ### `findSession(id) => handle | null`
 
-Locates a session. Routes call `isValidSessionId` first, but validate here too and return `null` for anything invalid (the Claude provider checks its id pattern before touching the file system). The handle is opaque to the server (the Claude provider uses the transcript's file path) and is passed back to the other session methods.
+Locates a session. Routes call `isValidSessionId` first, but validate here too and return `null` for anything invalid (the Claude provider checks its id pattern before touching the file system). The handle is opaque to the back end (the Claude provider uses the transcript's file path) and is passed back to the other session methods.
 
 ### `sessionMeta(handle) => Object`
 
@@ -114,13 +114,13 @@ The full conversation for the chat view (`GET /api/session/<id>`).
 
 ### `buildTurn(opts, extras) => Promise<TurnSpec>`
 
-Builds the process for one chat turn (`POST /api/send`). `extras` comes from the server, never from the request: with the `mcp` capability and the user's "Built-in tools" setting on, `extras.mcpServers` is `{ prompter: { type: 'http', url, headers } }`, Prompter's built-in MCP server with a token valid for this process only. Hand it to your CLI the way it takes MCP servers (the Claude provider writes it to a 0600 temp file for `--mcp-config` and removes it in `cleanup`), and don't disable the user's own servers. Without the capability `extras` is `{}`. `opts` is the request body from the UI:
+Builds the process for one chat turn (`POST /api/send`). `extras` comes from the back end, never from the request: with the `mcp` capability and the user's "Built-in tools" setting on, `extras.mcpServers` is `{ prompter: { type: 'stdio', command, args, env } }`, Prompter's built-in MCP server as a stdio command (`prompter --mcp`) with a token in `env` valid for this process only. Hand it to your CLI the way it takes MCP servers (the Claude provider writes it to a 0600 temp file for `--mcp-config` and removes it in `cleanup`), and don't disable the user's own servers. Without the capability `extras` is `{}`. `opts` is the request body from the UI:
 
 | Field | Meaning |
 | --- | --- |
 | `text` | The user's message. |
 | `sessionId` | Session to resume, absent for a new session. |
-| `cwd` | Working folder. `__nofolder` has already been replaced with a fresh scratch folder, and the server has checked that the folder exists. |
+| `cwd` | Working folder. `__nofolder` has already been replaced with a fresh scratch folder, and the back end has checked that the folder exists. |
 | `model`, `effort`, `fast`, `permissionMode`, `outputStyle`, `agent`, `fallbackModel`, `maxBudgetUsd` | Message-bar and advanced options. |
 | `instructions`, `appendSystemPrompt` | Instruction set and extra instructions. |
 | `extraFlags`, `env` | Free-form CLI flags and environment variables from the advanced options. |
@@ -140,14 +140,14 @@ Builds the process for one chat turn (`POST /api/send`). `extras` comes from the
 
 ### `createTurnParser() => (line) => ParsedLine`
 
-Returns a parser for one turn. The server splits stdout into lines and calls it for each non-empty line. It may keep state between lines (a closure per turn). Return `{ events: [] }` for lines it doesn't understand; never throw.
+Returns a parser for one turn. The back end splits stdout into lines and calls it for each non-empty line. It may keep state between lines (a closure per turn). Return `{ events: [] }` for lines it doesn't understand; never throw.
 
 `ParsedLine`:
 
 | Member | Meaning |
 | --- | --- |
 | `events` | UI events to broadcast, in order (below). |
-| `sessionId` | The session id once the CLI reports it. For a new session the server pins it and marks it busy. |
+| `sessionId` | The session id once the CLI reports it. For a new session the back end pins it and marks it busy. |
 | `commands` | Slash commands the CLI supports in this mode (`GET /api/commands`). |
 | `rateLimit` | Plan usage: `{ windows: LimitWindow[], source }`, every `percent` on a 0..100 scale (convert fractions yourself; never mix scales in one field). Stored in `state.rateLimit` and shown in the sidebar. `LimitWindow` is documented in `src/server/providers/index.js`. |
 
@@ -161,7 +161,7 @@ UI events:
 | `user` | `message`: a user message, typically carrying `tool_result` blocks. |
 | `result` | End of the turn: `isError`, `result`, `cost`, `durationMs`, `subtype`, `usage`, `modelUsage`. |
 
-The server itself adds `ratelimit`, `error` (spawn failures and stderr on a non-zero exit) and `end` events. Skip sub-agent traffic (the Claude parser drops events with a `parent_tool_use_id`).
+The back end itself adds `ratelimit`, `error` (spawn failures and stderr on a non-zero exit) and `end` events. Skip sub-agent traffic (the Claude parser drops events with a `parent_tool_use_id`).
 
 ## `Provider`: optional members
 

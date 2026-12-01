@@ -1,6 +1,8 @@
 # Built-in MCP server
 
-Prompter gives every agent CLI session it launches a small set of tools of its own, the way the Claude desktop app gives its sessions browser and terminal tools. They are served by Prompter's local server as an [MCP](https://modelcontextprotocol.io) server named `prompter`. Claude Code shows them as `mcp__prompter__<tool>`.
+Prompter gives every agent CLI session it launches a small set of tools of its own, the way the Claude desktop app gives its sessions browser and terminal tools, plus tools to look at and drive Prompter's own window. They form an [MCP](https://modelcontextprotocol.io) server named `prompter`. Claude Code shows them as `mcp__prompter__<tool>`.
+
+There is no HTTP endpoint. The MCP server lives in the app's main process and listens on a local socket only the user can open; MCP clients reach it through `prompter --mcp`, a stdio bridge. Any MCP client can be pointed at it (see [Using it from any MCP client](#using-it-from-any-mcp-client)), which is how agents and CI look at and fix Prompter's UI.
 
 ## Tools
 
@@ -16,59 +18,100 @@ Prompter gives every agent CLI session it launches a small set of tools of its o
 | `terminal_run` | `command`, `id?`, `waitMs?` (0 to 30000, default 2000) | Types one command line plus Enter into a shell tab, as if the user typed it, and returns the output printed within `waitMs` (stops early after 500 ms of quiet). Without `id`, uses the last shell this session opened, or opens one. |
 | `terminal_read` | `id?`, `lines?` (1 to 2000, default 100) | Recent output of a shell tab with escape codes removed. |
 | `notify` | `title`, `body?` | An in-app toast in every open Prompter window, plus a system notification when the window isn't focused. |
+| `git_repos` | `query?` | Repositories in the Git view: path, name, GitHub owner, branch, ahead/behind, favourite. Read-only. |
+| `git_status`, `git_log` | `repo?`, `limit?` (log) | Working tree status, or recent commits of the current branch. Read-only; `repo` defaults to the session folder, and a session only sees repositories inside (or containing) its folder. |
 
-Everything happens in the user's visible UI: the browser pane opens and brings the tab forward, the terminal pane opens on the shell being used, and commands appear in the shell like typed ones.
+### Prompter's own window (`app_*`)
 
-**Web mode.** Browser tools need the desktop app (the pane is a native Electron view); in web mode they are still listed, marked "Desktop app only" in their description, and return an error saying so. Terminal tools and `notify` work in both modes, but need an open Prompter window to show the result in (they return an error otherwise).
+| Tool | Arguments | What it does |
+| --- | --- | --- |
+| `app_state` | | Version, platform, data dir, window state, and the UI's state: mode (prompting or git), view (chat or terminal), open session, selected Git repository, open panes and dialogs, sign-in state, visible banners, focused element, browser-pane tabs, and the last UI console errors. Start here. |
+| `app_screenshot` | `maxWidth?` (200 to 2560, default 1280) | PNG of the main window as MCP image content. The browser pane's page is a separate view; capture it with `browser_screenshot`. At most one per second and 20 per minute. |
+| `app_dom` | `selector?`, `maxChars?` (500 to 200000, default 20000), `includeHidden?` | An indented outline of the visible UI: tag, id, classes, role, labels, `data-*` attributes, field values (never password fields) and text. Interactive elements are marked `*`. Terminal tabs show their visible text. |
+| `app_click` | `selector?` or `text?`, `index?`, `action?` (`click`, `double`, `right`, `hover`) | Finds the element by CSS selector, or by visible text / `aria-label` / `title` (exact match first, then contains), scrolls it into view and sends real mouse input to its centre. `hover` only moves the pointer, for hover styles and tooltips. Reports what it hit and whether something covers it. |
+| `app_type` | `text`, `selector?` or `label?`, `index?`, `clear?`, `enter?` | Clicks the target (if given) to focus it, optionally selects its content, inserts the text as typed input, and optionally presses Enter. Works in inputs, the composer and terminals. |
+| `app_key` | `key`, `repeat?` (1 to 50) | Presses a key or shortcut on the focused element: `Enter`, `Escape`, `Tab`, `Down`, `F5`, `a`, `Ctrl+K`, `Ctrl+Shift+G`, `Mod+J` (`Mod` is Cmd on macOS, Ctrl elsewhere). |
+| `app_navigate` | `to` (`chat`, `new-session`, `session`, `terminal`, `git`, `settings`, `terminal-pane`, `browser-pane`), `sessionId?`, `repo?` | Goes there the way the user would (switches mode and view, opens the session, the Git view with an optional repository, or Settings) and returns the new `app_state` UI part. |
+| `app_reload` | | Reloads the renderer and waits for it. Chat runs, terminals and the browser pane live in the main process and keep running; the UI reattaches. Use after editing `src/web/`. |
+| `app_logs` | `lines?` (1 to 2000, default 200), `filter?` | The main process's recent console output (a ring buffer of 2000 lines). |
+
+Everything happens in the user's visible UI: the browser pane opens and brings the tab forward, the terminal pane opens on the shell being used, commands appear in the shell like typed ones, and `app_*` input arrives as if the user clicked and typed.
+
+Terminal tools, `notify` and the `app_*` tools need an open Prompter window (they return an error otherwise).
 
 Terminal tools only reach shells opened through `terminal_open` / `terminal_run` in the session's folder (or below it): never a shell the user opened in the terminal pane, the agent's own Terminal view or a sign-in terminal. Each chat turn is a new process, so `terminal_run` without `id` reuses the newest such shell in the session folder.
 
 ## How it is injected
 
-1. Prompter's server serves MCP over Streamable HTTP at `POST http://127.0.0.1:<port>/mcp` (JSON responses only; `GET` answers 405, since the server never sends requests or notifications of its own).
-2. For every chat turn (`claude -p ...`) and every Terminal view (`claude [--resume <id>]`), the server creates a **grant**: a fresh random token tied to that process's working folder. Sign-in and sign-out terminals get none.
-3. The provider adds the server to the command line. The Claude Code provider writes `{"mcpServers":{"prompter":{"type":"http","url":"http://127.0.0.1:<port>/mcp","headers":{"X-Prompter-Token":"<grant token>"}}}}` to a temp file (mode 0600) and passes `--mcp-config=<file>`. It does **not** pass `--strict-mcp-config`, so the user's own MCP servers keep working.
-4. When the process exits, the temp file is deleted and the grant is revoked; the token stops working. Files still in use when Prompter quits are deleted on exit; any left behind by a crash (their tokens died with that Prompter) are swept after 24 hours, the next time a run starts.
+1. At startup the app opens its MCP socket ([`src/server/mcp/socket.js`](../src/server/mcp/socket.js)) and writes `<data dir>/mcp-endpoint.json` (mode 0600): the socket path and an **app token**, random per app process. Both are removed when Prompter quits.
+2. For every chat turn (`claude -p ...`) and every Terminal view (`claude [--resume <id>]`), the back end creates a **grant**: a fresh random token tied to that process's working folder. Sign-in and sign-out terminals get none.
+3. The provider adds the server to the command line. The Claude Code provider writes `{"mcpServers":{"prompter":{"type":"stdio","command":"<Prompter executable>","args":["--no-sandbox","--mcp"],"env":{"PROMPTER_MCP_SOCKET":"<socket>","PROMPTER_MCP_TOKEN":"<grant token>"}}}}` to a temp file (mode 0600) and passes `--mcp-config=<file>` (`--no-sandbox` only on Linux, and the app folder before `--mcp` when running from source). It does **not** pass `--strict-mcp-config`, so the user's own MCP servers keep working.
+4. The CLI starts the bridge, which connects to the socket, authenticates with the grant token and copies JSON-RPC lines both ways.
+5. When the CLI process exits, the temp file is deleted and the grant is revoked; the token stops working. Files still in use when Prompter quits are deleted on exit; any left behind by a crash (their tokens died with that Prompter) are swept after 24 hours, the next time a run starts.
 
 The command preview in the UI shows the `--mcp-config=<file>` argument, never the token.
 
 Other providers opt in with the `mcp` capability flag: `buildTurn(opts, extras)` and `buildTerminal({ ..., mcpServers })` then receive `extras.mcpServers` (the map above) and add it in whatever form their CLI accepts. See [PROVIDERS.md](PROVIDERS.md).
 
+## Using it from any MCP client
+
+`prompter --mcp` is a stdio MCP server that forwards to the running app. Started outside Prompter it finds the app through `mcp-endpoint.json` in the data dir and uses the app token, which is not tied to a folder. Register it like any stdio server:
+
+```json
+{
+  "mcpServers": {
+    "prompter": { "command": "prompter", "args": ["--mcp"] }
+  }
+}
+```
+
+- `command` is the Prompter executable: `prompter` on Linux packages (or the path to the AppImage), `/Applications/Prompter.app/Contents/MacOS/Prompter` on macOS, `%LOCALAPPDATA%\Prompter\Prompter.exe` on Windows.
+- From a source checkout: `"command": "npx", "args": ["electron", "/path/to/prompter", "--mcp"]` (add `"--no-sandbox"` before `--mcp` on Linux if Electron's sandbox can't start there).
+- A Prompter with a non-default data dir (`PROMPTER_DATA_DIR`) needs the same variable in the client's `env` for the server.
+- With Claude Code: `claude mcp add prompter -- prompter --mcp`.
+
+The bridge opens no window and doesn't touch the app's profile. If Prompter isn't running (or the setting below is off), each request gets a JSON-RPC error saying so, and the next request tries again, so the client can stay configured.
+
+This replaces the old browser "web mode" as the way to look at the UI from outside: `app_state`, `app_dom` and `app_screenshot` to see it, `app_click` / `app_type` / `app_key` / `app_navigate` to drive it, `app_reload` after editing the UI, `app_logs` for the main process.
+
 ## Turning it off
 
-Settings > Prompter > **Built-in tools**. When off, new chat turns and Terminal views start without `--mcp-config`; processes already running keep the tools until they exit. The preference is `mcpServer` in `state.json` (default on).
+Settings > Prompter > **Built-in tools**. When off, new chat turns and Terminal views start without `--mcp-config`, and the socket turns every client away, including `prompter --mcp` from other MCP clients; processes already running lose access too. The preference is `mcpServer` in `state.json` (default on).
 
 ## Protocol
 
-Implemented directly in [`src/server/mcp/`](../src/server/mcp/) (`protocol.js`: JSON-RPC 2.0 with `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`; `index.js`: HTTP transport, grants, UI events; `tools.js`: the tools) rather than with `@modelcontextprotocol/sdk`. Prompter needs only the tools subset over a single POST endpoint, which is about 150 lines, and the project avoids runtime dependencies.
+Implemented directly in [`src/server/mcp/`](../src/server/mcp/) rather than with `@modelcontextprotocol/sdk`: `protocol.js` (JSON-RPC 2.0 with `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`), `socket.js` (the socket and its authentication), `client.js` (the client side, used by the bridge and tests), `index.js` (grants, the app token, UI events), `tools.js` (browser, terminal and notify tools), `appTools.js` (the `app_*` tools), and [`../git/mcpTools.js`](../src/server/git/mcpTools.js) (read-only git tools). Prompter needs only the tools subset, and the project avoids runtime dependencies.
 
-- Protocol versions `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05`: a client asking for one of them gets it, any other request gets `2025-11-25`. A `MCP-Protocol-Version` header with an unknown version is refused with 400.
-- JSON-RPC batches (2025-03-26) are accepted, up to 50 messages, handled one after another.
+- Transport: newline-delimited JSON, as in MCP's stdio transport. On the socket the first line must be `{"prompter-auth":"<token>"}`, answered `{"prompter-auth":"ok"}` or with a denial and a closed connection; a client that sends nothing for 5 seconds is disconnected. The bridge does this step, so MCP clients only see standard stdio MCP.
+- Protocol versions `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05`: a client asking for one of them gets it, any other request gets `2025-11-25`.
+- JSON-RPC batches (2025-03-26) are accepted, up to 50 messages, handled one after another. Messages from one client are handled in order.
 - Unknown methods answer `-32601`, unknown tools and malformed `params` `-32602`, bad JSON `-32700`. Invalid tool *arguments* and failures come back as a tool result with `isError: true`, so the model can read the message and correct itself.
 
-The desktop side of the browser tools is [`electron/mcp-bridge.js`](../electron/mcp-bridge.js), passed to the server as `platformHooks.browser(op, args)`: a direct function call in the Electron main process, not a network hop. Terminal tabs and notifications reach the UI over an SSE stream, `GET /api/mcp/events`, which the UI (`src/web/panes.js`) listens to.
+The desktop side of the browser tools is [`electron/mcp-bridge.js`](../electron/mcp-bridge.js) and of the `app_*` tools [`electron/appControl.js`](../electron/appControl.js), passed to the back end as `platformHooks.browser(op, args)` and `platformHooks.app(op, args)`: direct function calls in the Electron main process. Terminal tabs and notifications reach the UI over the window's IPC event stream `/api/mcp/events`, which `src/web/panes.js` listens to.
 
 ## Security model
 
-- **Same gate as the rest of the server.** `/mcp` is on the loopback-only server behind the Host, Origin and `Sec-Fetch-Site` checks ([ARCHITECTURE.md](ARCHITECTURE.md#security-model)), so web pages, including those in the browser pane, can't call it.
-- **Token per process.** Each CLI process gets its own random 32-byte token, sent as `X-Prompter-Token` (or `Authorization: Bearer`). It only opens `/mcp`, not the rest of the API, and is revoked when the process exits. Tokens are looked up by SHA-256 hash. The launch token also works on `/mcp` (scripts, `npm run smoke`); the UI's cookie does not. Requests without a valid token get 401.
-- **The token stays out of reach of pages and the process list.** It's in a 0600 temp file, not on the command line, and nothing from Prompter is ever passed to page content: pages are only read and captured.
+- **No network listener.** The socket is a Unix domain socket created with mode 0600 (umask 0177 while it is bound, then `chmod`), in the data dir, or in `$XDG_RUNTIME_DIR` (or the temp dir) as `prompter-<hash>.sock` when the data dir's path is too long for a socket. On Windows it is a named pipe, `\\.\pipe\prompter-<hash of user and data dir>-mcp`; Node can't set a pipe's access list, so there the token is what keeps other users out (they can't write to the pipe, and nothing is answered before the token). Nothing listens on TCP.
+- **Token per process.** Each CLI process gets its own random 32-byte token, revoked when the process exits. Tokens are looked up by SHA-256 hash; the app token is compared in constant time. The app token lives only in memory and in the 0600 endpoint file, which is deleted on quit. Wrong or missing tokens are refused before any JSON-RPC is read.
+- **The token stays out of reach of pages and the process list.** Grant tokens are in a 0600 temp file and the bridge's environment, not on the command line, and nothing from Prompter is ever passed to page content: pages are only read and captured.
 - **Validated input.** Every argument is type- and range-checked. URLs must be `http:` or `https:` without credentials (`file:`, `javascript:`, `data:` and the like are refused), and Prompter's own address is refused by the pane. Commands are one line without control characters. Tab and terminal ids must be UUIDs of existing tabs.
-- **Folder limits.** `terminal_open` resolves symlinks and only accepts the session's folder or folders inside it; if the session folder no longer exists, it refuses. `terminal_run` and `terminal_read` only reach shells opened through these tools that started in the session's folder (the launch token reaches all of those, never the user's own shells).
+- **Folder limits.** `terminal_open` resolves symlinks and only accepts the session's folder or folders inside it; if the session folder no longer exists, it refuses. `terminal_run` and `terminal_read` only reach shells opened through these tools that started in the session's folder (the app token reaches all of those, never the user's own shells).
 - **Browser isolation unchanged.** The pane keeps its own sandboxed profile (`persist:prompter-browser`) with no preload; `browser_read` runs in an isolated world.
-- **Rate limit.** Screenshots: one per second, 20 per minute.
-- **Visible.** Tools act on the panes the user sees and bring them forward; nothing runs hidden.
+- **Rate limit.** Screenshots: one per second, 20 per minute (browser and app screenshots each).
+- **Visible.** Tools act on the panes and the window the user sees and bring them forward; nothing runs hidden.
+- **`app_*` tools act as the user.** They can press anything in Prompter's UI, including Send and settings. They run only Prompter's own UI code (element lookup and the outline run in Prompter's page, never in a browser-pane page), password fields are never read, and they need the same token as every other tool.
 
-These tools give the agent nothing it couldn't already do through its own shell tools; they make the work visible in Prompter's panes. The agent's own permission settings still apply to them (for example, in `-p` mode a tool must be allowed before it runs, as with any MCP tool).
+These tools give the agent little it couldn't already do through its own shell tools; they make the work visible in Prompter's panes. The agent's own permission settings still apply to them (for example, in `-p` mode a tool must be allowed before it runs, as with any MCP tool).
 
 ## Trying it by hand
 
+With Prompter running, pipe JSON-RPC lines into the bridge:
+
 ```bash
-PROMPTER_TOKEN=dev npm run web
-curl -s -H 'Content-Type: application/json' -H 'Authorization: Bearer dev' http://127.0.0.1:4747/mcp \
-  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
-curl -s -H 'Content-Type: application/json' -H 'Authorization: Bearer dev' http://127.0.0.1:4747/mcp \
-  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"notify","arguments":{"title":"Hi","body":"from curl"}}}'
+printf '%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"sh","version":"1"}}}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"app_state","arguments":{}}}' \
+  | prompter --mcp
 ```
 
-`notify` needs the UI open in a browser to show the toast. `npm run smoke` drives the browser and terminal tools in the desktop app and reports the results under `ui.mcp`.
+(`npx electron . --mcp` from a source checkout.) `npm run smoke` drives the browser, terminal and `app_*` tools over the socket and through a `--mcp` bridge process, and reports the results under `ui.mcp` and `ui.mcpStdio`.

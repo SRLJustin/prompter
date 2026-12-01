@@ -1,49 +1,54 @@
 # Architecture
 
-Prompter is a local web app wrapped in a desktop shell. A small zero-framework Node HTTP server drives the user's own agent CLI and serves a single-page UI; the Electron app hosts that server in its main process and shows the UI in a locked-down window, plus native panes the browser can't provide.
+Prompter is one self-contained Electron app. There is no server: the back end (`src/server/`, zero-framework Node) runs in Electron's main process, drives the user's own agent CLI, and answers the UI over IPC. The UI is a single page loaded from the app's own `app://prompter/` protocol into a locked-down window. Nothing listens on TCP; the only listener is the built-in MCP server's local socket, which agents (the CLI inside Prompter, or any MCP client through `prompter --mcp`) use to work with the app.
 
 ```
 +------------------------ Electron main process (electron/) -----------------------+
-|  main.js: window, menu, IPC, shutdown      browserPane.js: WebContentsView tabs  |
-|        | start({ dataDir: userData, platformHooks })                             |
+|  main.js: window, app:// protocol, IPC, menu, shutdown                           |
+|  browserPane.js: WebContentsView tabs     appControl.js / mcp-bridge.js (MCP)    |
+|        | start({ dataDir: userData, platformHooks, mcpBridge })                  |
 |        v                                                                         |
-|  +------------ Prompter server (src/server/, 127.0.0.1 only) -------------+      |
-|  | security.js gate -> routes.js -> runs.js (chat turns, SSE)             |      |
-|  |                                +> terminals.js + pty.js (node-pty)     |      |
-|  |                                +> store.js, scratch.js, vendor.js      |      |
-|  |                                +> providers/<id>/  --- spawns --> user's CLI |
-|  +------------------------------------------------------------------------+      |
-+----------------------------------------------------------------------------------+
-          ^ HTTP + SSE (cookie token)                ^ IPC (window.prompter)
-+---------+-------- Renderer: src/web/ (sandboxed, context-isolated) --------------+
-|  index.html, app.js (chat, sidebar, settings), panes.js (terminal/browser panes) |
+|  +--------------------- back end (src/server/) ---------------------------+      |
+|  | dispatch.js -> routes.js -> runs.js (chat turns, event streams)        |      |
+|  |                           +> terminals.js + pty.js (node-pty)          |      |
+|  |                           +> store.js, scratch.js, git/                |      |
+|  |                           +> providers/<id>/  --- spawns --> user's CLI ---+   |
+|  | mcp/ (protocol, tools) <- mcp/socket.js (0600 Unix socket / named pipe) |  |   |
+|  +------------------------------------------------------------------------+  |   |
++--------------------------------------^-------------------------^-------------|---+
+          IPC: window.prompter.api /    |                         | socket        v
+          .stream, browser, menus...    |        prompter --mcp (stdio bridge) <- CLI
++---------------------------------------+-- Renderer: src/web/ (sandboxed) --------+
+|  index.html, transport.js (the only API path), app.js, panes.js, git.js, agent.js |
 +----------------------------------------------------------------------------------+
 ```
 
-In headless web mode (`npm run web`, [`bin/web.js`](../bin/web.js)) the same server runs on its own and any browser on the machine opens the printed link. Everything except the browser pane works there.
-
-## Server (`src/server/`)
+## Back end (`src/server/`)
 
 | Module | Role |
 | --- | --- |
-| `index.js` | `start({ host, port, dataDir, token, platformHooks })`. Refuses non-loopback hosts, creates the store, providers, runs and terminals, wires the security gate, returns `{ url, loginUrl, port, token, dataDir, close }`. `close()` stops chat runs and kills every terminal. |
-| `security.js` | The request gate (see [Security model](#security-model)). |
-| `routes.js` | Static UI files, `/vendor/*`, and the JSON / SSE API under `/api/`. Applies the CSP and security headers. |
-| `runs.js` | Chat turns: one CLI process per turn. Feeds stdout lines to the provider's turn parser and broadcasts the events over SSE. Late subscribers get the whole event log replayed, so a reloaded UI picks up a running turn. |
-| `terminals.js` | Interactive terminals (the agent CLI, its login / logout, plain shells). Keeps a scrollback buffer, streams output over SSE, takes input and resize over POST. |
-| `pty.js`, `ptybridge.py` | Pseudo-terminals: `node-pty` (ConPTY on Windows), or on macOS/Linux in web mode a fallback through Python's `pty` module. |
+| `index.js` | `start({ dataDir, platformHooks, mcpBridge })`. Creates the store, providers, runs, terminals, Git service and MCP server, opens the MCP socket, returns `{ request, stream, appToken, mcpSocket, prefs, close }`. `close()` stops chat runs, kills every terminal and closes the socket. |
+| `dispatch.js` | The in-process dispatcher: `request(method, path, body)` and `stream(path, onData, onEnd)` hand IPC calls to the route handlers through small Node-style request / response objects. Checks the transport (GET/POST, `/api/` paths only, JSON-object bodies up to 5 MB); the routes validate every field. |
+| `routes.js` | The JSON API and event streams under `/api/`. Streams use Server-Sent Events framing (`data: ...`), which the dispatcher turns into messages. |
+| `assets.js` | What `app://prompter/` serves: files in `src/web` (by extension, no dot-files or `..`) and `/vendor/*`; the page's CSP. |
+| `runs.js` | Chat turns: one CLI process per turn. Feeds stdout lines to the provider's turn parser and broadcasts the events to the window's stream. Late subscribers get the whole event log replayed, so a reloaded UI picks up a running turn. |
+| `terminals.js` | Interactive terminals (the agent CLI, its login / logout, plain shells). Keeps a scrollback buffer, streams output, takes input and resize calls. |
+| `pty.js` | Pseudo-terminals through `node-pty` (ConPTY on Windows). |
 | `shell.js` | The user's shell for terminal-pane tabs: `pwsh` / Windows PowerShell, or `$SHELL` (login shell on macOS). |
 | `hostEnv.js` | Removes an AppImage's own `PATH` / `LD_LIBRARY_PATH` / `XDG_DATA_DIRS` entries from every child process's environment. |
 | `proc.js` | Stopping child processes; on Windows the whole tree via `taskkill`. |
 | `store.js` | `<dataDir>/state.json`: pins, archive, prefs, model checks, plan usage. Atomic writes. |
 | `scratch.js` | Fresh `<dataDir>/scratch/scratch-<date>-<hex>` folders for "No folder" sessions. |
 | `files.js` | Open / reveal / open-in-editor for the context menus (`/api/open`), path metadata (`/api/paths/stat`). Never launches executables; nothing goes through a shell. |
-| `mcp/` | The built-in MCP server at `/mcp` ([MCP.md](MCP.md)): `protocol.js` (JSON-RPC), `index.js` (Streamable HTTP, per-process grants, UI event stream), `tools.js` (browser, terminal and notify tools). |
-| `vendor.js` | Serves the UI's libraries (marked, DOMPurify, highlight.js, xterm, fonts) from `node_modules` through an allowlist, so the app works offline and loads no code from CDNs. |
+| `mcp/` | The built-in MCP server ([MCP.md](MCP.md)): `protocol.js` (JSON-RPC), `socket.js` (the local socket, its authentication and the endpoint file), `client.js` (socket client for the bridge and tests), `index.js` (per-process grants, the app token, UI event stream), `tools.js` (browser, terminal and notify tools), `appTools.js` (`app_*` tools for Prompter's own window). |
+| `git/` | The Git view: `git` / `gh` calls (`service.js`, `run.js`), output parsers, its `/api/git/*` routes and read-only git MCP tools. |
+| `vendor.js` | Maps `/vendor/*` to the UI's libraries (marked, DOMPurify, highlight.js, xterm, fonts) in `node_modules` through an allowlist, so the app works offline and loads no code from CDNs. |
 
 `activeBySession` (a `Map` shared by runs, terminals and routes) records which session is busy with a chat turn or an open terminal, so two processes never write to one session.
 
 ### API overview
+
+The window calls these over IPC (`window.prompter.api(method, path, body)`, and `window.prompter.stream(path, onMessage)` for streams); paths and status codes are kept from the HTTP days so routes and tests read the same.
 
 | Endpoint | Purpose |
 | --- | --- |
@@ -51,8 +56,9 @@ In headless web mode (`npm run web`, [`bin/web.js`](../bin/web.js)) the same ser
 | `GET /api/sessions`, `GET /api/session/<id>[/prompt\|/usage\|/cost]` | Session list and details. |
 | `POST /api/session/<id>/<pin\|archive\|rename\|trash\|restore\|fork\|open-folder>`, `GET /api/session/<id>/<export\|file>`, `POST /api/sessions/bulk` | Sidebar and context-menu actions. |
 | `POST /api/open`, `POST /api/paths/stat` | Open or reveal files and folders; path metadata for menus. See [CONTEXT-MENUS.md](CONTEXT-MENUS.md). |
-| `POST /api/send`, `GET /api/run/<runId>` (SSE), `POST /api/stop/<runId>` | Chat turns. |
-| `POST /mcp`, `GET /api/mcp/events` (SSE) | Built-in MCP server (per-process token, see [MCP.md](MCP.md)); terminal tabs and notifications it sends to the UI. |
+| `POST /api/send`, `GET /api/run/<runId>` (stream), `POST /api/stop/<runId>` | Chat turns. |
+| `GET /api/mcp/events` (stream) | Terminal tabs and notifications the built-in MCP server sends to the UI. |
+| `/api/git/*` | The Git view (reads GET, changes POST). |
 | `GET /api/terms`, `POST /api/term`, `/api/term/<id>/<stream\|input\|resize\|kill\|info\|signal>` | Terminals. |
 | `GET /api/catalog`, `/api/models`, `/api/flags`, `/api/commands`, `/api/prompts`, `/api/auth`, `/api/limits`, `/api/plan`, `/api/provider/detect` | Provider data for the UI. `/api/limits` is the last plan usage seen; `/api/plan` asks the provider for current windows plus their "$ per 1%" calibration (no model call, cached 2 min). |
 | `POST /api/models/mark`, `/api/models/probe` | Remember a model as unavailable; queue an access check. |
@@ -84,52 +90,52 @@ The Claude Code provider (`providers/claude/`):
 
 ## Web UI (`src/web/`)
 
-A single page with no build step: `index.html`, `theme.js`, `app.js`, `panes.js`, `themes.css`, `app.css`, `icon.svg`, `manifest.webmanifest`. All colours are CSS custom properties in `themes.css`, one block per theme and variant; `app.css` only uses them. `theme.js` lists the themes and runs in `<head>`, setting `<html data-theme data-mode>` from the Theme and Mode settings (stored in the server's prefs) before first paint; see docs/THEMES.md. Libraries come from `/vendor/`. Assistant markdown is rendered with marked and sanitized with DOMPurify; the CSP blocks inline scripts and remote images (so viewing a transcript can't ping third-party servers).
+A single page with no build step: `index.html`, `theme.js`, `transport.js`, `app.js`, `panes.js`, `git.js`, `agent.js`, `themes.css`, `app.css`, `icon.svg`, `manifest.webmanifest`, served from `app://prompter/`. All colours are CSS custom properties in `themes.css`, one block per theme and variant; `app.css` only uses them. `theme.js` lists the themes and runs in `<head>`, setting `<html data-theme data-mode>` from the Theme and Mode settings (stored in the server's prefs) before first paint; see docs/THEMES.md. Libraries come from `/vendor/`. Assistant markdown is rendered with marked and sanitized with DOMPurify; the CSP blocks inline scripts and remote images (so viewing a transcript can't ping third-party servers).
 
-- `app.js`: sidebar, chat view, message bar dropups, settings and advanced options modals, Terminal view (xterm.js). It reads provider names and paths from `/api/app` and keeps run options in local storage.
+- `transport.js`: the UI's only way to the back end: `getJSON` / `postJSON` / `getText` over `window.prompter.api`, and `openStream` (an EventSource-like wrapper over `window.prompter.stream`). There is no `fetch` and the CSP has `connect-src 'none'`.
+- `app.js`: sidebar, chat view, message bar dropups, settings and advanced options modals, Terminal view (xterm.js). It reads provider names and paths from `/api/app` and keeps run options in local storage (origin `app://prompter`, so it survives restarts).
+- `agent.js`: `window.PrompterAgent.state()` / `.navigate()`, used by the `app_state` and `app_navigate` MCP tools.
 - `contextmenu/`: right-click menus for every surface, one DOM menu component plus native menus where the DOM can't reach. See [CONTEXT-MENUS.md](CONTEXT-MENUS.md).
-- `panes.js`: the terminal pane (works in both modes) and the browser pane's tab strip and URL bar (desktop only; it reports where the native view should sit). Detects the desktop app through `window.prompter`.
+- `panes.js`: the terminal pane and the browser pane's tab strip and URL bar (it reports where the native view should sit).
 
 ## Desktop app (`electron/`)
 
 | Module | Role |
 | --- | --- |
-| `main.js` | Single-instance lock; imports the login shell's `PATH`; starts the server with `dataDir = app.getPath('userData')` and `platformHooks: { desktop: true, openPath }`; reuses one random port across launches (local storage is per origin); locks down permissions; creates the window and loads the one-time login URL; registers IPC; shuts the server down before quitting. `--smoke` runs a self-test and prints a JSON report. |
-| `preload.js` | Exposes `window.prompter` through `contextBridge`: `appInfo`, `openFolder`, `openExternal`, `onCommand`, `menu.*`, `inspect`, `clipboard.*`, `shell.*`, `dialog.*`, `browser.*`, `updates.*`, `terminal.*`. No raw `ipcRenderer`. |
+| `main.js` | `--mcp` hands off to `mcp-stdio.js` before anything else. Otherwise: single-instance lock; imports the login shell's `PATH`; registers the `app://` protocol (UI files, CSP); starts the back end with `dataDir = app.getPath('userData')`, the platform hooks and the bridge command; copies browser storage from the old `http://127.0.0.1:<port>` origin once; locks down permissions; creates the window; registers IPC (`prompter:api`, `prompter:stream-*` and the desktop calls); shuts the back end down before quitting. `--smoke` runs a self-test and prints a JSON report. |
+| `preload.js` | Exposes `window.prompter` through `contextBridge`: `api`, `stream`, `appInfo`, `openFolder`, `openExternal`, `onCommand`, `menu.*`, `inspect`, `clipboard.*`, `shell.*`, `dialog.*`, `browser.*`, `updates.*`, `terminal.*`. No raw `ipcRenderer`. |
+| `mcp-stdio.js` | `prompter --mcp`: the stdio bridge from any MCP client to the running app's MCP socket (grant from the environment, else `mcp-endpoint.json`). Opens no window; Chromium's profile goes to a temp folder. |
+| `appControl.js` | Main-process side of the `app_*` MCP tools: state, capture, DOM outline, real mouse and key input, navigation, reload, and a ring buffer of the main process's console output. |
 | `contextMenu.js` | Native context menus: validated renderer items for menus over the browser pane, and the edit menu (spelling, roles, field extras) for editable fields. |
 | `browserPane.js` | Browser pane tabs as `WebContentsView`s over the pane area, in their own session partition (`persist:prompter-browser`), sandboxed, no preload, minimal permissions, at most 30 tabs. Builds the native right-click menu for pages and keeps the last 20 closed tabs for Reopen. |
-| `mcp-bridge.js` | Browser-pane side of the built-in MCP server: open, navigate, read (isolated world) and capture tabs, passed to the server as `platformHooks.browser`. Also the MCP part of `--smoke`. |
-| `menu.js` | App menu with pane commands (accelerators shown, handled by the page so web mode behaves the same), Check for Updates... and help links. |
+| `mcp-bridge.js` | Browser-pane side of the built-in MCP server: open, navigate, read (isolated world) and capture tabs, passed to the back end as `platformHooks.browser`. |
+| `menu.js` | App menu with pane commands (accelerators shown, handled by the page), Check for Updates... and help links. |
 | `updater/` | Self-updater (see [UPDATES.md](UPDATES.md)). It checks GitHub Releases with a saved token, the `gh` login or no credentials. It verifies SHA-256 (and on Windows, Authenticode) and installs through Squirrel, an AppImage swap, `pkexec`, or a macOS helper. The renderer reaches it as `window.prompter.updates` over the `prompter:updates` IPC channel, and its UI is `src/web/updates.js`. |
-| `windowState.js` | `<userData>/desktop.json`: window bounds, maximized state, server port. |
+| `windowState.js` | `<userData>/desktop.json`: window bounds and maximized state. |
 | `loginPath.js` | Merges the login shell's `PATH` (macOS/Linux) so the CLI is found when launched from Finder or a launcher. Bounded by a timeout. |
 
 Packaging and code signing: see [SIGNING.md](SIGNING.md).
 
 ## Data dir
 
-| Mode | Location |
-| --- | --- |
-| Desktop | `app.getPath('userData')` (e.g. `%APPDATA%\Prompter`, `~/Library/Application Support/Prompter`, `~/.config/Prompter`) |
-| Web | `~/.prompter` |
-| Either | `PROMPTER_DATA_DIR` overrides |
+`app.getPath('userData')` (e.g. `%APPDATA%\Prompter`, `~/Library/Application Support/Prompter`, `~/.config/Prompter`); `PROMPTER_DATA_DIR` overrides it.
 
-Contents: `state.json`, `scratch/`, `trash/<provider>/...`, and in the desktop app `desktop.json`, `updater/` (settings, the encrypted GitHub token, the current download) plus Chromium profile data (including the browser pane's `Partitions/prompter-browser`). Nothing writable lives in the app bundle, which is read-only when packaged (asar).
+Contents: `state.json`, `scratch/`, `trash/<provider>/...`, `desktop.json`, `mcp-endpoint.json` and `mcp.sock` while the app runs (see [MCP.md](MCP.md)), `updater/` (settings, the encrypted GitHub token, the current download) plus Chromium profile data (including the browser pane's `Partitions/prompter-browser`). Nothing writable lives in the app bundle, which is read-only when packaged (asar).
 
 The CLI's own files stay where the CLI keeps them. Backups of `settings.json` and `.claude.json` are written next to the originals (`*.prompter-backup`), not into the data dir, because those files can hold API keys.
 
 ## Security model
 
-Threats: other local processes, and web pages open in any browser on the machine, trying to drive a server that can run the CLI with the user's login.
+Threats: other local processes (and other users of the machine) trying to drive a back end that can run the CLI with the user's login, and web pages, including those in the browser pane, trying to reach it.
 
-1. **Loopback only.** `start()` refuses any host other than `127.0.0.1` / `localhost`.
-2. **Host check.** The `Host` header must name this server and port (blocks DNS rebinding).
-3. **Origin and `Sec-Fetch-Site` checks.** Browser requests must come from the server's own origin. Other localhost ports are same-site for cookies, so `SameSite` alone isn't enough.
-4. **Per-launch token.** 32 random bytes per launch (in web mode `PROMPTER_TOKEN` can fix it). The login link `/?token=...` sets an `HttpOnly; SameSite=Strict` cookie named per port and redirects to `/`, dropping the token from the URL. API clients can send `X-Prompter-Token`. Comparison is constant-time. Unauthorized API calls get 401; static assets without secrets are still served so the 401 page renders.
-5. **CSP and headers.** `default-src 'self'`, no inline scripts, no remote images, `frame-ancestors 'none'`, `nosniff`, `no-referrer`, `X-Frame-Options: DENY`.
+1. **No network listener.** There is no HTTP server, so there is no port for a web page, another local process or a DNS-rebinding trick to reach. The UI talks to the back end over Electron IPC only. Nothing listens on TCP.
+2. **IPC from the app page only.** Every IPC handler checks that the sender is the main window's web contents and that its frame is on `app://prompter`. Browser-pane pages run in another session partition with no preload, so they have no `window.prompter` at all.
+3. **Transport validation.** The dispatcher accepts only GET and POST, only `/api/` paths (no `..`, `//host`, control characters or fragments), and only JSON-object bodies up to 5 MB; stream ids from the renderer are checked and capped at 200 per window. The route handlers keep validating every field as before.
+4. **MCP socket.** A 0600 Unix domain socket (or a named pipe on Windows), plus a token per CLI process or the per-process app token in a 0600 endpoint file. See [MCP.md](MCP.md#security-model).
+5. **CSP and headers.** `app://prompter/` serves only UI files and allowlisted libraries. The page's CSP: `default-src 'self'`, no inline scripts, `connect-src 'none'` (the page makes no network requests), no remote images, `frame-ancestors 'none'`; `nosniff` and `no-referrer` on every file.
 6. **Input validation.** Session ids, model ids, permission modes, env var names and free-form flags are validated before anything is spawned. Model, agent and style names must start with a letter or digit, and variadic flag values can't start with `-`, so no value can be read by the CLI as another (possibly blocked) flag. Working folders must be absolute paths to existing directories. The agent CLI is spawned with argument arrays and no shell, except the `cmd.exe` fallback for npm shims on Windows that can't be parsed: there every argument is escaped twice (cross-spawn's rules for `.cmd` targets, whose `%*` re-parses once), and arguments containing `%` or a line break are refused because no escaping makes those safe. The terminal pane runs the user's shell on purpose, and the desktop app runs the login shell once at startup to read its `PATH`.
 7. **Environment variables from the UI.** The advanced options can add env vars to a CLI run, but not ones that inject code into or change how the CLI itself is loaded: `NODE_OPTIONS`, `NODE_PATH`, `NODE_REPL_EXTERNAL_MODULE`, `BUN_OPTIONS`, `ELECTRON_RUN_AS_NODE`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, `LD_AUDIT`, `DYLD_*`, `CLAUDE_BIN`, `CLAUDE_CONFIG_DIR` (Prompter reads transcripts and settings from the config dir, so it must match) and `PROMPTER_*` (`envAllowed` in `providers/claude/args.js`). The point is the compliance rule "the user's own, unmodified CLI", not a sandbox: the user can run anything in the terminal pane anyway. API, proxy and CA settings and `CLAUDE_CODE_*` switches pass through.
 8. **Config files.** `settings.json` and `~/.claude.json` are written via a temp file and rename (atomic, original mode kept, symlinks written through), with a `*.prompter-backup` of the previous version next to the original. Settings key paths can't contain `__proto__`, `prototype` or `constructor`. In `~/.claude.json` only `projects[<folder>].hasTrustDialogAccepted` is ever changed. The CLI can write that file at the same moment; that race is inherent to sharing the file and would lose at most one of the two writes.
-9. **Electron.** The app window is sandboxed and context-isolated without Node; every IPC call is checked to come from the app page in the main window; navigation away from the app and `<webview>` are blocked; only notification and clipboard permissions are granted. `shell.openPath` never receives executables or scripts (the same check as `/api/open`), `shell.openExternal` only http(s) and mailto links. Context-menu items from the page are plain data, validated in main, and only the renderer runs the chosen item. Browser-pane pages live in a separate profile and can't reach the app's cookie or token. Packaged builds flip Electron fuses before signing (`scripts/packaging/fuses.js`): no `ELECTRON_RUN_AS_NODE`, no `NODE_OPTIONS`, no `--inspect`, app code only from `app.asar`, so the signed binary can't be borrowed as a signed Node runtime; `verify-package.js` checks them in CI.
-10. **Built-in MCP server.** `/mcp` sits behind the same gate and needs a per-process token (handed to each CLI run in a 0600 temp file, revoked when it exits) or the launch token; the UI cookie doesn't open it. Tool arguments are validated (http(s) URLs only, terminal folders inside the session folder, one-line commands), screenshots are rate-limited, and pages are only read in an isolated world. Details in [MCP.md](MCP.md#security-model).
+9. **Electron.** The app window is sandboxed and context-isolated without Node; every IPC call is checked to come from the app page in the main window; navigation away from the app and `<webview>` are blocked; only notification and clipboard permissions are granted. `shell.openPath` never receives executables or scripts (the same check as `/api/open`), `shell.openExternal` only http(s) and mailto links. Context-menu items from the page are plain data, validated in main, and only the renderer runs the chosen item. Browser-pane pages live in a separate profile and can't reach the app's IPC or storage. Packaged builds flip Electron fuses before signing (`scripts/packaging/fuses.js`): no `ELECTRON_RUN_AS_NODE`, no `NODE_OPTIONS`, no `--inspect`, app code only from `app.asar`, so the signed binary can't be borrowed as a signed Node runtime; `verify-package.js` checks them in CI.
+10. **Built-in MCP server.** Only on the local socket, with a per-process token (handed to each CLI run in a 0600 temp file, revoked when it exits) or the app token. Tool arguments are validated (http(s) URLs only, terminal folders inside the session folder, one-line commands, key names, selectors), screenshots are rate-limited, and pages are only read in an isolated world. The `app_*` tools act on Prompter's own window as the user would. Details in [MCP.md](MCP.md#security-model).
 11. **Credentials.** Prompter never reads the CLI's credentials file or keychain entries; sign-in runs the CLI's own commands in a terminal. Provider environments never receive `PROMPTER_*` variables.

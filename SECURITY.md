@@ -21,13 +21,15 @@ advisory is published and you are credited unless you prefer not to be.
 
 ## What counts
 
-Prompter runs a local server for its own window. Examples of what we want to
-hear about:
+Prompter has no network listener: its window reaches the app over Electron
+IPC, and the only way in from outside is the built-in MCP server's local,
+per-user socket (mode 0600, or a named pipe on Windows) plus a token. Examples
+of what we want to hear about:
 
-- another process, user or website reaching or driving the local server
-  (it binds to `127.0.0.1` and requires a per-launch token, and checks the Host
-  and Origin of every request)
-- a page in the browser pane escaping its sandbox or reaching Prompter's API
+- another process, user or website reaching or driving Prompter (its IPC, or
+  the MCP socket without a valid token)
+- anything in Prompter listening on a network port
+- a page in the browser pane escaping its sandbox or reaching Prompter's IPC
 - the built-in MCP server doing more than the session it was granted to
 - the updater installing something that is not a verified release asset
 - Prompter reading, logging or sending Claude credentials or tokens (it must
@@ -39,6 +41,6 @@ Problems in the Claude Code CLI itself belong to Anthropic, not here.
 
 ## Never share secrets
 
-Do not paste tokens, API keys, the Prompter sign-in link or the contents of
-credential files (such as `~/.claude/.credentials.json`) into a report.
+Do not paste tokens, API keys, Prompter's `mcp-endpoint.json` or the contents
+of credential files (such as `~/.claude/.credentials.json`) into a report.
 Redact account details from screenshots.

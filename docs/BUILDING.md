@@ -43,7 +43,8 @@ architecture:
 After packaging, every job runs `scripts/verify-package.js`. It checks the asar contents, checks
 that every unpacked native binary matches the target CPU, checks the Electron fuses, and checks
 that no credentials or keys were packed. The full build then runs `scripts/smoke-packaged.js`,
-which launches the app, opens a terminal and loads a page in the browser pane.
+which launches the app and checks that the UI loads, IPC answers, a terminal prints, the browser
+pane loads a page, and the MCP server works over its socket and through a `--mcp` bridge process.
 
 ## Runners
 

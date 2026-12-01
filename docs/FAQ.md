@@ -13,10 +13,14 @@ used here only to name the CLI that Prompter works with.
   run the CLI's own `claude auth login` / `claude auth logout`. Prompter never
   reads, copies, stores or sends `~/.claude/.credentials.json`, the keychain or
   any OAuth token.
-- **It is local only.** Prompter's server binds to `127.0.0.1`, checks the Host
-  and Origin of every request and requires a random per-launch token. Apart
-  from the CLI's own traffic, pages you open in the browser pane and the
-  update check against GitHub, Prompter itself sends nothing anywhere.
+- **It is local only, with no network listener at all.** Prompter is one
+  self-contained app: its window talks to the rest of the app internally, not
+  over a local web server, so there is no port anything could connect to. The
+  only way in from outside is the built-in MCP server's socket, which is local
+  and per user (a file only your account can open, or a named pipe on
+  Windows) and also needs a token. Apart from the CLI's own traffic, pages you
+  open in the browser pane and the update check against GitHub, Prompter
+  itself sends nothing anywhere.
 - **What it reads and writes:** session transcripts under `~/.claude/projects`,
   `~/.claude/settings.json` (written only when you change a setting, with a
   `*.prompter-backup` copy first), and from `~/.claude.json` only the model

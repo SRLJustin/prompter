@@ -23,14 +23,13 @@ These apply to every change, and to providers in particular:
 
 - Prompter only launches the user's **own installed, unmodified** CLI, signed in with the user's **own account**.
 - It **never** reads, copies, stores, proxies or transmits the CLI's credentials or tokens. Sign-in and sign-out use the CLI's own commands, run in a terminal.
-- Everything runs **locally, for the one user of the machine**. The server binds to `127.0.0.1` and requires the per-launch token; don't weaken that.
+- Everything runs **locally, for the one user of the machine**. Prompter has no network listener: the window talks to the back end over IPC, and the built-in MCP server only listens on a 0600 local socket (a named pipe on Windows) with a token. Don't add a port or weaken that.
 - Prompter isn't affiliated with Anthropic or any other agent vendor. Don't use their logos or branding in the UI.
 
 ## Build from source
 
-Needs Node.js 22.12 or newer and npm (Electron 44 and its build tools need it;
-headless web mode alone, installed with `npm install --omit=dev`, runs on
-Node.js 18.17+). On Linux, `node-pty` is compiled during install, which needs
+Needs Node.js 22.12 or newer and npm (Electron 44 and its build tools need it).
+On Linux, `node-pty` is compiled during install, which needs
 `build-essential` and Python; macOS and Windows use its prebuilt binaries. You
 also need the agent CLI you work on, installed and signed in.
 
@@ -38,37 +37,55 @@ also need the agent CLI you work on, installed and signed in.
 git clone https://github.com/roe69/prompter.git
 cd prompter
 npm install        # dependencies, node-pty rebuilt for Electron, git hooks enabled
-npm start          # desktop app
-npm run web        # headless web mode: prints http://127.0.0.1:4747/?token=...
+npm start          # the app
 ```
 
-Web mode is for development: open the printed link in any browser (it signs that
-browser in with an HttpOnly cookie; the token changes every launch). Everything
-except the browser pane works there.
+Prompter is only the Electron app; there is no browser mode. To look at the UI
+from a script or an agent, use its MCP server (below).
 
 Tips:
 
-- Set `PROMPTER_DATA_DIR=/some/tmp/dir` to keep development state away from your real data.
-- `PROMPTER_TOKEN=dev npm run web` gives a stable sign-in link while you iterate on the server.
-- The UI has no build step: edit `src/web/*` and reload the window (Ctrl/Cmd+R in the desktop app).
-- Server changes need a restart (`npm start` / `npm run web` again).
+- Set `PROMPTER_DATA_DIR=/some/tmp/dir` to keep development state away from your real data. It also gives a second instance its own single-instance lock, so it can run next to an installed Prompter.
+- The UI has no build step: edit `src/web/*` and reload the window (Ctrl/Cmd+R, or the `app_reload` MCP tool).
+- Back-end (`src/server/`) and `electron/` changes need a restart.
+- On a machine without a display (CI, SSH), run under `xvfb-run -a npm start`, or pass `--ozone-platform=headless --ozone-override-screen-size=1600,1000` on Linux.
 - `npm run rebuild` rebuilds node-pty for Electron after you switch Node or Electron versions.
 
+### Looking at and driving the UI (MCP)
+
+Agents and smoke tests see and control Prompter through its MCP server: start
+the app, then register `prompter --mcp` (or, from a checkout,
+`npx electron /path/to/prompter --mcp`) with any MCP client:
+
+```json
+{
+  "mcpServers": {
+    "prompter": {
+      "command": "npx",
+      "args": ["electron", "/path/to/prompter", "--mcp"],
+      "env": { "PROMPTER_DATA_DIR": "/some/tmp/dir" }
+    }
+  }
+}
+```
+
+Leave out `env` for a Prompter on its default data dir; an installed Prompter
+is `{ "command": "prompter", "args": ["--mcp"] }`. Then `app_state`, `app_dom`
+and `app_screenshot` show the UI, `app_click`, `app_type`, `app_key` and
+`app_navigate` drive it, `app_reload` reloads it after you edit `src/web/`, and
+`app_logs` shows the main process's output. See [docs/MCP.md](docs/MCP.md).
 ### Environment variables
 
 | Variable | Meaning |
 | --- | --- |
-| `PORT` | Web mode only: port (default 4747, falls back to a free port when 4747 is taken and `PORT` isn't set). The desktop app picks a random port once and reuses it. |
-| `PROMPTER_DATA_DIR` | Where Prompter keeps its state (web mode default `~/.prompter`; desktop default is the OS app-data folder, and the override also moves the window state and browser-pane profile). |
-| `PROMPTER_TOKEN` | Web mode only: fixed launch token instead of a random one. The desktop app always generates its own. |
+| `PROMPTER_DATA_DIR` | Where Prompter keeps its state (default: the OS app-data folder; the override also moves the window state, the browser-pane profile and the MCP endpoint). `prompter --mcp` uses it to find the app. |
 | `CLAUDE_BIN` | Path or name of the `claude` executable. |
 | `CLAUDE_ARGS` | Extra flags added to every chat turn (split on spaces, no quoting). |
 | `PROMPTER_UPDATE_REPO` | Desktop app: `owner/repo` to take updates from (default `roe69/prompter`). |
 | `PROMPTER_UPDATE_DISABLE` | Desktop app: `1` turns the updater off. |
 | `PROMPTER_NO_SANDBOX` | Linux: `1` or `0` forces Chromium's sandbox off or on (see [docs/BUILDING.md](docs/BUILDING.md#linux-sandbox)). |
 
-API clients other than the browser can send the token in an `X-Prompter-Token`
-header. Prompter strips `CLAUDE*` variables (except `CLAUDE_CONFIG_DIR`)
+Prompter strips `CLAUDE*` variables (except `CLAUDE_CONFIG_DIR`)
 inherited from whatever launched it, and its own `PROMPTER_*` variables never
 reach the CLI or your shells.
 
@@ -77,8 +94,7 @@ reach the CLI or your shells.
 - **Windows**: finds `claude.exe` (native installer) or the npm `claude.cmd`
   shim. Terminals use `node-pty` (ConPTY); shells are PowerShell 7 (`pwsh`)
   when installed, else Windows PowerShell.
-- **macOS / Linux**: terminals use `node-pty`; web mode falls back to a small
-  Python bridge (`python3`) when `node-pty` isn't available. Shells are your
+- **macOS / Linux**: terminals use `node-pty`. Shells are your
   `$SHELL` (a login shell on macOS). The desktop app imports your login shell's
   `PATH` at startup, so the CLI is found even when Prompter is started from
   Finder or a desktop launcher.
@@ -91,7 +107,7 @@ reach the CLI or your shells.
 ```sh
 npm run check      # syntax-checks every JS file
 npm test           # unit tests (node --test, files in test/)
-npm run smoke      # desktop self-test: starts, opens a terminal and a browser tab, prints JSON, quits
+npm run smoke      # self-test: UI and IPC, a terminal and a browser tab, the MCP tools over the socket and `--mcp`; prints JSON, quits
 ```
 
 CI runs `npm run check` and `npm test` on every push to `main` before it builds
@@ -119,23 +135,24 @@ For a commit that genuinely needs typography in a doc,
 
 | Path | What |
 | --- | --- |
-| `bin/web.js` | Headless web mode entry point. |
-| `electron/main.js` | Desktop app: starts the server, window, menu, IPC, shutdown, `--smoke`. |
+| `electron/main.js` | The app: `app://` protocol, back end, window, menu, IPC, shutdown, `--smoke`; `--mcp` hands off to `mcp-stdio.js`. |
+| `electron/mcp-stdio.js` | `prompter --mcp`: stdio bridge from any MCP client to the running app's MCP socket. |
+| `electron/appControl.js` | The window side of the `app_*` MCP tools (state, screenshot, DOM, input, logs). |
 | `electron/preload.js` | The `window.prompter` bridge (contextBridge, no raw IPC). |
 | `electron/browserPane.js`, `mcp-bridge.js` | Browser pane (WebContentsView tabs, separate profile) and its side of the MCP server. |
 | `electron/menu.js`, `tray.js`, `contextMenu.js` | App menu, tray icon, native context menus. |
-| `electron/windowState.js`, `loginPath.js`, `squirrel.js` | Window bounds and port, login-shell `PATH`, Windows installer events. |
+| `electron/windowState.js`, `loginPath.js`, `squirrel.js` | Window bounds, login-shell `PATH`, Windows installer events. |
 | `electron/updater/` | Self-updater: release lookup, channels, checksum and signature checks, per-platform install. |
-| `src/server/index.js` | `start({ host, port, dataDir, token, platformHooks })`. |
-| `src/server/routes.js`, `security.js` | HTTP API, static files, CSP; Host/Origin checks and the launch token. |
-| `src/server/runs.js` | Chat turns, streamed over SSE. |
-| `src/server/terminals.js`, `pty.js`, `shell.js` | Interactive terminals (node-pty, or `ptybridge.py` in web mode) and the user's shell. |
+| `src/server/index.js` | The back end in the main process: `start({ dataDir, platformHooks, mcpBridge })`. No HTTP server. |
+| `src/server/dispatch.js`, `routes.js`, `assets.js` | The in-process dispatcher for IPC calls, the API routes, and the UI files and CSP served at `app://prompter/`. |
+| `src/server/runs.js` | Chat turns, streamed to the window. |
+| `src/server/terminals.js`, `pty.js`, `shell.js` | Interactive terminals (node-pty) and the user's shell. |
 | `src/server/store.js`, `scratch.js` | `state.json` in the data dir; scratch folders for "No folder" sessions. |
-| `src/server/mcp/` | Built-in MCP server (`/mcp`): protocol, tools, per-run grants. |
-| `src/server/vendor.js` | Serves front-end libraries from `node_modules` (no CDNs). |
+| `src/server/mcp/` | Built-in MCP server: protocol, local socket, tools (`app_*` included), per-run grants. |
+| `src/server/vendor.js` | Front-end libraries from `node_modules` for `app://prompter/vendor/` (no CDNs). |
 | `src/server/providers/index.js` | Provider registry and interface (JSDoc, the source of truth). |
 | `src/server/providers/claude/` | The Claude Code provider, the reference implementation. |
-| `src/web/` | The UI, plain JS: `app.js`, `panes.js` (terminal and browser panes), `contextmenu/`, `theme.js` and `themes.css`, `helpers.js`. |
+| `src/web/` | The UI, plain JS: `transport.js` (IPC to the back end), `app.js`, `panes.js` (terminal and browser panes), `git.js`, `agent.js` (hooks for the `app_*` tools), `contextmenu/`, `theme.js` and `themes.css`, `helpers.js`. |
 | `scripts/` | `check.js`, `rebuild-native.js`, `setup-hooks.js`, packaging and signing helpers. |
 | `test/` | Unit tests (`node:test`). |
 | `.githooks/` | The git hooks above. |
@@ -143,7 +160,7 @@ For a commit that genuinely needs typography in a doc,
 
 Docs to read first:
 
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): server, providers, web UI, Electron shell, security model.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): back end, providers, web UI, Electron shell, security model.
 - [docs/PROVIDERS.md](docs/PROVIDERS.md): the provider interface reference.
 - [docs/MCP.md](docs/MCP.md): the built-in MCP server.
 - [docs/UPDATES.md](docs/UPDATES.md): the self-updater.
@@ -365,14 +382,16 @@ tags and run the signing jobs.
 
 - One topic per PR. Fill in the PR template.
 - Describe how you tested, on which OS, with which CLI version.
-- UI changes: include a screenshot. Never include real session titles, paths
-  or account details; use a throwaway `PROMPTER_DATA_DIR` and demo data.
+- UI changes: include a screenshot. Take it with the `app_screenshot` MCP tool
+  (or `PROMPTER_SMOKE_SHOT=/tmp/shot.png npm run smoke`). Never include real
+  session titles, paths or account details; use a throwaway
+  `PROMPTER_DATA_DIR` and demo data.
 - Update `CHANGELOG.md` under *Unreleased*.
 - Be patient and kind in review; this is a small project.
 
 ## Reporting bugs and security issues
 
-Use the bug report template. **Never paste tokens, credentials, the Prompter
-sign-in link, or the contents of `~/.claude/.credentials.json` or similar
+Use the bug report template. **Never paste tokens, credentials, Prompter's
+`mcp-endpoint.json`, or the contents of `~/.claude/.credentials.json` or similar
 files** into issues or logs. Security problems go through
 [SECURITY.md](SECURITY.md), not public issues.
