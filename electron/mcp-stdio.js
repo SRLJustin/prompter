@@ -28,9 +28,14 @@ const NOT_RUNNING = -32000;
  * @param {(msg:string) => void} [o.log]   stderr diagnostics
  * @returns {Promise<void>} resolves when input ends
  */
-function runBridge({ resolveEndpoint, input, output, log = () => {} }) {
+const DRAIN_TIMEOUT_MS = 30000;
+
+function runBridge({ resolveEndpoint, input, output, log = () => {}, drainTimeoutMs = DRAIN_TIMEOUT_MS }) {
   let conn = null, connecting = null;
   const inflight = new Set(); // ids sent to the app and not answered yet
+  // Resolvers waiting for inflight to empty (stdin ended with requests still being answered).
+  let idleWaiters = [];
+  const settle = () => { if (inflight.size) return; const w = idleWaiters; idleWaiters = []; for (const r of w) r(); };
   const out = obj => output.write((typeof obj === 'string' ? obj : JSON.stringify(obj)) + '\n');
   const fail = (id, message) => out({ jsonrpc: '2.0', id, error: { code: NOT_RUNNING, message } });
 
@@ -44,11 +49,13 @@ function runBridge({ resolveEndpoint, input, output, log = () => {} }) {
       c.onLine(line => {
         try { const m = JSON.parse(line); for (const r of Array.isArray(m) ? m : [m]) if (r && r.id != null) inflight.delete(r.id); } catch {}
         out(line);
+        settle();
       });
       c.onClose(() => {
         conn = null;
         for (const id of inflight) fail(id, 'Prompter closed the connection (it may have quit or restarted); try again.');
         inflight.clear();
+        settle();
       });
       return c;
     }, e => {
@@ -67,6 +74,7 @@ function runBridge({ resolveEndpoint, input, output, log = () => {} }) {
     chain = chain.then(() => connect()).then(c => { for (const id of ids) inflight.add(id); c.write(line); }).catch(e => {
       log(String(e.message));
       for (const id of ids) { inflight.delete(id); fail(id, e.message); }
+      settle();
     });
   }
 
@@ -78,7 +86,16 @@ function runBridge({ resolveEndpoint, input, output, log = () => {} }) {
       let i;
       while ((i = buf.indexOf('\n')) >= 0) { const l = buf.slice(0, i); buf = buf.slice(i + 1); onLine(l); }
     });
-    input.on('end', () => { if (buf) onLine(buf); chain.then(() => setTimeout(() => { if (conn) conn.close(); resolve(); }, 50)); });
+    // stdin ended (the client is done sending), but replies may still be on their way: wait until
+    // every request sent has been answered (or failed), at most drainTimeoutMs, then exit.
+    input.on('end', () => {
+      if (buf) onLine(buf);
+      chain.then(() => new Promise(done => {
+        const timer = setTimeout(() => { if (inflight.size) log(`exiting with ${inflight.size} request(s) unanswered after ${Math.round(drainTimeoutMs / 1000)}s`); done(); }, drainTimeoutMs);
+        idleWaiters.push(() => { clearTimeout(timer); done(); });
+        settle();
+      })).then(() => { if (conn) conn.close(); resolve(); });
+    });
   });
 }
 
@@ -106,7 +123,8 @@ function runFromElectron(app) {
   const cleanup = () => { try { fs.rmSync(scratch, { recursive: true, force: true }); } catch {} };
   process.stdout.on('error', () => { cleanup(); app.exit(0); });
   runBridge({ resolveEndpoint: endpointResolver(dataDir), input: process.stdin, output: process.stdout, log: m => process.stderr.write(`[prompter --mcp] ${m}\n`) })
-    .then(() => { cleanup(); app.exit(0); });
+    // Flush the last replies (stdout to a pipe is asynchronous) before exiting.
+    .then(() => { cleanup(); process.stdout.write('', () => app.exit(0)); });
 }
 
 module.exports = { runBridge, runFromElectron, endpointResolver };

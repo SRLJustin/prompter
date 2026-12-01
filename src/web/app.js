@@ -1377,12 +1377,32 @@ function renderSettings() {
         <label>Ask before sending when over</label><div style="display:flex;gap:8px;align-items:center"><input class="fi" id="confirmTokens" type="number" min="0" step="10000" style="width:130px" value="${esc(confirmThreshold())}"><span class="note">uncached tokens (0 = never ask)</span></div></div>
       <div class="sgrid" style="margin-bottom:10px"><label>Terminal folder trust</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="autoTrust" ${S.prefs?.autoTrust !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Treat folders you open from Prompter as trusted, so the terminal doesn't ask again<br><span class="note">Same as answering "Yes, I trust this folder" in the CLI. Chat already runs there without asking.</span></span></label></div>
       <div class="sgrid" style="margin-bottom:10px"><label>Built-in tools</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="mcpServer" ${S.prefs?.mcpServer !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Give sessions Prompter's tools: browser pane, terminal pane and notifications<br><span class="note">Added to every chat turn and Terminal view as the MCP server "prompter", next to your own MCP servers. Applies to turns started after the change.</span></span></label></div>
+      <div class="sgrid" style="margin-bottom:10px"><label>Window control</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="agentWindowControl" ${S.prefs?.agentWindowControl === true ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Let session agents control the Prompter window<br><span class="note">Lets sessions click, type, press keys, navigate and reload in this window (app_* tools), never inside a terminal. Off: only MCP clients you connect with the command below can. Every action shows a notice.</span></span></label></div>
+      <div class="sgrid" style="margin-bottom:10px"><label>MCP command</label><div id="mcpInfo" class="note">Loading...</div></div>
       <div class="sgrid" style="margin-bottom:10px"><label>Unpin sessions after</label><div style="display:flex;gap:8px;align-items:center"><input class="fi" id="unpinHours" type="number" min="0" step="1" style="width:110px" value="${esc(S.prefs?.unpinAfterHours ?? 24)}"><span class="note">hours without activity (0 = never)</span></div></div>
       ${window.Resize ? Resize.settingsRow() : ''}
       <div class="acctrow"><div class="note">Prompter's own state (pins, archive, model checks, usage) is in ${esc(APP ? tilde(APP.paths.state) : 'state.json')}. Run options live in this window.</div><span class="sp"></span><button class="pill" id="setRecheck">${icon('refresh')}Check model access</button></div></section>
     ${BRIDGE?.updates ? '<section id="updSection"></section>' : ''}`;
   if (window.renderUpdatesSection) window.renderUpdatesSection();
   syncAppearanceUI();
+  renderMcpInfo();
+}
+// Settings > Prompter > Built-in tools: whether the MCP server runs, and the exact command an MCP
+// client outside Prompter runs for this install (it differs per platform and, on Windows without
+// the shim, per version), with Copy buttons.
+async function renderMcpInfo() {
+  const box = $('#mcpInfo'); if (!box) return;
+  let i;
+  try { i = await getJSON('/api/mcp/info'); } catch (e) { box.textContent = 'Could not read the MCP status: ' + e.message; return; }
+  if (!$('#mcpInfo')) return;
+  const status = i.state === 'listening' ? (i.enabled ? 'Running' : 'Running, but turned off above: clients are refused')
+    : i.state === 'failed' ? `Not running: ${i.error || 'the socket could not be opened'}. Sessions run without Prompter's tools; restart Prompter to try again.`
+    : 'Not running';
+  const row = (label, text, act) => `<div style="display:flex;gap:8px;align-items:center;margin-top:6px"><input class="fi mono" readonly value="${esc(text)}" aria-label="${esc(label)}" style="flex:1;min-width:0"><button class="pill" data-mcpcopy="${act}">Copy</button></div>`;
+  box.innerHTML = `<div style="color:${i.state === 'failed' ? 'var(--err)' : 'var(--text)'}">${esc(status)}</div>`
+    + (i.command ? `<div style="margin-top:6px">For an MCP client outside Prompter (it needs Prompter running). ${i.command.stable ? 'This shim always runs the installed version.' : BRIDGE?.platform === 'win32' ? 'This path changes with every update; copy it again after updating.' : ''}</div>`
+      + row('Command', i.command.line, 'line') + row('claude mcp add', i.command.claudeAdd, 'claude') : '');
+  box.onclick = e => { const b = e.target.closest('[data-mcpcopy]'); if (b) copyText(b.dataset.mcpcopy === 'claude' ? i.command.claudeAdd : i.command.line, b.dataset.mcpcopy === 'claude' ? 'claude mcp add line' : 'command'); };
 }
 // Theme cards preview each theme in its own colours: data-theme/data-mode on the swatch scope
 // that theme's tokens (themes.css) to it.
@@ -1431,7 +1451,12 @@ $('#setModal').addEventListener('change', async e => {
     return;
   }
   if (e.target.id === 'mcpServer') {
-    try { S.prefs = await postJSON('/api/prefs', { mcpServer: e.target.checked }); toast(S.prefs.mcpServer ? 'Sessions get Prompter\'s built-in tools' : 'Built-in tools are off for new turns'); }
+    try { S.prefs = await postJSON('/api/prefs', { mcpServer: e.target.checked }); toast(S.prefs.mcpServer ? 'Sessions get Prompter\'s built-in tools' : 'Built-in tools are off for new turns'); renderMcpInfo(); }
+    catch (err) { toast(err.message); }
+    return;
+  }
+  if (e.target.id === 'agentWindowControl') {
+    try { S.prefs = await postJSON('/api/prefs', { agentWindowControl: e.target.checked }); toast(S.prefs.agentWindowControl ? 'Session agents can control this window' : 'Only MCP clients you connect can control this window'); }
     catch (err) { toast(err.message); }
     return;
   }
@@ -1906,6 +1931,18 @@ document.addEventListener('keydown', e => {
   if (mod && e.key === '`') { e.preventDefault(); if (S.view === 'term') setView('chat'); else if (S.term && !S.term.done) setView('term'); else openTerminal(); }
 });
 window.addEventListener('resize', () => { if (S.view === 'term' && S.doFit) S.doFit(); });
+// A file or link dropped where nothing takes it would navigate the window away from the app
+// (Chromium's default). The drop targets above (sidebar, Files list) handle their drags first and
+// call preventDefault themselves; text dragged into a field still drops there as usual.
+for (const type of ['dragover', 'drop']) {
+  window.addEventListener(type, e => {
+    if (e.defaultPrevented) return;
+    const files = !!(e.dataTransfer && [...e.dataTransfer.types].includes('Files'));
+    if (!files && e.target instanceof Element && e.target.closest('input, textarea, [contenteditable=""], [contenteditable=true]')) return;
+    e.preventDefault();
+    if (type === 'dragover' && e.dataTransfer) e.dataTransfer.dropEffect = 'none';
+  });
+}
 
 (async function init() {
   try { APP = await getJSON('/api/app'); } catch {}
@@ -1916,8 +1953,7 @@ window.addEventListener('resize', () => { if (S.view === 'term' && S.doFit) S.do
   S.plan = store.get('prompter.planCache', null);
   syncPills(); renderLimits(); renderAccount();
   await loadSessions();
-  const hash = location.hash.slice(1);
-  const id = S.sessions.some(s => s.id === hash) ? hash : (CFG.lastSession && S.sessions.some(s => s.id === CFG.lastSession) ? CFG.lastSession : null);
+  const id = CFG.lastSession && S.sessions.some(s => s.id === CFG.lastSession) ? CFG.lastSession : null;
   if (id) openSession(id); else newSession();
   loadPrefs(); loadCatalog(); loadModels(); loadPrompts().then(() => { syncInstr(); renderSetup(); }); loadPrintCmds(); loadLimits(); loadAuth();
   setInterval(loadSessions, 5000);

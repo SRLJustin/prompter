@@ -6,6 +6,17 @@
 //
 // Arguments are validated here; the work happens in the Electron main process
 // (platformHooks.app, electron/appControl.js), which acts on the window like a user would.
+//
+// Who may do what (docs/MCP.md):
+//   - Read-only tools (app_state, app_dom, app_screenshot, app_logs) answer every caller. For a
+//     per-run grant (the agent CLI of one session) app_dom leaves out terminal contents.
+//   - Input tools (app_click, app_type, app_key, app_navigate, app_reload) answer only the app
+//     token, i.e. MCP clients the user connected with `prompter --mcp` from outside Prompter.
+//     Session agents get them only when the user turns on the pref agentWindowControl, and even
+//     then never inside a terminal (.xterm, #dockHost): a session confined to one folder must not
+//     type into the user's own shells.
+//   - Every input action shows a toast in the window, and refuses while the window is hidden or
+//     minimized (checked in electron/appControl.js).
 
 const { ToolError } = require('./protocol');
 
@@ -18,6 +29,7 @@ const NAMED_KEYS = [
   'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown',
   ...Array.from({ length: 12 }, (_, i) => 'F' + (i + 1)),
 ];
+const INPUT_NOTE = ' Needs the window shown (not hidden to the tray or minimized); the user sees a notice for each action. Session agents can use it only when the user allows it in Settings, and never inside a terminal.';
 const MODS = ['Ctrl', 'Control', 'Shift', 'Alt', 'Option', 'Meta', 'Cmd', 'Command', 'Super', 'CmdOrCtrl', 'Mod'];
 
 function str(args, key, { required = false, max = 2000, multiline = false } = {}) {
@@ -82,12 +94,28 @@ const targetProps = (textKey = 'text') => ({
   index: { type: 'integer', minimum: 0, maximum: 500, description: 'Which match to use when several elements match (default 0, the first visible one).' },
 });
 
+/** A caller with the app token (an MCP client the user connected), not a per-run grant. */
+const isAppCaller = ctx => !!(ctx && ctx.grant && ctx.grant.app === true);
+
 /**
  * @param {Object} deps
  * @param {() => ({ app?: (op:string, args:object) => Promise<any> })} deps.hooks
+ * @param {() => object} [deps.prefs]   App prefs (agentWindowControl).
+ * @param {{ emit: (ev:object) => number }} [deps.ui]   UI events: the toast for each input action.
  */
-function createAppTools({ hooks }) {
+function createAppTools({ hooks, prefs = () => ({}), ui = null }) {
   const shots = [];
+  /**
+   * Input tools: the app token always, a per-run grant only with the pref on. Returns
+   * { guard } for the main process: true keeps the action out of terminals.
+   */
+  function inputAllowed(name, ctx) {
+    if (isAppCaller(ctx)) return { guard: false };
+    if ((prefs() || {}).agentWindowControl === true) return { guard: true };
+    throw new ToolError(`${name} is only available to MCP clients you connect with \`prompter --mcp\` from outside Prompter. Session agents can use it after the user turns on Settings > Prompter > "Let session agents control the Prompter window".`);
+  }
+  function announce(text) { if (ui) { try { ui.emit({ type: 'agent-input', text: String(text).slice(0, 200) }); } catch {} } }
+  const what = t => (t.selector ? t.selector : `"${t.text}"`).slice(0, 80);
   function app() {
     const h = hooks() || {};
     if (typeof h.app !== 'function') throw new ToolError('The Prompter window is not available.');
@@ -136,25 +164,29 @@ function createAppTools({ hooks }) {
         additionalProperties: false,
       },
       annotations: { title: 'Read Prompter UI', readOnlyHint: true },
-      async run(args) {
+      async run(args, ctx) {
         const a = { selector: str(args, 'selector', { max: 1000 }), maxChars: int(args, 'maxChars', { def: 20000, min: 500, max: 200000 }), includeHidden: bool(args, 'includeHidden') };
-        const r = await app()('dom', a);
+        // Session agents don't get to read the user's other terminals.
+        const r = await app()('dom', { ...a, redact: !isAppCaller(ctx) });
         return `${r.truncated ? `(truncated to ${a.maxChars} characters)\n` : ''}${r.text}`;
       },
     },
     {
       name: 'app_click',
-      description: 'Click (or double-click, right-click, hover) an element of the Prompter UI, chosen by CSS selector or visible text. The pointer events are real input, so hover styles, menus and tooltips react as for the user.',
+      description: 'Click (or double-click, right-click, hover) an element of the Prompter UI, chosen by CSS selector or visible text. The pointer events are real input, so hover styles, menus and tooltips react as for the user.' + INPUT_NOTE,
       inputSchema: { type: 'object', properties: { ...targetProps(), action: { type: 'string', enum: ACTIONS, description: 'click (default), double, right or hover.' } }, additionalProperties: false },
       annotations: { title: 'Click in Prompter', destructiveHint: true },
-      async run(args) {
+      async run(args, ctx) {
         const a = { ...target(args), action: oneOf(args, 'action', ACTIONS, 'click') };
-        return json(await app()('click', a));
+        const { guard } = inputAllowed('app_click', ctx);
+        const r = await app()('click', { ...a, guard });
+        announce(`An agent ${{ click: 'clicked', double: 'double-clicked', right: 'right-clicked', hover: 'hovered over' }[a.action]} ${what(a)}`);
+        return json(r);
       },
     },
     {
       name: 'app_type',
-      description: 'Type text into the Prompter UI: into the element chosen by selector or label (focused first), else into the focused element. clear replaces what the field holds; enter presses Enter afterwards.',
+      description: 'Type text into the Prompter UI: into the element chosen by selector or label (focused first), else into the focused element. clear replaces what the field holds; enter presses Enter afterwards.' + INPUT_NOTE,
       inputSchema: {
         type: 'object',
         properties: {
@@ -166,25 +198,32 @@ function createAppTools({ hooks }) {
         required: ['text'], additionalProperties: false,
       },
       annotations: { title: 'Type in Prompter', destructiveHint: true },
-      async run(args) {
+      async run(args, ctx) {
         const text = str(args, 'text', { required: true, max: 20000, multiline: true });
         const a = { ...target(args, { required: false, textKey: 'label' }), value: text, clear: bool(args, 'clear'), enter: bool(args, 'enter') };
-        return json(await app()('type', a));
+        const { guard } = inputAllowed('app_type', ctx);
+        const r = await app()('type', { ...a, guard });
+        announce(`An agent typed ${text.length} character${text.length === 1 ? '' : 's'}${a.selector || a.text ? ' into ' + what(a) : ''}`);
+        return json(r);
       },
     },
     {
       name: 'app_key',
-      description: 'Press a key or shortcut in the Prompter window, e.g. Enter, Escape, Tab, Down, Ctrl+K, Ctrl+Shift+G, Mod+J (Mod is Cmd on macOS, Ctrl elsewhere). Goes to the focused element.',
+      description: 'Press a key or shortcut in the Prompter window, e.g. Enter, Escape, Tab, Down, Ctrl+K, Ctrl+Shift+G, Mod+J (Mod is Cmd on macOS, Ctrl elsewhere). Goes to the focused element.' + INPUT_NOTE,
       inputSchema: { type: 'object', properties: { key: { type: 'string', description: 'Key with optional modifiers joined by +.' }, repeat: { type: 'integer', minimum: 1, maximum: 50, description: 'Press it this many times (default 1).' } }, required: ['key'], additionalProperties: false },
       annotations: { title: 'Press key in Prompter', destructiveHint: true },
-      async run(args) {
+      async run(args, ctx) {
         const k = parseKey(str(args, 'key', { required: true, max: 60 }));
-        return json(await app()('key', { ...k, repeat: int(args, 'repeat', { def: 1, min: 1, max: 50 }) }));
+        const repeat = int(args, 'repeat', { def: 1, min: 1, max: 50 });
+        const { guard } = inputAllowed('app_key', ctx);
+        const r = await app()('key', { ...k, repeat, guard });
+        announce(`An agent pressed ${[...k.modifiers, k.key].join('+')}${repeat > 1 ? ' x' + repeat : ''}`);
+        return json(r);
       },
     },
     {
       name: 'app_navigate',
-      description: 'Go somewhere in Prompter: chat (prompting mode, chat view), new-session, session (open sessionId), terminal (the session terminal view), git (the Git view; repo selects a repository by path), settings (the Settings dialog), terminal-pane or browser-pane (show those panes).',
+      description: 'Go somewhere in Prompter: chat (prompting mode, chat view), new-session, session (open sessionId), terminal (the session terminal view), git (the Git view; repo selects a repository by path), settings (the Settings dialog), terminal-pane or browser-pane (show those panes).' + INPUT_NOTE,
       inputSchema: {
         type: 'object',
         properties: {
@@ -195,21 +234,30 @@ function createAppTools({ hooks }) {
         required: ['to'], additionalProperties: false,
       },
       annotations: { title: 'Navigate Prompter' },
-      async run(args) {
+      async run(args, ctx) {
         const to = oneOf(args, 'to', NAV_TARGETS);
         const sessionId = str(args, 'sessionId', { max: 200 });
         if (to === 'session' && !sessionId) throw new ToolError('sessionId is required for to=session');
         if (sessionId && !/^[\w-]{1,200}$/.test(sessionId)) throw new ToolError('sessionId is not a valid session id');
         const repo = str(args, 'repo', { max: 4096 });
-        return json(await app()('navigate', { to, sessionId, repo }));
+        const { guard } = inputAllowed('app_navigate', ctx);
+        const r = await app()('navigate', { to, sessionId, repo, guard });
+        announce(`An agent opened ${to}`);
+        return json(r);
       },
     },
     {
       name: 'app_reload',
-      description: "Reload Prompter's UI (the renderer), e.g. after editing its files. Terminals, chat runs and the browser pane keep running in the main process; the UI reattaches to them.",
+      description: "Reload Prompter's UI (the renderer), e.g. after editing its files. Terminals, chat runs and the browser pane keep running in the main process; the UI reattaches to them." + INPUT_NOTE,
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       annotations: { title: 'Reload Prompter UI' },
-      async run() { return json(await app()('reload', {})); },
+      async run(_args, ctx) {
+        const { guard } = inputAllowed('app_reload', ctx);
+        const a = app();
+        // Before the reload: the page that would show it afterwards is a new one.
+        announce('An agent is reloading the Prompter window');
+        return json(await a('reload', { guard }));
+      },
     },
     {
       name: 'app_logs',
@@ -225,4 +273,4 @@ function createAppTools({ hooks }) {
   ];
 }
 
-module.exports = { createAppTools, parseKey };
+module.exports = { createAppTools, parseKey, isAppCaller };

@@ -27,9 +27,9 @@ There is no HTTP endpoint. The MCP server lives in the app's main process and li
 | --- | --- | --- |
 | `app_state` | | Version, platform, data dir, window state, and the UI's state: mode (prompting or git), view (chat or terminal), open session, selected Git repository, open panes and dialogs, sign-in state, visible banners, focused element, browser-pane tabs, and the last UI console errors. Start here. |
 | `app_screenshot` | `maxWidth?` (200 to 2560, default 1280) | PNG of the main window as MCP image content. The browser pane's page is a separate view; capture it with `browser_screenshot`. At most one per second and 20 per minute. |
-| `app_dom` | `selector?`, `maxChars?` (500 to 200000, default 20000), `includeHidden?` | An indented outline of the visible UI: tag, id, classes, role, labels, `data-*` attributes, field values (never password fields) and text. Interactive elements are marked `*`. Terminal tabs show their visible text. |
+| `app_dom` | `selector?`, `maxChars?` (500 to 200000, default 20000), `includeHidden?` | An indented outline of the visible UI: tag, id, classes, role, labels, `data-*` attributes, field values (never password fields) and text. Interactive elements are marked `*`. Terminal tabs show their visible text to MCP clients connected with the app token; for session agents (grants) their contents are left out. |
 | `app_click` | `selector?` or `text?`, `index?`, `action?` (`click`, `double`, `right`, `hover`) | Finds the element by CSS selector, or by visible text / `aria-label` / `title` (exact match first, then contains), scrolls it into view and sends real mouse input to its centre. `hover` only moves the pointer, for hover styles and tooltips. Reports what it hit and whether something covers it. |
-| `app_type` | `text`, `selector?` or `label?`, `index?`, `clear?`, `enter?` | Clicks the target (if given) to focus it, optionally selects its content, inserts the text as typed input, and optionally presses Enter. Works in inputs, the composer and terminals. |
+| `app_type` | `text`, `selector?` or `label?`, `index?`, `clear?`, `enter?` | Clicks the target (if given) to focus it, optionally selects its content, inserts the text as typed input, and optionally presses Enter. Works in inputs, the composer and (app token only) terminals. |
 | `app_key` | `key`, `repeat?` (1 to 50) | Presses a key or shortcut on the focused element: `Enter`, `Escape`, `Tab`, `Down`, `F5`, `a`, `Ctrl+K`, `Ctrl+Shift+G`, `Mod+J` (`Mod` is Cmd on macOS, Ctrl elsewhere). |
 | `app_navigate` | `to` (`chat`, `new-session`, `session`, `terminal`, `git`, `settings`, `terminal-pane`, `browser-pane`), `sessionId?`, `repo?` | Goes there the way the user would (switches mode and view, opens the session, the Git view with an optional repository, or Settings) and returns the new `app_state` UI part. |
 | `app_reload` | | Reloads the renderer and waits for it. Chat runs, terminals and the browser pane live in the main process and keep running; the UI reattaches. Use after editing `src/web/`. |
@@ -38,6 +38,17 @@ There is no HTTP endpoint. The MCP server lives in the app's main process and li
 Everything happens in the user's visible UI: the browser pane opens and brings the tab forward, the terminal pane opens on the shell being used, commands appear in the shell like typed ones, and `app_*` input arrives as if the user clicked and typed.
 
 Terminal tools, `notify` and the `app_*` tools need an open Prompter window (they return an error otherwise).
+
+### Who may use the `app_*` tools
+
+| Caller | `app_state`, `app_dom`, `app_screenshot`, `app_logs` | `app_click`, `app_type`, `app_key`, `app_navigate`, `app_reload` |
+| --- | --- | --- |
+| MCP client you connected with `prompter --mcp` (app token) | Yes | Yes |
+| Session agent, i.e. a CLI Prompter started (grant) | Yes; `app_dom` leaves terminal contents out | Only with Settings > Prompter > **Let session agents control the Prompter window** on (default off), and never inside a terminal (`.xterm`, `#dockHost`) |
+
+A grant is confined to one folder; its terminal tools only reach shells it opened there. Without these rules it could type into the user's own terminal tabs, prompt other sessions through the composer, change Settings, or read other terminals through `app_dom`. The preference is `agentWindowControl` in `state.json` and applies to the next call.
+
+For every caller, the input tools refuse while the window is hidden to the tray or minimized ("ask the user to show the window"), and every input action shows a toast in the window, such as "An agent clicked #newBtn".
 
 Terminal tools only reach shells opened through `terminal_open` / `terminal_run` in the session's folder (or below it): never a shell the user opened in the terminal pane, the agent's own Terminal view or a sign-in terminal. Each chat turn is a new process, so `terminal_run` without `id` reuses the newest such shell in the session folder.
 
@@ -65,14 +76,22 @@ Other providers opt in with the `mcp` capability flag: `buildTurn(opts, extras)`
 }
 ```
 
-- `command` is the Prompter executable: `prompter` on Linux packages (or the path to the AppImage), `/Applications/Prompter.app/Contents/MacOS/Prompter` on macOS, `%LOCALAPPDATA%\Prompter\Prompter.exe` on Windows.
+**The exact command for your install is in Settings > Prompter > MCP command**, with Copy buttons for the command line and a ready-made `claude mcp add` line. Use it rather than guessing a path:
+
+- Linux: `prompter` from a .deb/.rpm package, the path to the AppImage, or `~/.local/opt/Prompter/prompter` for the home-folder install. Add `--no-sandbox` before `--mcp`.
+- macOS: `/Applications/Prompter.app/Contents/MacOS/Prompter`.
+- Windows: **not** `%LOCALAPPDATA%\Prompter\Prompter.exe`. That is Squirrel's launcher stub: it starts the app and exits at once, so it can't carry stdio. The real executable is `%LOCALAPPDATA%\Prompter\app-<version>\Prompter.exe`, a path that changes with every update. Instead, the installer (and every update, and every start) writes `%LOCALAPPDATA%\Prompter\prompter-mcp.cmd`, a shim that runs the current version's exe with `--mcp`, waits for it and passes stdio and the exit code through. MCP clients start programs without a shell, so run it through `cmd /c`: `"command": "cmd", "args": ["/c", "%LOCALAPPDATA%\\Prompter\\prompter-mcp.cmd"]` (with the path expanded; Settings shows it expanded). Without the shim (a portable copy), use the path Settings shows and copy it again after updating.
 - From a source checkout: `"command": "npx", "args": ["electron", "/path/to/prompter", "--mcp"]` (add `"--no-sandbox"` before `--mcp` on Linux if Electron's sandbox can't start there).
 - A Prompter with a non-default data dir (`PROMPTER_DATA_DIR`) needs the same variable in the client's `env` for the server.
-- With Claude Code: `claude mcp add prompter -- prompter --mcp`.
+- With Claude Code: `claude mcp add --scope user prompter -- prompter --mcp` (Linux: `... -- prompter --no-sandbox --mcp`; Windows: `... -- cmd /c "C:\Users\<you>\AppData\Local\Prompter\prompter-mcp.cmd"`). Settings shows this line for your install.
 
-The bridge opens no window and doesn't touch the app's profile. If Prompter isn't running (or the setting below is off), each request gets a JSON-RPC error saying so, and the next request tries again, so the client can stay configured.
+The bridge opens no window and doesn't touch the app's profile. If Prompter isn't running (or the setting below is off), each request gets a JSON-RPC error saying so, and the next request tries again, so the client can stay configured. When stdin ends, the bridge keeps running until every request it forwarded has been answered (at most 30 seconds), so a client may write its requests, close stdin and read the replies.
 
 This replaces the old browser "web mode" as the way to look at the UI from outside: `app_state`, `app_dom` and `app_screenshot` to see it, `app_click` / `app_type` / `app_key` / `app_navigate` to drive it, `app_reload` after editing the UI, `app_logs` for the main process.
+
+## When the socket can't open
+
+If the socket can't be opened at startup (an unwritable data dir, a socket folder other users can open), Prompter starts anyway without the built-in MCP server: the error goes to the log (`app_logs`, or the console), Settings > Prompter > MCP command says "Not running" with the reason, and sessions run without the tools. Restart Prompter to try again.
 
 ## Turning it off
 
@@ -82,16 +101,16 @@ Settings > Prompter > **Built-in tools**. When off, new chat turns and Terminal 
 
 Implemented directly in [`src/server/mcp/`](../src/server/mcp/) rather than with `@modelcontextprotocol/sdk`: `protocol.js` (JSON-RPC 2.0 with `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`), `socket.js` (the socket and its authentication), `client.js` (the client side, used by the bridge and tests), `index.js` (grants, the app token, UI events), `tools.js` (browser, terminal and notify tools), `appTools.js` (the `app_*` tools), and [`../git/mcpTools.js`](../src/server/git/mcpTools.js) (read-only git tools). Prompter needs only the tools subset, and the project avoids runtime dependencies.
 
-- Transport: newline-delimited JSON, as in MCP's stdio transport. On the socket the first line must be `{"prompter-auth":"<token>"}`, answered `{"prompter-auth":"ok"}` or with a denial and a closed connection; a client that sends nothing for 5 seconds is disconnected. The bridge does this step, so MCP clients only see standard stdio MCP.
+- Transport: newline-delimited JSON, as in MCP's stdio transport. On the socket the first line must be `{"prompter-auth":"<token>"}`, answered `{"prompter-auth":"ok"}` or with a denial and a closed connection (nothing the client sent after the refused line is read, so one connection gets one try); a client that sends nothing for 5 seconds is disconnected. The bridge does this step, so MCP clients only see standard stdio MCP.
 - Protocol versions `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05`: a client asking for one of them gets it, any other request gets `2025-11-25`.
 - JSON-RPC batches (2025-03-26) are accepted, up to 50 messages, handled one after another. Messages from one client are handled in order.
 - Unknown methods answer `-32601`, unknown tools and malformed `params` `-32602`, bad JSON `-32700`. Invalid tool *arguments* and failures come back as a tool result with `isError: true`, so the model can read the message and correct itself.
 
-The desktop side of the browser tools is [`electron/mcp-bridge.js`](../electron/mcp-bridge.js) and of the `app_*` tools [`electron/appControl.js`](../electron/appControl.js), passed to the back end as `platformHooks.browser(op, args)` and `platformHooks.app(op, args)`: direct function calls in the Electron main process. Terminal tabs and notifications reach the UI over the window's IPC event stream `/api/mcp/events`, which `src/web/panes.js` listens to.
+The desktop side of the browser tools is [`electron/mcp-bridge.js`](../electron/mcp-bridge.js) and of the `app_*` tools [`electron/appControl.js`](../electron/appControl.js), passed to the back end as `platformHooks.browser(op, args)` and `platformHooks.app(op, args)`: direct function calls in the Electron main process. Terminal tabs, notifications and the toasts for `app_*` input actions reach the UI over the window's IPC event stream `/api/mcp/events`, which `src/web/panes.js` listens to (and reopens by itself if it ends, like an EventSource).
 
 ## Security model
 
-- **No network listener.** The socket is a Unix domain socket created with mode 0600 (umask 0177 while it is bound, then `chmod`), in the data dir, or as `$XDG_RUNTIME_DIR/prompter-<hash>.sock` when the data dir's path is too long for a socket (or, without a private runtime dir, in a fresh 0700 folder in the temp dir). On Windows it is a named pipe, `\\.\pipe\prompter-<hash of user and data dir>-mcp`; Node can't set a pipe's access list, so there the token is what keeps other users out (by default they can't write to the pipe, and nothing is answered before the token), and the endpoint file is private through the user-only access of `%APPDATA%`. Nothing listens on TCP.
+- **No network listener.** The socket is a Unix domain socket (mode 0600) inside a folder only you can open (0700): `<data dir>/run/mcp.sock`, or `$XDG_RUNTIME_DIR/prompter-<hash>.sock` when the data dir's path is too long for a socket (the runtime dir is 0700 by spec, and checked), or, without a private runtime dir, a fresh 0700 folder in the temp dir. The folder is what keeps other users out, so the socket is never reachable between `bind()` and `chmod()`, and the process-wide umask is never changed. A `run` folder that is left open is tightened to 0700, and Prompter refuses to bind in a folder it can't make private. On Windows it is a named pipe, `\\.\pipe\prompter-<hash of user and data dir>-<random per run>-mcp` (clients read the name from the endpoint file or the grant's environment, so nobody can create it first); Node can't set a pipe's access list, so there the token is what keeps other users out (by default they can't write to the pipe, and nothing is answered before the token), and the endpoint file is private through the user-only access of `%APPDATA%`. Nothing listens on TCP.
 - **Token per process.** Each CLI process gets its own random 32-byte token, revoked when the process exits. Tokens are looked up by SHA-256 hash; the app token is compared in constant time. The app token lives only in memory and in the 0600 endpoint file, which is deleted on quit. Wrong or missing tokens are refused before any JSON-RPC is read.
 - **The token stays out of reach of pages and the process list.** Grant tokens are in a 0600 temp file and the bridge's environment, not on the command line, and nothing from Prompter is ever passed to page content: pages are only read and captured.
 - **Validated input.** Every argument is type- and range-checked. URLs must be `http:` or `https:` without credentials (`file:`, `javascript:`, `data:` and the like are refused), and Prompter's own address is refused by the pane. Commands are one line without control characters. Tab and terminal ids must be UUIDs of existing tabs.
@@ -99,7 +118,7 @@ The desktop side of the browser tools is [`electron/mcp-bridge.js`](../electron/
 - **Browser isolation unchanged.** The pane keeps its own sandboxed profile (`persist:prompter-browser`) with no preload; `browser_read` runs in an isolated world.
 - **Rate limit.** Screenshots: one per second, 20 per minute (browser and app screenshots each).
 - **Visible.** Tools act on the panes and the window the user sees and bring them forward; nothing runs hidden.
-- **`app_*` tools act as the user.** They can press anything in Prompter's UI, including Send, settings and any terminal tab, so unlike the terminal tools they are not confined to the session's folder. They run only Prompter's own UI code (element lookup and the outline run in Prompter's page, never in a browser-pane page), password fields are never read, and they need the same token as every other tool. They are part of the Built-in tools setting; turn it off to remove them.
+- **`app_*` input tools act as the user, so only you hand them out.** They can press anything in Prompter's UI, so they are not confined to a folder. Only the app token (MCP clients you connect) gets them; session agents get them only with the **Let session agents control the Prompter window** setting on, and even then never inside a terminal. They refuse while the window is hidden or minimized and announce every action with a toast. Session agents' `app_dom` leaves terminal contents out. All `app_*` tools run only Prompter's own UI code (element lookup and the outline run in Prompter's page, never in a browser-pane page), password fields are never read, and they are part of the Built-in tools setting; turn it off to remove them.
 - **Same-user boundary.** The socket and endpoint file keep out other users and web pages. A program running as you can read the endpoint file, as it can read everything else you own; the per-folder limits above keep agents from wandering by accident, they are not a wall against your own processes.
 
 These tools give the agent little it couldn't already do through its own shell tools; they make the work visible in Prompter's panes. The agent's own permission settings still apply to them (for example, in `-p` mode a tool must be allowed before it runs, as with any MCP tool).

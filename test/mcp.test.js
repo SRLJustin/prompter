@@ -27,13 +27,13 @@ function tmpSocket() {
 
 // The real MCP module behind its real socket, without the rest of the back end (which would
 // start the agent CLI for its catalog).
-async function serve({ hooks = {}, startShell, enabled = () => true } = {}) {
+async function serve({ hooks = {}, startShell, enabled = () => true, prefs = {} } = {}) {
   const started = [];
   const terms = { get: () => null, output: () => ({ buf: Buffer.alloc(0), end: 0 }), input() {} };
   const mcp = createMcp({
     matchesAppToken: t => t === TOKEN, hooks: () => hooks, terms,
     startShell: startShell || (cwd => { started.push(cwd); return { termId: '00000000-0000-4000-8000-000000000001', cwd, shell: 'sh' }; }),
-    app: { name: 'Prompter', version: 'test' },
+    app: { name: 'Prompter', version: 'test' }, prefs: () => prefs,
     git: createGitService({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-mcp-git-')) }),
   });
   const sock = await listenMcpSocket({ socketPath: tmpSocket(), authorize: t => mcp.authorize(t), protocol: mcp.protocol, enabled });
@@ -136,7 +136,7 @@ test('the socket is created owner-only, and the endpoint file is 0600', { skip: 
 
 test('socket paths stay short enough and never name a TCP address', () => {
   const p = socketPathFor(path.join(os.tmpdir(), 'x'.repeat(200)));
-  if (process.platform === 'win32') assert.match(p, /^\\\\\.\\pipe\\prompter-[0-9a-f]{16}-mcp$/);
+  if (process.platform === 'win32') assert.match(p, /^\\\\\.\\pipe\\prompter-[0-9a-f]{16}-[0-9a-f]{16}-mcp$/);
   else { assert.ok(Buffer.byteLength(p) <= 104, p); assert.match(p, /prompter-[0-9a-f]{16}\.sock$/); }
   assert.notStrictEqual(socketPathFor('/a'), socketPathFor('/b'), 'one socket per data dir');
 });
@@ -269,13 +269,13 @@ test('browser and app tools use the desktop hooks, with screenshots rate-limited
     r = await call('app_screenshot', {});
     assert.match(r.result.content[0].text, /one per second/);
     r = await call('app_click', { text: 'New Session', action: 'hover' });
-    assert.deepStrictEqual(calls.at(-1), ['app:click', { selector: null, text: 'New Session', index: 0, action: 'hover' }]);
+    assert.deepStrictEqual(calls.at(-1), ['app:click', { selector: null, text: 'New Session', index: 0, action: 'hover', guard: false }]);
     r = await call('app_key', { key: 'ctrl+shift+g' });
-    assert.deepStrictEqual(calls.at(-1), ['app:key', { key: 'g', modifiers: ['control', 'shift'], repeat: 1 }]);
+    assert.deepStrictEqual(calls.at(-1), ['app:key', { key: 'g', modifiers: ['control', 'shift'], repeat: 1, guard: false }]);
     r = await call('app_type', { text: 'hi', selector: '#input', enter: true });
-    assert.deepStrictEqual(calls.at(-1), ['app:type', { selector: '#input', text: null, index: 0, value: 'hi', clear: false, enter: true }]);
+    assert.deepStrictEqual(calls.at(-1), ['app:type', { selector: '#input', text: null, index: 0, value: 'hi', clear: false, enter: true, guard: false }]);
     r = await call('app_navigate', { to: 'git', repo: '/r' });
-    assert.deepStrictEqual(calls.at(-1), ['app:navigate', { to: 'git', sessionId: null, repo: '/r' }]);
+    assert.deepStrictEqual(calls.at(-1), ['app:navigate', { to: 'git', sessionId: null, repo: '/r', guard: false }]);
     r = await call('app_logs', {});
     assert.strictEqual(r.result.content[0].text, 'one');
     r = await call('app_dom', { selector: '#side' });

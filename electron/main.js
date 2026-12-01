@@ -151,6 +151,21 @@ function mcpBridgeCommand() {
   return { command: process.execPath, args };
 }
 
+/**
+ * The command an MCP client outside Prompter should run, shown in Settings. On a Squirrel install
+ * (Windows) that is the version-free %LOCALAPPDATA%\Prompter\prompter-mcp.cmd shim, refreshed here
+ * too in case the install event could not write it; the Prompter.exe next to it is only a
+ * launcher stub that exits at once. Elsewhere it is the bridge command itself.
+ */
+function mcpClientCommand() {
+  const b = mcpBridgeCommand();
+  if (process.platform === 'win32' && app.isPackaged) {
+    const shim = require('./squirrel').writeMcpShim();
+    if (shim) return { command: shim, args: [], stable: true };
+  }
+  return { ...b, stable: false };
+}
+
 async function startCore() {
   const { start } = require(path.join(ROOT, 'src', 'server'));
   const bridge = createMcpBridge({ getPane: () => pane });
@@ -161,6 +176,7 @@ async function startCore() {
   return start({
     dataDir: app.getPath('userData'),
     mcpBridge: mcpBridgeCommand(),
+    mcpCommand: mcpClientCommand(),
     // browser / app: the built-in MCP server's tools act on this window and its browser pane.
     platformHooks: { desktop: true, openPath: openFolder, openFile, showItemInFolder, browser: bridge.browser, app: control.app },
   });
@@ -287,8 +303,9 @@ function createWindow(state) {
   wc.on('will-navigate', (e, url) => { if (!isAppUrl(url)) { e.preventDefault(); routeLink(url, 'foreground-tab'); } });
   wc.on('will-attach-webview', e => e.preventDefault());
   wc.on('render-process-gone', (_e, d) => { closeStreams(wc); if (d.reason !== 'clean-exit' && !quitting) setTimeout(() => { if (win && !win.isDestroyed()) wc.loadURL(APP_URL); }, 500); });
-  // A reload or navigation starts a fresh page: its streams from before are gone with it.
-  wc.on('did-start-navigation', details => { if (details.isMainFrame && !details.isSameDocument) closeStreams(wc); });
+  // A reload starts a fresh page, which announces a new nonce (prompter:stream-page) and so closes
+  // the old page's streams. Nothing is closed when a navigation merely starts: one that is then
+  // refused (will-navigate above, a dropped file) would leave the page running without them.
   wc.once('destroyed', () => closeStreams(wc));
   win.once('ready-to-show', () => win.show());
   win.on('closed', () => { if (pane) pane.destroy(); pane = null; win = null; });
@@ -329,9 +346,14 @@ function registerApiIpc() {
   });
   ipcMain.on('prompter:stream-open', (event, id, p) => {
     const m0 = typeof id === 'string' && STREAM_ID.exec(id);
-    // Opens from a page that has since been replaced are dropped.
-    if (!fromApp(event) || !m0 || streamPage.get(event.sender) !== m0[1]) return;
+    if (!fromApp(event)) return;
     const wc = event.sender;
+    // Opens from a page that has since been replaced are refused, and told so (the page may
+    // still be listening, e.g. while its replacement loads).
+    if (!m0 || streamPage.get(wc) !== m0[1]) {
+      if (typeof id === 'string' && id.length <= 64 && !wc.isDestroyed()) wc.send('prompter:stream', { id, end: true, error: { status: 403, error: 'stream refused: not from the current page' } });
+      return;
+    }
     let m = openStreams.get(wc);
     if (!m) { m = new Map(); openStreams.set(wc, m); }
     const send = msg => { if (!wc.isDestroyed()) wc.send('prompter:stream', msg); };
@@ -457,7 +479,8 @@ function main() {
       app.exit(1);
       return;
     }
-    console.log(`[prompter] ${app.getVersion()} started; data in ${app.getPath('userData')}; MCP socket ${core.mcpSocket}`);
+    const mcpSt = core.mcpStatus();
+    console.log(`[prompter] ${app.getVersion()} started; data in ${app.getPath('userData')}; MCP ${mcpSt.state === 'listening' ? 'socket ' + core.mcpSocket : mcpSt.state + (mcpSt.error ? ': ' + mcpSt.error : '')}`);
     lockDownSession();
     await migrateLegacyStorage(state);
     updater = createUpdater({ app, dialog, shell, safeStorage, dataDir: app.getPath('userData'), send, getWindow: () => win, smoke: SMOKE });

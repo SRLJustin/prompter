@@ -29,7 +29,7 @@ window.PrompterAgent = (() => {
       signin: auth,
       banners: ['#signinBar', '#cacheBar'].map(s => document.querySelector(s)).filter(b => b && !b.hidden && b.textContent.trim()).map(b => ({ id: b.id, text: b.textContent.trim().slice(0, 300) })),
       provider: APP ? { id: APP.defaultProvider, terminal: APP.terminal } : null,
-      prefs: S.prefs ? { theme: S.prefs.theme, mode: S.prefs.mode, mcpServer: S.prefs.mcpServer } : null,
+      prefs: S.prefs ? { theme: S.prefs.theme, mode: S.prefs.mode, mcpServer: S.prefs.mcpServer, agentWindowControl: S.prefs.agentWindowControl === true } : null,
       focused: document.activeElement ? describe(document.activeElement) : null,
     };
   }

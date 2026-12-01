@@ -14,11 +14,13 @@ const DEFAULTS = () => ({ rateLimit: null, pins: [], pinnedAt: {}, archived: [],
 // installed. searchEngineUrl: the query is appended URL-encoded. showDevItems: Inspect element
 // and developer tools in context menus of packaged builds. mcpServer: give every agent CLI run
 // Prompter's built-in MCP tools (browser pane, terminal pane, notifications; docs/MCP.md).
+// agentWindowControl: let session agents (per-run grants) use the app_* input tools too; off by
+// default, so only MCP clients the user connects with `prompter --mcp` can drive the window.
 // costShow: what the conversation-cost chip shows (same values as cacheWarn). groupOrder /
 // sessionOrder: the sidebar's drag-and-drop order (group keys; session ids per group key).
 // sideWidth / rightWidth: dragged sidebar widths in CSS px (absent = default). rightOpen: the
 // right sidebar's last state; rightSidebar: 'last' (restore it), 'show' or 'hide' at startup.
-const DEFAULT_PREFS = { mcpServer: true, unpinAfterHours: 24, autoTrust: true, theme: 'roelite', mode: 'system', cacheWarn: 'both', costShow: 'both', groupOrder: [], sessionOrder: {}, confirmAboveTokens: 50000, editorCommand: '', searchEngineUrl: 'https://duckduckgo.com/?q=', showDevItems: false, rightOpen: false, rightSidebar: 'last' };
+const DEFAULT_PREFS = { mcpServer: true, unpinAfterHours: 24, autoTrust: true, theme: 'roelite', mode: 'system', cacheWarn: 'both', costShow: 'both', groupOrder: [], sessionOrder: {}, confirmAboveTokens: 50000, editorCommand: '', searchEngineUrl: 'https://duckduckgo.com/?q=', showDevItems: false, agentWindowControl: false, rightOpen: false, rightSidebar: 'last' };
 
 function createStore(dataDir) {
   const file = path.join(dataDir, 'state.json');

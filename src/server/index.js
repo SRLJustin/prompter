@@ -32,6 +32,9 @@ function newToken() { return crypto.randomBytes(32).toString('base64url'); }
  * @param {{ command:string, args:string[] }} [o.mcpBridge]  How an MCP client starts the stdio bridge
  *                                    (`prompter --mcp`). Without it the MCP socket is not opened.
  * @param {string} [o.mcpSocketPath]  Override the socket path (tests).
+ * @param {{ command:string, args:string[], stable?:string|null }} [o.mcpCommand]  The command an MCP
+ *                                    client outside Prompter should run (shown in Settings; on
+ *                                    Windows the version-free shim when there is one).
  * @returns {Promise<{ request, stream, dataDir, mcpSocket: string|null, prefs: () => object, close: () => Promise<void> }>}
  */
 async function start(o = {}) {
@@ -60,11 +63,13 @@ async function start(o = {}) {
   const appTokenBuf = Buffer.from(appToken);
   const matchesAppToken = t => { const b = Buffer.from(String(t)); return b.length === appTokenBuf.length && crypto.timingSafeEqual(b, appTokenBuf); };
   const mcp = createMcp({
-    matchesAppToken, hooks: () => platformHooks, terms, git,
+    matchesAppToken, hooks: () => platformHooks, terms, git, prefs: () => store.state.prefs,
     startShell: cwd => startShell(cwd, { cols: 120, rows: 30 }), app: { name: 'Prompter', version: pkg.version },
   });
+  const mcpStatus = { state: o.mcpBridge ? 'starting' : 'off', error: null, socket: null, bridge: o.mcpBridge || null, command: o.mcpCommand || null };
+  // What Settings shows about the built-in MCP server: listening, failed (with why) or off.
   const route = createRouter({
-    providers, store, runs, terms, activeBySession, dataDir, platformHooks, mcp, startShell, git,
+    providers, store, runs, terms, activeBySession, dataDir, platformHooks, mcp, startShell, git, mcpStatus: () => mcpStatus,
     app: { name: 'Prompter', version: pkg.version },
   });
   const { request, stream } = createDispatcher(route);
@@ -72,13 +77,22 @@ async function start(o = {}) {
   let socket = null;
   const endpointFile = path.join(dataDir, ENDPOINT_FILE);
   if (o.mcpBridge) {
-    socket = await listenMcpSocket({
-      socketPath: o.mcpSocketPath || socketPathFor(dataDir),
-      authorize: tok => mcp.authorize(tok), protocol: mcp.protocol,
-      enabled: () => store.state.prefs.mcpServer !== false,
-    });
-    mcp.setEndpoint({ socket: socket.path, bridge: o.mcpBridge });
-    writeEndpointFile(endpointFile, { socket: socket.path, token: appToken, pid: process.pid, version: pkg.version });
+    // A socket that can't be opened (an unwritable or shared folder, a pipe name in use) costs the
+    // built-in tools, not the app: log it, run without MCP and say so in Settings.
+    try {
+      socket = await listenMcpSocket({
+        socketPath: o.mcpSocketPath || socketPathFor(dataDir),
+        authorize: tok => mcp.authorize(tok), protocol: mcp.protocol,
+        enabled: () => store.state.prefs.mcpServer !== false,
+      });
+      mcp.setEndpoint({ socket: socket.path, bridge: o.mcpBridge });
+      writeEndpointFile(endpointFile, { socket: socket.path, token: appToken, pid: process.pid, version: pkg.version });
+      Object.assign(mcpStatus, { state: 'listening', socket: socket.path });
+    } catch (e) {
+      console.error('[prompter] the built-in MCP server could not start; running without it:', (e && e.message) || e);
+      if (socket) { try { await socket.close(); } catch {} socket = null; }
+      Object.assign(mcpStatus, { state: 'failed', error: String((e && e.message) || e) });
+    }
   }
 
   const provider = providers.default();
@@ -87,6 +101,7 @@ async function start(o = {}) {
   return {
     request, stream, dataDir, appToken,
     mcpSocket: socket ? socket.path : null,
+    mcpStatus: () => ({ ...mcpStatus }),
     prefs: () => store.state.prefs, // read-only view for the desktop shell (window background colour)
     async close() {
       runs.stopAll(); terms.killAll(); mcp.close();

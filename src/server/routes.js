@@ -12,6 +12,7 @@ const { ptyBackend } = require('./pty');
 const { defaultShell, shellCwd } = require('./shell');
 const files = require('./files');
 const { createGitService } = require('./git/service');
+const { describeBridgeCommand } = require('./mcp');
 const { createGitRoutes } = require('./git/routes');
 const { THEMES, MODES } = require('../web/theme');
 
@@ -30,6 +31,7 @@ function readBody(req) {
 
 function createRouter(ctx) {
   const { providers, store, runs, terms, activeBySession, dataDir, platformHooks, app, mcp } = ctx;
+  const mcpStatus = ctx.mcpStatus || (() => ({ state: 'off', error: null, socket: null, bridge: null, command: null }));
   const scratchRoot = path.join(dataDir, 'scratch');
   const P = () => providers.default();
   const gitRoute = createGitRoutes({ git: ctx.git || createGitService({ dataDir }), json, readBody });
@@ -69,7 +71,10 @@ function createRouter(ctx) {
   // the user turned it off. Returns the extras for buildTurn / buildTerminal and a revoke().
   function mcpGrant(provider, cwd, sessionId) {
     if (!mcp || !provider.capabilities || !provider.capabilities.mcp || store.state.prefs.mcpServer === false) return { extras: {}, revoke() {} };
-    const g = mcp.grant({ cwd: cwd || os.homedir(), sessionId: sessionId || null });
+    // The socket failed to open (Settings says why): the session runs without the tools.
+    let g;
+    try { g = mcp.grant({ cwd: cwd || os.homedir(), sessionId: sessionId || null }); }
+    catch { return { extras: {}, revoke() {} }; }
     return { extras: { mcpServers: g.servers }, revoke: g.revoke };
   }
   const withRevoke = (spec, revoke) => { const prev = spec.cleanup; spec.cleanup = () => { revoke(); if (prev) prev(); }; return spec; };
@@ -276,6 +281,7 @@ function createRouter(ctx) {
       }
       if (b.showDevItems != null) store.state.prefs.showDevItems = !!b.showDevItems;
       if (b.mcpServer != null) store.state.prefs.mcpServer = !!b.mcpServer;
+      if (b.agentWindowControl != null) store.state.prefs.agentWindowControl = !!b.agentWindowControl;
       if (b.unpinAfterHours != null) {
         const h = Number(b.unpinAfterHours);
         if (!(h >= 0 && h <= 24 * 365)) return json(res, 400, { error: 'hours must be 0 or more' });
@@ -350,6 +356,17 @@ function createRouter(ctx) {
     }
     if (req.method === 'POST' && seg[1] === 'api' && seg[2] === 'stop' && seg[3]) { runs.stop(seg[3]); return json(res, 200, { ok: true }); }
 
+    // The built-in MCP server for Settings: is it listening (or why not), and the exact command an
+    // MCP client outside Prompter runs for this install (docs/MCP.md).
+    if (req.method === 'GET' && p === '/api/mcp/info') {
+      const st = mcpStatus();
+      const cmd = st.command || st.bridge;
+      return json(res, 200, {
+        state: st.state, error: st.error, socket: st.socket, enabled: store.state.prefs.mcpServer !== false,
+        agentWindowControl: store.state.prefs.agentWindowControl === true,
+        command: cmd ? { ...describeBridgeCommand(cmd), stable: !!(st.command && st.command.stable) } : null,
+      });
+    }
     // UI events from the built-in MCP server (terminal tabs it opened, notifications).
     if (req.method === 'GET' && p === '/api/mcp/events') { if (!mcp) return json(res, 404, { error: 'not found' }); return mcp.ui.attach(req, res); }
 

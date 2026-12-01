@@ -1,10 +1,14 @@
 'use strict';
 // The built-in MCP server's only transport: a local socket owned by the app.
 //
-//   Linux / macOS: a Unix domain socket created with mode 0600 (owner only), in the data dir
-//                  or, when that path is too long for a socket, the per-user runtime dir
-//                  ($XDG_RUNTIME_DIR), else a fresh 0700 folder in the temp dir.
-//   Windows:       a named pipe whose name is derived from the user and data dir.
+//   Linux / macOS: a Unix domain socket (mode 0600) inside a private 0700 folder of its own:
+//                  <data dir>/run, or when that path is too long for a socket, the per-user
+//                  runtime dir ($XDG_RUNTIME_DIR, already 0700), else a fresh 0700 folder in the
+//                  temp dir. The folder, not the socket's own mode, is what keeps other users
+//                  out, so there is no window between bind() and chmod() and no process-wide
+//                  umask change.
+//   Windows:       a named pipe whose name is derived from the user and data dir plus a random
+//                  part per run, so no other process can create it first.
 //
 // Nothing listens on TCP. The wire format is newline-delimited JSON, the same as MCP's stdio
 // transport, so the bridge (electron/mcp-stdio.js) only has to copy lines. The first line a
@@ -26,16 +30,17 @@ const UNIX_PATH_MAX = 100; // sun_path is 104 bytes on macOS, 108 on Linux
 
 /**
  * Where the socket (or pipe) for a data dir lives. Clients never guess it: they get it from the
- * grant's environment or the endpoint file. A short random folder is only created (0700) when
- * neither the data dir nor $XDG_RUNTIME_DIR gives a short enough path, so another user can't
- * squat a predictable name in the shared temp dir.
+ * grant's environment or the endpoint file, which is why the Windows pipe name can carry a random
+ * part. A short random folder is only created (0700) when neither the data dir nor
+ * $XDG_RUNTIME_DIR gives a short enough path, so another user can't squat a predictable name in
+ * the shared temp dir.
  */
 function socketPathFor(dataDir) {
   let user = '';
   try { user = os.userInfo().username || ''; } catch {}
   const id = crypto.createHash('sha256').update(path.resolve(dataDir) + '\0' + user).digest('hex').slice(0, 16);
-  if (process.platform === 'win32') return `\\\\.\\pipe\\prompter-${id}-mcp`;
-  const inData = path.join(dataDir, 'mcp.sock');
+  if (process.platform === 'win32') return `\\\\.\\pipe\\prompter-${id}-${crypto.randomBytes(8).toString('hex')}-mcp`;
+  const inData = path.join(dataDir, 'run', 'mcp.sock');
   if (Buffer.byteLength(inData) <= UNIX_PATH_MAX) return inData;
   const xdg = process.env.XDG_RUNTIME_DIR;
   if (xdg && path.isAbsolute(xdg) && privateDir(xdg)) {
@@ -44,10 +49,17 @@ function socketPathFor(dataDir) {
   }
   return path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-')), 'mcp.sock');
 }
-// The runtime dir must be ours and closed to others, as the XDG spec promises.
+// The folder must be ours and closed to others (the XDG spec promises this for the runtime dir).
 function privateDir(dir) {
   try { const st = fs.statSync(dir); return st.isDirectory() && (typeof process.getuid !== 'function' || st.uid === process.getuid()) && (st.mode & 0o077) === 0; }
   catch { return false; }
+}
+/** Create the socket's folder 0700 (or tighten one we own) and refuse to bind in an open one. */
+function ensurePrivateDir(dir) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (privateDir(dir)) return;
+  try { fs.chmodSync(dir, 0o700); } catch {}
+  if (!privateDir(dir)) throw new Error(`the MCP socket folder ${dir} is not private to this user (it must be mode 0700)`);
 }
 
 /**
@@ -66,27 +78,37 @@ async function listenMcpSocket({ socketPath, authorize, protocol, enabled = () =
     sock.on('close', () => sockets.delete(sock));
     sock.on('error', () => {});
     sock.setEncoding('utf8');
-    let grant = null, buf = '', chain = Promise.resolve(), pending = 0;
-    const write = obj => { if (!sock.destroyed) sock.write(JSON.stringify(obj) + '\n'); };
-    const authTimer = setTimeout(() => { if (!grant) sock.destroy(); }, AUTH_TIMEOUT_MS);
+    let grant = null, buf = '', chain = Promise.resolve(), pending = 0, dead = false;
+    const write = obj => { if (!sock.destroyed && !dead) sock.write(JSON.stringify(obj) + '\n'); };
+    // Refused: say why, then drop the connection. Nothing else this client sent (more lines in
+    // the same chunk, another token to try) is read after this.
+    const deny = error => {
+      if (dead) return;
+      write({ 'prompter-auth': 'denied', error });
+      dead = true; buf = '';
+      sock.pause();
+      sock.end(() => sock.destroy());
+      setTimeout(() => sock.destroy(), 1000).unref();
+    };
+    const authTimer = setTimeout(() => { if (!grant) { dead = true; sock.destroy(); } }, AUTH_TIMEOUT_MS);
     authTimer.unref();
 
     function onLine(line) {
-      if (!line.trim()) return;
+      if (dead || !line.trim()) return;
       if (!grant) {
         let m = null;
         try { m = JSON.parse(line); } catch {}
         const tok = m && typeof m === 'object' && !Array.isArray(m) ? m['prompter-auth'] : null;
         const g = typeof tok === 'string' ? authorize(tok) : null;
         clearTimeout(authTimer);
-        if (!g) { write({ 'prompter-auth': 'denied', error: 'unauthorized' }); sock.end(); return; }
-        if (!enabled()) { write({ 'prompter-auth': 'denied', error: "Prompter's built-in tools are turned off in Settings" }); sock.end(); return; }
+        if (!g) { deny('unauthorized'); return; }
+        if (!enabled()) { deny("Prompter's built-in tools are turned off in Settings"); return; }
         grant = g;
         write({ 'prompter-auth': 'ok' });
         return;
       }
       // One message at a time per client, in order, like the stdio transport.
-      if (++pending > MAX_PENDING) { write(rpcError(null, ERR.INVALID_REQUEST, 'too many requests in flight')); sock.destroy(); return; }
+      if (++pending > MAX_PENDING) { write(rpcError(null, ERR.INVALID_REQUEST, 'too many requests in flight')); dead = true; sock.destroy(); return; }
       chain = chain.then(async () => {
         let msg;
         try { msg = JSON.parse(line); } catch { write(rpcError(null, ERR.PARSE, 'parse error: not valid JSON')); return; }
@@ -105,26 +127,25 @@ async function listenMcpSocket({ socketPath, authorize, protocol, enabled = () =
     }
 
     sock.on('data', chunk => {
+      if (dead) return;
       buf += chunk;
       let i;
-      while ((i = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, i); buf = buf.slice(i + 1); onLine(line); }
-      if (buf.length > MAX_LINE) { write(rpcError(null, ERR.INVALID_REQUEST, 'message too large')); sock.destroy(); }
+      while (!dead && (i = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, i); buf = buf.slice(i + 1); onLine(line); }
+      if (!dead && buf.length > MAX_LINE) { write(rpcError(null, ERR.INVALID_REQUEST, 'message too large')); dead = true; sock.destroy(); }
     });
   });
   server.on('error', () => {});
 
   if (process.platform !== 'win32') {
+    // Other users can't reach anything in a 0700 folder, so the socket file's own mode (set by
+    // bind() from the umask) never matters, not even for the moment before the chmod below.
+    ensurePrivateDir(path.dirname(socketPath));
     // A stale socket file from a crashed run. The single-instance lock means nobody else owns it.
     try { if (fs.lstatSync(socketPath).isSocket()) fs.unlinkSync(socketPath); } catch {}
-    fs.mkdirSync(path.dirname(socketPath), { recursive: true });
   }
   await new Promise((resolve, reject) => {
     server.once('error', reject);
-    // The socket file is created by bind() inside listen(), with the umask applied: 0177 makes
-    // it 0600 from the first moment, not only after a chmod.
-    const old = process.platform === 'win32' ? null : process.umask(0o177);
-    try { server.listen(socketPath, () => { server.off('error', reject); resolve(); }); }
-    finally { if (old != null) process.umask(old); }
+    server.listen(socketPath, () => { server.off('error', reject); resolve(); });
   });
   if (process.platform !== 'win32') fs.chmodSync(socketPath, 0o600);
 

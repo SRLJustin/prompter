@@ -233,14 +233,16 @@
       const title = String(m.title || '').slice(0, 120), body = String(m.body || '').slice(0, 1000);
       toast(body ? `${title}: ${body}` : title, { ms: 6000 });
       if (document.hidden || !document.hasFocus()) { try { if (Notification.permission === 'granted') new Notification(title, { body, icon: '/icon.svg' }); } catch {} }
+    } else if (m.type === 'agent-input') {
+      // An app_* input tool acted on this window (src/server/mcp/appTools.js): always say so.
+      toast(String(m.text || 'An agent used the Prompter window').slice(0, 200), { ms: 4000 });
     }
   }
-  (function listenMcp() {
-    const es = openStream('/api/mcp/events');
-    es.onmessage = e => { try { mcpEvent(JSON.parse(e.data)); } catch {} };
-    // The stream only ends when the back end shuts it; listen again after a pause.
-    es.onerror = () => setTimeout(listenMcp, 5000);
-  })();
+  // The stream only ends when the back end shuts it; it reopens by itself (like EventSource), and
+  // after a reconnect the session list is refreshed, since events may have been missed meanwhile.
+  const mcpEvents = openStream('/api/mcp/events', { reconnectMs: 3000 });
+  mcpEvents.onmessage = e => { try { mcpEvent(JSON.parse(e.data)); } catch {} };
+  mcpEvents.onopen = e => { if (e && e.reconnected && typeof loadSessions === 'function') loadSessions(); };
 
   // ========================================================== browser pane
   const B = { tabs: [], activeId: null };

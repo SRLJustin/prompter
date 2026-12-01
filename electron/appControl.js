@@ -3,6 +3,11 @@
 // window and act on it like a user. Clicks and keys are real input events sent to the window's
 // web contents, so hover styles, focus, menus and shortcuts behave as they do for the user.
 // Element lookup runs in the page (the app's own UI, never a web page from the browser pane).
+//
+// Input ops (click, type, key, navigate, reload) refuse while the window is hidden or minimized:
+// the user must be able to see what an agent does. With a.guard (a session agent, allowed by the
+// agentWindowControl pref) they also refuse anything inside a terminal (TERMINAL below). Who may
+// call them at all is decided in src/server/mcp/appTools.js.
 
 const MAX_LOG_LINES = 2000;
 const MAX_CONSOLE_ERRORS = 50;
@@ -56,6 +61,7 @@ const FIND = `(function find(t) {
   if (r.width <= 0 || r.height <= 0) return { error: 'the element is not visible' };
   const cx = Math.max(0, Math.min(innerWidth - 1, r.left + r.width / 2)), cy = Math.max(0, Math.min(innerHeight - 1, r.top + r.height / 2));
   const hit = document.elementFromPoint(cx, cy);
+  if (t.guard && (el.closest(t.terminal) || (hit && hit.closest(t.terminal)))) return { error: 'refused: session agents may not act inside a terminal' };
   const desc = el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + (el.classList.length ? '.' + [...el.classList].slice(0, 3).join('.') : '') + (label(el)[0] ? ' "' + label(el)[0].slice(0, 80) + '"' : '');
   return { x: cx, y: cy, desc, matches: pool.length, covered: !!(hit && hit !== el && !el.contains(hit)) ? (hit.id ? '#' + hit.id : hit.tagName.toLowerCase() + '.' + [...hit.classList].slice(0, 2).join('.')) : null, el: true };
 })`;
@@ -64,6 +70,7 @@ const FIND = `(function find(t) {
 const OUTLINE = `(function outline(o) {
   let root = document.body;
   if (o.selector) { try { root = document.querySelector(o.selector); } catch (e) { return { error: 'bad selector: ' + e.message }; } if (!root) return { error: 'no element matches ' + o.selector }; }
+  if (o.redact && root.closest && root.closest('.xterm')) return { text: 'terminal: (contents hidden from session agents)', truncated: false };
   const SKIP = new Set(['SCRIPT', 'STYLE', 'LINK', 'META', 'NOSCRIPT', 'TEMPLATE']);
   const INTER = new Set(['A', 'BUTTON', 'INPUT', 'TEXTAREA', 'SELECT', 'SUMMARY', 'LABEL']);
   const out = []; let size = 0, truncated = false;
@@ -72,6 +79,7 @@ const OUTLINE = `(function outline(o) {
   function walk(el, depth) {
     if (truncated || SKIP.has(el.tagName) || hidden(el)) return;
     if (el.classList && el.classList.contains('xterm-helpers')) return;
+    if (o.redact && el.classList && el.classList.contains('xterm')) { push(depth, el.tagName.toLowerCase() + '.xterm terminal: (contents hidden from session agents)'); return; }
     let line = el.tagName.toLowerCase();
     if (el.id) line += '#' + el.id;
     if (el.classList && el.classList.length) line += '.' + [...el.classList].slice(0, 4).join('.');
@@ -93,6 +101,11 @@ const OUTLINE = `(function outline(o) {
   walk(root, 0);
   return { text: out.join('\\n'), truncated };
 })`;
+
+// Terminals: the terminal pane (#dockHost) and every xterm (the session terminal view too).
+const TERMINAL = '.xterm, #dockHost';
+const FOCUS_IN_TERMINAL = `(() => { const el = document.activeElement; return !!(el && el.closest && el.closest(${JSON.stringify(TERMINAL)})); })()`;
+const INPUT_OPS = new Set(['click', 'type', 'key', 'navigate', 'reload']);
 
 const KEY_NAMES = { ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right' };
 
@@ -126,7 +139,7 @@ function createAppControl({ getWindow, getPane, log, info }) {
   const zoom = w => w.webContents.getZoomFactor() || 1;
 
   async function find(w, t) {
-    const r = await page(w, `${FIND}(${JSON.stringify({ selector: t.selector || null, text: t.text || null, index: t.index || 0 })})`);
+    const r = await page(w, `${FIND}(${JSON.stringify({ selector: t.selector || null, text: t.text || null, index: t.index || 0, guard: !!t.guard, terminal: TERMINAL })})`);
     if (!r || r.error) throw new Error((r && r.error) || 'element lookup failed');
     return r;
   }
@@ -145,9 +158,17 @@ function createAppControl({ getWindow, getPane, log, info }) {
     await sleep(30);
   }
 
+  /** With a.guard, refuse when the focused element is inside a terminal. */
+  async function focusGuard(w, a) {
+    if (a.guard && await page(w, FOCUS_IN_TERMINAL)) throw new Error('refused: the focus is in a terminal, and session agents may not type there');
+  }
+
   async function app(op, a = {}) {
     const w = win();
     const wc = w.webContents;
+    if (INPUT_OPS.has(op) && (!w.isVisible() || w.isMinimized())) {
+      throw new Error('The Prompter window is hidden or minimized; agents can only act on it while the user can see it. Ask the user to show the window.');
+    }
     switch (op) {
       case 'state': {
         let ui = null, uiError = null;
@@ -173,7 +194,7 @@ function createAppControl({ getWindow, getPane, log, info }) {
         return { data: img.toPNG().toString('base64'), width: out.width, height: out.height };
       }
       case 'dom': {
-        const r = await page(w, `${OUTLINE}(${JSON.stringify({ selector: a.selector || null, maxChars: a.maxChars, includeHidden: !!a.includeHidden })})`);
+        const r = await page(w, `${OUTLINE}(${JSON.stringify({ selector: a.selector || null, maxChars: a.maxChars, includeHidden: !!a.includeHidden, redact: !!a.redact })})`);
         if (!r || r.error) throw new Error((r && r.error) || 'could not read the page');
         return r;
       }
@@ -202,6 +223,7 @@ function createAppControl({ getWindow, getPane, log, info }) {
           mouse(w, 'mouseUp', t.x, t.y, { button: 'left', clickCount: 1 });
           await sleep(80);
         }
+        await focusGuard(w, a);
         if (a.clear) {
           await page(w, '(() => { const el = document.activeElement; if (el && typeof el.select === "function") el.select(); else document.execCommand("selectAll"); })()');
         }
@@ -213,7 +235,8 @@ function createAppControl({ getWindow, getPane, log, info }) {
       }
       case 'key': {
         wc.focus();
-        for (let i = 0; i < a.repeat; i++) await press(w, a.key, a.modifiers);
+        // Checked before every press: Tab could move the focus into a terminal.
+        for (let i = 0; i < a.repeat; i++) { await focusGuard(w, a); await press(w, a.key, a.modifiers); }
         await sleep(100);
         return { pressed: [...a.modifiers, a.key].join('+'), times: a.repeat };
       }
