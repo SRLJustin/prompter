@@ -3,7 +3,7 @@
   "short_name": "Prompter",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0a0807",
-  "theme_color": "#0a0807",
+  "background_color": "#1f1e1c",
+  "theme_color": "#1f1e1c",
   "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
 }
