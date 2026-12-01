@@ -16,7 +16,9 @@
 //              the DMG for the user (drag to Applications) if it can't.
 //   mac-dmg    the bundle can't be replaced in place (read-only, translocated): open the DMG.
 
-const fs = require('fs');
+// Inside Electron, 'fs' treats *.asar files as folders, so a check for resources/app.asar being
+// a file (and the folder swap that moves app.asar) needs the unpatched module.
+const fs = (() => { try { return process.versions.electron ? require('original-fs') : require('fs'); } catch { return require('fs'); } })();
 const path = require('path');
 const { execFile, spawn } = require('child_process');
 
@@ -212,14 +214,24 @@ function linuxDirPaths(dir, pid = process.pid) {
  * its open files from the old tree until it quits.
  */
 async function replaceLinuxDir(tarball, dir, { exeName, pid = process.pid, tar = whichSystem('tar') } = {}) {
+  const staged = await stageLinuxDir(tarball, dir, { exeName, pid, tar });
+  swapLinuxDirSync(dir, staged);
+  await fs.promises.rm(staged.staging, { recursive: true, force: true }).catch(() => {});
+  await fs.promises.rm(staged.old, { recursive: true, force: true }).catch(() => {});
+}
+
+const writeError = (e, dir) => (e && (e.code === 'EACCES' || e.code === 'EPERM' || e.code === 'EROFS'))
+  ? new Error(`Prompter can't write to ${path.dirname(dir)}. Download the new version and unpack it yourself.`) : e;
+
+/**
+ * Unpack and check a verified release tarball next to dir, without touching dir. Returns
+ * { root, staging, old } for swapLinuxDirSync. The running app keeps working from dir meanwhile.
+ */
+async function stageLinuxDir(tarball, dir, { exeName, pid = process.pid, tar = whichSystem('tar') } = {}) {
   if (!path.isAbsolute(dir) || !path.isAbsolute(tarball)) throw new Error('paths must be absolute');
   if (!exeName || exeName.includes('/')) throw new Error('invalid executable name');
   if (!tar) throw new Error('tar is not installed, so Prompter cannot unpack the update. Download it from the release page.');
   const { staging, old } = linuxDirPaths(dir, pid);
-  const fail = e => {
-    if (e && (e.code === 'EACCES' || e.code === 'EPERM' || e.code === 'EROFS')) return new Error(`Prompter can't write to ${path.dirname(dir)}. Download the new version and unpack it yourself.`);
-    return e;
-  };
   try {
     await fs.promises.rm(staging, { recursive: true, force: true });
     await fs.promises.mkdir(staging, { mode: 0o755 });
@@ -232,16 +244,31 @@ async function replaceLinuxDir(tarball, dir, { exeName, pid = process.pid, tar =
       const st = await fs.promises.lstat(path.join(root, need)).catch(() => null);
       if (!st || !st.isFile()) throw new Error(`The update has no ${need}. It was not installed.`);
     }
-    await fs.promises.rm(old, { recursive: true, force: true });
-    await fs.promises.rename(dir, old);
-    try { await fs.promises.rename(root, dir); }
-    catch (e) { await fs.promises.rename(old, dir).catch(() => {}); throw e; }
+    return { root, staging, old };
   } catch (e) {
     await fs.promises.rm(staging, { recursive: true, force: true }).catch(() => {});
-    throw fail(e);
+    throw writeError(e, dir);
   }
-  await fs.promises.rm(staging, { recursive: true, force: true }).catch(() => {});
-  await fs.promises.rm(old, { recursive: true, force: true }).catch(() => {});
+}
+
+/**
+ * Swap a staged tree in: dir -> old, root -> dir (put back if the second rename fails).
+ * Synchronous so it can run while the app quits. The caller removes staging and old.
+ */
+function swapLinuxDirSync(dir, { root, old }) {
+  try {
+    fs.rmSync(old, { recursive: true, force: true });
+    fs.renameSync(dir, old);
+    try { fs.renameSync(root, dir); }
+    catch (e) { try { fs.renameSync(old, dir); } catch {} throw e; }
+  } catch (e) { throw writeError(e, dir); }
+}
+
+/** Remove folders after this process exits (a detached rm), for cleanup during quit. */
+function removeLater(paths) {
+  const list = paths.filter(p => typeof p === 'string' && path.isAbsolute(p));
+  if (!list.length) return;
+  try { spawn('/bin/rm', ['-rf', '--', ...list], { detached: true, stdio: 'ignore' }).unref(); } catch {}
 }
 
 // ---------- macOS ----------
@@ -299,4 +326,5 @@ function squirrelApply(updateExe, feedDir) {
   });
 }
 
-module.exports = { which, whichSystem, macBundle, squirrelUpdateExe, detectInstall, linuxDirInstall, linuxDirPaths, replaceLinuxDir, assetKind, canSelfInstall, packageInstallArgv, pkexec, appImageStagingPath, replaceAppImage, MAC_HELPER, startMacHelper, squirrelApply };
+module.exports = {
+  stageLinuxDir, swapLinuxDirSync, removeLater, which, whichSystem, macBundle, squirrelUpdateExe, detectInstall, linuxDirInstall, linuxDirPaths, replaceLinuxDir, assetKind, canSelfInstall, packageInstallArgv, pkexec, appImageStagingPath, replaceAppImage, MAC_HELPER, startMacHelper, squirrelApply };

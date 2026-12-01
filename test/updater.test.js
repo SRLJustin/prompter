@@ -363,6 +363,28 @@ test('install: a user-owned unpacked Linux tree is updated in place by swapping 
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
+test('linux-dir: staging leaves the install alone until the swap', async () => {
+  const root = fs.mkdtempSync(path.join(require('os').tmpdir(), 'prompter-stage-'));
+  try {
+    const dir = path.join(root, 'Prompter');
+    fs.mkdirSync(path.join(dir, 'resources'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'prompter.bin'), 'old');
+    fs.writeFileSync(path.join(dir, 'resources', 'app.asar'), 'old');
+    const src = path.join(root, 'src');
+    fs.mkdirSync(path.join(src, 'resources'), { recursive: true });
+    fs.writeFileSync(path.join(src, 'prompter.bin'), 'new', { mode: 0o755 });
+    fs.writeFileSync(path.join(src, 'resources', 'app.asar'), 'new');
+    const tgz = path.join(root, 'u.tar.gz');
+    require('child_process').execFileSync('tar', ['-czf', tgz, '-C', src, '.']);
+    const staged = await install.stageLinuxDir(tgz, dir, { exeName: 'prompter.bin', pid: 7 });
+    // The running copy is untouched while the update waits.
+    assert.strictEqual(fs.readFileSync(path.join(dir, 'prompter.bin'), 'utf8'), 'old');
+    install.swapLinuxDirSync(dir, staged);
+    assert.strictEqual(fs.readFileSync(path.join(dir, 'prompter.bin'), 'utf8'), 'new');
+    assert.strictEqual(fs.readFileSync(path.join(staged.old, 'prompter.bin'), 'utf8'), 'old');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 test('config: update repo from env, then build, then default', () => {
   assert.deepStrictEqual(resolveRepo({ env: { PROMPTER_UPDATE_REPO: 'me/fork' }, pkg: { prompterUpdateRepo: 'x/y' } }), { repo: 'me/fork', from: 'env' });
   assert.deepStrictEqual(resolveRepo({ env: {}, pkg: { prompterUpdateRepo: 'x/y' } }), { repo: 'x/y', from: 'build' });

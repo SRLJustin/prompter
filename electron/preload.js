@@ -152,7 +152,8 @@ contextBridge.exposeInMainWorld('prompter', {
     install: () => invoke('prompter:updates', 'install'),
     releaseNotes: () => invoke('prompter:updates', 'notes'),
     dismiss: () => invoke('prompter:updates', 'dismiss'),
-    setPrefs: p => invoke('prompter:updates', 'prefs', { channel: p && p.channel != null ? String(p.channel) : undefined, autoCheck: p && p.autoCheck != null ? !!p.autoCheck : undefined }),
+    setPrefs: p => invoke('prompter:updates', 'prefs', { channel: p && p.channel != null ? String(p.channel) : undefined, autoCheck: p && p.autoCheck != null ? !!p.autoCheck : undefined, autoInstall: p && p.autoInstall != null ? !!p.autoInstall : undefined }),
+    restart: () => invoke('prompter:updates', 'restart'),
     /** Saved encrypted in the data dir; never readable back. */
     setToken: t => invoke('prompter:updates', 'setToken', String(t || '')),
     clearToken: () => invoke('prompter:updates', 'clearToken'),

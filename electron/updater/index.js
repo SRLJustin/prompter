@@ -21,7 +21,11 @@ const install = require('./install');
 
 const FIRST_CHECK_MS = 30 * 1000;
 const EVERY_MS = 6 * 3600 * 1000;
-const DEFAULTS = { channel: DEFAULT_CHANNEL, autoCheck: true, lastCheck: null };
+const DEFAULTS = { channel: DEFAULT_CHANNEL, autoCheck: true, autoInstall: true, lastCheck: null };
+// Install kinds that update in the background with no prompt: the new version is downloaded,
+// verified and put in place while the app runs, and starts on the next launch (or Restart now).
+// Packages (pkexec) and macOS (replacing the bundle needs the app to quit) still ask.
+const AUTO_KINDS = ['squirrel', 'appimage', 'linux-dir'];
 
 function createUpdater({ app, dialog, shell, safeStorage, dataDir, send, getWindow, smoke = false }) {
   const dir = path.join(dataDir, 'updater');
@@ -40,7 +44,19 @@ function createUpdater({ app, dialog, shell, safeStorage, dataDir, send, getWind
   // needsAuth: why an anonymous request was not enough on the last check - 'private' (GitHub
   // answered 404/401, so the repository is private or gone) or 'rate-limited' - else null. The
   // Settings page shows the token field only then.
-  const state = { phase: 'idle', available: null, release: null, effectiveChannel: null, progress: null, error: null, dismissedVersion: null, authSource: null, needsAuth: null };
+  const state = { phase: 'idle', available: null, release: null, effectiveChannel: null, progress: null, error: null, dismissedVersion: null, authSource: null, needsAuth: null, auto: false, installed: null };
+  // A verified update unpacked next to a Linux folder install, swapped in when the app quits.
+  let pending = null;
+  function applyPendingSync() {
+    if (!pending) return;
+    const p = pending; pending = null;
+    install.swapLinuxDirSync(p.dir, p.staged);
+    install.removeLater([p.staged.staging, p.staged.old]);
+  }
+  if (!off) app.on('will-quit', () => { try { applyPendingSync(); } catch (e) { console.warn('[updater] could not apply the update:', e.message); } });
+  function readyToRestart(version) {
+    state.phase = 'restart'; state.installed = version; state.progress = null; state.error = null; emit();
+  }
   let timers = [];
   let checking = null;
 
@@ -60,6 +76,9 @@ function createUpdater({ app, dialog, shell, safeStorage, dataDir, send, getWind
       channel: settings.channel,
       effectiveChannel: state.effectiveChannel,
       autoCheck: settings.autoCheck,
+      autoInstall: settings.autoInstall,
+      installed: state.installed,
+      auto: state.auto,
       lastCheck: settings.lastCheck,
       auth: { token: tokens.has(), tokenStorage: tokens.encryptionAvailable(), ghInstalled: gh.installed, ghSignedIn: gh.signedIn, lastSource: state.authSource, needed: state.needsAuth },
       install: installInfo ? { kind: installInfo.kind, selfInstall: install.canSelfInstall(installInfo.kind) } : null,
@@ -126,7 +145,7 @@ function createUpdater({ app, dialog, shell, safeStorage, dataDir, send, getWind
 
   function check({ manual = false } = {}) {
     if (off) return Promise.resolve(publicState());
-    if (['downloading', 'verifying', 'installing'].includes(state.phase)) return Promise.resolve(publicState());
+    if (['downloading', 'verifying', 'installing', 'restart'].includes(state.phase)) return Promise.resolve(publicState());
     if (checking) return checking;
     checking = (async () => {
       state.phase = 'checking'; emit();
@@ -157,7 +176,12 @@ function createUpdater({ app, dialog, shell, safeStorage, dataDir, send, getWind
       saveSettings();
       emit();
       return publicState();
-    })().finally(() => { checking = null; });
+    })().finally(() => {
+      checking = null;
+      if (settings.autoInstall && state.phase === 'available' && installInfo && AUTO_KINDS.includes(installInfo.kind)) {
+        installUpdate({ auto: true }).catch(() => {});
+      }
+    });
     return checking;
   }
 
@@ -212,10 +236,13 @@ function createUpdater({ app, dialog, shell, safeStorage, dataDir, send, getWind
     return r.response === 0;
   }
 
-  async function installUpdate() {
+  async function installUpdate({ auto = false } = {}) {
     if (off || !state.release || !state.available) throw new Error('No update to install');
     if (['downloading', 'verifying', 'installing'].includes(state.phase)) return publicState();
+    if (state.phase === 'restart') { restartNow(); return publicState(); }
     const info = await detect();
+    if (auto && !AUTO_KINDS.includes(info.kind)) return publicState();
+    state.auto = auto;
     const release = state.release;
     const version = state.available.version;
     if (!install.canSelfInstall(info.kind)) {
@@ -254,6 +281,8 @@ function createUpdater({ app, dialog, shell, safeStorage, dataDir, send, getWind
           fs.writeFileSync(path.join(feed, 'RELEASES'), `${full.sha1} ${full.file} ${full.size}`);
           state.phase = 'installing'; emit();
           await install.squirrelApply(info.detail.updateExe, feed);
+          // Squirrel installs side by side; the stub starts the new version from the next launch.
+          if (auto) { readyToRestart(version); return publicState(); }
           app.relaunch({ execPath: info.detail.updateExe, args: ['--processStart', path.basename(process.execPath)] });
           app.quit();
           return publicState();
@@ -262,6 +291,8 @@ function createUpdater({ app, dialog, shell, safeStorage, dataDir, send, getWind
       }
 
       if (!sel.installer) throw new Error(`Release ${version} has no ${sel.wanted || 'installer for this platform'}.`);
+      // The Windows Setup exe (no Squirrel package for this arch) needs the app to quit: ask.
+      if (auto && info.kind === 'squirrel') { state.phase = 'available'; state.auto = false; state.progress = null; emit(); return publicState(); }
       const file = path.join(work, sel.installer.name);
       await fetchAsset(cred, sel.installer, file, progress(sel.installer.size));
       state.phase = 'verifying'; emit();
@@ -278,16 +309,20 @@ function createUpdater({ app, dialog, shell, safeStorage, dataDir, send, getWind
         state.phase = 'installing'; emit();
         await install.replaceAppImage(file, info.detail.file);
         fs.rmSync(file, { force: true });
+        if (auto) { readyToRestart(version); return publicState(); }
         app.relaunch({ execPath: info.detail.file, args: [] });
         app.quit();
       } else if (info.kind === 'linux-dir') {
         // A per-user unpacked install (~/.local/opt/Prompter): unpack the verified tarball next
         // to it and swap the folders, then start the same path again.
         state.phase = 'installing'; emit();
-        await install.replaceLinuxDir(file, info.detail.dir, { exeName: path.basename(process.execPath) });
+        // Unpack now; the folder is swapped when the app quits, so the running copy keeps every
+        // file it may still load.
+        const staged = await install.stageLinuxDir(file, info.detail.dir, { exeName: path.basename(process.execPath) });
         fs.rmSync(file, { force: true });
-        app.relaunch();
-        app.quit();
+        pending = { dir: info.detail.dir, staged };
+        if (auto) { readyToRestart(version); return publicState(); }
+        restartNow();
       } else if (info.kind === 'deb' || info.kind === 'rpm') {
         const argv = install.packageInstallArgv(info.kind, file);
         if (!argv) throw new Error(`No package manager found to install ${sel.installer.name}.`);
@@ -311,11 +346,18 @@ function createUpdater({ app, dialog, shell, safeStorage, dataDir, send, getWind
       }
       return publicState();
     } catch (e) {
-      state.phase = 'error'; state.error = e.message; state.progress = null;
+      // A background attempt that fails goes back to the ordinary offer, with the reason.
+      state.phase = 'error'; state.error = e.message; state.progress = null; state.auto = false;
       console.warn('[updater] install failed:', e.message);
       emit();
       return publicState();
     }
+  }
+
+  function restartNow() {
+    try { applyPendingSync(); } catch (e) { state.phase = 'error'; state.error = e.message; emit(); return; }
+    app.relaunch();
+    app.quit();
   }
 
   function openNotes() {
@@ -328,6 +370,7 @@ function createUpdater({ app, dialog, shell, safeStorage, dataDir, send, getWind
       case 'state': await Promise.all([detect(), refreshGh(false)]); return publicState();
       case 'check': return check({ manual: true });
       case 'install': return installUpdate();
+      case 'restart': if (state.phase === 'restart') restartNow(); return publicState();
       case 'notes': openNotes(); return publicState();
       case 'dismiss':
         if (state.available) state.dismissedVersion = state.available.version;
@@ -344,6 +387,7 @@ function createUpdater({ app, dialog, shell, safeStorage, dataDir, send, getWind
           if (recheck && !['downloading', 'verifying', 'installing'].includes(state.phase)) { state.available = null; state.release = null; if (state.phase === 'available') state.phase = 'idle'; }
         }
         if (p.autoCheck != null) settings.autoCheck = !!p.autoCheck;
+        if (p.autoInstall != null) settings.autoInstall = !!p.autoInstall;
         saveSettings(); schedule();
         if (recheck) check().catch(() => {});
         emit(); return publicState();

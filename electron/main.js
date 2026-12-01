@@ -480,7 +480,7 @@ function registerIpc() {
   // GitHub token. The token is validated and encrypted in the main process and never returned.
   ipcMain.handle('prompter:updates', guard((op, arg) => {
     if (!updater) throw new Error('updater unavailable');
-    return updater.handle(String(op), op === 'setToken' ? String(arg || '') : arg && typeof arg === 'object' ? { channel: arg.channel == null ? undefined : String(arg.channel), autoCheck: arg.autoCheck == null ? undefined : !!arg.autoCheck } : undefined);
+    return updater.handle(String(op), op === 'setToken' ? String(arg || '') : arg && typeof arg === 'object' ? { channel: arg.channel == null ? undefined : String(arg.channel), autoCheck: arg.autoCheck == null ? undefined : !!arg.autoCheck, autoInstall: arg.autoInstall == null ? undefined : !!arg.autoInstall } : undefined);
   }));
 }
 

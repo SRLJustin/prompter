@@ -33,6 +33,12 @@
         const self = !s.install || s.install.selfInstall;
         html = `<div class="ut"><b>Prompter ${v} is available${a.prerelease ? ' <em>pre-release</em>' : ''}</b><small>You have ${esc(s.current)}</small></div>
           <div class="ub"><button class="pill upd-go" data-upd="install">${icon('refresh')}${self ? 'Update' : 'Download'}</button><button class="linkbtn" data-upd="notes">Release notes</button><button class="linkbtn" data-upd="dismiss">Later</button></div>`;
+      } else if (s.auto && ['downloading', 'verifying', 'installing'].includes(s.phase)) {
+        html = ''; // background update: quiet until it is ready
+      } else if (s.phase === 'restart') {
+        html = `<div class="ut"><b>Prompter ${esc(s.installed || v)} is installed</b><small>It starts the next time you open Prompter</small></div>
+          <div class="ub"><button class="pill upd-go" data-upd="restart">${icon('refresh')}Restart now</button><button class="linkbtn" data-upd="dismiss">Later</button></div>`;
+        if (s.dismissed) html = '';
       } else if (s.phase === 'downloading') {
         html = `<div class="ut"><b>Downloading Prompter ${v}...</b><small>${s.progress && s.progress.total ? pct(s.progress) + '%' : ''}</small></div><div class="ubar"><i style="width:${pct(s.progress)}%"></i></div>`;
       } else if (s.phase === 'verifying') {
@@ -54,6 +60,7 @@
     if (!b) return;
     try {
       if (b.dataset.upd === 'install') update(await U.install());
+      else if (b.dataset.upd === 'restart') update(await U.restart());
       else if (b.dataset.upd === 'notes') await U.releaseNotes();
       else if (b.dataset.upd === 'dismiss') update(await U.dismiss());
     } catch (err) { toast(err.message || String(err)); }
@@ -92,7 +99,8 @@
       <div class="sgrid" style="margin-bottom:10px">
         <label>Version</label><div>${esc(s.current)}${kind ? ` <span class="note">${GL.dot} ${esc(kind)}</span>` : ''}</div>
         <label>Update channel</label><select class="fi" id="updChannel" style="max-width:420px">${CHANNELS.map(([v, t]) => `<option value="${v}" ${s.channel === v ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
-        <label>Check automatically</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="updAuto" ${s.autoCheck ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>At startup and every 6 hours<br><span class="note">Prompter only tells you; it never installs without your click.</span></span></label>
+        <label>Check automatically</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="updAuto" ${s.autoCheck ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>At startup and every 6 hours</span></label>
+        <label>Install automatically</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="updAutoInstall" ${s.autoInstall ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Download, verify and install updates in the background<br><span class="note">The new version starts the next time you open Prompter, or click Restart now. ${s.install && ['deb', 'rpm', 'mac', 'mac-dmg', 'win-other'].includes(s.install.kind) ? 'This install still asks first, because it needs your permission to replace the app.' : ''}</span></span></label>
         <label>GitHub access</label><div>${authLine(s)}</div>
         ${showToken ? `<label>GitHub token</label>${tokenRow}` : ''}
         <label>Last check</label><div class="${lc && !lc.ok ? 'note warn' : ''}">${lc ? `${esc(lc.message)} <span class="note">${GL.dot} ${esc(ago(lc.at))}${s.effectiveChannel ? ` ${GL.dot} ${esc(s.effectiveChannel)} channel` : ''}</span>` : '<span class="note">Not checked yet</span>'}</div>
@@ -106,6 +114,7 @@
   modal.addEventListener('change', async e => {
     try {
       if (e.target.id === 'updChannel') { update(await U.setPrefs({ channel: e.target.value })); toast('Update channel saved'); }
+      else if (e.target.id === 'updAutoInstall') { update(await U.setPrefs({ autoInstall: e.target.checked })); toast(e.target.checked ? 'Updates install automatically' : 'Updates wait for your click'); }
       else if (e.target.id === 'updAuto') { update(await U.setPrefs({ autoCheck: e.target.checked })); toast(e.target.checked ? 'Prompter checks for updates automatically' : 'Automatic update checks are off'); }
     } catch (err) { toast(err.message || String(err)); }
   });
