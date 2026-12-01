@@ -4,6 +4,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const P = require('../src/server/git/parse');
+const CHECK = String.fromCodePoint(0x2713);
 
 test('porcelain v2 status: branch headers, ordinary, renamed, unmerged and untracked entries', () => {
   const z = [
@@ -130,13 +131,13 @@ test('remote URLs: https, ssh, scp-style, enterprise hosts', () => {
 
 test('gh auth status: multiple accounts and hosts, token lines dropped', () => {
   const text = `github.com
-  \u2713 Logged in to github.com account alice (keyring)
+  ${CHECK} Logged in to github.com account alice (keyring)
   - Active account: true
   - Git operations protocol: https
   - Token: gho_************************************
   - Token scopes: 'gist', 'read:org', 'repo', 'workflow'
 
-  \u2713 Logged in to github.com account bob-work (keyring)
+  ${CHECK} Logged in to github.com account bob-work (keyring)
   - Active account: false
   - Git operations protocol: ssh
   - Token: gho_************************************
@@ -155,7 +156,7 @@ ghe.example.com
 });
 
 test('gh auth status from older gh (one account per host, no Active line)', () => {
-  const a = P.parseGhAuthStatus('github.com\n  \u2713 Logged in to github.com as dave (/home/d/.config/gh/hosts.yml)\n  \u2713 Git operations for github.com configured to use https protocol.\n');
+  const a = P.parseGhAuthStatus('github.com\n  ' + CHECK + ' Logged in to github.com as dave (/home/d/.config/gh/hosts.yml)\n  ' + CHECK + ' Git operations for github.com configured to use https protocol.\n');
   assert.deepStrictEqual(a.map(x => [x.login, x.active]), [['dave', true]]);
 });
 
