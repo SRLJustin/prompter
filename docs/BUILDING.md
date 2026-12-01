@@ -89,8 +89,6 @@ Set these under **Settings > Secrets and variables > Actions**. Names only. Neve
 | Variable | `PROMPTER_SELFHOSTED_LINUX` | unset | `1` runs the Linux jobs on `[self-hosted, linux-build]` instead of `ubuntu-24.04`. |
 | Variable | `PROMPTER_KEEP_PRERELEASES` | `5` | How many pre-releases `prune-releases.yml` keeps on its scheduled run. |
 | Variable | `PROMPTER_MAC_X64_SELFHOSTED` | unset | `1` builds macOS x64 on `["self-hosted", "macOS", "X64"]` instead of `macos-15-intel`. Set it only when such a runner is registered to this repository. |
-| Variable | `PROMPTER_RELEASE_REPO` | this repository | `owner/name` of the repository releases are published into. installer-src publishes into a separate repository; this is the same mechanism. |
-| Secret | `PROMPTER_RELEASE_TOKEN` | the job's `GITHUB_TOKEN` | A token with Contents read/write on `PROMPTER_RELEASE_REPO`. Required only when that is another repository. (This is installer-src's `INSTALLER_RELEASE_TOKEN`.) |
 | Variable | `PROMPTER_CODESIGN` | signing on | `0` builds Windows unsigned in `build-all.yml`, until Google Cloud accepts this repository ([SIGNING.md](SIGNING.md)). |
 | Variable | `GCP_WORKLOAD_IDENTITY_PROVIDER` | Prompter's own provider (`prompter`) | Overrides the workload identity provider used for signing ([SIGNING.md](SIGNING.md)). |
 | Variable | `PROMPTER_SMOKE_OPTIONAL` | unset | `1` keeps a failing packaged-app smoke test from failing the build. |

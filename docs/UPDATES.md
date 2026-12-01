@@ -59,8 +59,7 @@ the newest by date.
 
 1. `PROMPTER_UPDATE_REPO=owner/repo` in the environment, for example to test against a fork.
 2. `prompterUpdateRepo` in the packaged `package.json`. `build-all.yml` sets this in each build
-   job to the repository it publishes to (`PROMPTER_RELEASE_REPO`, or by default the repository
-   it runs in).
+   job to the repository it runs in.
 3. `roe69/prompter`.
 
 `PROMPTER_UPDATE_DISABLE=1` turns the updater off.

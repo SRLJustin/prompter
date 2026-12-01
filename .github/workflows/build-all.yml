@@ -43,7 +43,7 @@ on:
       # prerelease: public, offered only to the "Prerelease" update channel, and never returned
       # by /releases/latest. release: v<package.json version>, offered to everyone.
       channel:
-        description: 'What to publish (into PROMPTER_RELEASE_REPO, default this repository)'
+        description: 'What to publish'
         type: choice
         options: [prerelease, release, none]
         default: prerelease
@@ -52,10 +52,9 @@ permissions:
   contents: read
 
 env:
-  # Where releases go. Same mechanism as installer-src (which publishes into another repository
-  # with a token): set the PROMPTER_RELEASE_REPO variable and the PROMPTER_RELEASE_TOKEN secret to
-  # publish elsewhere; unset, this repository and its own GITHUB_TOKEN are used.
-  RELEASE_REPO: ${{ vars.PROMPTER_RELEASE_REPO || github.repository }}
+  # Releases go into this public repository, published with the workflow's own GITHUB_TOKEN.
+  # No secrets or personal tokens are needed.
+  RELEASE_REPO: ${{ github.repository }}
 
 jobs:
   # Fail fast on syntax/test problems before spending runner time on six platform builds.
@@ -109,7 +108,7 @@ jobs:
       - name: Resolve channel, version and tag
         id: tag
         env:
-          GH_TOKEN: ${{ secrets.PROMPTER_RELEASE_TOKEN || github.token }}
+          GH_TOKEN: ${{ github.token }}
           REPO: ${{ env.RELEASE_REPO }}
           EVENT: ${{ github.event_name }}
           REF_TYPE: ${{ github.ref_type }}
@@ -605,8 +604,7 @@ jobs:
     if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.build-windows.result == 'success' && needs.build-macos.result == 'success' && needs.build-linux.result == 'success' }}
     needs: [preflight, build-windows, build-macos, build-linux]
     runs-on: ${{ fromJSON(vars.PROMPTER_SELFHOSTED_LINUX == '1' && '["self-hosted","linux-build"]' || '"ubuntu-24.04"') }}
-    # contents: write lets GITHUB_TOKEN publish into this repository when no
-    # PROMPTER_RELEASE_TOKEN is configured.
+    # contents: write lets GITHUB_TOKEN create the tag and publish the release.
     permissions:
       contents: write
     steps:
@@ -662,7 +660,7 @@ jobs:
         id: draft_sync
         if: ${{ needs.preflight.outputs.channel != 'none' }}
         env:
-          GH_TOKEN: ${{ secrets.PROMPTER_RELEASE_TOKEN || github.token }}
+          GH_TOKEN: ${{ github.token }}
           REPO: ${{ env.RELEASE_REPO }}
           TAG: ${{ needs.preflight.outputs.tag }}
           VERSION: ${{ needs.preflight.outputs.version }}
@@ -761,12 +759,11 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           repository: ${{ env.RELEASE_REPO }}
-          token: ${{ secrets.PROMPTER_RELEASE_TOKEN || github.token }}
+          token: ${{ github.token }}
           tag_name: ${{ needs.preflight.outputs.tag }}
           name: ${{ needs.preflight.outputs.tag }}
-          # Tag the commit that was built when the tag does not exist yet (only meaningful when
-          # releasing into this same repository).
-          target_commitish: ${{ env.RELEASE_REPO == github.repository && github.sha || '' }}
+          # Tag the commit that was built when the tag does not exist yet.
+          target_commitish: ${{ github.sha }}
           draft: true
           prerelease: ${{ needs.preflight.outputs.channel == 'prerelease' }}
           body: |
@@ -781,7 +778,7 @@ jobs:
       - name: Publish
         if: ${{ needs.preflight.outputs.channel != 'none' }}
         env:
-          GH_TOKEN: ${{ secrets.PROMPTER_RELEASE_TOKEN || github.token }}
+          GH_TOKEN: ${{ github.token }}
           REPO: ${{ env.RELEASE_REPO }}
           ID: ${{ steps.draft_sync.outputs.id || steps.create.outputs.id }}
           CHANNEL: ${{ needs.preflight.outputs.channel }}
