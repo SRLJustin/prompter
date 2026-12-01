@@ -114,6 +114,7 @@ const GIT = (() => {
     if (G.mode === 'git') {
       document.title = (cur() ? cur().name + ' ' + GL.dot + ' ' : '') + 'Git ' + GL.dot + ' Prompter';
       if (!G.loaded) loadRepos(); else { renderSide(); render(); refreshRepo(); }
+      loadAccounts();
     } else document.title = S.meta?.title ? `${S.meta.title} ${GL.dot} Prompter` : 'Prompter';
     syncOpenBtn();
   }
@@ -286,8 +287,30 @@ const GIT = (() => {
   }
 
   // ================================================================ main area
+  // GitHub sign-in: a clear banner when gh is missing or has no account. Sign in runs
+  // `gh auth login --web`, which opens the system browser; Prompter never sees the token.
+  function loadAccounts(force) {
+    if (G.accounts && !force) return ghBanner();
+    api('accounts').then(d => { G.accounts = d; ghBanner(); }).catch(e => { G.accounts = { gh: false, error: e.message, accounts: [] }; ghBanner(); });
+  }
+  function ghBanner() {
+    main.querySelector('.signinbar')?.remove();
+    const A = G.accounts;
+    if (G.mode !== 'git' || !A || (A.gh && (A.accounts || []).length)) return;
+    const bar = document.createElement('div');
+    bar.className = 'signinbar gsignin';
+    bar.innerHTML = !A.gh
+      ? `${icon('terminal')}<span class="t"><b>GitHub CLI (gh) is not installed.</b> Install it to sign in, see pull requests and Actions.</span><a class="pill" href="https://cli.github.com/" target="_blank" rel="noopener">Get gh</a>`
+      : `${icon('login')}<span class="t"><b>You are not signed in to GitHub.</b> Sign in to push, pull, see pull requests and Actions. Your browser opens to finish.</span><button class="pill primary">${icon('login')}Sign in to GitHub</button>`;
+    const b = bar.querySelector('button');
+    if (b) b.onclick = () => addAccount('github.com');
+    main.prepend(bar);
+  }
+  { let last = 0; addEventListener('focus', () => { if (G.mode === 'git' && G.accounts && !(G.accounts.accounts || []).length && Date.now() - last > 5000) { last = Date.now(); loadAccounts(true); } }); }
+
   function render() {
     closePop();
+    queueMicrotask(ghBanner);
     if (!G.repo || !cur()) {
       main.innerHTML = `<div class="gnorepo"><div class="gnorepo-card">${icon('repo', 'i big')}<h2>No repository selected</h2>
         <p class="note">Pick one on the left, or bring one in.</p>

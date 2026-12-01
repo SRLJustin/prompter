@@ -210,3 +210,11 @@ svg.i.big { width: 40px; height: 40px; color: var(--muted); stroke-width: 1.4; }
   .gtb { padding: 6px 10px; }
   .gcfiles { width: 180px; }
 }
+
+/* Same hover rule as sidebar rows: nothing changes size, the action button fades in on top. */
+.gbr { position: relative; }
+.gbr .more { display: grid; position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+  opacity: 0; pointer-events: none; background: var(--hover); transition: opacity .1s; }
+.gbr:hover .more, .gbr .more:focus-visible { opacity: 1; pointer-events: auto; }
+.gbr:hover .ago { display: inline; visibility: hidden; }
+.grepo:hover .gab, .grepo:hover .gstar { display: inline-flex; visibility: hidden; }

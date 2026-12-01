@@ -822,3 +822,21 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { box-shadow: 
 
 /* Conversation cost menu: the total row. */
 .ctab tr.total td { border-top: 1px solid var(--border); font-weight: 500; }
+
+/* Hover never changes layout: the row's "more" button is always laid out on top of the row's
+   right edge and only fades in, and the age text it covers fades out, so rows keep their height
+   and width when the pointer moves over them. */
+.item .more { display: grid; position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+  opacity: 0; pointer-events: none; background: var(--hover); transition: opacity .1s; }
+.item:hover .more, .item.menuopen .more, .item .more:focus-visible { opacity: 1; pointer-events: auto; }
+.item:hover .ago, .item.menuopen .ago { display: inline; visibility: hidden; }
+
+/* Not signed in / CLI missing: one clear row above the page with the action to take. */
+.signinbar { display: flex; align-items: center; gap: 10px; margin: 10px auto 0; width: min(760px, calc(100% - 32px));
+  padding: 10px 12px; border: 1px solid var(--border2); border-radius: var(--pr-radius); background: var(--surface); color: var(--text2); font-size: 13px; }
+.signinbar[hidden] { display: none; }
+.signinbar > svg { width: 18px; height: 18px; color: var(--gold); flex: none; }
+.signinbar .t { flex: 1; min-width: 0; }
+.signinbar .t b { color: var(--text); }
+.signinbar .pill { height: 30px; flex: none; text-decoration: none; }
+.signinbar .pill.primary { background: var(--accent); border-color: var(--accent); color: var(--onAccent); font-weight: 600; }

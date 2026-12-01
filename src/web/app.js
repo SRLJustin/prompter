@@ -443,7 +443,27 @@ function renderAccount() {
     <button class="iconbtn" id="acctSettings" title="Settings">${icon('gear')}</button>`;
   $('#acctSettings').onclick = openSettings;
   $('#acctAvatar').onclick = openSettings;
+  renderSignin();
 }
+// A clear banner when the agent CLI is missing or not signed in. Sign in runs the CLI's own
+// `auth login`, which opens the system browser; Prompter never sees the credentials.
+function renderSignin() {
+  let bar = $('#signinBar');
+  if (!bar) { bar = document.createElement('div'); bar.id = 'signinBar'; bar.className = 'signinbar'; $('#hero').before(bar); }
+  const a = S.auth?.json, text = S.auth?.text || '';
+  const missing = !!S.auth && !a && /ENOENT|not found|no such file|could not find/i.test(text);
+  const out = !!S.auth && !missing && (!a || a.loggedIn === false);
+  bar.hidden = !(missing || out);
+  document.body.classList.toggle('signedout', out || missing);
+  if (bar.hidden) { bar.innerHTML = ''; return; }
+  bar.innerHTML = missing
+    ? `${icon('terminal')}<span class="t"><b>Claude Code is not installed.</b> Install the CLI, then restart Prompter.</span><a class="pill" href="https://docs.claude.com/en/docs/claude-code" target="_blank" rel="noopener">Install guide</a>`
+    : `${icon('login')}<span class="t"><b>You are not signed in.</b> Sign in to start a session. Your browser opens to finish.</span><button class="pill primary" id="signinBtn">${icon('login')}Sign in</button>`;
+  const b = $('#signinBtn');
+  if (b) b.onclick = () => openTerminal({ kind: 'login', label: 'Sign in: claude auth login (finish in your browser)' });
+}
+// Signing in in another terminal or browser tab is picked up when the window is focused again.
+{ let last = 0; addEventListener('focus', () => { if (S.auth && !S.auth.json?.loggedIn && Date.now() - last > 5000) { last = Date.now(); loadAuth(); } }); }
 function setCollapsed(c) {
   if (innerWidth <= 760) { document.body.classList.toggle('sideopen', !c); return; }
   document.body.classList.toggle('collapsed', c); CFG.collapsed = c; saveCfg();
