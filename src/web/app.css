@@ -814,3 +814,10 @@ body.hidethinking .thinking .prev { display: none; }
 #updBanner .upd-go { color: var(--accentText); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
 #updBanner .ubar { height: 4px; border-radius: 2px; background: var(--inset); overflow: hidden; }
 #updBanner .ubar i { display: block; height: 100%; background: var(--accent); transition: width .2s; }
+
+/* Text fields never get a focus ring or accent outline: the caret is enough. The global
+   :focus-visible ring is for keyboard navigation of buttons, menu items and list rows. */
+#input:focus, #input:focus-visible { outline: none; box-shadow: none; }
+.box:focus-within { border-color: var(--border2); box-shadow: var(--shadow); }
+input:focus-visible, textarea:focus-visible, select:focus-visible { box-shadow: none; }
+.search input:focus, .fi:focus, .urlbar input:focus { border-color: var(--border2); box-shadow: none; }
