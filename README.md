@@ -22,6 +22,7 @@ Today Prompter supports one provider: **Claude Code** (the `claude` CLI). The se
 - **Sidebar footer**: Chat / Terminal switch, plan usage bars, account with sign in / switch and sign out.
 - **New session**: pick a folder (or **No folder**, which makes a scratch folder) and an instruction set before the first message.
 - **Message bar**: folder, instructions (CLI default, captured system prompts, custom, extra instructions), context usage ring, API-equivalent cost, permission mode, model picker (account models, favourites, effort, fast mode, 1M context) and advanced options (fallback order, agent, output style, spend cap, env vars, tool lists, MCP, every other CLI flag, live command preview).
+- **Themes**: RoeLite (warm black and gold, the default), Claude (the original Claude Deck look, dark and light), Midnight, Paper, High contrast, Nord and Solarized, plus a System / Dark / Light mode for themes with both variants. See [docs/THEMES.md](docs/THEMES.md).
 - **Settings**: account, Claude Code defaults written to `~/.claude/settings.json`, a full editor for that file, Prompter preferences.
 - **Updates** (desktop app): checks GitHub Releases at startup and every 6 hours, and shows a banner when a new version is out. It installs only when you click Update, after checking the SHA-256 (and on Windows, the code signature). While the repository is private, sign in with `gh auth login` or save a token in Settings. See [docs/UPDATES.md](docs/UPDATES.md).
 - **Cache warning** when the prompt cache expired or a switch would re-send the whole context.
@@ -135,6 +136,7 @@ Run options (model, effort, advanced flags, ...) are kept in the UI's local stor
 - [docs/PROVIDERS.md](docs/PROVIDERS.md): provider interface reference.
 - [docs/MCP.md](docs/MCP.md): the built-in MCP server (tools, injection, security).
 - [docs/UPDATES.md](docs/UPDATES.md): the self-updater (channels, private-repo access, verification, per-platform install).
+- [docs/THEMES.md](docs/THEMES.md): colour themes, their tokens, adding a theme.
 - [CHANGELOG.md](CHANGELOG.md)
 
 ## License

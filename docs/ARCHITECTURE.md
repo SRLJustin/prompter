@@ -84,7 +84,7 @@ The Claude Code provider (`providers/claude/`):
 
 ## Web UI (`src/web/`)
 
-A single page with no build step: `index.html`, `theme.js`, `app.js`, `panes.js`, `app.css`, `icon.svg`, `manifest.webmanifest`. All colours, radii and shadows are CSS custom properties at the top of `app.css` (dark by default, light as an alternative); `theme.js` runs in `<head>` and sets `<html data-theme>` from the Appearance setting (System / Dark / Light, stored in the server's prefs) before first paint. Libraries come from `/vendor/`. Assistant markdown is rendered with marked and sanitized with DOMPurify; the CSP blocks inline scripts and remote images (so viewing a transcript can't ping third-party servers).
+A single page with no build step: `index.html`, `theme.js`, `app.js`, `panes.js`, `themes.css`, `app.css`, `icon.svg`, `manifest.webmanifest`. All colours are CSS custom properties in `themes.css`, one block per theme and variant; `app.css` only uses them. `theme.js` lists the themes and runs in `<head>`, setting `<html data-theme data-mode>` from the Theme and Mode settings (stored in the server's prefs) before first paint; see docs/THEMES.md. Libraries come from `/vendor/`. Assistant markdown is rendered with marked and sanitized with DOMPurify; the CSP blocks inline scripts and remote images (so viewing a transcript can't ping third-party servers).
 
 - `app.js`: sidebar, chat view, message bar dropups, settings and advanced options modals, Terminal view (xterm.js). It reads provider names and paths from `/api/app` and keeps run options in local storage.
 - `contextmenu/`: right-click menus for every surface, one DOM menu component plus native menus where the DOM can't reach. See [CONTEXT-MENUS.md](CONTEXT-MENUS.md).
