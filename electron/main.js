@@ -185,34 +185,46 @@ function registerAppProtocol() {
  * server: that origin is answered from here for a moment, read in a hidden window, then let go.
  */
 let migrating = false; // its hidden windows closing must not count as "all windows closed"
+const MIGRATE_TIMEOUT_MS = 10000;
 async function migrateLegacyStorage(state) {
   const port = state.legacyPort;
   if (!port) return;
   migrating = true;
-  try { await copyLegacyStorage(port); } finally { migrating = false; }
-  state.forgetLegacyPort();
+  let timer;
+  const timeout = new Promise(resolve => { timer = setTimeout(() => resolve('timeout'), MIGRATE_TIMEOUT_MS); });
+  try {
+    // Startup never waits longer than this; a timed-out copy is tried again next launch.
+    const r = await Promise.race([copyLegacyStorage(port), timeout]);
+    if (r === 'timeout') console.warn('[prompter] storage migration timed out; trying again next launch');
+    else if (r === true) state.forgetLegacyPort();
+  } finally { clearTimeout(timer); migrating = false; }
 }
+/** Resolves true once the copy finished (or there was nothing to copy), false after an error. */
 async function copyLegacyStorage(port) {
   const ses = session.defaultSession;
   const opts = { show: false, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } };
+  const origin = `http://127.0.0.1:${port}`;
   let items = null;
   try {
-    ses.protocol.handle('http', () => new Response('<!doctype html><title>Prompter</title>', { headers: { 'Content-Type': 'text/html' } }));
+    // Only the old origin is answered (with an empty page); nothing else may load meanwhile.
+    ses.protocol.handle('http', req => (new URL(req.url).origin === origin
+      ? new Response('<!doctype html><title>Prompter</title>', { headers: { 'Content-Type': 'text/html' } })
+      : new Response('', { status: 404 })));
     const w = new BrowserWindow(opts);
     try {
-      await w.loadURL(`http://127.0.0.1:${port}/`);
+      await w.loadURL(origin + '/');
       items = await w.webContents.executeJavaScript('Object.fromEntries(Object.keys(localStorage).filter(k => k.startsWith("prompter.")).map(k => [k, localStorage.getItem(k)]))');
     } finally { w.destroy(); }
-  } catch (e) { console.warn('[prompter] storage migration skipped:', e.message); }
+  } catch (e) { console.warn('[prompter] storage migration failed:', e.message); return false; }
   finally { try { ses.protocol.unhandle('http'); } catch {} }
-  if (items && Object.keys(items).length) {
-    const w = new BrowserWindow(opts);
-    try {
-      await w.loadURL(APP_URL + 'icon.svg');
-      await w.webContents.executeJavaScript(`(() => { const items = ${JSON.stringify(items)}; for (const [k, v] of Object.entries(items)) if (localStorage.getItem(k) == null) localStorage.setItem(k, v); })()`);
-    } catch (e) { console.warn('[prompter] storage migration failed:', e.message); }
-    finally { w.destroy(); }
-  }
+  if (!items || !Object.keys(items).length) return true;
+  const w = new BrowserWindow(opts);
+  try {
+    await w.loadURL(APP_URL + 'icon.svg');
+    await w.webContents.executeJavaScript(`(() => { const items = ${JSON.stringify(items)}; for (const [k, v] of Object.entries(items)) if (localStorage.getItem(k) == null) localStorage.setItem(k, v); })()`);
+    return true;
+  } catch (e) { console.warn('[prompter] storage migration failed:', e.message); return false; }
+  finally { w.destroy(); }
 }
 
 function lockDownSession() {
@@ -286,8 +298,11 @@ function createWindow(state) {
 
 // ---------------------------------------------------------------- API over IPC
 // The window's streams (chat runs, terminals, MCP UI events), per web contents: id -> close().
+// Each page load announces a nonce (preload.js); only streams of the current page are kept.
 const openStreams = new WeakMap();
+const streamPage = new WeakMap(); // web contents -> current page nonce
 const MAX_STREAMS = 200;
+const STREAM_ID = /^([0-9a-f]{16})-\d{1,12}$/;
 function closeStreams(wc) {
   const m = openStreams.get(wc);
   if (!m) return;
@@ -306,8 +321,16 @@ function registerApiIpc() {
     }
     return { status: r.status, type: r.type, text: r.body };
   });
+  ipcMain.on('prompter:stream-page', (event, page) => {
+    if (!fromApp(event) || typeof page !== 'string' || !/^[0-9a-f]{16}$/.test(page)) return;
+    // A new page: whatever streams the previous one had are gone with it.
+    closeStreams(event.sender);
+    streamPage.set(event.sender, page);
+  });
   ipcMain.on('prompter:stream-open', (event, id, p) => {
-    if (!fromApp(event) || typeof id !== 'string' || !/^s\d{1,12}$/.test(id)) return;
+    const m0 = typeof id === 'string' && STREAM_ID.exec(id);
+    // Opens from a page that has since been replaced are dropped.
+    if (!fromApp(event) || !m0 || streamPage.get(event.sender) !== m0[1]) return;
     const wc = event.sender;
     let m = openStreams.get(wc);
     if (!m) { m = new Map(); openStreams.set(wc, m); }

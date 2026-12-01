@@ -2,7 +2,8 @@
 // The built-in MCP server's only transport: a local socket owned by the app.
 //
 //   Linux / macOS: a Unix domain socket created with mode 0600 (owner only), in the data dir
-//                  or, when that path is too long for a socket, the per-user runtime dir.
+//                  or, when that path is too long for a socket, the per-user runtime dir
+//                  ($XDG_RUNTIME_DIR), else a fresh 0700 folder in the temp dir.
 //   Windows:       a named pipe whose name is derived from the user and data dir.
 //
 // Nothing listens on TCP. The wire format is newline-delimited JSON, the same as MCP's stdio
@@ -20,9 +21,15 @@ const { rpcError, ERR } = require('./protocol');
 const MAX_LINE = 1024 * 1024;
 const AUTH_TIMEOUT_MS = 5000;
 const MAX_CLIENTS = 64;
+const MAX_PENDING = 64; // queued messages per client
 const UNIX_PATH_MAX = 100; // sun_path is 104 bytes on macOS, 108 on Linux
 
-/** Where the socket (or pipe) for a data dir lives. */
+/**
+ * Where the socket (or pipe) for a data dir lives. Clients never guess it: they get it from the
+ * grant's environment or the endpoint file. A short random folder is only created (0700) when
+ * neither the data dir nor $XDG_RUNTIME_DIR gives a short enough path, so another user can't
+ * squat a predictable name in the shared temp dir.
+ */
 function socketPathFor(dataDir) {
   let user = '';
   try { user = os.userInfo().username || ''; } catch {}
@@ -30,8 +37,17 @@ function socketPathFor(dataDir) {
   if (process.platform === 'win32') return `\\\\.\\pipe\\prompter-${id}-mcp`;
   const inData = path.join(dataDir, 'mcp.sock');
   if (Buffer.byteLength(inData) <= UNIX_PATH_MAX) return inData;
-  const runtime = process.env.XDG_RUNTIME_DIR && path.isAbsolute(process.env.XDG_RUNTIME_DIR) ? process.env.XDG_RUNTIME_DIR : os.tmpdir();
-  return path.join(runtime, `prompter-${id}.sock`);
+  const xdg = process.env.XDG_RUNTIME_DIR;
+  if (xdg && path.isAbsolute(xdg) && privateDir(xdg)) {
+    const p = path.join(xdg, `prompter-${id}.sock`);
+    if (Buffer.byteLength(p) <= UNIX_PATH_MAX) return p;
+  }
+  return path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-')), 'mcp.sock');
+}
+// The runtime dir must be ours and closed to others, as the XDG spec promises.
+function privateDir(dir) {
+  try { const st = fs.statSync(dir); return st.isDirectory() && (typeof process.getuid !== 'function' || st.uid === process.getuid()) && (st.mode & 0o077) === 0; }
+  catch { return false; }
 }
 
 /**
@@ -50,7 +66,7 @@ async function listenMcpSocket({ socketPath, authorize, protocol, enabled = () =
     sock.on('close', () => sockets.delete(sock));
     sock.on('error', () => {});
     sock.setEncoding('utf8');
-    let grant = null, buf = '', chain = Promise.resolve();
+    let grant = null, buf = '', chain = Promise.resolve(), pending = 0;
     const write = obj => { if (!sock.destroyed) sock.write(JSON.stringify(obj) + '\n'); };
     const authTimer = setTimeout(() => { if (!grant) sock.destroy(); }, AUTH_TIMEOUT_MS);
     authTimer.unref();
@@ -70,6 +86,7 @@ async function listenMcpSocket({ socketPath, authorize, protocol, enabled = () =
         return;
       }
       // One message at a time per client, in order, like the stdio transport.
+      if (++pending > MAX_PENDING) { write(rpcError(null, ERR.INVALID_REQUEST, 'too many requests in flight')); sock.destroy(); return; }
       chain = chain.then(async () => {
         let msg;
         try { msg = JSON.parse(line); } catch { write(rpcError(null, ERR.PARSE, 'parse error: not valid JSON')); return; }
@@ -84,7 +101,7 @@ async function listenMcpSocket({ socketPath, authorize, protocol, enabled = () =
         }
         const r = await protocol.handleMessage(msg, ctx);
         if (r) write(r);
-      }).catch(() => {});
+      }).catch(() => {}).then(() => { pending--; });
     }
 
     sock.on('data', chunk => {
@@ -117,14 +134,20 @@ async function listenMcpSocket({ socketPath, authorize, protocol, enabled = () =
     close: () => new Promise(resolve => {
       for (const s of sockets) s.destroy();
       server.close(() => resolve());
-      if (process.platform !== 'win32') { try { fs.unlinkSync(socketPath); } catch {} }
+      if (process.platform !== 'win32') {
+        try { fs.unlinkSync(socketPath); } catch {}
+        // The fresh folder socketPathFor() made in the temp dir, if this is one.
+        const dir = path.dirname(socketPath);
+        if (path.dirname(dir) === os.tmpdir() && /^prompter-[\w]{6}$/.test(path.basename(dir))) { try { fs.rmdirSync(dir); } catch {} }
+      }
     }),
   };
 }
 
 /**
  * The endpoint file: where the socket is and the app token, for `prompter --mcp` started by an
- * MCP client outside Prompter. Written 0600 next to the app's other private state.
+ * MCP client outside Prompter. Written 0600 next to the app's other private state (on Windows
+ * the mode does nothing; the file inherits the user-only access of the profile's AppData).
  */
 function writeEndpointFile(file, info) {
   const tmp = `${file}.${process.pid}.tmp`;

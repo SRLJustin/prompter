@@ -13,9 +13,12 @@ function api(method, path, body) {
   return invoke('prompter:api', String(method || ''), String(path || ''), body == null ? null : body);
 }
 // The former Server-Sent Events streams (chat runs, terminals, MCP UI events). Each stream gets
-// an id chosen here, so no message can arrive before its listener exists.
+// an id chosen here, so no message can arrive before its listener exists. Ids carry this page
+// load's nonce, announced first, so the main process can drop streams a previous page left.
 const streams = new Map(); // id -> { onData, onEnd }
+const PAGE = Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, '0')).join('');
 let streamSeq = 0;
+ipcRenderer.send('prompter:stream-page', PAGE);
 ipcRenderer.on('prompter:stream', (_event, msg) => {
   const s = msg && streams.get(msg.id);
   if (!s) return;
@@ -24,7 +27,7 @@ ipcRenderer.on('prompter:stream', (_event, msg) => {
 });
 function stream(path, onData, onEnd) {
   if (typeof onData !== 'function') throw new TypeError('onData must be a function');
-  const id = `s${++streamSeq}`;
+  const id = `${PAGE}-${++streamSeq}`;
   streams.set(id, { onData, onEnd: typeof onEnd === 'function' ? onEnd : () => {} });
   ipcRenderer.send('prompter:stream-open', id, String(path || ''));
   return function close() {

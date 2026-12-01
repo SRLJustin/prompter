@@ -64,9 +64,9 @@ function runBridge({ resolveEndpoint, input, output, log = () => {} }) {
     let msg = null;
     try { msg = JSON.parse(line); } catch {}
     const ids = (Array.isArray(msg) ? msg : [msg]).filter(m => m && typeof m === 'object' && m.method && m.id != null).map(m => m.id);
-    chain = chain.then(() => connect()).then(c => { for (const id of ids) inflight.add(id); c.write(line); }, e => {
+    chain = chain.then(() => connect()).then(c => { for (const id of ids) inflight.add(id); c.write(line); }).catch(e => {
       log(String(e.message));
-      for (const id of ids) fail(id, e.message);
+      for (const id of ids) { inflight.delete(id); fail(id, e.message); }
     });
   }
 

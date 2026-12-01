@@ -49,8 +49,11 @@ function oneOf(args, key, list, def) {
 }
 /** "Ctrl+Shift+K" -> { key: 'K', modifiers: ['control', 'shift'] }. */
 function parseKey(raw) {
-  const parts = raw.split('+').map(s => s.trim());
-  if (parts.some(p => !p) && raw !== '+') throw new ToolError('key must look like Enter, Escape, a, Ctrl+K or Shift+Tab');
+  // A trailing "+" is the plus key itself: "+", "Ctrl++".
+  const plus = raw.endsWith('+') && (raw.length === 1 || raw.endsWith('++'));
+  const parts = (plus ? raw.slice(0, -1) : raw).split('+').map(s => s.trim());
+  if (plus) parts[parts.length - 1] = '+';
+  if (parts.some(p => !p)) throw new ToolError('key must look like Enter, Escape, a, Ctrl+K or Shift+Tab');
   const key = parts.pop();
   const modifiers = [];
   for (const m of parts) {

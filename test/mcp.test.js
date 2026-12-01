@@ -288,7 +288,10 @@ test('app_key parses keys and modifiers', () => {
   assert.deepStrictEqual(parseKey('escape'), { key: 'Escape', modifiers: [] });
   assert.deepStrictEqual(parseKey('Cmd+Alt+k'), { key: 'k', modifiers: ['meta', 'alt'] });
   assert.deepStrictEqual(parseKey('Mod+J').modifiers, [process.platform === 'darwin' ? 'meta' : 'control']);
+  assert.deepStrictEqual(parseKey('+'), { key: '+', modifiers: [] });
+  assert.deepStrictEqual(parseKey('Ctrl++'), { key: '+', modifiers: ['control'] });
   assert.throws(() => parseKey('Ctrl+'), /look like/);
+  assert.throws(() => parseKey('Ctrl++K'), /look like/);
 });
 
 test('terminal_open stays inside the session folder', async () => {
