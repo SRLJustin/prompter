@@ -1,0 +1,153 @@
+'use strict';
+// The Git view's service and routes against a scratch repository in the temp folder: commits
+// (whole files and single hunks), discard, ignore, branches, merge, revert, identity, and the
+// route rules (POST for changes, known repositories only, paths stay inside the repository).
+
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { execFileSync } = require('child_process');
+const { createGitService } = require('../src/server/git/service');
+const { createGitRoutes } = require('../src/server/git/routes');
+const { run } = require('../src/server/git/run');
+
+function hasGitBinary() { try { execFileSync('git', ['--version'], { stdio: 'ignore' }); return true; } catch { return false; } }
+const skip = !hasGitBinary() && 'git is not installed';
+
+function scratch() {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-gitview-')));
+  const repo = path.join(root, 'demo');
+  fs.mkdirSync(repo);
+  const g = (...a) => execFileSync('git', a, { cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1' } });
+  g('init', '-q', '-b', 'main');
+  g('config', 'user.name', 'Test'); g('config', 'user.email', 'test@example.com'); g('config', 'commit.gpgsign', 'false');
+  const data = path.join(root, 'data');
+  const svc = createGitService({ dataDir: data, sessionFolders: () => [repo] });
+  return { root, repo, g, svc, data, write: (f, s) => { fs.mkdirSync(path.dirname(path.join(repo, f)), { recursive: true }); fs.writeFileSync(path.join(repo, f), s); } };
+}
+
+test('discovers repositories next to session folders and refuses unknown ones', { skip }, async () => {
+  const { root, repo, svc } = scratch();
+  fs.mkdirSync(path.join(root, 'other')); execFileSync('git', ['init', '-q'], { cwd: path.join(root, 'other') });
+  const { repos } = await svc.listRepos({ refresh: true });
+  assert.deepStrictEqual(repos.map(r => r.name).sort(), ['demo', 'other']);
+  await assert.rejects(svc.status(os.tmpdir()), /not a repository in the Git view/);
+  svc.setFavourite(repo, true);
+  assert.ok((await svc.listRepos({})).favourites.includes(repo));
+  svc.removeRepo(path.join(root, 'other'));
+  assert.deepStrictEqual((await svc.listRepos({ refresh: true })).repos.map(r => r.name), ['demo']);
+});
+
+test('initial commit, hunk-level commit, history and commit diff', { skip }, async () => {
+  const { repo, svc, write, g } = scratch();
+  write('a.txt', Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join('\n') + '\n');
+  write('b.txt', 'b\n');
+  let st = await svc.status(repo);
+  assert.deepStrictEqual(st.files.map(f => [f.path, f.kind]), [['a.txt', 'untracked'], ['b.txt', 'untracked']]);
+  await assert.rejects(svc.commit(repo, { summary: '', files: [{ path: 'a.txt' }] }), /summary/);
+  const first = await svc.commit(repo, { summary: 'First', description: 'Body text', files: [{ path: 'a.txt' }] });
+  assert.match(first.sha, /^[0-9a-f]{40}$/);
+  st = await svc.status(repo);
+  assert.deepStrictEqual(st.files.map(f => f.path), ['b.txt'], 'b.txt was not chosen, so it stays uncommitted');
+
+  // Two separate hunks in a.txt; commit only the second.
+  const lines = fs.readFileSync(path.join(repo, 'a.txt'), 'utf8').split('\n');
+  lines[1] = 'line 2 CHANGED'; lines[27] = 'line 28 CHANGED';
+  write('a.txt', lines.join('\n'));
+  const d = await svc.fileDiff(repo, 'a.txt');
+  assert.strictEqual(d.files[0].hunks.length, 2);
+  await svc.commit(repo, { summary: 'Second hunk only', files: [{ path: 'a.txt', hunks: [1] }] });
+  const committed = g('show', 'HEAD:a.txt');
+  assert.ok(committed.includes('line 28 CHANGED') && !committed.includes('line 2 CHANGED'));
+  assert.ok(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8').includes('line 2 CHANGED'), 'the other hunk is still in the working tree');
+
+  const { commits } = await svc.log(repo, { limit: 10 });
+  assert.deepStrictEqual(commits.map(c => c.summary), ['Second hunk only', 'First']);
+  assert.strictEqual(commits[1].body, 'Body text');
+  const info = await svc.commitInfo(repo, commits[1].sha);
+  assert.deepStrictEqual(info.files, [{ kind: 'added', origPath: null, path: 'a.txt' }]);
+  const cd = await svc.commitDiff(repo, commits[0].sha, 'a.txt');
+  assert.strictEqual(cd.files[0].hunks.length, 1);
+  await assert.rejects(svc.commitInfo(repo, 'HEAD; rm -rf /'), /bad commit id/);
+});
+
+test('discard keeps a backup, ignore appends to .gitignore, paths stay inside', { skip }, async () => {
+  const { repo, svc, write, data } = scratch();
+  write('keep.txt', 'v1\n');
+  await svc.commit(repo, { summary: 'init', files: [{ path: 'keep.txt' }] });
+  write('keep.txt', 'v2\n'); write('junk/new.txt', 'tmp\n');
+  const r = await svc.discard(repo, ['keep.txt', 'junk/new.txt']);
+  assert.strictEqual(r.discarded, 2);
+  assert.strictEqual(fs.readFileSync(path.join(repo, 'keep.txt'), 'utf8'), 'v1\n');
+  assert.ok(!fs.existsSync(path.join(repo, 'junk/new.txt')));
+  assert.ok(r.backup.startsWith(path.join(data, 'trash')));
+  assert.strictEqual(fs.readFileSync(path.join(r.backup, 'keep.txt'), 'utf8'), 'v2\n');
+  write('build.log', 'x');
+  assert.deepStrictEqual(await svc.ignore(repo, 'build.log'), { pattern: '/build.log', added: true });
+  assert.deepStrictEqual((await svc.ignore(repo, 'build.log')).added, false);
+  await assert.rejects(svc.fileDiff(repo, '../outside'), /inside the repository/);
+  await assert.rejects(svc.fileDiff(repo, '/etc/passwd'), /relative/);
+});
+
+test('branches: create, switch, merge, delete; revert; bad names refused', { skip }, async () => {
+  const { repo, svc, write } = scratch();
+  write('f.txt', '1\n');
+  await svc.commit(repo, { summary: 'base', files: [{ path: 'f.txt' }] });
+  await svc.createBranch(repo, 'feature/x');
+  write('g.txt', 'g\n');
+  await svc.commit(repo, { summary: 'feature work', files: [{ path: 'g.txt' }] });
+  await svc.checkout(repo, 'main');
+  let b = await svc.branches(repo);
+  assert.strictEqual(b.current, 'main');
+  assert.deepStrictEqual(b.local.map(x => x.name).sort(), ['feature/x', 'main']);
+  const m = await svc.merge(repo, 'feature/x');
+  assert.strictEqual(m.conflicts, false);
+  assert.ok(fs.existsSync(path.join(repo, 'g.txt')));
+  await assert.rejects(svc.deleteBranch(repo, 'main'), /switch to another branch/);
+  await svc.deleteBranch(repo, 'feature/x', false);
+  b = await svc.branches(repo);
+  assert.deepStrictEqual(b.local.map(x => x.name), ['main']);
+  for (const name of ['--force', 'a..b', 'bad name', 'x~1', 'refs/heads/../x']) await assert.rejects(svc.createBranch(repo, name), /invalid branch name/);
+  const { commits } = await svc.log(repo, { limit: 1 });
+  await svc.revert(repo, commits[0].sha);
+  assert.ok(!fs.existsSync(path.join(repo, 'g.txt')));
+  assert.match((await svc.log(repo, { limit: 1 })).commits[0].summary, /^Revert "feature work"/);
+});
+
+test('repository commit identity is set per repository', { skip }, async () => {
+  const { repo, svc } = scratch();
+  const id = await svc.setIdentity(repo, { scope: 'local', name: 'Work Me', email: 'me@work.example' });
+  assert.deepStrictEqual(id.local, { name: 'Work Me', email: 'me@work.example' });
+  assert.strictEqual(id.isLocal, true);
+  await assert.rejects(svc.setIdentity(repo, { scope: 'local', name: 'x', email: 'not-an-email' }), /valid email/);
+  await assert.rejects(svc.setIdentity(repo, { scope: 'system', name: 'x', email: 'a@b.c' }), /scope/);
+});
+
+test('routes: reads are GET, changes are POST, errors become JSON', { skip }, async () => {
+  const { repo, svc } = scratch();
+  const sent = [];
+  const json = (res, code, obj) => sent.push([code, obj]);
+  const readBody = async req => req.body;
+  const route = createGitRoutes({ git: svc, json, readBody });
+  const call = (method, u, body) => route({ method, body }, {}, new URL(u, 'http://localhost'));
+  assert.strictEqual(await call('GET', `/api/git/status?repo=${encodeURIComponent(repo)}`), true);
+  assert.strictEqual(sent.pop()[0], 200);
+  await call('GET', `/api/git/commit?repo=${encodeURIComponent(repo)}&sha=zz`);
+  assert.strictEqual(sent.pop()[0], 400);
+  await call('GET', '/api/git/push');
+  assert.deepStrictEqual(sent.pop(), [405, { error: 'use POST' }]);
+  await call('POST', '/api/git/status', {});
+  assert.deepStrictEqual(sent.pop(), [405, { error: 'use GET' }]);
+  await call('POST', '/api/git/push', { repo: os.tmpdir() });
+  assert.strictEqual(sent.pop()[0], 403);
+  assert.strictEqual(await call('GET', '/api/git/nope'), false);
+});
+
+test('run(): only git and gh, and gh may never show a token', async () => {
+  await assert.rejects(run('sh', ['-c', 'echo hi']), /not allowed/);
+  await assert.rejects(run('gh', ['auth', 'status', '--show-token']), /token/);
+  await assert.rejects(run('gh', ['auth', 'status', '-t']), /token/);
+  await assert.rejects(run('gh', ['auth', 'token']), /token/);
+});

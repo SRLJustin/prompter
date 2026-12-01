@@ -13,6 +13,7 @@ const { createTerminals } = require('./terminals');
 const { createRouter, json, UNAUTHORIZED_PAGE, SECURITY_HEADERS } = require('./routes');
 const { createGate, newToken } = require('./security');
 const { createMcp } = require('./mcp');
+const { createGitService } = require('./git/service');
 const { defaultShell, shellEnv } = require('./shell');
 
 const pkg = require('../../package.json');
@@ -52,12 +53,14 @@ async function start(o = {}) {
     const termId = terms.start({ command: { file: sh.file, args: sh.args }, env: shellEnv(scrub), cwd, cols, rows, kind: 'shell', label: sh.name });
     return { termId, cwd, shell: sh.name };
   }
+  // Git view (src/server/git): scans the parent folders of the folders sessions use.
+  const git = createGitService({ dataDir, sessionFolders: () => { try { return providers.default().listSessions(400).map(s => s.cwd).filter(Boolean); } catch { return []; } } });
   const mcp = createMcp({
-    matchesLaunchToken: t => !!gate && gate.matches(t), hooks: () => platformHooks, terms,
+    matchesLaunchToken: t => !!gate && gate.matches(t), hooks: () => platformHooks, terms, git,
     startShell: cwd => startShell(cwd, { cols: 120, rows: 30 }), app: { name: 'Prompter', version: pkg.version },
   });
   const route = createRouter({
-    providers, store, runs, terms, activeBySession, dataDir, platformHooks, mcp, startShell,
+    providers, store, runs, terms, activeBySession, dataDir, platformHooks, mcp, startShell, git,
     webRoot: path.join(__dirname, '..', 'web'), app: { name: 'Prompter', version: pkg.version },
   });
 

@@ -109,7 +109,12 @@ the npm version. If it does not, set `CLAUDE_BIN` to the CLI's full path.
 - **Settings editor** for `~/.claude/settings.json`, with a backup before every
   change.
 - **Automatic updates** with checksum (and on Windows, signature) checks.
-- **Git view** (coming): a GitHub Desktop-style view of the session's repository.
+- **Git view** (Ctrl+Shift+G): a GitHub Desktop-style home for your
+  repositories. Favourites, changes with per-file and per-hunk staging,
+  commit history, branches, pull, push, pull requests and GitHub Actions runs
+  with logs. Switch GitHub accounts (`gh auth switch`) and the commit
+  identity per repository. Prompter only runs `git` and `gh`; it never reads
+  your tokens.
 
 ## How to use
 

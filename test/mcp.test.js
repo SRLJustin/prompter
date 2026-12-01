@@ -10,6 +10,7 @@ const { createProtocol, ToolError, LATEST } = require('../src/server/mcp/protoco
 const { createGate } = require('../src/server/security');
 const { mcpConfigArgs } = require('../src/server/providers/claude/args');
 const { createRouter } = require('../src/server/routes');
+const { createGitService } = require('../src/server/git/service');
 
 const TOKEN = 'launch-token-for-tests-0123456789abcdef';
 
@@ -23,6 +24,7 @@ async function serve({ hooks = {}, startShell } = {}) {
     matchesLaunchToken: t => gate.matches(t), hooks: () => hooks, terms,
     startShell: startShell || (cwd => { started.push(cwd); return { termId: '00000000-0000-4000-8000-000000000001', cwd, shell: 'sh' }; }),
     app: { name: 'Prompter', version: 'test' },
+    git: createGitService({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-mcp-git-')) }),
   });
   const server = http.createServer((req, res) => {
     const denied = gate.check(req);
@@ -71,12 +73,25 @@ test('initialize negotiates the protocol version and announces tools', async () 
   } finally { await s.close(); }
 });
 
+test('git tools are read-only and only read repositories in the Git view', async () => {
+  const s = await serve();
+  try {
+    const r = await post(s.port, rpc('tools/list'), auth());
+    for (const t of r.json.result.tools.filter(x => x.name.startsWith('git_'))) assert.strictEqual(t.annotations.readOnlyHint, true, t.name);
+    const st = await call(s.port, 'git_status', { repo: os.tmpdir() });
+    assert.strictEqual(st.json.result.isError, true);
+    assert.match(st.json.result.content[0].text, /not a repository/);
+    const list = await call(s.port, 'git_repos', {});
+    assert.ok(!list.json.result.isError);
+  } finally { await s.close(); }
+});
+
 test('tools/list lists every built-in tool with an object schema', async () => {
   const s = await serve();
   try {
     const r = await post(s.port, rpc('tools/list'), { 'X-Prompter-Token': TOKEN });
     const names = r.json.result.tools.map(t => t.name).sort();
-    assert.deepStrictEqual(names, ['browser_back', 'browser_forward', 'browser_navigate', 'browser_open', 'browser_read', 'browser_reload', 'browser_screenshot', 'browser_tabs', 'notify', 'terminal_open', 'terminal_read', 'terminal_run']);
+    assert.deepStrictEqual(names, ['browser_back', 'browser_forward', 'browser_navigate', 'browser_open', 'browser_read', 'browser_reload', 'browser_screenshot', 'browser_tabs', 'git_log', 'git_repos', 'git_status', 'notify', 'terminal_open', 'terminal_read', 'terminal_run']);
     for (const t of r.json.result.tools) { assert.strictEqual(t.inputSchema.type, 'object'); assert.ok(t.description.length > 20); }
     assert.ok(r.json.result.tools.find(t => t.name === 'browser_read').description.includes('web mode'));
   } finally { await s.close(); }

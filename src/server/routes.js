@@ -9,6 +9,8 @@ const { ptyBackend } = require('./pty');
 const { resolveVendor } = require('./vendor');
 const { defaultShell, shellCwd } = require('./shell');
 const files = require('./files');
+const { createGitService } = require('./git/service');
+const { createGitRoutes } = require('./git/routes');
 const { THEMES, MODES } = require('../web/theme');
 
 const STATIC = {
@@ -23,6 +25,8 @@ const STATIC = {
   '/helpers.js': ['helpers.js', 'text/javascript; charset=utf-8'],
   '/app.css': ['app.css', 'text/css; charset=utf-8'],
   '/themes.css': ['themes.css', 'text/css; charset=utf-8'],
+  '/git.js': ['git.js', 'text/javascript; charset=utf-8'],
+  '/git.css': ['git.css', 'text/css; charset=utf-8'],
   // Context menus: the core and one file per surface family (src/web/contextmenu/).
   ...Object.fromEntries(['menu', 'actions', 'sidebar', 'thread', 'composer', 'panes'].map(n => [`/contextmenu/${n}.js`, [`contextmenu/${n}.js`, 'text/javascript; charset=utf-8']])),
 };
@@ -56,6 +60,7 @@ function createRouter(ctx) {
   const { providers, store, runs, terms, activeBySession, dataDir, platformHooks, webRoot, app, mcp } = ctx;
   const scratchRoot = path.join(dataDir, 'scratch');
   const P = () => providers.default();
+  const gitRoute = createGitRoutes({ git: ctx.git || createGitService({ dataDir }), json, readBody });
 
   function openFolder(dir) {
     if (platformHooks && typeof platformHooks.openPath === 'function') return platformHooks.openPath(dir);
@@ -131,6 +136,7 @@ function createRouter(ctx) {
       res.writeHead(200, { 'Content-Type': STATIC[p][1], 'Cache-Control': 'no-cache', ...SECURITY_HEADERS });
       return fs.createReadStream(path.join(webRoot, STATIC[p][0])).pipe(res);
     }
+    if (p.startsWith('/api/git/') && await gitRoute(req, res, url)) return;
     if (req.method === 'GET' && p === '/api/app') return json(res, 200, appInfo());
     if (req.method === 'GET' && p === '/api/provider/detect') return json(res, 200, await provider.detect());
     if (req.method === 'GET' && p === '/api/commands') return json(res, 200, runs.commands());

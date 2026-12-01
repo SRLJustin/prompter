@@ -1,0 +1,599 @@
+'use strict';
+// The Git view's service: repository discovery, read operations (status, diff, log, branches,
+// Actions runs, pull requests, identity, accounts) and the mutating ones (commit, discard,
+// branches, fetch/pull/push, reruns, clone).
+//
+// Every git/gh call goes through run.js (execFile, no shell). Commands only ever run inside a
+// repository Prompter knows about (scanned from the configured folders or added by the user);
+// file paths are checked to stay inside it and always follow `--`. Git view state (scan folders,
+// added / hidden repositories, favourites) lives in <dataDir>/git.json.
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { run, GitError } = require('./run');
+const P = require('./parse');
+
+const SKIP_DIRS = new Set(['node_modules', '.git', '.cache', 'dist', 'out', 'build', 'target', 'vendor', '__pycache__']);
+const NET_TIMEOUT = 180000, LONG_TIMEOUT = 120000, CLONE_TIMEOUT = 15 * 60000;
+const SHA_RE = /^[0-9a-f]{4,64}$/i;
+const HOST_RE = /^[a-z0-9.-]{1,253}(:\d{1,5})?$/i;
+const LOGIN_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/;
+const EMAIL_RE = /^[^\s<>@]{1,200}@[^\s<>@]{1,200}$/;
+const FULLNAME_RE = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
+
+const bad = msg => new GitError(msg, { status: 400 });
+const forbidden = msg => new GitError(msg, { status: 403 });
+
+function isDir(p) { try { return fs.statSync(p).isDirectory(); } catch { return false; } }
+function real(p) { try { return fs.realpathSync(p); } catch { return null; } }
+function hasGit(dir) { try { const s = fs.statSync(path.join(dir, '.git')); return s.isDirectory() || s.isFile(); } catch { return false; } }
+
+/** The git dir's config file for a work tree (handles .git files of worktrees and submodules). */
+function configFile(dir) {
+  const dotgit = path.join(dir, '.git');
+  try {
+    if (fs.statSync(dotgit).isDirectory()) return path.join(dotgit, 'config');
+    const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dotgit, 'utf8'));
+    if (!m) return null;
+    const gd = path.resolve(dir, m[1].trim());
+    try { return path.join(path.resolve(gd, fs.readFileSync(path.join(gd, 'commondir'), 'utf8').trim()), 'config'); } catch { return path.join(gd, 'config'); }
+  } catch { return null; }
+}
+/** origin's URL (or the first remote's) read straight from the config file: no process needed. */
+function remoteUrlOf(dir) {
+  const f = configFile(dir);
+  if (!f) return null;
+  let text; try { text = fs.readFileSync(f, 'utf8'); } catch { return null; }
+  const remotes = [];
+  let cur = null;
+  for (const line of text.split(/\r?\n/)) {
+    const sec = /^\s*\[\s*remote\s+"([^"]+)"\s*\]/.exec(line);
+    if (sec) { cur = { name: sec[1], url: null }; remotes.push(cur); continue; }
+    if (/^\s*\[/.test(line)) { cur = null; continue; }
+    const kv = /^\s*url\s*=\s*(.+?)\s*$/.exec(line);
+    if (cur && kv && !cur.url) cur.url = kv[1];
+  }
+  const o = remotes.find(r => r.name === 'origin' && r.url) || remotes.find(r => r.url);
+  return o ? o.url : null;
+}
+
+function repoRecord(dir) {
+  const url = remoteUrlOf(dir);
+  const gh = P.parseRemoteUrl(url);
+  // Never return credentials embedded in a remote URL (https://user:token@host/...).
+  const safeUrl = url ? url.replace(/^(\w+:\/\/)[^@/]+@/, '$1') : null;
+  return { path: dir, name: path.basename(dir), owner: gh ? gh.owner : null, host: gh ? gh.host : null, remoteName: gh ? gh.name : null, remoteUrl: safeUrl };
+}
+
+/**
+ * @param {{ dataDir: string, sessionFolders?: () => string[] }} o
+ */
+function createGitService({ dataDir, sessionFolders = () => [] }) {
+  const stateFile = path.join(dataDir, 'git.json');
+  let state = { roots: null, added: [], removed: [], favourites: [] };
+  try { state = Object.assign(state, JSON.parse(fs.readFileSync(stateFile, 'utf8'))); } catch {}
+  for (const k of ['added', 'removed', 'favourites']) if (!Array.isArray(state[k])) state[k] = [];
+  if (state.roots != null && !Array.isArray(state.roots)) state.roots = null;
+  function save() {
+    try { fs.mkdirSync(dataDir, { recursive: true }); const t = stateFile + '.tmp'; fs.writeFileSync(t, JSON.stringify(state, null, 2)); fs.renameSync(t, stateFile); } catch {}
+  }
+
+  // ---------------------------------------------------------------- discovery
+  /** Parent folders of the folders Prompter sessions use (e.g. ~/code for ~/code/app). */
+  function defaultRoots() {
+    const home = os.homedir();
+    const out = new Set();
+    for (const cwd of sessionFolders()) {
+      if (!cwd || !path.isAbsolute(cwd) || /[\\/]scratch-workspaces[\\/]/.test(cwd) || cwd.startsWith(path.join(dataDir, 'scratch'))) continue;
+      const top = findTop(cwd);
+      const parent = path.dirname(top || cwd);
+      // Never scan a filesystem root or the folder that holds home directories.
+      if (parent === path.parse(parent).root || parent === path.dirname(home)) continue;
+      out.add(parent);
+    }
+    return [...out].filter(isDir).sort();
+  }
+  function roots() { return state.roots || defaultRoots(); }
+  function findTop(dir) {
+    let d = dir;
+    for (let i = 0; i < 40 && d; i++) { if (hasGit(d)) return d; const up = path.dirname(d); if (up === d) break; d = up; }
+    return null;
+  }
+
+  let cache = null; // { at, repos: Map(path -> record) }
+  function scan() {
+    const found = new Map();
+    const add = dir => { const r = real(dir); if (r && !found.has(r) && hasGit(r)) found.set(r, repoRecord(r)); };
+    for (const root of roots()) {
+      if (!isDir(root)) continue;
+      if (hasGit(root)) add(root);
+      let ents = []; try { ents = fs.readdirSync(root, { withFileTypes: true }); } catch {}
+      for (const e of ents.slice(0, 2000)) {
+        if (!e.isDirectory() || e.name.startsWith('.') || SKIP_DIRS.has(e.name)) continue;
+        const d = path.join(root, e.name);
+        if (hasGit(d)) add(d);
+      }
+    }
+    for (const cwd of sessionFolders()) { const t = cwd && isDir(cwd) ? findTop(cwd) : null; if (t) add(t); }
+    for (const p of state.added) if (isDir(p)) add(p);
+    const removed = new Set(state.removed);
+    for (const p of [...found.keys()]) if (removed.has(p) && !state.added.includes(p)) found.delete(p);
+    cache = { at: Date.now(), repos: found };
+    return found;
+  }
+  function repos(refresh) { if (refresh || !cache || Date.now() - cache.at > 15000) scan(); return cache.repos; }
+
+  /** The real path of a repository Prompter knows, or a 403. */
+  function known(p) {
+    if (typeof p !== 'string' || !p || p.length > 4096 || !path.isAbsolute(p)) throw bad('repo must be an absolute path');
+    const r = real(p);
+    if (r && repos().has(r)) return r;
+    if (r && repos(true).has(r)) return r;
+    throw forbidden('not a repository in the Git view (add it first)');
+  }
+  /** A path inside the repo, as git expects it (relative, forward slashes). */
+  function rel(repo, p) {
+    if (typeof p !== 'string' || !p || p.length > 4096 || p.includes('\0')) throw bad('path required');
+    if (path.isAbsolute(p) || /^[a-zA-Z]:/.test(p)) throw bad('path must be relative to the repository');
+    const parts = p.split(/[\\/]/);
+    if (parts.includes('..')) throw bad('path must stay inside the repository');
+    const abs = path.resolve(repo, p);
+    if (abs !== repo && !abs.startsWith(repo + path.sep)) throw bad('path must stay inside the repository');
+    return parts.join('/');
+  }
+  function sha(s) { if (typeof s !== 'string' || !SHA_RE.test(s)) throw bad('bad commit id'); return s; }
+  async function branchName(repo, name) {
+    if (typeof name !== 'string' || !name || name.length > 250 || name.startsWith('-') || /[\s~^:?*[\\\0]|\.\.|@\{|\/\/|\.lock$|\/$|\.$/.test(name)) throw bad(`invalid branch name: ${String(name).slice(0, 80)}`);
+    await run('git', ['check-ref-format', '--branch', name], { cwd: repo }).catch(() => { throw bad(`invalid branch name: ${name}`); });
+    return name;
+  }
+
+  // Mutations of one repository run one at a time (git's index.lock would fail the second).
+  const locks = new Map();
+  function exclusive(repo, fn) {
+    const prev = locks.get(repo) || Promise.resolve();
+    const next = prev.catch(() => {}).then(fn);
+    locks.set(repo, next.finally(() => { if (locks.get(repo) === next) locks.delete(repo); }).catch(() => {}));
+    return next;
+  }
+
+  const git = (repo, args, o = {}) => run('git', ['-c', 'core.quotepath=false', '-c', 'color.ui=false', ...args], { cwd: repo, ...o });
+  const gh = (repo, args, o = {}) => run('gh', args, { cwd: repo || os.homedir(), ...o });
+  const out = async (repo, args, o) => (await git(repo, args, o)).stdout;
+
+  async function hasHead(repo) { return (await git(repo, ['rev-parse', '-q', '--verify', 'HEAD'], { okCodes: [0, 1, 128] })).code === 0; }
+
+  // ---------------------------------------------------------------- repository list
+  async function summary(repo) {
+    const head = (await git(repo, ['symbolic-ref', '--short', '-q', 'HEAD'], { okCodes: [0, 1, 128], timeout: 10000 }).catch(() => ({ stdout: '' }))).stdout.trim();
+    let ahead = 0, behind = 0, upstream = false;
+    const ab = await git(repo, ['rev-list', '--left-right', '--count', 'HEAD...@{upstream}'], { okCodes: [0, 128], timeout: 10000 }).catch(() => null);
+    if (ab && ab.code === 0) { const [a, b] = ab.stdout.trim().split(/\s+/).map(Number); ahead = a || 0; behind = b || 0; upstream = true; }
+    return { branch: head || null, detached: !head, ahead, behind, upstream };
+  }
+  async function listRepos({ refresh = false, summaries = true } = {}) {
+    const list = [...repos(refresh).values()].map(r => ({ ...r, favourite: state.favourites.includes(r.path), added: state.added.includes(r.path) }));
+    if (summaries) {
+      let i = 0;
+      const work = async () => { while (i < list.length) { const r = list[i++]; try { Object.assign(r, await summary(r.path)); } catch { r.branch = null; } } };
+      await Promise.all(Array.from({ length: Math.min(8, list.length) }, work));
+    }
+    return { repos: list, favourites: state.favourites.filter(p => list.some(r => r.path === p)), roots: roots(), customRoots: state.roots != null };
+  }
+  async function addRepo(p) {
+    if (typeof p !== 'string' || !path.isAbsolute(p) || !isDir(p)) throw bad('choose an existing folder (absolute path)');
+    const r = await git(real(p), ['rev-parse', '--show-toplevel'], { okCodes: [0, 128] });
+    if (r.code !== 0 || !r.stdout.trim()) throw bad('that folder is not inside a git repository');
+    const top = real(path.resolve(r.stdout.trim()));
+    if (!top) throw bad('repository folder not found');
+    if (!state.added.includes(top)) state.added.push(top);
+    state.removed = state.removed.filter(x => x !== top);
+    save(); scan();
+    return repoRecord(top);
+  }
+  function removeRepo(p) {
+    const r = real(p) || p;
+    state.added = state.added.filter(x => x !== r);
+    state.favourites = state.favourites.filter(x => x !== r);
+    if (!state.removed.includes(r)) state.removed.push(r);
+    save(); scan();
+  }
+  function setFavourite(p, on) {
+    const r = known(p);
+    state.favourites = state.favourites.filter(x => x !== r);
+    if (on) state.favourites.push(r);
+    save();
+  }
+  function setRoots(list) {
+    if (list === null) { state.roots = null; save(); scan(); return roots(); }
+    if (!Array.isArray(list) || list.length > 50) throw bad('roots must be a list of at most 50 folders');
+    const clean = [];
+    for (const x of list) {
+      const s = String(x || '').trim();
+      if (!s) continue;
+      if (!path.isAbsolute(s) || !isDir(s)) throw bad(`not an existing folder: ${s.slice(0, 200)}`);
+      if (!clean.includes(s)) clean.push(s);
+    }
+    state.roots = clean; save(); scan();
+    return clean;
+  }
+  /** The repository containing a folder (a session's), added to the list when it wasn't there. */
+  async function openPath(p) {
+    if (typeof p !== 'string' || !path.isAbsolute(p) || !isDir(p)) throw bad('folder not found');
+    const top = findTop(real(p));
+    if (!top) throw new GitError('this folder is not inside a git repository', { status: 404 });
+    const r = real(top);
+    if (!repos().has(r) && !repos(true).has(r)) return addRepo(r);
+    return repos().get(r);
+  }
+
+  // ---------------------------------------------------------------- changes
+  async function status(repoPath) {
+    const repo = known(repoPath);
+    const s = P.parseStatusV2(await out(repo, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all'], { timeout: 60000 }));
+    const gitDir = (await out(repo, ['rev-parse', '--git-dir'])).trim();
+    const gd = path.resolve(repo, gitDir);
+    const ex = f => fs.existsSync(path.join(gd, f));
+    s.state = ex('MERGE_HEAD') ? 'merging' : ex('rebase-merge') || ex('rebase-apply') ? 'rebasing' : ex('CHERRY_PICK_HEAD') ? 'cherry-picking' : ex('REVERT_HEAD') ? 'reverting' : null;
+    s.repo = repoRecord(repo);
+    return s;
+  }
+
+  const DIFF_CAP = 2 * 1024 * 1024;
+  function shapeDiff(text) {
+    if (text.length > DIFF_CAP) return { tooLarge: true, size: text.length, files: [] };
+    return { tooLarge: false, files: P.parseDiff(text) };
+  }
+  async function fileDiff(repoPath, file, { untracked = false, origPath = null } = {}) {
+    const repo = known(repoPath);
+    const p = rel(repo, file);
+    if (untracked) {
+      try { if (fs.statSync(path.join(repo, p)).size > DIFF_CAP) return { tooLarge: true, files: [] }; } catch {}
+      return shapeDiff((await git(repo, ['diff', '--no-index', '--no-ext-diff', '--', os.platform() === 'win32' ? 'NUL' : '/dev/null', p], { okCodes: [0, 1] })).stdout);
+    }
+    const paths = origPath ? [rel(repo, origPath), p] : [p];
+    const args = (await hasHead(repo)) ? ['diff', '--no-ext-diff', '-M', 'HEAD', '--', ...paths] : ['diff', '--no-ext-diff', '--cached', '--', ...paths];
+    return shapeDiff(await out(repo, args));
+  }
+
+  async function commit(repoPath, b) {
+    const repo = known(repoPath);
+    const summaryLine = String(b.summary || '').trim();
+    if (!summaryLine) throw bad('a commit summary is required');
+    if (summaryLine.length > 1000 || /[\0]/.test(summaryLine)) throw bad('summary is too long');
+    const description = String(b.description || '').replace(/\0/g, '').slice(0, 100000).trim();
+    if (!Array.isArray(b.files) || !b.files.length || b.files.length > 20000) throw bad('choose at least one file to commit');
+    return exclusive(repo, async () => {
+      const st = P.parseStatusV2(await out(repo, ['status', '--porcelain=v2', '-z', '--untracked-files=all'], { timeout: 60000 }));
+      const byPath = new Map(st.files.map(f => [f.path, f]));
+      const whole = [], partial = [];
+      for (const f of b.files) {
+        const p = rel(repo, f && f.path);
+        const cur = byPath.get(p);
+        if (!cur) throw bad(`no longer changed: ${p}`);
+        if (Array.isArray(f.hunks) && !cur.untracked && cur.kind === 'modified') partial.push({ path: p, hunks: f.hunks.filter(Number.isInteger) });
+        else { whole.push(p); if (cur.origPath) whole.push(cur.origPath); }
+      }
+      const head = await hasHead(repo);
+      // Start from HEAD, then stage exactly what was chosen (as GitHub Desktop does). The pathspec
+      // form keeps an in-progress merge's state.
+      if (head) await git(repo, ['reset', '-q', '--', '.']);
+      else await git(repo, ['rm', '-r', '-q', '--cached', '--ignore-unmatch', '--', '.']);
+      for (let i = 0; i < whole.length; i += 200) await git(repo, ['add', '-A', '--', ...whole.slice(i, i + 200)]);
+      for (const f of partial) {
+        if (!f.hunks.length) continue;
+        const d = P.parseDiff(await out(repo, ['diff', '--no-ext-diff', '--', f.path]))[0];
+        if (!d || d.binary) { await git(repo, ['add', '--', f.path]); continue; }
+        const keep = f.hunks.filter(i => i >= 0 && i < d.hunks.length);
+        if (keep.length === d.hunks.length) { await git(repo, ['add', '--', f.path]); continue; }
+        await git(repo, ['apply', '--cached', '--whitespace=nowarn', '-'], { input: P.buildPartialPatch(d, keep) });
+      }
+      const msg = summaryLine + (description ? '\n\n' + description : '') + '\n';
+      await git(repo, ['commit', '--cleanup=strip', '-F', '-'], { input: msg, timeout: LONG_TIMEOUT });
+      return { sha: (await out(repo, ['rev-parse', 'HEAD'])).trim() };
+    });
+  }
+
+  function trashDir() { const d = path.join(dataDir, 'trash', 'git-discarded', new Date().toISOString().replace(/[:.]/g, '-')); fs.mkdirSync(d, { recursive: true }); return d; }
+  /** Discard changes: every file that exists is first copied to Prompter's trash folder. */
+  async function discard(repoPath, files) {
+    const repo = known(repoPath);
+    if (!Array.isArray(files) || !files.length || files.length > 5000) throw bad('choose files to discard');
+    return exclusive(repo, async () => {
+      const st = P.parseStatusV2(await out(repo, ['status', '--porcelain=v2', '-z', '--untracked-files=all'], { timeout: 60000 }));
+      const byPath = new Map(st.files.map(f => [f.path, f]));
+      const list = files.map(f => byPath.get(rel(repo, typeof f === 'string' ? f : f && f.path))).filter(Boolean);
+      if (!list.length) return { discarded: 0, backup: null };
+      const backup = trashDir();
+      for (const f of list) {
+        const src = path.join(repo, f.path);
+        try { if (fs.statSync(src).isFile()) { const dst = path.join(backup, f.path); fs.mkdirSync(path.dirname(dst), { recursive: true }); fs.copyFileSync(src, dst); } } catch {}
+      }
+      const head = await hasHead(repo);
+      const untracked = list.filter(f => f.untracked).map(f => f.path);
+      const tracked = list.filter(f => !f.untracked).flatMap(f => (f.origPath ? [f.origPath, f.path] : [f.path]));
+      for (let i = 0; i < tracked.length; i += 200) {
+        const chunk = tracked.slice(i, i + 200);
+        if (head) await git(repo, ['restore', '--source=HEAD', '--staged', '--worktree', '--', ...chunk]);
+        else { await git(repo, ['rm', '-q', '-r', '--cached', '--ignore-unmatch', '--', ...chunk]); for (const p of chunk) fs.rmSync(path.join(repo, p), { force: true }); }
+      }
+      for (const p of untracked) fs.rmSync(path.join(repo, p), { force: true, recursive: true });
+      return { discarded: list.length, backup };
+    });
+  }
+  async function ignore(repoPath, file) {
+    const repo = known(repoPath);
+    const p = rel(repo, file);
+    const pattern = '/' + p.replace(/([*?[\]!#\\ ])/g, '\\$1');
+    const gi = path.join(repo, '.gitignore');
+    let cur = ''; try { cur = fs.readFileSync(gi, 'utf8'); } catch {}
+    if (cur.split(/\r?\n/).includes(pattern)) return { pattern, added: false };
+    fs.writeFileSync(gi, cur + (cur && !cur.endsWith('\n') ? '\n' : '') + pattern + '\n');
+    return { pattern, added: true };
+  }
+
+  // ---------------------------------------------------------------- history
+  async function log(repoPath, { skip = 0, limit = 100, path: file = null } = {}) {
+    const repo = known(repoPath);
+    if (!(await hasHead(repo))) return { commits: [] };
+    const n = Math.max(1, Math.min(500, Number(limit) || 100)), s = Math.max(0, Math.min(1e6, Number(skip) || 0));
+    const args = ['log', `--format=${P.LOG_FORMAT}`, '-n', String(n), '--skip', String(s), 'HEAD'];
+    if (file) args.push('--', rel(repo, file));
+    const commits = P.parseLog(await out(repo, args, { timeout: 60000 }));
+    // Which commits are on the upstream already (GitHub Desktop marks unpushed ones).
+    const ab = await git(repo, ['rev-list', '@{upstream}..HEAD'], { okCodes: [0, 128] }).catch(() => null);
+    const unpushed = new Set(ab && ab.code === 0 ? ab.stdout.split('\n').filter(Boolean) : []);
+    for (const c of commits) c.unpushed = unpushed.has(c.sha);
+    return { commits, upstream: !!(ab && ab.code === 0) };
+  }
+  async function commitInfo(repoPath, id) {
+    const repo = known(repoPath);
+    const s = sha(id);
+    const [c] = P.parseLog(await out(repo, ['log', '-1', `--format=${P.LOG_FORMAT}`, s]));
+    if (!c) throw new GitError('commit not found', { status: 404 });
+    const files = P.parseNameStatus(await out(repo, ['diff-tree', '-r', '-M', '--root', '-m', '--first-parent', '--no-commit-id', '--name-status', '-z', s]));
+    return { commit: c, files };
+  }
+  async function commitDiff(repoPath, id, file, origPath) {
+    const repo = known(repoPath);
+    const s = sha(id);
+    const paths = file ? [...(origPath ? [rel(repo, origPath)] : []), rel(repo, file)] : [];
+    return shapeDiff(await out(repo, ['diff-tree', '-p', '-M', '--root', '-m', '--first-parent', '--no-commit-id', '--no-ext-diff', s, ...(paths.length ? ['--', ...paths] : [])]));
+  }
+  async function revert(repoPath, id) {
+    const repo = known(repoPath);
+    const s = sha(id);
+    return exclusive(repo, async () => { await git(repo, ['revert', '--no-edit', s], { timeout: LONG_TIMEOUT }); return { sha: (await out(repo, ['rev-parse', 'HEAD'])).trim() }; });
+  }
+
+  // ---------------------------------------------------------------- branches
+  async function branches(repoPath) {
+    const repo = known(repoPath);
+    const b = P.parseBranches(await out(repo, ['for-each-ref', `--format=${P.BRANCH_FORMAT}`, '--sort=-committerdate', 'refs/heads', 'refs/remotes']));
+    const st = await summary(repo);
+    let defaultBranch = null;
+    const r = await git(repo, ['symbolic-ref', '-q', '--short', 'refs/remotes/origin/HEAD'], { okCodes: [0, 1, 128] }).catch(() => null);
+    if (r && r.code === 0) defaultBranch = r.stdout.trim().replace(/^origin\//, '') || null;
+    return { ...b, current: st.branch, detached: st.detached, defaultBranch };
+  }
+  async function checkout(repoPath, name) {
+    const repo = known(repoPath);
+    await branchName(repo, name);
+    return exclusive(repo, async () => {
+      const local = (await git(repo, ['show-ref', '--verify', '-q', `refs/heads/${name}`], { okCodes: [0, 1] })).code === 0;
+      if (local) await git(repo, ['switch', name], { timeout: LONG_TIMEOUT });
+      else {
+        // A remote branch: create the local tracking branch (origin/feature -> feature).
+        const remotes = (await out(repo, ['remote'])).split('\n').filter(Boolean);
+        const rm = remotes.find(r => name.startsWith(r + '/'));
+        if (rm) await git(repo, ['switch', '--track', name], { timeout: LONG_TIMEOUT });
+        else await git(repo, ['switch', name], { timeout: LONG_TIMEOUT });
+      }
+      return summary(repo);
+    });
+  }
+  async function createBranch(repoPath, name, start) {
+    const repo = known(repoPath);
+    await branchName(repo, name);
+    const args = ['switch', '-c', name];
+    if (start) { if (SHA_RE.test(start)) args.push(start); else args.push(await branchName(repo, start)); }
+    return exclusive(repo, async () => { await git(repo, args, { timeout: LONG_TIMEOUT }); return summary(repo); });
+  }
+  async function deleteBranch(repoPath, name, force) {
+    const repo = known(repoPath);
+    await branchName(repo, name);
+    const cur = (await summary(repo)).branch;
+    if (cur === name) throw bad('switch to another branch before deleting this one');
+    return exclusive(repo, async () => { await git(repo, ['branch', force ? '-D' : '-d', name]); return { ok: true }; });
+  }
+  async function merge(repoPath, name) {
+    const repo = known(repoPath);
+    await branchName(repo, name);
+    return exclusive(repo, async () => {
+      const r = await git(repo, ['merge', '--no-edit', name], { timeout: LONG_TIMEOUT, okCodes: [0, 1] });
+      return { conflicts: r.code !== 0, message: (r.stdout + r.stderr).trim().split('\n').slice(-3).join('\n') };
+    });
+  }
+
+  // ---------------------------------------------------------------- remotes
+  async function upstreamRemote(repo) {
+    const r = await git(repo, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'], { okCodes: [0, 128] });
+    if (r.code === 0 && r.stdout.includes('/')) return r.stdout.trim().split('/')[0];
+    const remotes = (await out(repo, ['remote'])).split('\n').filter(Boolean);
+    if (!remotes.length) throw bad('this repository has no remote');
+    return remotes.includes('origin') ? 'origin' : remotes[0];
+  }
+  async function fetchRepo(repoPath) {
+    const repo = known(repoPath);
+    return exclusive(repo, async () => { await git(repo, ['fetch', '--prune', await upstreamRemote(repo)], { timeout: NET_TIMEOUT }); return summary(repo); });
+  }
+  async function pull(repoPath) {
+    const repo = known(repoPath);
+    return exclusive(repo, async () => {
+      const s = await summary(repo);
+      if (!s.upstream) throw bad('this branch has no upstream branch to pull from (publish it first)');
+      const rebase = (await git(repo, ['config', '--get', 'pull.rebase'], { okCodes: [0, 1] })).stdout.trim();
+      await git(repo, rebase ? ['pull'] : ['pull', '--no-rebase', '--no-edit'], { timeout: NET_TIMEOUT });
+      return summary(repo);
+    });
+  }
+  async function push(repoPath) {
+    const repo = known(repoPath);
+    return exclusive(repo, async () => {
+      const s = await summary(repo);
+      if (s.detached) throw bad('check out a branch before pushing');
+      if (s.upstream) await git(repo, ['push'], { timeout: NET_TIMEOUT });
+      else await git(repo, ['push', '--set-upstream', await upstreamRemote(repo), s.branch], { timeout: NET_TIMEOUT });
+      return summary(repo);
+    });
+  }
+  async function lastFetched(repoPath) {
+    const repo = known(repoPath);
+    const gd = path.resolve(repo, (await out(repo, ['rev-parse', '--git-common-dir'])).trim());
+    try { return fs.statSync(path.join(gd, 'FETCH_HEAD')).mtimeMs; } catch { return null; }
+  }
+
+  // ---------------------------------------------------------------- identity and accounts
+  async function cfg(repo, scope, key) {
+    const r = await git(repo || os.homedir(), ['config', `--${scope}`, '--get', key], { okCodes: [0, 1, 128] }).catch(() => ({ stdout: '' }));
+    return r.stdout.trim() || null;
+  }
+  async function identity(repoPath) {
+    const repo = repoPath ? known(repoPath) : null;
+    const global = { name: await cfg(null, 'global', 'user.name'), email: await cfg(null, 'global', 'user.email') };
+    const local = repo ? { name: await cfg(repo, 'local', 'user.name'), email: await cfg(repo, 'local', 'user.email') } : { name: null, email: null };
+    return { global, local, effective: { name: local.name || global.name, email: local.email || global.email }, isLocal: !!(local.name || local.email) };
+  }
+  async function setIdentity(repoPath, { scope, name, email }) {
+    if (scope !== 'local' && scope !== 'global') throw bad('scope must be local or global');
+    const repo = scope === 'local' ? known(repoPath) : (repoPath ? known(repoPath) : os.homedir());
+    const n = String(name || '').trim(), e = String(email || '').trim();
+    if (!n || n.length > 200 || /[\r\n\0<>]/.test(n)) throw bad('enter a name (one line)');
+    if (!EMAIL_RE.test(e)) throw bad('enter a valid email address');
+    await git(repo, ['config', `--${scope}`, 'user.name', n]);
+    await git(repo, ['config', `--${scope}`, 'user.email', e]);
+    return identity(repoPath || null);
+  }
+  async function accounts() {
+    const r = await run('gh', ['auth', 'status'], { okCodes: [0, 1], timeout: 20000 }).catch(e => ({ error: e }));
+    if (r.error) return { gh: false, error: r.error.message, accounts: [] };
+    return { gh: true, accounts: P.parseGhAuthStatus(r.stdout + '\n' + r.stderr) };
+  }
+  async function switchAccount(host, login) {
+    if (typeof host !== 'string' || !HOST_RE.test(host)) throw bad('bad host');
+    if (typeof login !== 'string' || !LOGIN_RE.test(login)) throw bad('bad account name');
+    await run('gh', ['auth', 'switch', '--hostname', host, '--user', login], { timeout: 20000 });
+    return accounts();
+  }
+  /** Emails to commit with: the account's verified emails when gh may read them, else history. */
+  async function emails(repoPath) {
+    const repo = repoPath ? known(repoPath) : null;
+    const list = [];
+    const add = (email, source, extra = {}) => { if (email && EMAIL_RE.test(email) && !list.some(x => x.email.toLowerCase() === email.toLowerCase())) list.push({ email, source, ...extra }); };
+    let scopeMissing = false, login = null;
+    try {
+      const me = JSON.parse((await run('gh', ['api', 'user'], { timeout: 15000 })).stdout);
+      login = me.login;
+      if (me.email) add(me.email, 'github', { verified: true });
+      try {
+        const em = JSON.parse((await run('gh', ['api', 'user/emails'], { timeout: 15000 })).stdout);
+        for (const x of em || []) if (x.verified) add(x.email, 'github', { verified: true, primary: !!x.primary });
+      } catch { scopeMissing = true; }
+      if (me.id && me.login) add(`${me.id}+${me.login}@users.noreply.github.com`, 'github', { verified: true, noreply: true });
+    } catch { /* gh missing or signed out: config and history only */ }
+    const id = await identity(repoPath || null);
+    add(id.local.email, 'repo config'); add(id.global.email, 'global config');
+    if (repo && await hasHead(repo)) {
+      const names = new Set([id.global.name, id.local.name].filter(Boolean).map(s => s.toLowerCase()));
+      const r = await git(repo, ['log', '-n', '3000', '--format=%an%x1f%ae'], { timeout: 20000 }).catch(() => ({ stdout: '' }));
+      for (const line of r.stdout.split('\n')) {
+        const [n, e] = line.split('\x1f');
+        if (!e) continue;
+        if (names.has(String(n).toLowerCase()) || (login && e.toLowerCase().includes(login.toLowerCase()))) add(e, 'history');
+      }
+    }
+    return { emails: list, login, scopeMissing };
+  }
+
+  // ---------------------------------------------------------------- GitHub (gh)
+  const RUN_FIELDS = 'databaseId,number,displayTitle,workflowName,headBranch,headSha,event,status,conclusion,createdAt,startedAt,updatedAt,url';
+  async function runs(repoPath, { branch = null, limit = 30 } = {}) {
+    const repo = known(repoPath);
+    const args = ['run', 'list', '-L', String(Math.max(1, Math.min(100, Number(limit) || 30))), '--json', RUN_FIELDS];
+    if (branch) args.push('-b', await branchName(repo, branch));
+    return { runs: JSON.parse((await gh(repo, args, { timeout: 30000 })).stdout || '[]').map(P.normalizeRun) };
+  }
+  function runId(id) { const s = String(id); if (!/^\d{1,20}$/.test(s)) throw bad('bad run id'); return s; }
+  async function runDetail(repoPath, id) {
+    const repo = known(repoPath);
+    const r = JSON.parse((await gh(repo, ['run', 'view', runId(id), '--json', RUN_FIELDS + ',jobs'], { timeout: 30000 })).stdout);
+    return { run: P.normalizeRun(r), jobs: P.normalizeJobs(r.jobs) };
+  }
+  async function jobLog(repoPath, jobId, { failed = false, tail = 3000 } = {}) {
+    const repo = known(repoPath);
+    const big = { timeout: 60000, maxBuffer: 32 * 1024 * 1024 };
+    let text = failed ? (await gh(repo, ['run', 'view', '--job', runId(jobId), '--log-failed'], big).catch(() => ({ stdout: '' }))).stdout : '';
+    // Some gh versions print nothing for `run view --job --log`; the REST endpoint always works
+    // ({owner}/{repo} is filled in by gh from the repository's remote).
+    if (!text.trim()) text = (await gh(repo, ['api', `repos/{owner}/{repo}/actions/jobs/${runId(jobId)}/logs`], big)).stdout;
+    const lines = (text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text).split('\n');
+    const n = Math.max(1, Math.min(20000, Number(tail) || 3000));
+    return { lines: lines.length, truncated: lines.length > n, text: lines.slice(-n).join('\n') };
+  }
+  async function rerun(repoPath, id, failedOnly) {
+    const repo = known(repoPath);
+    await gh(repo, ['run', 'rerun', runId(id), ...(failedOnly ? ['--failed'] : [])], { timeout: 30000 });
+    return { ok: true };
+  }
+  async function cancelRun(repoPath, id) {
+    const repo = known(repoPath);
+    await gh(repo, ['run', 'cancel', runId(id)], { timeout: 30000 });
+    return { ok: true };
+  }
+  async function prs(repoPath) {
+    const repo = known(repoPath);
+    const r = await gh(repo, ['pr', 'list', '-L', '50', '--json', 'number,title,headRefName,baseRefName,author,isDraft,url,updatedAt,statusCheckRollup'], { timeout: 30000 });
+    return { prs: P.normalizePrs(JSON.parse(r.stdout || '[]')) };
+  }
+  async function checkoutPr(repoPath, number) {
+    const repo = known(repoPath);
+    if (!/^\d{1,9}$/.test(String(number))) throw bad('bad pull request number');
+    return exclusive(repo, async () => { await gh(repo, ['pr', 'checkout', String(number)], { timeout: NET_TIMEOUT }); return summary(repo); });
+  }
+  async function remoteOwners() {
+    const me = JSON.parse((await run('gh', ['api', 'user'], { timeout: 15000 })).stdout);
+    let orgs = [];
+    try { orgs = JSON.parse((await run('gh', ['api', 'user/orgs', '--paginate'], { timeout: 20000 })).stdout || '[]').map(o => o.login); } catch {}
+    return { login: me.login, owners: [me.login, ...orgs.filter(o => o !== me.login)] };
+  }
+  async function remoteRepos(owner) {
+    if (owner != null && !LOGIN_RE.test(String(owner))) throw bad('bad owner');
+    const args = ['repo', 'list', ...(owner ? [String(owner)] : []), '-L', '400', '--json', 'nameWithOwner,name,owner,description,isPrivate,isFork,isArchived,updatedAt,url'];
+    const list = JSON.parse((await run('gh', args, { timeout: 45000 })).stdout || '[]');
+    const local = new Set([...repos().values()].filter(r => r.owner).map(r => `${r.owner}/${r.remoteName}`.toLowerCase()));
+    return { repos: list.map(r => ({ fullName: r.nameWithOwner, name: r.name, owner: r.owner && r.owner.login, description: r.description || '', private: !!r.isPrivate, fork: !!r.isFork, archived: !!r.isArchived, updatedAt: Date.parse(r.updatedAt || '') || null, url: r.url, cloned: local.has(String(r.nameWithOwner).toLowerCase()) })) };
+  }
+  async function clone(fullName, dest) {
+    if (typeof fullName !== 'string' || !FULLNAME_RE.test(fullName)) throw bad('choose a repository (owner/name)');
+    if (typeof dest !== 'string' || !path.isAbsolute(dest)) throw bad('destination must be an absolute path');
+    const parent = path.dirname(dest);
+    if (!isDir(parent)) throw bad(`folder not found: ${parent}`);
+    if (fs.existsSync(dest)) throw bad(`already exists: ${dest}`);
+    await run('gh', ['repo', 'clone', fullName, dest], { cwd: parent, timeout: CLONE_TIMEOUT });
+    return addRepo(dest);
+  }
+
+  return {
+    listRepos, addRepo, removeRepo, setFavourite, setRoots, openPath, defaultRoots, known,
+    status, fileDiff, commit, discard, ignore,
+    log, commitInfo, commitDiff, revert,
+    branches, checkout, createBranch, deleteBranch, merge,
+    fetch: fetchRepo, pull, push, lastFetched,
+    identity, setIdentity, accounts, switchAccount, emails,
+    runs, runDetail, jobLog, rerun, cancelRun, prs, checkoutPr, remoteOwners, remoteRepos, clone,
+    _state: () => state,
+  };
+}
+
+module.exports = { createGitService, remoteUrlOf, repoRecord };
