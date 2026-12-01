@@ -796,6 +796,19 @@ jobs:
               --jq '"Published \(.tag_name) as the latest release: \(.html_url)"'
           fi
 
+  # Retention (prune-releases.yml): only the pre-release just published survives, other
+  # pre-releases are deleted with their tags, and releases older than the newest 3 lose their
+  # assets. keep_tag pins the fresh pre-release so it can never be the one deleted.
+  prune-releases:
+    needs: [preflight, package]
+    if: ${{ !cancelled() && needs.package.result == 'success' && needs.preflight.outputs.channel != 'none' }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/prune-releases.yml
+    with:
+      repo: ${{ github.repository }}
+      keep_tag: ${{ needs.preflight.outputs.channel == 'prerelease' && needs.preflight.outputs.tag || '' }}
+
   cleanup-artifacts:
     needs: package
     if: ${{ always() }}

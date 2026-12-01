@@ -1,87 +1,144 @@
 name: Prune old releases
 
-# Mirrors installer-src's prune-releases.yml. Ten installers ride on every release, and only the
-# newest is ever downloaded (/releases/latest/download/<asset>), so everything older is storage
-# nobody can reach. This deletes the ASSETS of published releases below the newest KEEP (by
-# version); the releases, their notes and tags stay as history. Drafts are never touched.
+# Mirrors installer-src's prune-releases.yml. Retention policy:
 #
-# Pre-releases (one per push to main, build-all.yml) are deleted outright, release AND tag, beyond
-# the newest KEEP_PRE (default 5) by version: they are build snapshots, not history, and the
-# Prerelease update channel only ever needs the newest one.
+#   Pre-releases: only ONE exists at a time. When a pre-release is published, every other
+#     published pre-release is deleted outright, release AND tag: they are build snapshots, not
+#     history, and the Prerelease update channel only ever needs the newest one.
+#   Releases: the newest KEEP (default 3, by version) keep everything. Older ones keep their
+#     release entry, notes and tag, but every uploaded asset is deleted. Only the newest is ever
+#     downloaded (/releases/latest/download/<asset>, and the in-app updater installs only the
+#     highest version on its channel), so older installers are storage nobody can reach.
+#   Drafts are never touched (a build in progress stages its assets on a draft).
 #
-# Releases go to PROMPTER_RELEASE_REPO (default: this repository) - the same repository/token
-# split as build-all.yml. A schedule plus manual dispatch, not `on: release`, because that trigger
-# never fires for releases in another repository (or for ones GITHUB_TOKEN published).
+# When it runs:
+#   - build-all.yml calls it (workflow_call) as its last job after publishing, passing the tag it
+#     just published as keep_tag when that is a pre-release, so that one can never be deleted.
+#   - `release: published`, for releases published by hand or with a personal token. GitHub does
+#     not fire that event for releases GITHUB_TOKEN published (build-all.yml's), hence the call.
+#   - daily, as a safety net, and by manual dispatch (a dry run by default).
+#   Without keep_tag (schedule, dispatch, a stable release being published) the pre-release kept is
+#   the highest by version - the same one the updater's Prerelease channel would pick.
+#
+# Releases live in PROMPTER_RELEASE_REPO (default: this repository); build-all.yml passes its own
+# repository explicitly.
 
 on:
+  release:
+    types: [published]
   schedule:
     # Daily, off the hour so it does not land in the crowd at :00.
     - cron: '17 4 * * *'
+  workflow_call:
+    inputs:
+      keep_tag:
+        description: 'The pre-release just published: kept, and every other pre-release deleted'
+        type: string
+        required: false
+        default: ''
+      repo:
+        description: 'Repository holding the releases (owner/name)'
+        type: string
+        required: false
+        default: ''
+      keep:
+        description: 'How many published releases keep their assets (newest by version)'
+        type: string
+        required: false
+        default: ''
+      dry_run:
+        description: 'List what would be deleted without deleting it'
+        type: boolean
+        required: false
+        default: false
+    secrets:
+      PROMPTER_RELEASE_TOKEN:
+        description: 'Token for PROMPTER_RELEASE_REPO when it is another repository; GITHUB_TOKEN otherwise'
+        required: false
   workflow_dispatch:
     inputs:
       keep:
-        description: 'How many published releases to keep (newest by version)'
+        description: 'How many published releases keep their assets (newest by version)'
         required: false
         default: '3'
-      keep_pre:
-        description: 'How many pre-releases to keep (newest by version)'
-        required: false
-        default: '5'
       dry_run:
         description: 'List what would be deleted without deleting it'
         type: boolean
         required: false
         default: true
 
-# One at a time, so two runs never race each other's deletes.
-concurrency:
-  group: prune-releases
-  cancel-in-progress: false
-
 permissions:
   contents: write
 
 jobs:
-  prune-prereleases:
+  prune:
     runs-on: ${{ fromJSON(vars.PROMPTER_SELFHOSTED_LINUX == '1' && '["self-hosted","linux-build"]' || '"ubuntu-24.04"') }}
+    # One at a time across every trigger, so two runs never race each other's deletes. Set on the
+    # job rather than the workflow because this file is also called from build-all.yml.
+    concurrency:
+      group: prune-releases
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ secrets.PROMPTER_RELEASE_TOKEN || github.token }}
+      REPO: ${{ inputs.repo || vars.PROMPTER_RELEASE_REPO || github.repository }}
+      # A manual dispatch previews by default; every other path has dry_run false or no inputs
+      # at all, and must actually delete.
+      DRY_RUN: ${{ inputs.dry_run == true && 'true' || 'false' }}
     steps:
-      - name: Delete superseded pre-releases
+      - name: Delete every pre-release but one
         env:
-          GH_TOKEN: ${{ secrets.PROMPTER_RELEASE_TOKEN || github.token }}
-          REPO: ${{ vars.PROMPTER_RELEASE_REPO || github.repository }}
-          KEEP_PRE: ${{ inputs.keep_pre || vars.PROMPTER_KEEP_PRERELEASES || '5' }}
-          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || 'false' }}
+          # The pre-release to keep: build-all.yml's freshly published one, or the one a
+          # `release: published` event is about. Empty means "the highest by version".
+          KEEP_TAG: ${{ inputs.keep_tag || (github.event_name == 'release' && github.event.release.prerelease && github.event.release.tag_name) || '' }}
         run: |
           set -euo pipefail
-          case "$KEEP_PRE" in
-            ''|*[!0-9]*) echo "::error::keep_pre must be a whole number, got '$KEEP_PRE'."; exit 1 ;;
-          esac
-          if [ "$KEEP_PRE" -lt 1 ]; then echo "::error::keep_pre must be at least 1."; exit 1; fi
-          # Published pre-releases, newest first by version (the -preNNNNNN suffix is fixed width).
-          mapfile -t rows < <(gh api "repos/$REPO/releases" --paginate \
-            --jq '.[] | select(.draft == false and .prerelease == true) | "\(.tag_name)\t\(.id)"' | sort -Vr)
-          echo "Pre-releases: ${#rows[@]} (keeping newest $KEEP_PRE)"
-          [ "${#rows[@]}" -gt "$KEEP_PRE" ] || { echo "Nothing to prune."; exit 0; }
-          for row in "${rows[@]:$KEEP_PRE}"; do
+          # Published pre-releases, newest first by version (the -preNNNNNN suffix is fixed
+          # width). A pre-release published moments ago can lag in the list, so retry briefly
+          # before deciding the tag to keep is not there.
+          list() {
+            gh api "repos/$REPO/releases" --paginate \
+              --jq '.[] | select(.draft == false and .prerelease == true) | "\(.tag_name)\t\(.id)"' | sort -Vr
+          }
+          rows=()
+          for attempt in 1 2 3 4 5 6; do
+            mapfile -t rows < <(list)
+            [ -z "$KEEP_TAG" ] && break
+            found=false
+            for row in "${rows[@]}"; do
+              if [ "${row%%$'\t'*}" = "$KEEP_TAG" ]; then found=true; break; fi
+            done
+            $found && break
+            if [ "$attempt" -eq 6 ]; then
+              # Never delete pre-releases on the word of a tag that is not one: a wrong
+              # repository or an unpublished release would otherwise lose every pre-release.
+              echo "::error::$KEEP_TAG is not a published pre-release in $REPO - refusing to delete any pre-release."
+              exit 1
+            fi
+            echo "$KEEP_TAG not listed as a published pre-release yet; retrying."
+            sleep 10
+          done
+          echo "Published pre-releases: ${#rows[@]}"
+          [ "${#rows[@]}" -gt 0 ] || { echo "Nothing to prune."; exit 0; }
+          keep="${KEEP_TAG:-${rows[0]%%$'\t'*}}"
+          echo "Keeping pre-release $keep"
+          echo "Kept pre-release \`$keep\`" >> "$GITHUB_STEP_SUMMARY"
+          for row in "${rows[@]}"; do
             tag="${row%%$'\t'*}"; id="${row##*$'\t'}"
-            if [ "$DRY_RUN" = "true" ]; then echo "[dry run] would delete pre-release $tag"; continue; fi
+            [ "$tag" = "$keep" ] && continue
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "[dry run] would delete pre-release $tag and its tag"
+              echo "- \`$tag\` (dry run, kept)" >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
             echo "Deleting pre-release $tag and its tag"
             gh api -X DELETE "repos/$REPO/releases/$id"
             gh api -X DELETE "repos/$REPO/git/refs/tags/$tag" || echo "::warning::Tag $tag was already gone."
-            echo "- deleted pre-release \`$tag\`" >> "$GITHUB_STEP_SUMMARY"
+            echo "- deleted pre-release \`$tag\` and its tag" >> "$GITHUB_STEP_SUMMARY"
           done
 
-  prune:
-    runs-on: ${{ fromJSON(vars.PROMPTER_SELFHOSTED_LINUX == '1' && '["self-hosted","linux-build"]' || '"ubuntu-24.04"') }}
-    steps:
-      - name: Delete superseded releases
+      - name: Strip the assets of releases older than the newest KEEP
         env:
-          GH_TOKEN: ${{ secrets.PROMPTER_RELEASE_TOKEN || github.token }}
-          REPO: ${{ vars.PROMPTER_RELEASE_REPO || github.repository }}
           KEEP: ${{ inputs.keep || vars.PROMPTER_KEEP_RELEASES || '3' }}
-          # A manual dispatch previews by default; the scheduled path has no inputs and must
-          # actually delete.
-          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || 'false' }}
         run: |
           set -euo pipefail
 
@@ -116,7 +173,8 @@ jobs:
           names="PrompterInstaller.exe PrompterInstaller-arm64.exe PrompterInstaller.dmg PrompterInstaller-arm64.dmg
                  PrompterInstaller.AppImage PrompterInstaller-arm64.AppImage PrompterInstaller.deb
                  PrompterInstaller-arm64.deb PrompterInstaller.rpm PrompterInstaller-arm64.rpm
-                 PrompterInstaller.tar.gz PrompterInstaller-arm64.tar.gz sha256sums.txt"
+                 PrompterInstaller.tar.gz PrompterInstaller-arm64.tar.gz sha256sums.txt
+                 squirrel-x64-RELEASES squirrel-arm64-RELEASES"
           have=$(gh api "repos/$REPO/releases/tags/$newest_tag" --jq '[.assets[].name] | join(" ")')
           missing=""
           for want in $names; do

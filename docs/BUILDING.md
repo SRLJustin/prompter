@@ -17,9 +17,9 @@ Every release also carries `sha256sums.txt`.
 
 | Workflow | Trigger | What it does |
 | --- | --- | --- |
-| `build-all.yml` | manual (Run workflow: channel `prerelease`, `release` or `none`), push of a `v*` tag | `lint` (syntax check + unit tests) and `preflight` (channel, version and tag; refuses to overwrite a published release) run side by side. Then `build-windows`, `build-macos` and `build-linux` (two arches each), each built as the release's version. `package` requires all twelve installers (including the Linux `.tar.gz` trees) plus each Windows arch's Squirrel feed (`squirrel-<arch>-RELEASES`, `squirrel-<arch>-*-full.nupkg`, used by the in-app updater, see [UPDATES.md](UPDATES.md)), writes `sha256sums.txt` and publishes. A push to `main` publishes the **pre-release** `v<next>-pre<run>`; a `v<version>` tag publishes the **release** `v<version>`, marked latest. With channel `none` the bundle is attached to the run instead. `cleanup-artifacts` deletes the intermediate artifacts. |
+| `build-all.yml` | manual (Run workflow: channel `prerelease`, `release` or `none`), push of a `v*` tag | `lint` (syntax check + unit tests) and `preflight` (channel, version and tag; refuses to overwrite a published release) run side by side. Then `build-windows`, `build-macos` and `build-linux` (two arches each), each built as the release's version. `package` requires all twelve installers (including the Linux `.tar.gz` trees) plus each Windows arch's Squirrel feed (`squirrel-<arch>-RELEASES`, `squirrel-<arch>-*-full.nupkg`, used by the in-app updater, see [UPDATES.md](UPDATES.md)), writes `sha256sums.txt` and publishes. A manual run (channel `prerelease`) publishes the **pre-release** `v<next>-pre<run>`; a `v<version>` tag (or channel `release`) publishes the **release** `v<version>`, marked latest. With channel `none` the bundle is attached to the run instead. After a publish, `prune-releases` runs `prune-releases.yml` (below) with the just-published pre-release pinned. `cleanup-artifacts` deletes the intermediate artifacts. |
 | `build-exe.yml`, `build-dmg.yml`, `build-linux.yml` | manual | One platform only, unsigned, with a checksummed bundle attached to the run. Nothing is published. |
-| `prune-releases.yml` | daily, manual | Deletes pre-releases (release and tag) beyond the newest 5, and the assets of published releases older than the newest 3. It keeps those releases, notes and tags, refuses to strip anything if the newest release is incomplete, and previews only (dry run) on a manual run by default. |
+| `prune-releases.yml` | called by `build-all.yml` after it publishes, `release: published`, daily, manual | Retention. Only **one pre-release** exists at a time: every other published pre-release is deleted, release **and** tag (the one `build-all.yml` just published is always the one kept; otherwise the highest by version). The newest 3 published releases (by version) keep everything; older ones keep their release entry, notes and tag but lose all their assets. Drafts are never touched. It refuses to strip assets if the newest release is incomplete, and previews only (dry run) on a manual run by default. |
 
 Pushes to `main` build nothing. To publish a pre-release (offered to the in-app **Prerelease** update
 channel), run **Build All Installers** from the Actions tab (channel `prerelease`, the default) or
@@ -65,7 +65,7 @@ the Windows x64 build, which EV-signs on our self-hosted signer:
 
 **Self-hosted runners and a public repository.** No workflow has a `pull_request` or
 `pull_request_target` trigger, so a fork's pull request runs nothing here. `build-all.yml` starts
-only from pushes to `main`, `v*` tags and manual dispatches, which need write access (the owner
+only from `v*` tags and manual dispatches, which need write access (the owner
 only), and the Windows build job also requires `github.actor` and `github.triggering_actor` to
 be `roe69`. The build therefore runs only the owner's own code on the signer, so one runner for
 build and signing is acceptable. If outside collaborators ever get write access, split the
@@ -90,12 +90,11 @@ Set these under **Settings > Secrets and variables > Actions**. Names only. Neve
 | --- | --- | --- | --- |
 | Variable | `PROMPTER_HOSTED_RUNNERS` | unset | `1` builds Windows x64 on `windows-latest` instead of the self-hosted signer (see above). |
 | Variable | `PROMPTER_SELFHOSTED_LINUX` | unset | `1` runs the Linux jobs on `[self-hosted, linux-build]` instead of `ubuntu-24.04`. |
-| Variable | `PROMPTER_KEEP_PRERELEASES` | `5` | How many pre-releases `prune-releases.yml` keeps on its scheduled run. |
 | Variable | `PROMPTER_MAC_X64_SELFHOSTED` | unset | `1` builds macOS x64 on `["self-hosted", "macOS", "X64"]` instead of `macos-15-intel`. Set it only when such a runner is registered to this repository. |
 | Variable | `PROMPTER_CODESIGN` | signing on | `0` builds Windows unsigned in `build-all.yml`, until Google Cloud accepts this repository ([SIGNING.md](SIGNING.md)). |
 | Variable | `GCP_WORKLOAD_IDENTITY_PROVIDER` | Prompter's own provider (`prompter`) | Overrides the workload identity provider used for signing ([SIGNING.md](SIGNING.md)). |
 | Variable | `PROMPTER_SMOKE_OPTIONAL` | unset | `1` keeps a failing packaged-app smoke test from failing the build. |
-| Variable | `PROMPTER_KEEP_RELEASES` | `3` | How many published releases `prune-releases.yml` keeps whole on its scheduled run. |
+| Variable | `PROMPTER_KEEP_RELEASES` | `3` | How many published releases `prune-releases.yml` keeps whole (older ones lose their assets). |
 | Variable | `PROMPTER_ICON_URL` | this repo's raw `build/icons/icon.ico` | Public URL of the `.ico` that Squirrel downloads at install time for Add/Remove Programs. While the repo is private, that download fails silently and no icon is shown, so point this at a public copy. |
 
 ## Building locally (always unsigned)

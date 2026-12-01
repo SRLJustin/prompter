@@ -46,8 +46,13 @@ checksums, handling auth on redirects) are pure functions tested by `test/update
   a manual run with channel `release`. It is marked latest.
 
 Every build carries the version of the release it goes into (`npm pkg set version=...` in each
-build job), so `app.getVersion()` and the tag compare exactly. `prune-releases.yml` deletes all
-but the newest 5 pre-releases (release and tag).
+build job), so `app.getVersion()` and the tag compare exactly.
+
+Retention (`prune-releases.yml`, run by `build-all.yml` right after it publishes): only one
+pre-release exists at a time, since publishing a pre-release deletes every other pre-release
+(release and tag). The newest 3 releases keep their assets; older releases stay listed but have
+no assets. The updater only ever installs the highest version on its channel, which is always
+one that still has its assets, so this never removes anything it could offer.
 
 Settings files from older versions may hold `auto` or `stable`; both read as Latest release.
 
