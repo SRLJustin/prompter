@@ -42,7 +42,7 @@ module.exports = {
   /** @returns {import('../index').Provider} */
   create(ctx) {
     const config = () => { const c = typeof ctx.config === 'function' ? ctx.config() : null; return c && typeof c === 'object' ? c : {}; };
-    const cli = createCli({ name: 'codex', label: 'Codex CLI', envVar: 'CODEX_BIN', installHint: 'Install it with `npm i -g @openai/codex`.', configured: () => config().bin });
+    const cli = createCli({ name: 'codex', label: 'Codex CLI', envVar: 'CODEX_BIN', installHint: 'Install it in Settings > Providers.', configured: () => config().bin });
     const trashRoot = path.join(ctx.dataDir, 'trash');
     let catalogCache = null;
 
@@ -55,7 +55,7 @@ module.exports = {
       confirmed: false,
       vendor: 'OpenAI',
       description: 'Runs your own codex CLI, signed in with your ChatGPT plan or an OpenAI API key.',
-      capabilities: { terminal: true, models: true, auth: true, effort: true, permissionModes: true, rename: false, trash: true, restore: true, export: true, mcp: true },
+      capabilities: { terminal: true, models: true, auth: true, effort: true, permissionModes: true, rename: false, trash: true, restore: true, export: true, mcp: true, instructionSets: true },
       permissionModes: PERMISSION_MODES,
       defaultPermissionMode: DEFAULT_MODE,
       efforts: EFFORTS,

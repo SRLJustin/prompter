@@ -36,6 +36,7 @@ const PERMISSION_MODES = [
   { id: 'bypassPermissions', label: 'Full access', tiny: 'Full', description: 'No sandbox: Codex can change any file and use the network without asking (sandbox: danger-full-access).', danger: true },
 ];
 const DEFAULT_MODE = 'acceptEdits';
+const instructionSets = require('../../instructions');
 const MAX_INSTRUCTIONS = 200000;
 
 const bad = what => { throw new Error('invalid ' + what); };
@@ -71,12 +72,16 @@ function commonArgs(opts, extras, config, secrets) {
     if (typeof opts.effort !== 'string' || !EFFORTS.includes(opts.effort)) bad('effort');
     args.push('-c', override('model_reasoning_effort', opts.effort));
   }
-  if (given(opts.appendSystemPrompt)) {
-    if (typeof opts.appendSystemPrompt !== 'string' || opts.appendSystemPrompt.length > MAX_INSTRUCTIONS) bad('appendSystemPrompt');
-    // config.toml `developer_instructions`: "inserted as a developer role message". This replaces a
-    // developer_instructions the user set in their own config.toml for this run.
-    if (opts.appendSystemPrompt.trim()) args.push('-c', override('developer_instructions', opts.appendSystemPrompt));
-  }
+  // Instructions: one of Prompter's sets or the user's own text (src/server/instructions), then
+  // any extra instructions. Both go in config.toml's `developer_instructions`: "inserted as a
+  // developer role message", on top of the CLI's own base prompt, which stays. This replaces a
+  // developer_instructions the user set in their own config.toml for this run. The message is
+  // part of the session's history, so a resumed session keeps it without it being sent again.
+  if (given(opts.appendSystemPrompt) && (typeof opts.appendSystemPrompt !== 'string' || opts.appendSystemPrompt.length > MAX_INSTRUCTIONS)) bad('appendSystemPrompt');
+  let chosen = null;
+  try { chosen = instructionSets.resolve(opts.instructions, { cwd: typeof opts.cwd === 'string' ? opts.cwd : null, provider: 'Codex CLI', model: typeof model === 'string' ? model : null }); } catch (e) { bad('instructions (' + e.message + ')'); }
+  const developer = [chosen, given(opts.appendSystemPrompt) ? opts.appendSystemPrompt : ''].filter(t => t && t.trim()).join('\n\n');
+  if (developer) args.push('-c', override('developer_instructions', developer));
   args.push(...mcpArgs(extras && extras.mcpServers, secrets));
   return args;
 }

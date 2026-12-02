@@ -48,7 +48,8 @@ function createAgentTools({ agents }) {
       description: "List the AI providers the user has set up in Prompter (Claude Code, Codex CLI, Gemini CLI, DeepSeek, Ollama, OpenAI...) with their models. Use it before agent_run to see which providers and model IDs exist. The entry marked \"you\" is the provider running this session.",
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       annotations: { title: 'List agents of other providers', readOnlyHint: true },
-      async run(args, grant) {
+      async run(args, ctx) {
+        const grant = (ctx && ctx.grant) || {};
         const list = await api().list();
         if (!list.length) return 'No providers are turned on.';
         return list.map(p => `${p.id}${grant.provider === p.id ? ' (you)' : ''}: ${p.name}${p.confirmed ? '' : ' [unconfirmed integration]'}\n  default model: ${p.defaultModel || '(the provider\'s own default)'}\n  models: ${p.models.length ? p.models.join(', ') + (p.moreModels ? `, and ${p.moreModels} more` : '') : '(not listed; any model ID the provider accepts)'}`).join('\n\n');
@@ -70,7 +71,8 @@ function createAgentTools({ agents }) {
         required: ['provider', 'prompt'], additionalProperties: false,
       },
       annotations: { title: 'Run an agent of another provider', openWorldHint: true },
-      async run(args, grant) {
+      async run(args, ctx) {
+        const grant = (ctx && ctx.grant) || {};
         const a = api();
         const str = (k, max) => { const v = args[k]; if (v == null || v === '') return null; if (typeof v !== 'string' || v.length > max || v.includes('\0')) throw new ToolError(`${k} must be a string of at most ${max} characters`); return v; };
         const provider = str('provider', 40), prompt = str('prompt', 200000);

@@ -99,7 +99,7 @@ function resolveLauncher(force) {
 }
 
 class NotInstalledError extends Error {
-  constructor() { super('Claude Code CLI not found. Install it (https://docs.claude.com/en/docs/claude-code) or set CLAUDE_BIN.'); this.code = 'ENOCLAUDE'; }
+  constructor() { super('Claude Code CLI not found. Install it in Settings > Providers (or from https://docs.claude.com/en/docs/claude-code), or set CLAUDE_BIN.'); this.code = 'ENOCLAUDE'; }
 }
 
 /** The program + argv that runs `claude <args>` on this platform. */

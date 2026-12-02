@@ -23,9 +23,11 @@ const rpcError = (id, code, message) => ({ jsonrpc: '2.0', id: id === undefined 
  * @param {Object} o
  * @param {{ name: string, version: string }} o.serverInfo
  * @param {string} [o.instructions]
- * @param {Array<{ name, description, inputSchema, annotations?, run: (args, ctx) => Promise<object|string> }>} o.tools
+ * @param {Array<{ name, description, inputSchema, annotations?, visible?: (ctx) => boolean, detached?: boolean, run: (args, ctx) => Promise<object|string> }>} o.tools
  *   run() returns a string (text content), an MCP CallToolResult ({ content, isError? }), or throws
- *   a ToolError (shown to the model as an isError result).
+ *   a ToolError (shown to the model as an isError result). visible(ctx) false leaves the tool out
+ *   of that caller's tools/list. detached marks a call that waits for a person: the transport
+ *   answers it whenever it is ready instead of holding the caller's later messages back.
  */
 function createProtocol({ serverInfo, instructions, tools }) {
   const byName = new Map(tools.map(t => [t.name, t]));
@@ -78,7 +80,7 @@ function createProtocol({ serverInfo, instructions, tools }) {
       case 'ping':
         return ok({});
       case 'tools/list':
-        return ok({ tools: tools.map(t => ({ name: t.name, description: t.description, inputSchema: t.inputSchema, ...(t.annotations ? { annotations: t.annotations } : {}) })) });
+        return ok({ tools: tools.filter(t => !t.visible || t.visible(ctx)).map(t => ({ name: t.name, description: t.description, inputSchema: t.inputSchema, ...(t.annotations ? { annotations: t.annotations } : {}) })) });
       case 'tools/call': {
         const r = await callTool(params, ctx);
         return r.error ? fail(r.error[0], r.error[1]) : ok(r.result);
@@ -88,7 +90,13 @@ function createProtocol({ serverInfo, instructions, tools }) {
     }
   }
 
-  return { handleMessage, tools: byName };
+  /** True for a tools/call of a detached tool. */
+  function isDetached(msg) {
+    const t = isObj(msg) && msg.method === 'tools/call' && isObj(msg.params) ? byName.get(msg.params.name) : null;
+    return !!(t && t.detached);
+  }
+
+  return { handleMessage, isDetached, tools: byName };
 }
 
 module.exports = { createProtocol, ToolError, PROTOCOL_VERSIONS, LATEST, ERR, rpcError };

@@ -86,3 +86,25 @@ test('billing mode: only claude.ai logins on the first-party API are subscriptio
   assert.strictEqual(billingMode({ authMethod: 'api_key', apiProvider: 'firstParty' }), 'api');
   assert.strictEqual(billingMode(null), 'unknown');
 });
+
+test('a generated name is used for a session until the user renames it', () => {
+  const fs = require('fs'), os = require('os'), path = require('path');
+  const transcripts = require('../src/server/providers/claude/transcripts');
+  const { cleanTitle } = require('../src/server/providers/title');
+  const id = '11111111-2222-3333-4444-555555555555';
+  const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-title-')), id + '.jsonl');
+  fs.writeFileSync(f, JSON.stringify({ type: 'user', cwd: '/w', message: { role: 'user', content: 'please fix the flaky login test' }, timestamp: '2026-01-01T00:00:00Z' }) + '\n');
+  assert.strictEqual(transcripts.sessionMeta(f).title, 'please fix the flaky login test');
+  assert.strictEqual(transcripts.untitledPrompt(f), 'please fix the flaky login test');
+  transcripts.setAiTitle(f, id, 'Fix flaky login test');
+  assert.strictEqual(transcripts.sessionMeta(f).title, 'Fix flaky login test');
+  assert.strictEqual(transcripts.untitledPrompt(f), null); // not asked for again
+  transcripts.renameSession(f, id, 'Mine');
+  assert.strictEqual(transcripts.sessionMeta(f).title, 'Mine');
+
+  assert.strictEqual(cleanTitle('<think>hm</think>\n"Fix flaky login test."\nBecause...'), 'Fix flaky login test');
+  assert.strictEqual(cleanTitle('## Title: Fix `login` test'), 'Fix `login` test');
+  assert.strictEqual(cleanTitle('  \n '), null);
+  assert.strictEqual(cleanTitle(null), null);
+  assert.ok(cleanTitle('word '.repeat(40)).length <= 80);
+});

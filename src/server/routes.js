@@ -20,6 +20,9 @@ const fileSearch = require('./fileSearch');
 const { screenText } = require('./mcp/tools');
 const { THEMES, MODES } = require('../web/theme');
 const { checkBaseUrl } = require('./providers/config');
+const { createInstaller } = require('./install');
+const instructionSets = require('./instructions');
+const { createWakes } = require('./wakes');
 
 // Working folders from the UI must be absolute paths to existing directories (a relative path
 // would resolve against wherever Prompter happened to start).
@@ -39,6 +42,7 @@ function createRouter(ctx) {
   const mcpStatus = ctx.mcpStatus || (() => ({ state: 'off', error: null, socket: null, bridge: null, command: null }));
   const scratchRoot = path.join(dataDir, 'scratch');
   const P = () => providers.default();
+  const installer = ctx.installer || createInstaller();
   // Providers the user turned on (Settings > Providers). Sessions find their provider by id; other
   // requests name one with ?provider= (or `provider` in the body) and fall back to the default.
   const enabledList = () => (typeof providers.enabled === 'function' ? providers.enabled() : providers.list);
@@ -94,8 +98,16 @@ function createRouter(ctx) {
     if (body.cwd && !isDir(body.cwd)) throw fail(400, `folder not found: ${body.cwd}`);
     const g = noMcp ? { extras: {}, revoke() {} } : mcpGrant(provider, body.cwd, body.sessionId);
     const addDirs = attachDirsFor(dataDir, body.text); // pasted attachments the message refers to
-    let spec; try { spec = await provider.buildTurn(body, addDirs.length ? { ...g.extras, addDirs } : g.extras); } catch (e) { g.revoke(); throw fail(400, e.message); }
-    return { runId: runs.start(provider, { sessionId: body.sessionId, cwd: body.cwd, noPin }, withRevoke(spec, g.revoke)), args: spec.displayArgs, provider: provider.id };
+    // A provider whose CLI can hand its permission prompts to a tool gets the built-in server's
+    // approve tool: the turn asks in the chat instead of denying what would have prompted.
+    const asks = !!(g.bind && provider.capabilities && provider.capabilities.permissionPrompts);
+    const extras = { ...g.extras, ...(asks ? { permissionPromptTool: g.approveTool } : {}), ...(addDirs.length ? { addDirs } : {}) };
+    let spec; try { spec = await provider.buildTurn(body, extras); } catch (e) { g.revoke(); throw fail(400, e.message); }
+    const runId = runs.start(provider, { sessionId: body.sessionId, cwd: body.cwd, noPin }, withRevoke(spec, g.revoke));
+    if (asks) g.bind(runId); // the approve tool only works for this turn's own grant
+    if (g.attach) g.attach(runId);
+    rememberOpts(runId, body);
+    return { runId, args: spec.displayArgs, provider: provider.id };
   }
   const queue = createQueue({ startTurn: body => startTurn(turnProvider(body), body), file: dataDir ? path.join(dataDir, 'queue.json') : null });
   if (typeof runs.onEnd === 'function') {
@@ -104,13 +116,43 @@ function createRouter(ctx) {
     if (typeof runs.recover === 'function') setImmediate(() => { try { runs.recover(); } catch {} queue.resumeIdle(sid => !activeBySession.has(sid)); });
   }
 
+  // ---- wake-ups (src/server/wakes.js): a session's agent asks to be sent a message later
+  // The run options a turn was started with (model, permission mode, effort...), so a wake-up's
+  // turn runs like the turn that set it. Without the message, the instructions (the session keeps
+  // those) and the session id (a new session's is only known later).
+  const turnOpts = new Map(); // runId -> options
+  function rememberOpts(runId, body) {
+    const { text, sessionId, instructions, appendSystemPrompt, ...opts } = body;
+    turnOpts.set(runId, opts);
+    for (const k of [...turnOpts.keys()].slice(0, Math.max(0, turnOpts.size - 200))) turnOpts.delete(k);
+  }
+  const wakes = createWakes({
+    file: dataDir ? path.join(dataDir, 'wakes.json') : null,
+    resolveSession: (sid, runId) => sid || (runId && runs.sessionOf ? runs.sessionOf(runId) : null),
+    changed: ev => { if (mcp && mcp.ui) mcp.ui.emit({ type: 'wake', ...ev }); },
+    // Like a message the user queued: sent now when the session is idle, else after its reply.
+    async deliver(w, text) {
+      if (!w.sessionId || !validSessionId(w.sessionId)) return;
+      queue.add(w.sessionId, { ...(w.body || {}), sessionId: w.sessionId, text });
+      const started = activeBySession.has(w.sessionId) ? null : await queue.drain(w.sessionId);
+      if (mcp && mcp.ui) mcp.ui.emit({ type: 'wake', sessionId: w.sessionId, id: w.id, delivered: true, started: started ? { runId: started.runId, text: started.text } : null });
+    },
+  });
+  // The tools pass the turn that asks; its options travel with the wake-up.
+  const wakeApi = {
+    addTimer: o => wakes.addTimer({ ...o, body: turnOpts.get(o.runId) || null }),
+    addCommand: o => wakes.addCommand({ ...o, body: turnOpts.get(o.runId) || null }),
+    cancel: wakes.cancel, list: wakes.list, count: wakes.count, close: wakes.close,
+  };
+  setImmediate(() => { try { wakes.restore(); } catch {} });
+
   function mcpGrant(provider, cwd, sessionId) {
     if (!mcp || !provider.capabilities || !provider.capabilities.mcp || store.state.prefs.mcpServer === false) return { extras: {}, revoke() {} };
     // The socket failed to open (Settings says why): the session runs without the tools.
     let g;
     try { g = mcp.grant({ cwd: cwd || os.homedir(), sessionId: sessionId || null, provider: provider.id }); }
     catch { return { extras: {}, revoke() {} }; }
-    return { extras: { mcpServers: g.servers }, revoke: g.revoke };
+    return { extras: { mcpServers: g.servers }, revoke: g.revoke, bind: g.bind, attach: g.attach, approveTool: g.approveTool };
   }
   const withRevoke = (spec, revoke) => { const prev = spec.cleanup; spec.cleanup = () => { revoke(); if (prev) prev(); }; return spec; };
 
@@ -192,6 +234,8 @@ function createRouter(ctx) {
       delegated++;
       try {
         const body = { text: prompt, cwd, ...(sessionId ? { sessionId } : {}), ...(model ? { model } : {}), permissionMode: readOnly ? 'plan' : (p.defaultPermissionMode || 'acceptEdits') };
+        // A new delegate works under the default instruction set, like a new session of the user's.
+        if (!sessionId && p.capabilities && p.capabilities.instructionSets) body.instructions = { mode: 'set', id: instructionSets.DEFAULT_SET };
         // No built-in tools for the delegate, so it can't delegate further; and it doesn't pin itself.
         const { runId } = await startTurn(p, body, { noMcp: true, noPin: true });
         const r = await runs.wait(runId);
@@ -239,6 +283,9 @@ function createRouter(ctx) {
         try { out.detect = await target.detect(); } catch (e) { out.detect = { installed: false, error: e.message }; }
         if (target.status) { try { out.status = await target.status(url.searchParams.has('refresh')); } catch (e) { out.status = { ok: false, error: e.message }; } }
         if (target.authStatus && out.detect.installed) { try { out.auth = await target.authStatus(); } catch {} }
+        // How to install it when it is missing (./install.js). A CLI provider knows best whether it
+        // is there (it honours the path set in its settings); a local server is looked up by name.
+        if (installer.has(target.id)) { try { out.install = await installer.state(target.id, (target.kind || 'cli') === 'cli' ? out.detect : null); } catch {} }
         return json(res, 200, out);
       }
       if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' });
@@ -273,6 +320,28 @@ function createRouter(ctx) {
         if (target.onConfigChanged) target.onConfigChanged();
       } catch (e) { return json(res, 400, { error: e.message }); }
       return json(res, 200, { ok: true, provider: providerSettings(target), defaultProvider: P().id });
+    }
+    // What a session waits for (./wakes.js), and cancelling one from the UI.
+    if (req.method === 'GET' && p === '/api/wakes') {
+      const sid = url.searchParams.get('session');
+      if (!sid || !validSessionId(sid)) return json(res, 400, { error: 'session required' });
+      return json(res, 200, { wakes: wakes.list(sid), now: Date.now() });
+    }
+    if (req.method === 'POST' && seg[2] === 'wakes' && seg[3] && seg[4] === 'cancel' && !seg[5]) {
+      return wakes.cancel(seg[3]) ? json(res, 200, { ok: true }) : json(res, 404, { error: 'that wake-up is gone (it fired or was cancelled)' });
+    }
+    // Prompter's instruction sets (./instructions): the list for the picker, one set's text for the viewer.
+    if (req.method === 'GET' && p === '/api/instructions') return json(res, 200, { sets: instructionSets.list(), default: instructionSets.DEFAULT_SET });
+    if (req.method === 'GET' && seg[2] === 'instructions' && seg[3] && !seg[4]) {
+      const t = instructionSets.text(seg[3]);
+      return t == null ? json(res, 404, { error: 'unknown instruction set' }) : json(res, 200, { ...instructionSets.list().find(s => s.id === seg[3]), text: t });
+    }
+    // Command-line tools Prompter can install (./install.js): what is there, and how each missing
+    // one would be installed here. Installing is POST /api/term with kind "install".
+    if (req.method === 'GET' && p === '/api/install') return json(res, 200, { tools: await installer.all() });
+    if (req.method === 'GET' && seg[2] === 'install' && seg[3] && !seg[4]) {
+      const st = installer.has(seg[3]) ? await installer.state(seg[3]) : null;
+      return st ? json(res, 200, st) : json(res, 404, { error: 'unknown tool' });
     }
     if (req.method === 'GET' && p === '/api/commands') return json(res, 200, runs.commands());
     if (req.method === 'GET' && p === '/api/catalog') return lacks('catalog') ? unsupported() : json(res, 200, await provider.catalog(url.searchParams.has('refresh')));
@@ -466,6 +535,7 @@ function createRouter(ctx) {
       if (b.showDevItems != null) store.state.prefs.showDevItems = !!b.showDevItems;
       if (b.mcpServer != null) store.state.prefs.mcpServer = !!b.mcpServer;
       if (b.agentDelegation != null) store.state.prefs.agentDelegation = !!b.agentDelegation;
+      if (b.autoTitle != null) store.state.prefs.autoTitle = !!b.autoTitle;
       if (b.agentWindowControl != null) store.state.prefs.agentWindowControl = !!b.agentWindowControl;
       if (b.unpinAfterHours != null) {
         const h = Number(b.unpinAfterHours);
@@ -504,7 +574,7 @@ function createRouter(ctx) {
       if (enabledList().length > 1) list = list.sort((a, b) => (b.mtime || 0) - (a.mtime || 0)).slice(0, limit);
       // Favourites stay until you remove them (they used to expire as "pins").
       const pins = new Set(store.state.pins), tops = new Set(store.state.tops), arch = new Set(store.state.archived);
-      for (const s of list) { s.running = activeBySession.get(s.id) || null; s.queued = queue.list(s.id).length; s.pinned = pins.has(s.id); if (s.pinned) s.pinnedAt = store.state.pinnedAt[s.id] || null; s.top = tops.has(s.id); if (s.top) s.topAt = store.state.topAt[s.id] || null; s.archived = arch.has(s.id); }
+      for (const s of list) { s.running = activeBySession.get(s.id) || null; s.asking = !!(s.running && runs.asking && runs.asking(s.running)); s.queued = queue.list(s.id).length; s.waiting = wakes.count(s.id); s.pinned = pins.has(s.id); if (s.pinned) s.pinnedAt = store.state.pinnedAt[s.id] || null; s.top = tops.has(s.id); if (s.top) s.topAt = store.state.topAt[s.id] || null; s.archived = arch.has(s.id); }
       return json(res, 200, list);
     }
     if (req.method === 'GET' && seg[1] === 'api' && seg[2] === 'session' && seg[3]) {
@@ -573,6 +643,28 @@ function createRouter(ctx) {
       if (!runs.attach(seg[3], req, res)) return json(res, 404, { error: 'no such run' });
       return;
     }
+    // The user's answer to a permission prompt of a running turn (the card in the chat). Only a
+    // prompt that is still waiting in that run can be answered; the rule "Always allow" adds is
+    // the one the server offered with the prompt, never one from the request.
+    if (req.method === 'POST' && seg[1] === 'api' && seg[2] === 'run' && seg[3] && seg[4] === 'permission' && !seg[5]) {
+      const b = await readBody(req);
+      if (typeof b.id !== 'string' || !/^[0-9a-f-]{36}$/.test(b.id) || typeof b.allow !== 'boolean') return json(res, 400, { error: 'id and allow (true or false) are required' });
+      if (b.message != null && typeof b.message !== 'string') return json(res, 400, { error: 'message must be text' });
+      const reason = String(b.message || '').replace(/[\0-\x1f\x7f]+/g, ' ').trim().slice(0, 500);
+      // Answers to a question card (AskUserQuestion): question text -> the chosen label(s) or the
+      // user's own text. The approve tool keeps only those for questions that were really asked.
+      let answers = null;
+      if (b.answers != null) {
+        if (typeof b.answers !== 'object' || Array.isArray(b.answers) || Object.keys(b.answers).length > 20) return json(res, 400, { error: 'answers must be an object of question to answer' });
+        answers = {};
+        for (const [q, a] of Object.entries(b.answers)) {
+          if (typeof a !== 'string' || q.length > 10000) return json(res, 400, { error: 'each answer must be text' });
+          answers[q] = a.replace(/[\0-\x08\x0b-\x1f\x7f]+/g, ' ').trim().slice(0, 4000);
+        }
+      }
+      const ok = runs.answer(seg[3], b.id, { allow: b.allow, always: b.always === true, answers, message: reason ? `The user denied this action and said: ${reason}` : null });
+      return ok ? json(res, 200, { ok: true }) : json(res, 404, { error: 'that permission prompt is not waiting for an answer (already answered, or the turn ended)' });
+    }
     if (req.method === 'POST' && seg[1] === 'api' && seg[2] === 'stop' && seg[3]) { runs.stop(seg[3]); return json(res, 200, { ok: true }); }
 
     // The built-in MCP server for Settings: is it listening (or why not), and the exact command an
@@ -599,6 +691,17 @@ function createRouter(ctx) {
         try {
           const r = ctx.startShell(cwd, { cols: body.cols, rows: body.rows });
           return json(res, 200, { cwd, termId: r.termId, shell: r.shell, args: null });
+        } catch (e) { return json(res, 500, { error: e.message }); }
+      }
+      if (body.kind === 'install') {
+        // Install a command-line tool in a terminal the user watches. The window names a tool and
+        // a method; the command itself comes from the catalog in ./install.js.
+        let spec; try { spec = await installer.terminal(body.tool, body.method == null ? null : String(body.method)); } catch (e) { return json(res, 400, { error: e.message }); }
+        const owner = providers.list.find(x => x.id === body.tool);
+        try {
+          const termId = terms.start({ command: spec.command, env: spec.env, cwd: spec.cwd, cols: body.cols, rows: body.rows, kind: 'install', label: spec.label,
+            onExit: code => { if (!code && owner && owner.onAuthChanged) { try { owner.onAuthChanged(); } catch {} } } });
+          return json(res, 200, { cwd: spec.cwd, termId, args: null, command: spec.display, label: spec.label });
         } catch (e) { return json(res, 500, { error: e.message }); }
       }
       if (body.sessionId && !validSessionId(body.sessionId)) return json(res, 400, { error: 'bad session id' });
@@ -657,6 +760,7 @@ function createRouter(ctx) {
     json(res, 404, { error: 'not found' });
   }
   route.agents = agents;
+  route.wakes = wakeApi;
   return route;
 }
 

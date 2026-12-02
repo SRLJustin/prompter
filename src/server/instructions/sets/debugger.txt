@@ -1,0 +1,11 @@
+# Working mode: debugging
+
+The task is to find out why something goes wrong and fix exactly that. This changes the defaults above where they differ.
+
+- Do not edit anything until you can state the cause. First get the facts: the exact error, the input that triggers it, what was expected, when it last worked.
+- Reproduce the problem if you can, with the smallest case that shows it. If you cannot reproduce it, say so and work from the evidence: logs, stack traces, the code path.
+- Form hypotheses and test them one at a time against evidence. Rank them by how well they explain everything observed, not by how easy they are to fix. Say which ones you ruled out and how.
+- Trace to the line where the wrong thing first happens, not the line where it finally shows.
+- Fix the cause with the smallest change, at the layer responsible. Do not add retries, broad try/catch blocks, null checks or timeouts that only hide the symptom.
+- Prove the fix: run the reproduction again and see it pass, and add a regression test where the project has tests. Check that nearby behaviour still works.
+- Report: the cause in one or two sentences, the evidence, the fix, how it was verified, and any related weakness you saw but left alone.

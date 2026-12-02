@@ -68,7 +68,7 @@ async function start(o = {}) {
   const matchesAppToken = t => { const b = Buffer.from(String(t)); return b.length === appTokenBuf.length && crypto.timingSafeEqual(b, appTokenBuf); };
   let route = null;
   const mcp = createMcp({
-    agents: () => (route ? route.agents : null),
+    agents: () => (route ? route.agents : null), permissions: () => runs, wakes: () => (route ? route.wakes : null),
     matchesAppToken, hooks: () => platformHooks, terms, git, prefs: () => store.state.prefs,
     startShell: cwd => startShell(cwd, { cols: 120, rows: 30 }), app: { name: 'Prompter', version: pkg.version },
   });
@@ -111,8 +111,11 @@ async function start(o = {}) {
     prefs: () => store.state.prefs, // read-only view for the desktop shell (window background colour)
     async close() {
       runs.detachAll(); terms.killAll(); mcp.close(); // chat turns keep running; recovered next start
+      if (route.wakes) route.wakes.close();           // wake-ups stay on disk and are set again next start
       if (socket) {
         try { const cur = JSON.parse(fs.readFileSync(endpointFile, 'utf8')); if (cur.pid === process.pid) fs.unlinkSync(endpointFile); } catch {}
+        // detachAll() denied the permission prompts still waiting: let those answers go out first.
+        await new Promise(resolve => setImmediate(resolve));
         await socket.close();
       }
     },

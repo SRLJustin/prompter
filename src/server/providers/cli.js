@@ -25,7 +25,7 @@ function createCli({ name, label, envVar = null, installHint = '', configured = 
   let cached = null, cachedWant = null;
 
   class NotInstalledError extends Error {
-    constructor() { super(`${label} not found. ${installHint}${installHint ? ' ' : ''}Or set its path in Settings > Providers.`.trim()); this.code = 'ENOCLI'; }
+    constructor() { super(installHint ? `${label} not found. ${installHint} Or set its path there.` : `${label} not found. Set its path in Settings > Providers.`); this.code = 'ENOCLI'; }
   }
 
   /** @returns {{ file:string, prefix:string[], viaCmd:boolean, path:string } | null} */

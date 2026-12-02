@@ -75,7 +75,9 @@ async function listenMcpSocket({ socketPath, authorize, protocol, enabled = () =
   const server = net.createServer({ allowHalfOpen: false }, sock => {
     if (sockets.size >= MAX_CLIENTS) { sock.destroy(); return; }
     sockets.add(sock);
-    sock.on('close', () => sockets.delete(sock));
+    // Aborted when the client is gone: a tool waiting for a person (a permission prompt) stops waiting.
+    const gone = new AbortController();
+    sock.on('close', () => { sockets.delete(sock); gone.abort(); });
     sock.on('error', () => {});
     sock.setEncoding('utf8');
     let grant = null, buf = '', chain = Promise.resolve(), pending = 0, dead = false;
@@ -113,7 +115,9 @@ async function listenMcpSocket({ socketPath, authorize, protocol, enabled = () =
         let msg;
         try { msg = JSON.parse(line); } catch { write(rpcError(null, ERR.PARSE, 'parse error: not valid JSON')); return; }
         if (!enabled()) { if (msg && msg.id != null) write(rpcError(msg.id, ERR.INVALID_REQUEST, "Prompter's built-in tools are turned off in Settings")); return; }
-        const ctx = { grant };
+        const ctx = { grant, signal: gone.signal };
+        // A call that waits for a person is answered when it is ready; the client's other messages go on.
+        if (protocol.isDetached && protocol.isDetached(msg)) { protocol.handleMessage(msg, ctx).then(r => { if (r) write(r); }, () => {}); return; }
         if (Array.isArray(msg)) {
           if (!msg.length || msg.length > 50) { write(rpcError(null, ERR.INVALID_REQUEST, 'batch must hold 1 to 50 messages')); return; }
           const out = [];

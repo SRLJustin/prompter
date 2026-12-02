@@ -166,10 +166,28 @@
 
   // Used by the context menus (src/web/contextmenu/panes.js).
   /** Paste text into the active live shell, starting one in `cwd` when there is none. */
-  async function sendText(text, { enter = false, cwd = null } = {}) {
+  /**
+   * The active live shell, or a new one in `cwd`, once it can take input. A shell that has just
+   * started is waited for (its prompt printed, then quiet): text pasted before its line editor is
+   * up sits in the terminal's input instead, where the first program that asks for something (a
+   * password prompt) would read it. `bracketed` says whether the shell takes a paste as one piece.
+   */
+  async function readyShell(cwd = null) {
     let t = D.active && !D.active.done ? D.active : null;
-    if (!t) t = await newShell(cwd || undefined);
-    if (!t) throw new Error('Could not start a terminal');
+    if (!t) {
+      t = await newShell(cwd || undefined);
+      if (!t) throw new Error('Could not start a terminal');
+      let last = -1, quiet = 0;
+      for (let i = 0; i < 30 && quiet < 2; i++) {
+        await new Promise(r => setTimeout(r, 150));
+        let w = 0; try { w = (await getJSON(`/api/term/${t.termId}/info`)).written || 0; } catch { break; }
+        quiet = w > 0 && w === last ? quiet + 1 : 0; last = w;
+      }
+    }
+    return { tab: t, bracketed: !!(t.xterm.modes && t.xterm.modes.bracketedPasteMode) };
+  }
+  async function sendText(text, { enter = false, cwd = null } = {}) {
+    const { tab: t } = await readyShell(cwd);
     openDock(false); selectDockTab(t);
     // xterm's paste uses bracketed paste when the shell asked for it, so lines don't run early.
     t.xterm.paste(String(text));
@@ -236,6 +254,20 @@
       const title = String(m.title || '').slice(0, 120), body = String(m.body || '').slice(0, 1000);
       toast(body ? `${title}: ${body}` : title, { ms: 6000 });
       if (document.hidden || !document.hasFocus()) { try { if (Notification.permission === 'granted') new Notification(title, { body, icon: '/icon.svg' }); } catch {} }
+    } else if (m.type === 'permission') {
+      // A chat turn asks permission for a tool call, or got its answer (the card is in that
+      // session's chat): the sidebar marks the session, and unless the card is in view right now
+      // a toast says so, plus a system notification when this window isn't focused.
+      if (typeof loadSessions === 'function') loadSessions();
+      const away = document.hidden || !document.hasFocus();
+      if (!m.pending || (S.runId === m.runId && !away)) return;
+      const s = (S.sessions || []).find(x => x.id === m.sessionId || x.running === m.runId);
+      const text = m.kind === 'question' ? `${s ? s.title : 'A session'} has a question for you` : `${s ? s.title : 'A session'} asks permission: ${String(m.tool || 'a tool').slice(0, 80)}`;
+      toast(text, { ms: 6000 });
+      if (away) { try { if (Notification.permission === 'granted') new Notification('Prompter', { body: text, icon: '/icon.svg' }); } catch {} }
+    } else if (m.type === 'wake') {
+      // A session's agent set a wake-up, or one fired or was cancelled (src/server/wakes.js).
+      if (typeof window.onWakeEvent === 'function') window.onWakeEvent(m);
     } else if (m.type === 'agent-input') {
       // An app_* input tool acted on this window (src/server/mcp/appTools.js): always say so.
       toast(String(m.text || 'An agent used the Prompter window').slice(0, 200), { ms: 4000 });
@@ -358,7 +390,7 @@
     dock: {
       tabs: () => D.tabs.slice(), active: () => D.active, byKey: k => D.tabs.find(x => x.key === k) || null,
       newShell, close: closeDockTab, select: selectDockTab, open: openDock, hide: closeDock, isOpen: () => document.body.classList.contains('dockopen'),
-      sendText, focusTerm, move: moveDockTab, rename: renameDockTab, restart: restartShell, info: termInfo, cwd: dockCwd,
+      sendText, readyShell, focusTerm, move: moveDockTab, rename: renameDockTab, restart: restartShell, info: termInfo, cwd: dockCwd,
     },
     browser: {
       tabs: () => B.tabs.slice(), active: activeBrowserTab, byId: id => B.tabs.find(x => x.id === id) || null,

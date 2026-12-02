@@ -114,6 +114,8 @@ The Claude provider sets all of these to `true`:
 | `folderTrust` | Auto-trusting a folder before opening the CLI there | `trustFolder` |
 | `rename`, `trash` | Sidebar actions | `renameSession`, `trashSession` |
 | `mcp` | Prompter's built-in MCP server ([MCP.md](MCP.md)) is added to every agent process | `buildTurn(opts, extras)` and `buildTerminal({ ..., mcpServers })` receive `mcpServers` and pass it to the CLI |
+| `permissionPrompts` | Chat turns ask the user before a tool call the CLI would prompt for, with a card in the reply ([MCP.md](MCP.md#permission-prompts-approve)). Needs `mcp`. Only Claude Code has it | `buildTurn`'s `extras.permissionPromptTool`: the MCP tool name (`mcp__prompter__approve`) to hand to the CLI as its permission prompt tool. The tool gets `{ tool_name, input }` and answers with Claude Code's `{ behavior: 'allow', updatedInput }` / `{ behavior: 'deny', message }` JSON |
+| `instructionSets` | Prompter's own instruction sets ([`src/server/instructions`](../src/server/instructions/index.js)) and Custom text in the Instructions picker | `buildTurn` / `buildTerminal` option `instructions`: `{ mode: 'set', id }` or `{ mode: 'custom', text }`; `instructions.resolve(opts.instructions, { cwd, provider, model })` returns the text to pass on (or `null` for the provider's own prompt). A CLI that takes a system prompt per run and does not keep it with the session remembers the choice itself (see `gemini/index.js` and `TurnSpec.onSession`). |
 | `customInstructions` | A custom system prompt and extra instructions, without captured prompts (the built-in agent) | `buildTurn` options `instructions`, `appendSystemPrompt` |
 | `apiKey` | The provider takes an API key in Settings | a `secret` entry in `settingsFields` |
 
@@ -124,6 +126,8 @@ The UI shows a control only when its flag is set, so a provider without a flag s
 ### `detect() => Promise<{ installed, path?, version?, error? }>`
 
 Is the CLI installed? Served at `GET /api/provider/detect`. Resolve, don't reject: report problems in `error`. Look the binary up on `PATH`, honour an override variable (the Claude provider uses `CLAUDE_BIN`), and on Windows handle `.exe` and npm `.cmd` shims (see `claude/bin.js`).
+
+When the CLI is missing, the provider's card offers to install it if `TOOLS` in [`src/server/install.js`](../src/server/install.js) has an entry under the provider's id: the command name and, per platform, the install commands (the vendor's own installer, or a package manager). Add one for a new CLI. Commands there must be fixed strings from the vendor's documentation; nothing from the window or from settings goes into them.
 
 ### `isValidSessionId(id) => boolean`
 
@@ -198,7 +202,7 @@ UI events:
 | `user` | `message`: a user message, typically carrying `tool_result` blocks. |
 | `result` | End of the turn: `isError`, `result`, `cost`, `durationMs`, `subtype`, `usage`, `modelUsage`. |
 
-The back end itself adds `ratelimit`, `error` (spawn failures and stderr on a non-zero exit) and `end` events. Skip sub-agent traffic (the Claude parser drops events with a `parent_tool_use_id`).
+The back end itself adds `ratelimit`, `error` (spawn failures and stderr on a non-zero exit) and `end` events, and for providers with `permissionPrompts` the pair `permission` (`id`, `tool`, `input`, `rule`: a tool call waits for the user's answer) and `permission_result` (`id`, `behavior`, `always?`, `message?`). Skip sub-agent traffic (the Claude parser drops events with a `parent_tool_use_id`).
 
 ## `Provider`: optional members
 

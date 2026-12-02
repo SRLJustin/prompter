@@ -32,7 +32,9 @@ Everything about installing and using Prompter. The short version is in the [REA
   A copy in a folder you own updates itself in place.
 
 Prompter finds the `claude` CLI on its own, including the native installer and
-the npm version. If it does not, set `CLAUDE_BIN` to the CLI's full path.
+the npm version. If it does not, set `CLAUDE_BIN` to the CLI's full path. If
+the CLI is not installed yet, Prompter says so above the message box and has
+an **Install** button there (see [Installing tools](#installing-tools)).
 
 ## Features
 
@@ -56,6 +58,20 @@ the npm version. If it does not, set `CLAUDE_BIN` to the CLI's full path.
 - **Model picker**: the models your account offers, favourites, effort, fast
   mode and the 1M context window, plus advanced options for every other CLI
   flag with a live command preview.
+- **Questions**: when Claude Code asks you something (its
+  `AskUserQuestion` tool), the reply shows the question with its options to
+  click and a field for your own answer. A single question is answered by the
+  click. Several questions come one at a time, with **Previous** and **Next**
+  and **Send** on the last one. An option's preview, when it has one, shows
+  beside the options while you point at it or have it picked. **Skip** tells the model to carry on without an answer.
+- **Permission prompts**: when Claude Code wants to run something its
+  permission mode does not allow by itself (a shell command in Ask or Accept
+  edits, a web fetch), the reply shows a card with the command, file or URL
+  and **Allow once**, **Always allow in this folder** (adds the rule shown on
+  the card to the folder's `.claude/settings.local.json`) and **Deny**, with
+  an optional reason for the model. The turn waits for your answer; a session
+  that is not in view gets a toast and a dot in the sidebar. Needs Built-in
+  tools on (the default).
 - **Context and cache**: a context usage ring, and a warning before a message
   would re-send the whole conversation because the prompt cache expired.
 - **Terminal pane** (Ctrl+J): tabs of your own shell in the session's folder.
@@ -101,15 +117,46 @@ session runs with. It applies to the chat and the terminal view.
 
 ![The Instructions menu open under the message box](screenshot-instructions.png)
 
-- **CLI default** (new sessions) or **Session default** (an existing session):
-  Claude Code's normal prompt, or whatever the session started with.
+- **Prompter's instruction sets**: system prompts that come with Prompter and
+  work the same under every provider. **Prompter** is the default for new
+  sessions: a provider-neutral set of working rules in the spirit of Claude
+  Code's own (read before changing, stay in scope, check the work, ask before
+  anything hard to undo, report plainly). The others are that set plus a
+  working mode, or stand alone:
+
+  | Set | For |
+  | --- | --- |
+  | Prompter | Everyday coding work. The default. |
+  | Autonomous | Handing a task over: it decides for itself and reports at the end. |
+  | Collaborative | Staying in the loop: plans first, small steps, offers choices. |
+  | Plan first | Investigating and writing a plan to follow; changes nothing. |
+  | Code review | Reviewing changes for bugs and risks; edits only when asked. |
+  | Debugging | Finding the cause with evidence, then the smallest fix. |
+  | Explain as you go | Learning from the work: the why and the trade-offs. |
+  | Minimal | A few lines of rules, for small or local models. |
+  | General assistant | Work that is not programming: writing, research, files. |
+
+  Click the eye icon to read a set in full. Prompter adds the working folder,
+  platform, date and provider at the end.
+- **Session default** (an existing session): whatever the session started
+  with.
+- **Claude Code default**, **Codex CLI default**, **Gemini CLI default**: the
+  CLI's own prompt, unchanged.
 - **Claude Code CLI** and **Claude desktop app**: the exact system prompt the
   CLI recorded in your most recent session from that app. These show up once
   you have such a session. Click the eye icon to read the prompt, its blocks
   and the tools it offered the model.
-- **Custom**: write your own system prompt. It replaces Claude Code's.
+- **Custom**: write your own system prompt. Copy one of the sets from its
+  viewer to start from.
 - **Add extra instructions**: text added at the end of whichever prompt you
-  picked (the CLI's `--append-system-prompt`).
+  picked.
+
+How a provider takes the instructions differs. Claude Code, Gemini CLI and the
+built-in agent (API and local models) use them as the system prompt, in place
+of their own. Codex CLI keeps its own base prompt and takes them as developer
+instructions on top of it. With Gemini CLI, extra instructions need a set or
+Custom under them, since its own prompt can only be replaced. Agents that a
+session hands work to (other providers' agents) run under the Prompter set.
 
 The choice for new sessions is remembered. In an open session you can switch
 at any time: the new instructions apply from your next reply, and switching
@@ -122,10 +169,10 @@ cache (the cache warning says so before you send).
 on by default; everything else is off until you turn it on, and is marked
 *unconfirmed* until someone has tested it properly.
 
-- **Agent CLIs** (Claude Code, Codex CLI, Gemini CLI): install the CLI
-  yourself, then turn the provider on. The card shows whether the CLI was
-  found and whether you are signed in, with **Sign in** and **Sign out**
-  buttons that run the CLI's own commands in a terminal. Codex CLI is how a
+- **Agent CLIs** (Claude Code, Codex CLI, Gemini CLI): turn the provider on.
+  The card shows whether the CLI was found and whether you are signed in,
+  with an **Install** button when it is missing and **Sign in** and
+  **Sign out** buttons that run the CLI's own commands in a terminal. Codex CLI is how a
   ChatGPT plan is used; Gemini signs in inside its own terminal view.
 - **APIs and local models** (OpenAI, DeepSeek, OpenRouter, Google AI Studio,
   xAI, Mistral, Groq, Ollama, LM Studio): paste an API key, or name an
@@ -133,6 +180,31 @@ on by default; everything else is off until you turn it on, and is marked
   connection** lists the models the endpoint offers. Change the base URL for
   a proxy or another host, and **Add an OpenAI-compatible endpoint** for
   anything else.
+
+### Installing tools
+
+A provider whose CLI or local server is missing has an **Install** button on
+its card, and so do the "not installed" bars above a new session and in the
+Git view. **Other tools** at the end of the Providers section lists Git, the
+GitHub CLI and Node.js the same way.
+
+- The card shows the exact command before you click. It is the vendor's own
+  installer where there is one (Claude Code, Ollama), otherwise your package
+  manager: Homebrew on macOS, winget on Windows, apt, dnf, pacman or zypper on
+  Linux, or npm for Codex CLI and Gemini CLI. When your computer has more than
+  one way, pick one from the menu next to the button.
+- The install runs in the Terminal view, as you. You see everything it prints
+  and answer its questions yourself; a command that needs administrator rights
+  says `sudo` and asks for your password there.
+- When an agent CLI is installed, Prompter offers to sign in next.
+- Codex CLI and Gemini CLI are npm packages. Without npm the card offers
+  Node.js first. On Linux, when npm's own folder belongs to root, the install
+  goes to `~/.local` instead of failing.
+- If your computer has none of these, the card links to the tool's download
+  page instead.
+
+Prompter only starts the installer: it downloads nothing itself, and the list
+of commands is fixed in the app.
 
 With more than one provider on, the model menu under the message box has a
 **Provider** list for new sessions; a session keeps the provider it started

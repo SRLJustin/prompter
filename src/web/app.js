@@ -137,6 +137,8 @@ const IC = {
   id: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 9h4M7 13h10"/>', plus: '<path d="M12 5v14M5 12h14"/>', login: '<path d="M15 3h4a2 2 0 012 2v14a2 2 0 01-2 2h-4M10 17l5-5-5-5M15 12H3"/>',
   logout: '<path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9"/>', sliders: '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
   refresh: '<path d="M20 11a8 8 0 10-2.3 5.7M20 5v6h-6"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 114 2c-.8.6-1.5 1.2-1.5 2.2M12 17h.01"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 01-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 010-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 014 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 010 4h-.1a1.7 1.7 0 00-1.5 1z"/>',
 };
 // Spinners are re-created whenever their row re-renders (the sidebar refreshes often), which
@@ -148,15 +150,19 @@ const icon = (n, cls = 'i') => `<svg class="${cls}" viewBox="0 0 24 24">${IC[n] 
 // ============================================================ state
 const DEFAULT_CFG = {
   provider: '', optsFor: '', model: '', ctx1m: false, favModels: [], customModel: '', effort: '', fast: '', perm: '', outputStyle: '', agent: '', fallback: [], budget: '', env: '', flags: {},
-  instrNew: '__default', instrSess: {}, instrApplied: {}, customText: '', append: '',
+  instrNew: 'set:prompter', instrSets: 0, instrSess: {}, instrApplied: {}, customText: '', append: '',
   closedGroups: [], lastSeen: {}, unread: [], inactive: {}, activeOrder: [], newCwd: '', collapsed: false, lastSession: null,
 };
 const CFG = Object.assign(JSON.parse(JSON.stringify(DEFAULT_CFG)), store.get('prompter.v4', {}));
 const saveCfg = () => store.set('prompter.v4', CFG);
+// Once, for settings from before Prompter had its own instruction sets: new sessions start with
+// the default set instead of the provider's own prompt. A later choice of the user's is kept.
+if (!CFG.instrSets) { if (CFG.instrNew === '__default') CFG.instrNew = 'set:prompter'; CFG.instrSets = 1; saveCfg(); }
 
 const S = {
+  installInfo: {}, // tool id -> how to install it here (/api/install/<id>), for the "not installed" bar
   sessions: [], current: null, cwd: null, meta: null, view: 'chat',
-  runId: null, es: null, replaying: false, live: null, toolEls: new Map(), seen: new Set(), commits: [],
+  runId: null, es: null, replaying: false, live: null, toolEls: new Map(), perms: new Map(), seen: new Set(), commits: [],
   catalog: null, models: null, prompts: null, flags: null, printCmds: [], limits: null, auth: null, ctx: null,
   lastArgs: null, runModel: null, startedAt: 0, timer: null, coldArmed: 0, showAllGroups: new Set(), renaming: null,
   term: null, xterm: null, fit: null, slash: { items: [], sel: 0 },
@@ -166,6 +172,8 @@ const S = {
 async function loadSessions() { try { S.sessions = await getJSON('/api/sessions'); } catch { return; } if (!S.renaming && !S.drag && !(window.CM && CM.isOpen())) renderList(); if (!S.current && !$('#setup')?.matches(':hover')) renderSetup(); }
 async function loadCatalog(refresh) { const id = provId(); try { const c = await getJSON(pq('/api/catalog' + (refresh ? '?refresh' : ''))); if (provId() !== id) return; S.catalog = c; store.set(provCache('catalogCache'), { ...S.catalog, commands: [] }); } catch {} syncPills(); renderAccount(); }
 async function loadPrompts() { if (!PROV().capabilities.capturedPrompts) { S.prompts = []; return S.prompts; } if (!S.prompts) { const id = provId(); let p; try { p = await getJSON(pq('/api/prompts')); } catch { p = []; } if (provId() === id) S.prompts = p; } return S.prompts || []; }
+// Prompter's own instruction sets (src/server/instructions): the same list for every provider.
+async function loadInstrSets() { if (!S.instrSets) { try { S.instrSets = (await getJSON('/api/instructions')).sets; } catch {} } return S.instrSets || []; }
 async function loadPrintCmds() { try { S.printCmds = await getJSON('/api/commands'); } catch {} }
 async function loadLimits() { try { S.limits = (await getJSON('/api/limits')).rateLimit; } catch {} renderLimits(); loadPlan(); }
 // Plan windows with "$ per 1%" calibration (provider-computed; no model call). Cached 2 min server-side.
@@ -195,7 +203,7 @@ function syncProvider() {
   S.prompts = null; S.promptsLoaded = false; S.flags = null; S.auth = null;
   sanitizeRunOpts();
   applyProvider(); syncPills(); renderAccount(); renderLimits(); updateCache();
-  loadCatalog(); loadModels(); loadAuth(); loadPrompts().then(() => { syncInstr(); syncPills(); });
+  loadCatalog(); loadModels(); loadAuth(); Promise.all([loadPrompts(), loadInstrSets()]).then(() => { syncInstr(); syncPills(); });
   return true;
 }
 // Run choices made under one provider that another doesn't have fall back to its defaults.
@@ -249,7 +257,7 @@ function itemHtml(s) {
   // Rows are a roving-tabindex list: only the current session is in the tab order (see sidebar provider).
   const drag = S.canDrag && S.renaming !== s.id, inActive = groupKeyOf(s) === '__active';
   return `<div class="item ${s.id === S.current ? 'active' : ''} ${unread ? 'unread' : ''} ${S.bulk?.has(s.id) ? 'sel' : ''}" data-id="${s.id}"${drag ? ' draggable="true"' : ''} tabindex="${s.id === S.current ? 0 : -1}" role="option" aria-selected="${s.id === S.current}" title="${esc(s.title)}${s.cwd ? '\n' + esc(tilde(s.cwd)) : ''}">
-    ${s.running ? spinHtml() : unread ? '<span class="udot"></span>' : ''}${s.top && !s.pinned && !s.archived ? `<span class="toppin" title="Pinned">${icon('pin')}</span>` : ''}<span class="t">${title}</span>${provTag(s)}${s.queued ? `<span class="qbadge" title="${s.queued} queued message${s.queued > 1 ? 's' : ''}">+${s.queued}</span>` : ''}${s.archived || s.pinned || !isWarm(s) || s.running ? `<span class="ago">${ago(s.mtime)}</span>` : `<span class="ago warm" title="Prompt cache warm for ${Math.ceil(cacheLeft(s) / 60000)} more min">${Math.ceil(cacheLeft(s) / 60000)}m</span>`}${s.archived ? '' : `${s.pinned ? '' : inActive ? (s.running ? '' : `<button class="rowbtn idle" data-idle="${s.id}" title="Mark inactive: move back to its folder" aria-label="Mark inactive" tabindex="-1">${icon('sleep')}</button>`) : `<button class="rowbtn pin ${s.top ? 'on' : ''}" data-top="${s.id}" title="${s.top ? 'Unpin' : 'Pin to the top of this folder'}" aria-label="${s.top ? 'Unpin' : 'Pin'}" tabindex="-1">${icon(s.top ? 'unpin' : 'pin')}</button>`}<button class="rowbtn star ${s.pinned ? 'on' : ''}" data-fav="${s.id}" title="${s.pinned ? 'Remove from favourites' : 'Add to favourites'}" aria-label="${s.pinned ? 'Remove from favourites' : 'Add to favourites'}" tabindex="-1">${icon('star')}</button>`}<button class="more" data-more="${s.id}" title="More actions" aria-haspopup="menu" aria-expanded="false" tabindex="-1">${icon('more')}</button></div>`;
+    ${s.asking ? '<span class="udot" title="Waiting for your answer to a permission prompt"></span>' : s.running ? spinHtml() : unread ? '<span class="udot"></span>' : ''}${s.top && !s.pinned && !s.archived ? `<span class="toppin" title="Pinned">${icon('pin')}</span>` : ''}<span class="t">${title}</span>${provTag(s)}${s.waiting ? `<span class="wbadge" title="Waiting to wake up: ${s.waiting} thing${s.waiting > 1 ? 's' : ''} the agent set">${icon('clock')}</span>` : ''}${s.queued ? `<span class="qbadge" title="${s.queued} queued message${s.queued > 1 ? 's' : ''}">+${s.queued}</span>` : ''}${s.archived || s.pinned || !isWarm(s) || s.running ? `<span class="ago">${ago(s.mtime)}</span>` : `<span class="ago warm" title="Prompt cache warm for ${Math.ceil(cacheLeft(s) / 60000)} more min">${Math.ceil(cacheLeft(s) / 60000)}m</span>`}${s.archived ? '' : `${s.pinned ? '' : inActive ? (s.running ? '' : `<button class="rowbtn idle" data-idle="${s.id}" title="Mark inactive: move back to its folder" aria-label="Mark inactive" tabindex="-1">${icon('sleep')}</button>`) : `<button class="rowbtn pin ${s.top ? 'on' : ''}" data-top="${s.id}" title="${s.top ? 'Unpin' : 'Pin to the top of this folder'}" aria-label="${s.top ? 'Unpin' : 'Pin'}" tabindex="-1">${icon(s.top ? 'unpin' : 'pin')}</button>`}<button class="rowbtn star ${s.pinned ? 'on' : ''}" data-fav="${s.id}" title="${s.pinned ? 'Remove from favourites' : 'Add to favourites'}" aria-label="${s.pinned ? 'Remove from favourites' : 'Add to favourites'}" tabindex="-1">${icon('star')}</button>`}<button class="more" data-more="${s.id}" title="More actions" aria-haspopup="menu" aria-expanded="false" tabindex="-1">${icon('more')}</button></div>`;
 }
 function groupHtml(key, name, items, opts = {}) {
   const q = $('#search').value.trim();
@@ -587,11 +595,39 @@ function renderSignin() {
   bar.hidden = !(missing || out);
   document.body.classList.toggle('signedout', out || missing);
   if (bar.hidden) { bar.innerHTML = ''; return; }
+  // How this computer would install it (src/server/install.js), asked once the CLI turns out to be missing.
+  const pid = PROV().id, how = missing ? S.installInfo[pid] : null;
+  if (missing && how === undefined) { S.installInfo[pid] = null; getJSON(`/api/install/${pid}`).then(i => { S.installInfo[pid] = i; renderSignin(); }).catch(() => {}); }
+  const canInstall = !!(how && how.methods.length);
   bar.innerHTML = missing
-    ? `${icon('terminal')}<span class="t"><b>${esc(PROV().displayName)} is not installed.</b> Install the CLI, or set its path in Settings ${GL.dot} Providers.</span>${PROV().id === 'claude' ? '<a class="pill" href="https://docs.claude.com/en/docs/claude-code" target="_blank" rel="noopener">Install guide</a>' : ''}`
+    ? `${icon('terminal')}<span class="t"><b>${esc(PROV().displayName)} is not installed.</b> ${canInstall ? `Install it here, or set its path in Settings ${GL.dot} Providers.` : `Install the CLI, or set its path in Settings ${GL.dot} Providers.`}</span>${canInstall ? `<button class="pill primary" id="installBtn" title="${esc('Runs in a terminal you can watch:\n' + how.methods[0].command)}">${icon('download')}Install</button>` : how && how.url ? `<a class="pill" href="${esc(how.url)}" target="_blank" rel="noopener">Install guide</a>` : ''}`
     : `${icon('login')}<span class="t"><b>You are not signed in.</b> Sign in to start a session. Your browser opens to finish.</span><button class="pill primary" id="signinBtn">${icon('login')}Sign in</button>`;
   const b = $('#signinBtn');
   if (b) b.onclick = () => openTerminal({ kind: 'login', label: `Sign in to ${PROV().displayName} (finish in your browser)` });
+  const ib = $('#installBtn');
+  if (ib) ib.onclick = () => installTool(pid);
+}
+// Install a command-line tool in the Terminal view (the command comes from the back end's own
+// list, src/server/install.js), then carry on with what it needs next: signing in, for an agent CLI.
+function installTool(tool, method, { then } = {}) {
+  $('#setModal').classList.remove('on');
+  return openTerminal({ kind: 'install', install: { tool, method: method || null }, onExit: code => afterInstall(tool, code, then) });
+}
+async function afterInstall(tool, code, then) {
+  delete S.installInfo[tool];
+  if (window.ProvidersUI) ProvidersUI.forget(tool);
+  if (code) { toast('The install did not finish. The terminal shows why.'); if (then) then(false); return; }
+  // A provider says itself whether its CLI is there now (and signed in); other tools are looked up by name.
+  const st = await getJSON(`/api/providers/${tool}/status?refresh`).catch(() => null);
+  const info = (st && st.install) || await getJSON(`/api/install/${tool}`).catch(() => null);
+  const name = (info && info.label) || tool;
+  if (then) then(!!(info && info.installed));
+  if (!info || !info.installed) { toast(`${name} was installed, but Prompter can't find it yet. Restart Prompter, or set its path in Settings.`); return; }
+  if (st && st.auth && !(st.auth.json && st.auth.json.loggedIn !== false)) {
+    if (await confirmDialog({ title: `Sign in to ${name}?`, body: `${name} is installed. Signing in runs its own sign-in in a terminal and opens your browser to finish.`, ok: 'Sign in' })) ProvidersUI.auth(tool, 'login');
+    return;
+  }
+  toast(`${name} is installed.${info.after ? ' ' + info.after.replace(/`/g, '') : ''}`);
 }
 // Signing in in another terminal or browser tab is picked up when the window is focused again.
 { let last = 0; addEventListener('focus', () => { if (S.auth && PROV().capabilities.auth && !S.auth.json?.loggedIn && Date.now() - last > 5000) { last = Date.now(); loadAuth(); } }); }
@@ -619,10 +655,36 @@ const MDSRC = new WeakMap(), CODE = new WeakMap(), TOOL = new WeakMap(), META = 
 // at its prompt the agent gets the command and its output as your next message (queued while
 // a reply runs). "Don't tell" on the status line skips that.
 const SHELL_LANGS = new Set(['bash', 'sh', 'shell', 'zsh', 'console', 'shellsession', 'fish', 'powershell', 'ps1', 'pwsh', 'cmd', 'bat']);
-function runnable(lang, src) {
+// Programs a command line commonly starts with, for blocks the agent did not mark as shell.
+const CMD_WORDS = new Set(('sudo doas env sh bash zsh fish dash pwsh powershell cmd npm npx pnpm yarn bun deno node python python3 py pip pip3 pipx uv ruby gem perl php java javac mvn gradle go cargo rustc rustup dotnet make cmake ninja gcc g++ clang '
+  + 'git gh docker podman kubectl helm terraform ansible systemctl journalctl service apt apt-get dnf yum pacman zypper brew winget choco scoop snap flatpak cd ls ll dir cat less head tail grep rg find fd sed awk sort uniq wc cut tr xargs tee echo printf '
+  + 'touch mkdir rmdir rm mv cp ln chmod chown tar zip unzip gzip gunzip curl wget ssh scp rsync ping dig nslookup ip ifconfig netstat ss lsof ps top htop kill killall pkill df du free mount umount lsblk which whereis type export source set unset alias '
+  + 'code open xdg-open start explorer claude codex gemini ollama prompter xrandr nvidia-smi nvidia-settings modprobe dmesg uname hostname whoami id date sleep watch time timeout nohup crontab openssl base64 jq yq sqlite3 psql mysql redis-cli ffmpeg').split(' '));
+// One line that reads as a command: a "$ " prompt, a known program, a script path, or VAR=value before one.
+function commandLine(line) {
+  let l = line.trim();
+  if (!l || l.startsWith('#')) return null; // blank lines and comments say nothing either way
+  if (/^[$>]\s+\S/.test(l)) return true;
+  l = l.replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+/, '');
+  const first = l.split(/\s+/)[0];
+  // ./run.sh, /usr/bin/x, ~/bin/x, C:\x.exe: a path that is run, not one that is listed or quoted in an error ("/x/y.js", "/bin/x: not found").
+  if (/^((\.{1,2}|~)?[\\/]|[A-Za-z]:\\)\S*[^\s:,;]$/.test(first)) return l.split(/\s+/).length > 1 || first.startsWith('./') || /\.(sh|bash|zsh|py|rb|pl|ps1|cmd|bat|exe|run|AppImage)$/i.test(first) || !/\.[A-Za-z0-9]{1,5}$/.test(first);
+  return CMD_WORDS.has(first.toLowerCase().replace(/\.exe$/, ''));
+}
+// `tagged` is the language the agent wrote on the block (not one guessed from its text). A block
+// marked as shell is runnable. An unmarked or "text" block is when every line of it reads as a
+// command; one whose lines merely could be (a first word followed by arguments) needs the text
+// before it to say so ("run this in a terminal").
+function runnable(tagged, src, before = '') {
   if (!window.Panes || !src.trim() || src.length > 4000) return false;
-  if (SHELL_LANGS.has(String(lang).toLowerCase())) return true;
-  return !lang && src.split('\n').length <= 3 && /^\s*(sudo|npm|npx|pnpm|yarn|git|cd|ls|cat|apt|brew|pip|python3?|node|make|docker|systemctl|curl|wget|chmod|mkdir|rm|mv|cp)\b/.test(src);
+  const lang = String(tagged || '').toLowerCase();
+  if (SHELL_LANGS.has(lang)) return true;
+  if (lang && !['text', 'txt', 'plaintext', 'plain', 'terminal', 'command'].includes(lang)) return false;
+  const lines = src.split('\n').map(commandLine).filter(v => v !== null);
+  if (!lines.length || lines.length > 8) return false;
+  if (lines.every(Boolean)) return true;
+  const cue = /\b(run|running|execute|terminal|shell|command line|command prompt|powershell)\b/i.test(before.slice(-300));
+  return cue && lines.length <= 3 && src.split('\n').filter(l => l.trim()).every(l => /^\s*[\w.~\/\\$-][^\s]*(\s|$)/.test(l) && !/[.:;,]$/.test(l.trim()) && l.trim().split(/\s+/).length <= 20 && !/^[A-Z][a-z]+ [a-z]+ [a-z]+/.test(l.trim()));
 }
 const SHELL_NAMES = /(^|[\\/])(bash|zsh|fish|sh|dash|ksh|tcsh|csh|pwsh|powershell|cmd)(\.exe)?$/i;
 async function runInTerminal(pre, src) {
@@ -637,42 +699,78 @@ async function runInTerminal(pre, src) {
       + (state === 'running' && sid ? `<button class="linkbtn" data-tr="mute">${st.notify ? "Don't tell the agent" : 'Tell the agent when done'}</button>` : '')
       + `<button class="tr-open" data-tr="open" title="Show this terminal">${icon('terminal')}</button>`;
   };
-  let tab;
-  try { tab = await window.Panes.sendText(cmd, { enter: true, cwd: S.cwd }); } catch (e) { toast(e.message); return; }
+  const dockWasOpen = window.Panes.dock.isOpen();
+  let tab, bracketed;
+  try { ({ tab, bracketed } = await window.Panes.dock.readyShell(S.cwd)); } catch (e) { toast(e.message); return; }
   if (!tab?.termId) { draw('failed', "Couldn't start a terminal"); return; }
   row.onclick = e => {
     const b = e.target.closest('[data-tr]'); if (!b) return;
-    if (b.dataset.tr === 'open') window.Panes.focusTerm(tab.termId);
+    if (b.dataset.tr === 'open') window.Panes.dock.focusTerm(tab.termId);
     if (b.dataset.tr === 'mute') { st.notify = !st.notify; draw('running', row.querySelector('.tr-line')?.textContent); }
   };
+  // A shell that takes a paste as one piece gets the whole command. Any other gets it a line at a
+  // time, each once the one before has ended: lines sent ahead would be read by whatever the
+  // first one runs (a password prompt would take the next command as the password).
+  const parts = bracketed || !cmd.includes('\n') ? [cmd] : cmd.split('\n').map(l => l.trimEnd()).filter(l => l.trim());
+  // What you type while it runs is never passed on: a line typed at a password prompt, and any
+  // line typed at all that then shows up in the output (a terminal that echoed it), is cut out.
+  const typed = []; let cur = '', atSecretPrompt = false;
+  const SECRET_PROMPT = /(pass(word|phrase|code)?|pin|secret|token|otp|verification code)[^\n]{0,40}:\s*$/i;
+  const keys = tab.xterm.onData(d => {
+    if (d.length > 64 || d.includes('\x1b')) return; // a paste or a key sequence, not typing
+    for (const ch of d) {
+      if (ch === '\r' || ch === '\n') { if (cur) typed.push({ text: cur, secret: atSecretPrompt }); cur = ''; }
+      else if (ch === '\x7f' || ch === '\b') cur = cur.slice(0, -1);
+      else if (ch === '\x15' || ch === '\x03') cur = '';
+      else if (ch >= ' ') cur += ch;
+    }
+  });
   let since = 0; try { since = (await getJSON(`/api/term/${tab.termId}/info`)).written || 0; } catch {}
   draw('running', 'Running in the terminal...');
-  const t0 = Date.now(); let busySeen = false, idle = 0, last = '';
-  while (!st.done) {
-    await new Promise(r => setTimeout(r, 400));
-    let o; try { o = await getJSON(`/api/term/${tab.termId}/output?since=${since}`); } catch { draw('failed', 'The terminal was closed'); return; }
-    const lines = o.text.split('\n').map(l => l.trimEnd()).filter(Boolean);
-    // Skip the echoed command line itself; show the newest output line (prompts like "Password:").
-    const out = lines.filter(l => !l.endsWith(cmd.split('\n')[0].slice(-40)));
-    last = out[out.length - 1] || last;
-    if (!o.alive) { st.done = true; break; }
-    const atShell = !o.process || SHELL_NAMES.test(o.process);
-    if (!atShell) busySeen = true;
-    // Finished: back at the shell (after running something, or after a short command that never showed).
-    idle = atShell && (busySeen || Date.now() - t0 > 1500) ? idle + 1 : 0;
-    if (idle >= 2) st.done = true;
-    else draw('running', last || 'Running in the terminal...');
+  let last = '', failed = null;
+  for (const part of parts) {
+    try { await window.Panes.dock.sendText(part, { enter: true, cwd: S.cwd }); } catch (e) { failed = e.message; break; }
+    const t0 = Date.now(); let busySeen = false, idle = 0, ended = false;
+    while (!ended) {
+      await new Promise(r => setTimeout(r, 400));
+      let o; try { o = await getJSON(`/api/term/${tab.termId}/output?since=${since}`); } catch { failed = 'The terminal was closed'; break; }
+      const lines = o.text.split('\n').map(l => l.trimEnd()).filter(Boolean);
+      // Skip the echoed command line itself; show the newest output line (prompts like "Password:").
+      const out = lines.filter(l => !l.endsWith(part.split('\n')[0].slice(-40)));
+      last = out[out.length - 1] || last;
+      atSecretPrompt = SECRET_PROMPT.test(last);
+      if (!o.alive) { ended = true; st.done = true; break; }
+      const atShell = !o.process || SHELL_NAMES.test(o.process);
+      if (!atShell) busySeen = true;
+      // Finished: back at the shell (after running something, or after a short command that never showed).
+      idle = atShell && (busySeen || Date.now() - t0 > 1500) ? idle + 1 : 0;
+      if (idle >= 2) ended = true;
+      // A password prompt's line is shown as it is; what you type there is not output.
+      else draw('running', last || 'Running in the terminal...');
+    }
+    if (failed || st.done) break;
   }
+  keys.dispose();
+  if (failed) { draw('failed', failed); return; }
   let o = { text: '' }; try { o = await getJSON(`/api/term/${tab.termId}/output?since=${since}`); } catch {}
   // Just what the command printed: not the echoed command line, not the shell prompt after it.
-  const outLines = o.text.split('\n').map(l => l.trimEnd());
+  let outLines = o.text.split('\n').map(l => l.trimEnd());
   while (outLines.length && !outLines[0].trim()) outLines.shift();
-  if (outLines.length && outLines[0].includes(cmd.split('\n')[0].slice(-40))) outLines.shift();
+  // The echoed command sits on the prompt line ("user@host:~$ cmd"), within the first few lines.
+  { const echo = parts[0].split('\n')[0].slice(-40); const at = outLines.slice(0, 4).findIndex(l => l.includes(echo)); if (at >= 0) outLines.splice(0, at + 1); }
   while (outLines.length && !outLines[outLines.length - 1].trim()) outLines.pop();
   if (outLines.length && /[$#%>]\s*$/.test(outLines[outLines.length - 1]) && outLines[outLines.length - 1].length < 200) outLines.pop();
+  // Typed input: a secret is removed wherever it stands; other typed lines where they are a line of their own.
+  const secrets = [...new Set(typed.filter(t => t.secret).map(t => t.text))], typedLines = new Set(typed.map(t => t.text.trim()).filter(Boolean));
+  let hidden = 0;
+  outLines = outLines.filter(l => { if (typedLines.has(l.trim())) { hidden++; return false; } return true; })
+    .map(l => { for (const s of secrets) if (s.length >= 4 && l.includes(s)) { l = l.split(s).join('[hidden]'); hidden++; } return l; });
   const output = outLines.join('\n').trim();
   const tail = output.split('\n').slice(-60).join('\n');
-  draw('done', st.notify && sid ? 'Finished: output sent to the agent' : 'Finished');
+  draw('done', (st.notify && sid ? 'Finished: output sent to the agent' : 'Finished') + (hidden ? ' (what you typed was left out)' : ''));
+  // The terminal pane opened for this command: put it away again now that it is done. One that
+  // was open already stays, and so does one showing another tab by now.
+  if (!dockWasOpen && window.Panes.dock.active()?.termId === tab.termId) window.Panes.dock.hide();
   if (!st.notify || !sid) return;
   const text = `I ran this in the terminal:\n\`\`\`\n${cmd}\n\`\`\`\nTerminal output${output.split('\n').length > 60 ? ' (last 60 lines)' : ''}:\n\`\`\`\n${tail || '(no output)'}\n\`\`\``;
   try {
@@ -684,6 +782,7 @@ function enhanceCode(code) {
   const pre = code.parentElement;
   const src = code.textContent.replace(/\n$/, '');
   let lang = (code.className.match(/language-(\S+)/) || [])[1] || '';
+  const tagged = lang; // what the agent wrote, before a language is guessed from the text
   try {
     if (lang && hljs.getLanguage(lang)) code.innerHTML = hljs.highlight(src, { language: lang }).value;
     else if (src.length < 6000) { const r = hljs.highlightAuto(src); if (r.relevance > 4) { code.innerHTML = r.value; lang = lang || r.language || ''; } }
@@ -694,7 +793,7 @@ function enhanceCode(code) {
   pre.tabIndex = 0;
   const bar = document.createElement('div'); bar.className = 'bar';
   bar.innerHTML = `<span class="lang">${esc(lang || 'text')}</span><span class="lines">${n} line${n > 1 ? 's' : ''}</span><span class="sp"></span>`
-    + (runnable(lang, src) ? `<button class="copy" data-run title="Run in a terminal in this chat's folder; the agent is told when it finishes">${icon('play')}<span>Run</span></button>` : '')
+    + (runnable(tagged, src, pre.previousElementSibling?.textContent || '') ? `<button class="copy" data-run title="Run in a terminal in this chat's folder; the agent is told when it finishes">${icon('play')}<span>Run</span></button>` : '')
     + `<button class="copy" data-wrap title="Wrap long lines">Wrap</button><button class="copy" data-copy>${icon('copy')}<span>Copy</span></button>`;
   const rb = bar.querySelector('[data-run]'); if (rb) rb.onclick = e => { e.stopPropagation(); runInTerminal(pre, src); };
   bar.querySelector('[data-copy]').onclick = async e => {
@@ -743,6 +842,7 @@ function toolInfo(name, inp) {
     case 'WebFetch': return { ic: 'globe', verb: 'Fetched', arg: inp.url };
     case 'WebSearch': return { ic: 'globe', verb: 'Searched web', arg: inp.query };
     case 'TodoWrite': return { ic: 'list', verb: 'Updated todos', arg: '' };
+    case 'AskUserQuestion': { const qs = Array.isArray(inp.questions) ? inp.questions : []; return { ic: 'help', verb: qs.length > 1 ? `Asked ${qs.length} questions` : 'Asked', arg: qs.map(q => q?.header || q?.question || '').filter(Boolean).join(', ') }; }
     case 'Task': case 'Agent': return { ic: 'bot', verb: 'Agent', arg: inp.description || inp.subagent_type };
     case 'Skill': return { ic: 'spark', verb: 'Skill', arg: inp.skill || inp.name };
     default: return { ic: name.startsWith('mcp__') ? 'plug' : 'tool', verb: short, arg: inp.command || inp.file_path || inp.path || inp.pattern || inp.url || inp.query || inp.description || inp.prompt || '' };
@@ -798,6 +898,11 @@ function toolBody(name, inp) {
   if (name === 'TodoWrite') {
     const todos = inp.todos || [];
     return { html: `<div class="todos">${todos.map(t => `<div class="todo ${esc(t.status)}"><span class="box"></span><span>${esc(t.status === 'in_progress' && t.activeForm ? t.activeForm : t.content)}</span></div>`).join('')}</div>`, stat: `${todos.filter(t => t.status === 'completed').length}/${todos.length}`, open: true };
+  }
+  if (name === 'AskUserQuestion' && Array.isArray(inp.questions)) {
+    // The questions as text, with the answers once they are in (the CLI adds them to the input).
+    const ans = inp.answers && typeof inp.answers === 'object' ? inp.answers : {};
+    return { html: `<div class="qlog">${inp.questions.map(q => `<div class="qq"><div class="qt">${esc(q?.question || '')}</div><ul>${(Array.isArray(q?.options) ? q.options : []).map(o => `<li><b>${esc(o?.label || '')}</b>${o?.description ? ` <span>${esc(o.description)}</span>` : ''}</li>`).join('')}</ul>${typeof ans[q?.question] === 'string' ? `<div class="qa">Answer: <b>${esc(ans[q.question])}</b></div>` : ''}</div>`).join('')}</div>` };
   }
   if (name === 'Bash') return { html: `<pre class="term"><span class="cmd">$ ${esc(inp.command)}</span></pre>` };
   if (name === 'Task' || name === 'Agent') return { html: agentSplitHtml(inp) };
@@ -1087,6 +1192,152 @@ function applyResult(b, rec) {
   if (b.is_error) el.classList.add('open');
   const g = el.closest('.steps'); if (g) updateSteps(g);
 }
+// ---------- permission prompts ----------
+// The agent CLI asks before a tool call it may not run on its own (the turn's 'permission'
+// event): a card in the reply with what the tool wants to do, and Allow once / Always allow /
+// Deny. The answer goes to the back end, which passes it to the CLI; the 'permission_result'
+// event (the user's answer, or a denial because the turn stopped) turns the card into one line.
+// Everything from the tool's input is escaped or set as text.
+const permArg = ev => { const inp = ev.input || {}; return String(typeof inp.command === 'string' ? inp.command : toolInfo(ev.tool, inp).arg || '').split('\n')[0]; };
+// A question from the agent (AskUserQuestion; the event's kind is 'question'): the same event and
+// answer route as a permission prompt, shown as what it is. A question lists its options to
+// click and a field for an answer of your own; an option's preview shows under the list while it
+// is picked or pointed at. One single-choice question is answered by the click. Several questions
+// are shown one at a time, with Previous and Next, and Send on the last one. Skip tells the agent
+// to carry on without an answer.
+function addQuestion(ev, runId, questions) {
+  const d = document.createElement('div'); d.className = 'permask qask';
+  d.setAttribute('role', 'group'); d.setAttribute('aria-label', 'Question from the agent');
+  const many = questions.length > 1, quick = !many && !questions[0].multiSelect;
+  const optsOf = q => (Array.isArray(q.options) ? q.options : []).filter(o => o && typeof o.label === 'string' && o.label);
+  d.innerHTML = questions.map((q, i) => {
+    const opts = optsOf(q);
+    // Previews sit beside the options in a box as tall as the tallest one, so showing another
+    // preview never moves the options under the pointer.
+    const pv = opts.map(o => (typeof o.preview === 'string' ? o.preview : '')), lines = Math.min(14, Math.max(0, ...pv.map(t => (t ? t.split('\n').length : 0)))); // 0: no option has a preview, so no box
+    return `<div class="qq" data-q="${i}" ${i ? 'hidden' : ''}>
+      <div class="qt">${q.header ? `<em>${esc(q.header)}</em>` : ''}<span>${esc(q.question)}</span></div>
+      <div class="qbody ${lines ? 'haspv' : ''}"><div class="qopts" role=""${q.multiSelect ? 'group' : 'radiogroup'}">${opts.map((o, j) => `<button class="qopt" data-o="${j}" role="${q.multiSelect ? 'checkbox' : 'radio'}" aria-checked="false"><span class="qmark ${q.multiSelect ? 'multi' : ''}"></span><span class="ql"><b>${esc(o.label)}</b>${o.description ? `<small>${esc(o.description)}</small>` : ''}</span></button>`).join('')}</div>${lines ? `<pre class="qprev" style="min-height:calc(${lines} * 1.45em + 18px)"></pre>` : ''}</div>
+      ${q.multiSelect ? '<div class="note">Pick any that apply.</div>' : ''}
+      <input class="fi qother" maxlength="2000" placeholder="${opts.length ? 'Or type your own answer' : 'Type your answer'}" aria-label="Your own answer">
+    </div>`;
+  }).join('') + `<div class="permacts">${many ? '<button class="pill" data-qa="prev">Previous</button>' : ''}<button class="pill primary" data-qa="next" disabled>Send answer</button><span class="note qhint"></span><span class="sp"></span><button class="pill" data-qa="skip" title="Tell the agent to carry on without an answer">Skip${many ? ' all' : ''}</button></div>`;
+  const blocks = [...d.querySelectorAll('.qq')];
+  const labels = questions.map(q => optsOf(q).map(o => o.label));
+  let at = 0;
+  // One question's answer: your own text when there is some (added to the picks of a multi-select), else the picked label(s).
+  const answerOf = i => {
+    const picked = [...blocks[i].querySelectorAll('.qopt.on')].map(b => labels[i][+b.dataset.o]);
+    const own = blocks[i].querySelector('.qother').value.trim();
+    return (questions[i].multiSelect ? [...picked, ...(own ? [own] : [])] : own ? [own] : picked).join(', ');
+  };
+  const last = () => at === questions.length - 1;
+  const sync = () => {
+    const busy = d.classList.contains('sending'), next = d.querySelector('[data-qa="next"]'), prev = d.querySelector('[data-qa="prev"]');
+    blocks.forEach((b, i) => { b.hidden = i !== at; });
+    next.textContent = !last() ? 'Next' : many ? 'Send answers' : 'Send answer';
+    // Next needs this question answered; Send needs them all (an earlier one may have been cleared).
+    next.disabled = busy || !answerOf(at) || (last() && questions.some((q, i) => !answerOf(i)));
+    if (prev) prev.disabled = busy || at === 0;
+    d.querySelector('.qhint').textContent = many ? `Question ${at + 1} of ${questions.length}` : '';
+  };
+  // The preview of the option pointed at, else of the one picked, else of the first one that has
+  // one. The box is always there and keeps its size: only its text changes.
+  const showPreview = (i, j) => {
+    const pre = blocks[i].querySelector('.qprev'); if (!pre) return;
+    const opts = optsOf(questions[i]), has = k => typeof opts[k]?.preview === 'string' && !!opts[k].preview;
+    if (j == null) { const on = blocks[i].querySelector('.qopt.on'); j = on ? +on.dataset.o : opts.findIndex((o, k) => has(k)); }
+    const text = has(j) ? opts[j].preview : '';
+    if (pre.textContent !== text) pre.textContent = text;
+    pre.classList.toggle('none', !text);
+    blocks[i].querySelectorAll('.qopt').forEach(b => b.classList.toggle('pv', +b.dataset.o === j && !!text));
+  };
+  const go = n => { at = Math.max(0, Math.min(questions.length - 1, n)); sync(); (blocks[at].querySelector('.qopt.on') || blocks[at].querySelector('.qopt') || blocks[at].querySelector('.qother'))?.focus({ preventScroll: true }); };
+  const post = async body => {
+    d.classList.add('sending'); d.querySelectorAll('button, input').forEach(b => { b.disabled = true; });
+    try { await postJSON(`/api/run/${runId}/permission`, { id: ev.id, ...body }); }
+    catch (err) { d.classList.remove('sending'); d.querySelectorAll('button, input').forEach(b => { b.disabled = false; }); sync(); toast(err.message); }
+  };
+  const send = () => { const open = questions.findIndex((q, i) => !answerOf(i)); if (open >= 0) { go(open); return; } post({ allow: true, answers: Object.fromEntries(questions.map((q, i) => [q.question, answerOf(i)])) }); };
+  const forward = () => { if (!answerOf(at)) return; if (last()) send(); else go(at + 1); };
+  d.onclick = e => {
+    const a = e.target.closest('[data-qa]');
+    if (a) { if (a.dataset.qa === 'skip') post({ allow: false }); else if (a.dataset.qa === 'prev') go(at - 1); else forward(); return; }
+    const o = e.target.closest('.qopt'); if (!o) return;
+    const i = +o.closest('.qq').dataset.q, multi = !!questions[i].multiSelect;
+    if (!multi) { blocks[i].querySelectorAll('.qopt').forEach(b => { if (b !== o) { b.classList.remove('on'); b.setAttribute('aria-checked', 'false'); } }); blocks[i].querySelector('.qother').value = ''; }
+    const on = multi ? !o.classList.contains('on') : true;
+    o.classList.toggle('on', on); o.setAttribute('aria-checked', String(on));
+    showPreview(i); sync();
+    if (quick) send();
+  };
+  d.oninput = e => {
+    const inp = e.target.closest('.qother'); if (!inp) return;
+    // Your own text replaces the pick of a single-choice question.
+    const i = +inp.closest('.qq').dataset.q;
+    if (!questions[i].multiSelect && inp.value.trim()) { blocks[i].querySelectorAll('.qopt.on').forEach(b => { b.classList.remove('on'); b.setAttribute('aria-checked', 'false'); }); showPreview(i); }
+    sync();
+  };
+  d.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing && e.target.closest('.qother')) { e.preventDefault(); forward(); } };
+  d.onmouseover = d.onfocusin = e => { const o = e.target.closest?.('.qopt'); if (o) showPreview(+o.closest('.qq').dataset.q, +o.dataset.o); };
+  d.onmouseout = d.onfocusout = e => { const o = e.target.closest?.('.qopt'); if (o) showPreview(+o.closest('.qq').dataset.q); };
+  blocks.forEach((b, i) => showPreview(i));
+  sync();
+  S.perms.set(ev.id, { el: d, tool: 'AskUserQuestion', question: true, questions, arg: '', rule: null, work: S.work });
+  lastAssistant().appendChild(d);
+  // As wide as its widest question needs and no wider, and the same for every question, so the
+  // card does not change width while stepping through them.
+  blocks.forEach(b => { b.hidden = false; });
+  const w = Math.ceil(d.getBoundingClientRect().width);
+  if (w) d.style.width = w + 'px';
+  sync();
+  if (!S.replaying) setWork('Waiting for your answer');
+  scrollDown();
+}
+function addPermission(ev, runId) {
+  if (typeof ev.id !== 'string' || S.perms.get(ev.id)?.el.isConnected) return;
+  const tool = String(ev.tool || 'tool'), inp = ev.input && typeof ev.input === 'object' ? ev.input : {};
+  const qs = ev.kind === 'question' && Array.isArray(inp.questions) ? inp.questions.filter(q => q && typeof q.question === 'string' && q.question) : [];
+  if (qs.length && qs.length === inp.questions.length) return addQuestion(ev, runId, qs);
+  const d = document.createElement('div'); d.className = 'permask';
+  d.setAttribute('role', 'group'); d.setAttribute('aria-label', `Permission request: ${tool}`);
+  const body = tool !== 'Bash' && typeof inp.command === 'string' ? `<pre class="term"><span class="cmd">${esc(inp.command)}</span></pre>` : toolBody(tool, inp).html;
+  d.innerHTML = `<div class="tool open"><div class="head" tabindex="0">${icon(toolInfo(tool, inp).ic, 'i ico')}<span class="verb">Allow ${esc(tool)}?</span><span class="arg">${esc(permArg(ev))}</span>${icon('chev', 'i chev')}</div><div class="body">${body}</div></div>`
+    + `<div class="permacts"><button class="pill primary" data-pa="once">Allow once</button>${ev.rule ? '<button class="pill" data-pa="always" title="Adds this rule to .claude/settings.local.json in the session folder, so the CLI stops asking for calls it matches">Always allow in this folder</button>' : ''}<input class="fi" maxlength="500" placeholder="Reason for denying (optional)" aria-label="Reason for denying (optional)"><button class="pill danger" data-pa="deny">Deny</button></div>`
+    + (ev.rule ? `<div class="note">Always allow adds the rule <code>${esc(ev.rule)}</code> to this folder's .claude/settings.local.json.</div>` : '');
+  const head = d.querySelector('.head'); head.onclick = () => head.parentElement.classList.toggle('open');
+  const reason = d.querySelector('input');
+  const send = async pa => {
+    const btns = [...d.querySelectorAll('[data-pa]')];
+    btns.forEach(b => { b.disabled = true; });
+    try { await postJSON(`/api/run/${runId}/permission`, { id: ev.id, allow: pa !== 'deny', always: pa === 'always', message: pa === 'deny' ? reason.value : '' }); }
+    catch (err) { btns.forEach(b => { b.disabled = false; }); toast(err.message); }
+  };
+  d.onclick = e => { const b = e.target.closest('[data-pa]'); if (b) send(b.dataset.pa); };
+  reason.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); send('deny'); } };
+  S.perms.set(ev.id, { el: d, tool, arg: permArg(ev), rule: ev.rule || null, work: S.work });
+  lastAssistant().appendChild(d);
+  if (!S.replaying) setWork('Waiting for your answer');
+  scrollDown();
+}
+function settlePermission(ev) {
+  const p = S.perms.get(ev.id); if (!p || !p.el.classList.contains('permask')) return;
+  const allow = ev.behavior === 'allow';
+  const n = document.createElement('div');
+  if (p.question) {
+    // The questions with what you answered, one line each; or that it was skipped or lost.
+    const ans = allow && ev.answers && typeof ev.answers === 'object' ? ev.answers : null;
+    n.className = 'qdone';
+    n.innerHTML = ans ? p.questions.map(q => `<div class="sysnote inreply full"><span class="dot ok"></span><span class="st">${esc(q.header || 'Answered')}</span><span class="sm" title="${esc(q.question)}">${esc(String(ans[q.question] ?? '').slice(0, 600))}</span></div>`).join('')
+      : `<div class="sysnote inreply"><span class="dot"></span><span class="st">${ev.skipped ? 'Question skipped' : 'Question not answered'}</span><span class="sm">${ev.skipped ? '' : esc(String(ev.message || '').slice(0, 300))}</span></div>`;
+  } else {
+  const text = allow ? (ev.always && p.rule ? p.rule : p.arg) : String(ev.message || '');
+  n.className = 'sysnote inreply';
+  n.innerHTML = `<span class="dot ${allow ? 'ok' : 'bad'}"></span><span class="st">${allow ? (ev.always ? 'Always allowed' : 'Allowed') : 'Denied'} ${esc(p.tool)}</span><span class="sm" title="${esc(text)}">${esc(text.slice(0, 300))}</span>`;
+  }
+  p.el.replaceWith(n); p.el = n;
+  if (!S.replaying && ![...S.perms.values()].some(x => x.el.classList.contains('permask'))) setWork(p.work || 'Thinking');
+}
 const thread = () => S.renderTarget || $('#thread');
 // Stick to the bottom: while you're at the bottom (within a few px), the thread stays there as it
 // grows or the view shrinks: streamed text, image previews loading, the status line moving, the
@@ -1120,12 +1371,27 @@ function sysNotice(text) {
   d.innerHTML = `<span class="dot ${status === 'completed' ? 'ok' : status ? 'bad' : ''}"></span><span class="st">Background task ${esc(status || 'update')}</span><span class="sm" title="${esc(summary)}">${esc(summary.slice(0, 160))}</span>`;
   return d;
 }
+// The message a wake-up sends (src/server/wakes.js: wakeMessage): one line saying what the session
+// was waiting for, with the rest (the command, its output, the agent's note to itself) behind it.
+function wakeHtml(text) {
+  const m = /^\[Prompter wake-up\]\nReason: ([^\n]*)\n([^\n]*)\n?([\s\S]*)$/.exec(String(text)); if (!m) return null;
+  const rest = m[3].trim();
+  return `<details class="bubble wakeb"><summary>${icon('clock')}<span><b>Woke up:</b> ${esc(m[1])}</span><small>${esc(m[2])}</small></summary>${rest ? `<pre class="term">${esc(rest)}</pre>` : ''}</details>`;
+}
+// The message "Run" on a command sends for you (runInTerminal): shown as the command and its
+// output in a terminal block, not as the Markdown the agent gets.
+const TERM_RUN_RE = /^I ran this in the terminal:\n```\n([\s\S]*?)\n```\nTerminal output( \(last 60 lines\))?:\n```\n([\s\S]*)\n```\s*$/;
+function termRunHtml(text) {
+  const m = TERM_RUN_RE.exec(String(text)); if (!m) return null;
+  const out = m[3] === '(no output)' ? '' : m[3];
+  return `<div class="bubble trun"><div class="trh">${icon('terminal')}<span>You ran this in the terminal</span>${m[2] ? '<small>last 60 lines of output</small>' : ''}</div><pre class="term"><span class="cmd">${esc(m[1].split('\n').map(l => '$ ' + l).join('\n'))}</span>${out ? `<span class="out">${esc(out)}</span>` : ''}</pre>${out ? '' : '<div class="trn">No output</div>'}</div>`;
+}
 function userBubble(text, rec) {
   const n = sysNotice(text); if (n) return n;
   const d = document.createElement('div'); d.className = 'msg user';
   d.tabIndex = -1; d.setAttribute('role', 'article'); d.setAttribute('aria-label', 'Your message');
   const { body, files } = splitAttachments(text);
-  d.innerHTML = `<div class="bubble">${esc(body)}</div>${files.length ? `<div class="uatt">${files.map(attChipHtml).join('')}</div>` : ''}`;
+  d.innerHTML = `${termRunHtml(body) || wakeHtml(body) || `<div class="bubble">${esc(body)}</div>`}${files.length ? `<div class="uatt">${files.map(attChipHtml).join('')}</div>` : ''}`;
   if (files.length) { d.classList.add('hasatt'); hydrateAttChips(d); }
   META.set(d, { text, uuid: rec?.uuid || null, parentUuid: rec?.parentUuid || null, ts: rec?.ts || null });
   return d;
@@ -1606,18 +1872,28 @@ $('#folderMenu').addEventListener('click', async e => {
 
 // ---------- instructions ----------
 const ORIGIN = { 'claude-desktop': 'desktop app', 'sdk-cli': 'Prompter / CLI print mode', cli: 'CLI' };
-function curInstr() { return S.current ? (CFG.instrSess[S.current] || '__recorded') : (CFG.instrNew || '__default'); }
+// The choice in force: the session's own (kept as it is unless changed), or the one for new
+// sessions. That one is shared by all providers, so a choice this provider doesn't offer (a
+// prompt captured from Claude Code, say) falls back to the default set.
+function curInstr() {
+  if (S.current) return CFG.instrSess[S.current] || '__recorded';
+  const v = CFG.instrNew || 'set:prompter', opts = instrOptions();
+  if (v.startsWith('set:') && !S.instrSets && PROV().capabilities?.instructionSets) return v; // the list is still loading
+  return !opts.length || opts.some(o => o.v === v) ? v : (opts.find(o => o.v === 'set:prompter') || opts[0]).v;
+}
+// Values: '__recorded' (the session as it is), 'set:<id>' (one of Prompter's sets), '__default'
+// (the provider's own prompt), a captured prompt's entrypoint, 'custom'.
 function instrOptions() {
   const caps = new Set((S.prompts || []).map(p => p.entrypoint));
   const out = [];
-  const pc = PROV().capabilities || {};
-  if (!pc.instructions) {
-    // Providers running Prompter's built-in agent take a custom system prompt; other CLIs none.
-    if (!pc.customInstructions) return [];
-    return [...(S.current ? [{ v: '__recorded', t: 'Session default', d: 'As this session is set up' }] : []), { v: '__default', t: 'Built-in', d: "Prompter's coding-agent prompt" }, { v: 'custom', t: 'Custom', d: 'Write your own' }];
-  }
-  if (S.current) out.push({ v: '__recorded', t: 'Session default', d: `As this session started (${ORIGIN[S.meta?.entrypoint] || 'unknown'})`, view: 'session' });
-  else out.push({ v: '__default', t: 'CLI default', d: 'Claude Code\'s normal prompt', view: caps.has('cli') ? 'cli' : null });
+  const pv = PROV(), pc = pv.capabilities || {};
+  if (!pc.instructions && !pc.customInstructions && !pc.instructionSets) return [];
+  const api = pv.kind === 'api';
+  if (S.current) out.push({ v: '__recorded', t: 'Session default', d: pc.instructions ? `As this session started (${ORIGIN[S.meta?.entrypoint] || 'unknown'})` : 'As this session is set up', view: pc.capturedPrompts ? 'session' : null });
+  if (pc.instructionSets) for (const s of S.instrSets || []) out.push({ v: 'set:' + s.id, t: s.name, d: s.description, view: 'set:' + s.id, def: s.isDefault });
+  // The provider's own prompt. The built-in agent has none of its own: its default is the Prompter set.
+  if (!api) out.push({ v: '__default', t: `${pv.displayName} default`, d: pv.id === 'claude' ? 'Claude Code\'s own prompt, as the CLI ships it' : `${pv.displayName}'s own prompt, unchanged`, view: caps.has('cli') ? 'cli' : null });
+  else if (!pc.instructionSets || !(S.instrSets || []).length) out.push({ v: '__default', t: 'Built-in', d: "Prompter's coding-agent prompt" });
   if (caps.has('cli')) out.push({ v: 'cli', t: 'Claude Code CLI', d: 'Prompt captured from the interactive CLI', view: 'cli' });
   if (caps.has('claude-desktop')) out.push({ v: 'claude-desktop', t: 'Claude desktop app', d: 'Prompt captured from the desktop app', view: 'claude-desktop' });
   out.push({ v: 'custom', t: 'Custom', d: 'Write your own' });
@@ -1628,11 +1904,12 @@ function instrBody() {
   if (v === '__recorded' || (v === '__default' && !S.current)) return null;
   if (v === '__default') return { mode: 'fresh' };
   if (v === 'custom') return { mode: 'custom', text: CFG.customText };
+  if (v.startsWith('set:')) return { mode: 'set', id: v.slice(4) };
   return { mode: 'captured', source: v };
 }
 function syncInstr() {
   const v = curInstr(), o = instrOptions().find(x => x.v === v);
-  S.instrName = o ? o.t : v;
+  S.instrName = o ? o.t : v.startsWith('set:') ? v.slice(4).replace(/^./, c => c.toUpperCase()) : v;
   $('#instrLabel').textContent = 'Instructions: ' + S.instrName;
 }
 // The Instructions section of the model menu (the system prompt the session runs with).
@@ -1640,8 +1917,10 @@ function instrSectionHtml(m) {
   const v = curInstr();
   if (!instrOptions().length) return '';
   let html = `<div class="msep"></div><div class="mh">Instructions <span>${S.current ? 'this session' : 'new session'} ${GL.dot} chat and terminal</span></div>`;
-  html += instrOptions().map(o => `<div class="mi ${v === o.v ? 'cur' : ''}" data-instr="${o.v}">${icon('check', 'i check')}<span class="mt"><b>${esc(o.t)}</b><small>${esc(o.d)}</small></span>${o.view ? `<button class="eye" data-view="${o.view}" title="View">${icon('eye')}</button>` : ''}</div>`).join('');
+  html += `<div class="mlist instrlist">${instrOptions().map(o => `<div class="mi ${v === o.v ? 'cur' : ''}" data-instr="${esc(o.v)}">${icon('check', 'i check')}<span class="mt"><b>${esc(o.t)}${o.def ? ' <em class="idef">default</em>' : ''}</b><small>${esc(o.d)}</small></span>${o.view ? `<button class="eye" data-view="${esc(o.view)}" title="View" aria-label="View ${esc(o.t)}">${icon('eye')}</button>` : ''}</div>`).join('')}</div>`;
   if (v === 'custom') html += `<div class="mrow"><textarea class="fi" id="customText" rows="6" placeholder="Your system prompt (replaces ${esc(PROV().displayName)}'s)">${esc(CFG.customText)}</textarea></div>`;
+  // Where the provider puts the text, when it is not simply its system prompt.
+  if (PROV().id === 'codex' && v !== '__default' && v !== '__recorded') html += `<div class="mrow note">Codex CLI keeps its own base prompt and takes these as developer instructions on top of it.</div>`;
   const showAppend = CFG.append || m.dataset.append;
   html += showAppend ? `<div class="mrow"><div class="lbl"><span>Extra instructions (added at the end)</span></div><textarea class="fi" id="appendText" rows="3">${esc(CFG.append)}</textarea></div>`
     : `<button class="mi" data-addappend="1">${icon('plus')}<span class="mt"><b>Add extra instructions</b></span></button>`;
@@ -1670,8 +1949,8 @@ $('#modelMenu').addEventListener('input', e => {
 // ---------- permission mode ----------
 const PERMS = [
   ['', 'Settings default', 'Use the mode from your settings'],
-  ['default', 'Ask', 'Approval needed; in chat, unapproved actions are denied'],
-  ['acceptEdits', 'Accept edits', 'File edits go through, other actions denied'],
+  ['default', 'Ask', 'Asks you in the chat before actions that need approval'],
+  ['acceptEdits', 'Accept edits', 'File edits go through; other actions ask you in the chat'],
   ['plan', 'Plan', 'Read-only: plan without changing anything'],
   ['auto', 'Auto', 'A safety check approves routine actions'],
   ['dontAsk', 'Don\'t ask', 'Anything not pre-allowed is denied'],
@@ -1924,7 +2203,7 @@ function settingsBody() {
   const m = selModel(); if (m) b.model = m;
   if (curPerm()) b.permissionMode = curPerm();
   if (CFG.effort && pcap.effort) b.effort = CFG.effort;
-  const insOk = pcap.instructions || pcap.customInstructions;
+  const insOk = pcap.instructions || pcap.customInstructions || pcap.instructionSets;
   if (insOk) { const ins = instrBody(); if (ins) b.instructions = ins; }
   if (insOk && CFG.append.trim() && (!S.current || curInstr() !== '__recorded')) b.appendSystemPrompt = CFG.append.trim();
   if (!pcap.advancedFlags) return b; // the rest are Claude Code's own options
@@ -1982,7 +2261,7 @@ function previewArgs() {
   if (Object.keys(st).length) a.push('--settings', `'${JSON.stringify(st)}'`);
   if (b.fallbackModel) a.push('--fallback-model', b.fallbackModel);
   if (b.maxBudgetUsd) a.push('--max-budget-usd', b.maxBudgetUsd);
-  if (b.instructions && b.instructions.mode !== 'fresh') a.push('--system-prompt', b.instructions.mode === 'custom' ? '"..."' : `<${b.instructions.source}>`);
+  if (b.instructions && b.instructions.mode !== 'fresh') a.push('--system-prompt', b.instructions.mode === 'custom' ? '"..."' : `<${b.instructions.mode === 'set' ? 'Prompter set: ' + b.instructions.id : b.instructions.source}>`);
   if (b.appendSystemPrompt) a.push('--append-system-prompt', '"..."');
   if (S.current && (b.instructions || b.appendSystemPrompt)) a.push('--system-prompt-snapshot', 'off');
   for (const f of b.extraFlags || []) {
@@ -2181,6 +2460,7 @@ function renderSettings() {
         <label>Subagents</label><select class="fi" id="subagentText" style="max-width:340px"><option value="on" ${CFG.subagentText !== false ? 'selected' : ''}>Show what subagents write and do</option><option value="off" ${CFG.subagentText === false ? 'selected' : ''}>Only their final result</option></select>
         <label>Ask before sending when over</label><div style="display:flex;gap:8px;align-items:center"><input class="fi" id="confirmTokens" type="number" min="0" step="10000" style="width:130px" value="${esc(confirmThreshold())}"><span class="note">uncached tokens (0 = never ask)</span></div></div>
       <div class="sgrid" style="margin-bottom:10px"><label>Terminal folder trust</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="autoTrust" ${S.prefs?.autoTrust !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Treat folders you open from Prompter as trusted, so the terminal doesn't ask again<br><span class="note">Same as answering "Yes, I trust this folder" in the CLI. Chat already runs there without asking.</span></span></label></div>
+      <div class="sgrid" style="margin-bottom:10px"><label>Session names</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="autoTitle" ${S.prefs?.autoTitle !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Have the model name new sessions<br><span class="note">After a session's first reply, one small extra request asks its provider for a short name to show in place of your first message. Off: sessions keep your first message, or a name the provider's own app already saved.</span></span></label></div>
       <div class="sgrid" style="margin-bottom:10px"><label>Built-in tools</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="mcpServer" ${S.prefs?.mcpServer !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Give sessions Prompter's tools: browser pane, terminal pane and notifications<br><span class="note">Added to every chat turn and Terminal view as the MCP server "prompter", next to your own MCP servers. Applies to turns started after the change.</span></span></label></div>
       <div class="sgrid" style="margin-bottom:10px"><label>Other providers' agents</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="agentDelegation" ${S.prefs?.agentDelegation !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Let sessions hand work to agents of the other providers that are on<br><span class="note">When you ask for it ("have Codex review this") or another model suits a task better, a session can start an agent of another provider (agent_run tool). It works in the same folder, never with full access, shows up as its own session, and uses that provider's quota or credit. Needs Built-in tools.</span></span></label></div>
       <div class="sgrid" style="margin-bottom:10px"><label>Window control</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="agentWindowControl" ${S.prefs?.agentWindowControl === true ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Let session agents control the Prompter window<br><span class="note">Lets sessions click, type, press keys, navigate and reload in this window (app_* tools), never inside a terminal. Off: only MCP clients you connect with the command below can. Every action shows a notice.</span></span></label></div>
@@ -2264,6 +2544,11 @@ $('#setModal').addEventListener('change', async e => {
     catch (err) { toast(err.message); }
     return;
   }
+  if (e.target.id === 'autoTitle') {
+    try { S.prefs = await postJSON('/api/prefs', { autoTitle: e.target.checked }); toast(S.prefs.autoTitle ? 'New sessions get a name from their model' : 'Sessions keep your first message as their name'); }
+    catch (err) { toast(err.message); }
+    return;
+  }
   if (e.target.id === 'agentDelegation') {
     try { S.prefs = await postJSON('/api/prefs', { agentDelegation: e.target.checked }); toast(S.prefs.agentDelegation ? 'Sessions can hand work to other providers' : 'Sessions keep to their own provider'); }
     catch (err) { toast(err.message); }
@@ -2301,6 +2586,8 @@ async function openViewer(which) {
   const tabs = [];
   if (S.current) tabs.push({ id: 'session', label: 'This session' });
   const names = { cli: 'Claude Code CLI', 'claude-desktop': 'Claude desktop app', 'sdk-cli': 'CLI print mode' };
+  // One of Prompter's own sets: its tab, next to whatever was captured from the CLI.
+  if (String(which).startsWith('set:')) { const s = (await loadInstrSets()).find(x => 'set:' + x.id === which); if (s) tabs.push({ id: which, label: s.name }); }
   for (const p of S.prompts) tabs.push({ id: p.entrypoint, label: names[p.entrypoint] || p.label });
   const active = tabs.some(t => t.id === which) ? which : tabs[0]?.id;
   $('#viewTabs').innerHTML = tabs.map(t => `<button data-tab="${t.id}">${esc(t.label)}</button>`).join('');
@@ -2310,6 +2597,14 @@ $('#viewTabs').addEventListener('click', e => { const b = e.target.closest('[dat
 async function showPrompt(id) {
   $$('#viewTabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === id));
   const body = $('#viewBody'); body.innerHTML = '<div class="note" style="padding-top:12px">Loading...</div>';
+  if (String(id || '').startsWith('set:')) {
+    const s = await getJSON(`/api/instructions/${encodeURIComponent(id.slice(4))}`).catch(() => null);
+    if (!s) { body.innerHTML = '<div class="note" style="padding-top:12px">This instruction set could not be loaded.</div>'; return; }
+    body.innerHTML = `<div class="pmeta">${esc(s.description)} ${GL.dot} ${fmtK(s.text.length)} characters<span class="sp"></span><button class="copy" id="pCopy">${icon('copy')}Copy all</button></div>
+      <div class="note" style="margin-bottom:8px">Prompter adds the working folder, platform, date and provider at the end when a session starts. Copy it into Custom to make your own version.</div><pre class="ptext">${esc(s.text)}</pre>`;
+    $('#pCopy').onclick = () => copyText(s.text);
+    return;
+  }
   let p = id === 'session' ? await getJSON(`/api/session/${S.current}/prompt`).catch(() => null) : S.prompts.find(x => x.entrypoint === id);
   if (!p?.blocks?.length) { body.innerHTML = '<div class="note" style="padding-top:12px">No recorded system prompt for this one yet.</div>'; return; }
   body.innerHTML = `<div class="pmeta">${fmtK(p.blocks.join('\n\n').length)} characters ${GL.dot} ${p.blocks.length} blocks${p.version ? ` ${GL.dot} CLI v` + esc(p.version) : ''}${p.title ? ` ${GL.dot} from "` + esc(p.title) + '"' : ''}<span class="sp"></span><button class="copy" id="pCopy">${icon('copy')}Copy all</button></div>
@@ -2550,7 +2845,7 @@ function setBusy(b) {
 function closeStream() { if (S.es) { S.es.close(); S.es = null; } S.runId = null; }
 function attachRun(runId, fromHistory) {
   closeStream();
-  S.runId = runId; S.replaying = !!fromHistory; S.live = null;
+  S.runId = runId; S.replaying = !!fromHistory; S.live = null; S.perms = new Map();
   setBusy(true); showWorking();
   const es = openStream('/api/run/' + runId); S.es = es;
   es.onmessage = e => {
@@ -2564,6 +2859,8 @@ function attachRun(runId, fromHistory) {
       case 'delta': onDelta(ev); return;
       case 'sub': addSubagentMessage(ev); return;
       case 'ratelimit': S.limits = ev.info; renderLimits(); return;
+      case 'permission': { const w = $('#working'); addPermission(ev, runId); if (w && !S.replaying) thread().appendChild(w); return; }
+      case 'permission_result': settlePermission(ev); return;
       case 'assistant': case 'user': { const w = $('#working'); addMessage(ev); if (w && !S.replaying) thread().appendChild(w); scrollDown(); return; }
       case 'result': {
         const empty = closeAssistant() === false; hideWorking();
@@ -2686,8 +2983,44 @@ function flushEarlyQueue() {
   const early = S.earlyQueue; S.earlyQueue = [];
   for (const b of early) enqueue(b.text);
 }
+// ---------- wake-ups ----------
+// What the session's agent asked to be woken for (the built-in tools wake_after and
+// wake_when_done; src/server/wakes.js): a line each above the message box, with how long is left
+// or how long the command has run, and Cancel. When one fires, its message arrives like a queued one.
+S.wakes = [];
+const span = ms => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? `${s}s` : s < 3600 ? `${Math.round(s / 60)}m` : `${Math.floor(s / 3600)}h ${Math.round((s % 3600) / 60)}m`; };
+const clockTime = ms => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+function renderWakes() {
+  const row = $('#wakeRow'); if (!row) return;
+  row.classList.toggle('on', S.wakes.length > 0);
+  const now = Date.now();
+  row.innerHTML = S.wakes.map(w => {
+    const detail = w.kind === 'timer' ? `wakes at ${clockTime(w.due)} ${GL.dot} in ${span(w.due - now)}` : `running for ${span(now - w.startedAt)} ${GL.dot} gives up at ${clockTime(w.timeoutAt)}`;
+    return `<div class="witem" data-w="${esc(w.id)}">${w.kind === 'timer' ? icon('clock', 'i wic') : spinHtml()}<span class="wt"><b>Waiting:</b> ${esc(w.reason)}</span><span class="wd" title="${esc(w.kind === 'command' ? w.command : '')}">${w.kind === 'command' ? `<code>${esc(w.command.split('\n')[0].slice(0, 60))}</code> ${GL.dot} ` : ''}${esc(detail)}</span><button class="qb" data-wcancel="1" title="Cancel: the session is not woken for this">${icon('x')}</button></div>`;
+  }).join('');
+}
+async function loadWakes() {
+  const sid = S.current;
+  if (!sid) { S.wakes = []; renderWakes(); return; }
+  try { const r = await getJSON(`/api/wakes?session=${encodeURIComponent(sid)}`); if (S.current === sid) { S.wakes = r.wakes; renderWakes(); } } catch {}
+}
+$('#wakeRow')?.addEventListener('click', async e => {
+  const b = e.target.closest('[data-wcancel]'); if (!b) return;
+  try { await postJSON(`/api/wakes/${b.closest('[data-w]').dataset.w}/cancel`, {}); } catch (err) { toast(err.message); }
+  loadWakes(); loadSessions();
+});
+setInterval(() => { if (S.wakes.length && !document.hidden) renderWakes(); }, 5000);
+// A wake-up was set, fired or cancelled somewhere (the built-in MCP server's UI event; panes.js).
+window.onWakeEvent = m => {
+  loadSessions();
+  if (!S.current || (m.sessionId && m.sessionId !== S.current)) return;
+  loadWakes();
+  // It fired while this session was idle: the back end started the turn, show it.
+  if (m.delivered) { if (m.started && !S.runId) followRun(m.started); else loadQueue(); }
+};
 async function loadQueue() {
   const sid = S.current;
+  loadWakes();
   if (!sid) { S.queueItems = []; renderQueue(); return; }
   try { const r = await getJSON(`/api/queue/${sid}`); if (S.current === sid) { S.queueItems = r.items; renderQueue(); } } catch {}
 }
@@ -3171,8 +3504,9 @@ function ensureXterm() {
   S.xterm = t; S.fit = fit;
   return t;
 }
-async function openTerminal({ kind = 'claude', label, then, provider } = {}) {
-  // kind 'claude' is the agent CLI itself (of whichever provider); others are its sign-in commands.
+async function openTerminal({ kind = 'claude', label, then, provider, install, onExit } = {}) {
+  // kind 'claude' is the agent CLI itself (of whichever provider); 'install' installs a tool
+  // (installTool); others are a provider's sign-in commands.
   const tp = provider ? { id: provider } : PROV();
   if (kind === 'claude' && PROV().capabilities.terminal === false) { toast(`${PROV().displayName} has no terminal view: it runs through Prompter's built-in agent`); return; }
   const sessionId = kind === 'claude' ? S.current : null;
@@ -3181,19 +3515,22 @@ async function openTerminal({ kind = 'claude', label, then, provider } = {}) {
   setView('term');
   const t = ensureXterm();
   requestAnimationFrame(S.doFit);
-  if (S.term && !S.term.done && S.term.kind === kind && S.term.sessionId === sessionId && (sessionId || S.term.cwd === cwd)) { if (then) sendToTerm(then); return; }
+  // One install at a time: a second click shows the one that is running instead of ending it.
+  if (kind === 'install' && S.term && !S.term.done && S.term.kind === 'install') { if (S.term.install.tool !== install.tool) toast('Another install is still running'); return; }
+  if (kind !== 'install' && S.term && !S.term.done && S.term.kind === kind && S.term.sessionId === sessionId && (sessionId || S.term.cwd === cwd)) { if (then) sendToTerm(then); return; }
   if (S.term && !S.term.done) await killTerm();
   t.reset();
   const extra = kind === 'claude' ? settingsBody() : {};
   let data;
-  try { data = await postJSON('/api/term', { ...extra, kind, sessionId, cwd, cols: t.cols, rows: t.rows, ...(kind === 'claude' ? {} : { provider: tp.id }) }); }
+  try { data = await postJSON('/api/term', { ...extra, kind, sessionId, cwd, cols: t.cols, rows: t.rows, ...(kind === 'install' ? { tool: install.tool, method: install.method } : kind === 'claude' ? {} : { provider: tp.id }) }); }
   catch (e) { t.write(`\r\n\x1b[31m${e.message}\x1b[0m\r\n`); return; }
-  const term = { id: data.termId, kind, sessionId, cwd: data.cwd || cwd, done: false, gotOutput: false, queued: then || null };
+  const term = { id: data.termId, kind, sessionId, cwd: data.cwd || cwd, done: false, gotOutput: false, queued: then || null, install: install || null, onExit: onExit || null };
+  if (kind === 'install') { label = `${data.label}  ${GL.dot}  ${data.command}`; t.write(`\x1b[2m$ ${data.command}\x1b[0m\r\n`); }
   S.term = term;
   if (sessionId) { CFG.instrApplied[sessionId] = curInstr(); saveCfg(); }
   const full = [PROV().cliName || 'agent', ...(data.args || [])].join(' ');
   $('#termLabel').textContent = label || full.replace(/<\d+ chars>/g, '...') + (term.cwd ? `  ${GL.dot}  ${tilde(term.cwd)}` : '');
-  $('#termLabel').title = full;
+  $('#termLabel').title = kind === 'install' ? data.command : full;
   const es = openStream(`/api/term/${term.id}/stream`); term.es = es;
   es.onmessage = e => {
     const m = JSON.parse(e.data);
@@ -3208,6 +3545,7 @@ async function openTerminal({ kind = 'claude', label, then, provider } = {}) {
       t.write(`\r\n\x1b[2m[process exited${m.exit ? ' with code ' + m.exit : ''} ${GL.dot} Restart to run again]\x1b[0m\r\n`);
       if (kind !== 'claude') { loadAuth(); loadCatalog(true); loadModels(); }
       loadSessions();
+      if (term.onExit) term.onExit(m.exit);
     }
   };
   t.focus();
@@ -3218,7 +3556,7 @@ function sendToTerm(text) {
   postJSON(`/api/term/${id}/input`, { data: text }).then(() => setTimeout(() => postJSON(`/api/term/${id}/input`, { data: '\r' }), 150)).catch(() => {});
 }
 async function killTerm() { if (!S.term || S.term.done) return; await postJSON(`/api/term/${S.term.id}/kill`).catch(() => {}); S.term.done = true; S.term.es?.close(); }
-$('#termRestart').onclick = async () => { const k = S.term?.kind || 'claude'; await killTerm(); S.term = null; openTerminal({ kind: k }); };
+$('#termRestart').onclick = async () => { const was = S.term, k = was?.kind || 'claude'; await killTerm(); S.term = null; openTerminal({ kind: k, install: was?.install, onExit: was?.onExit }); };
 $('#termKill').onclick = async () => { const c = window.CMEndConfirm && CMEndConfirm(); if (c && !(await confirmDialog(c))) return; killTerm(); };
 
 // Provider-specific labels, so the UI doesn't hardcode one agent.
@@ -3277,7 +3615,7 @@ for (const type of ['dragover', 'drop']) {
   S.noStash = false;
   const listed = loadSessions();
   if (!CFG.lastSession) { await listed; newSession(); }
-  loadPrefs(); loadCatalog(); loadModels(); loadPrompts().then(() => { syncInstr(); renderSetup(); }); loadPrintCmds(); loadLimits(); loadAuth();
+  loadPrefs(); loadCatalog(); loadModels(); Promise.all([loadPrompts(), loadInstrSets()]).then(() => { syncInstr(); syncPills(); renderSetup(); }); loadPrintCmds(); loadLimits(); loadAuth();
   setInterval(loadSessions, 5000);
   setInterval(() => { updateCache(); renderLimits(); }, 20000);
 })();

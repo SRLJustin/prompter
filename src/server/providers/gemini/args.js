@@ -86,6 +86,21 @@ function mcpDefaults(mcpServers, tempFiles, env = process.env) {
 }
 
 /**
+ * A system prompt for this run, as the file GEMINI_SYSTEM_MD names: the CLI then uses its text in
+ * place of its own built-in system prompt (the user's GEMINI.md memory is still added after it).
+ * Read from the CLI's docs and source, not tried against an installed CLI.
+ * @returns {Object<string,string>} Environment variables to add.
+ */
+function systemPromptEnv(text, tempFiles) {
+  if (typeof text !== 'string' || !text.trim()) return {};
+  const file = path.join(os.tmpdir(), `prompter-gemini-system-${crypto.randomUUID()}.md`);
+  fs.writeFileSync(file, text, { mode: 0o600, flag: 'wx' });
+  liveTempFiles.add(file);
+  tempFiles.push(file);
+  return { GEMINI_SYSTEM_MD: file };
+}
+
+/**
  * Arguments shared by chat turns and the interactive terminal: model, approval mode, resume.
  * @param {object} opts  Untrusted request fields.
  * @param {{ defaultModel?: string }} cfg  The provider's settings.
@@ -131,4 +146,4 @@ function turnArgs(opts, extras, cfg) {
   return { args, env, input: o.text, tempFiles };
 }
 
-module.exports = { settingArgs, turnArgs, mcpDefaults, removeTempFiles, systemDefaultsPath, MODEL_RE, APPROVAL, PERMISSION_MODES };
+module.exports = { settingArgs, turnArgs, mcpDefaults, systemPromptEnv, removeTempFiles, systemDefaultsPath, MODEL_RE, APPROVAL, PERMISSION_MODES };

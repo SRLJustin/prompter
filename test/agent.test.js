@@ -135,6 +135,13 @@ function fakeApi(seen) {
     let b = ''; req.on('data', c => { b += c; }); req.on('end', () => {
       if (req.url.endsWith('/models')) { res.setHeader('content-type', 'application/json'); return res.end(JSON.stringify({ data: [{ id: 'fake-1', context_length: 8000 }, { id: 'text-embedding-x' }] })); }
       const j = JSON.parse(b);
+      // The request for a session name (providers/title.js): answered the untidy way some models do.
+      if (/^Name this conversation/.test(j.messages[0].content)) {
+        seen.titleAsk = j.messages[1].content;
+        res.setHeader('content-type', 'text/event-stream');
+        res.write('data: ' + JSON.stringify({ choices: [{ delta: { content: '<think>a name</think>\n**Title: "Edit a.txt greeting."**\n\nIt fits.' } }] }) + '\n\ndata: [DONE]\n\n');
+        return res.end();
+      }
       seen.push({ auth: req.headers.authorization, roles: j.messages.map(m => m.role), tools: (j.tools || []).length, system: j.messages[0].content });
       if (j.stream_options) { res.statusCode = 400; return res.end(JSON.stringify({ error: { message: 'unknown field stream_options' } })); }
       res.setHeader('content-type', 'text/event-stream');
@@ -199,6 +206,10 @@ test('a whole turn: stream, tool calls, transcript, resume; the key stays out of
     const t = p.transcript(p.findSession(sid));
     assert.deepStrictEqual(t.messages.map(m => m.type), ['user', 'assistant', 'user', 'user', 'user', 'assistant']);
     assert.strictEqual(p.listSessions(10)[0].title, 'edit a.txt');
+    // Then the model's own name for the session replaces the first message, until the user renames it.
+    for (let i = 0; i < 200 && p.listSessions(10)[0].title === 'edit a.txt'; i++) await new Promise(r => setTimeout(r, 25));
+    assert.strictEqual(p.listSessions(10)[0].title, 'Edit a.txt greeting');
+    assert.match(seen.titleAsk, /First message:\nedit a\.txt/); assert.match(seen.titleAsk, /Done: edited\./);
 
     // The next turn of the session sends the history back, and keeps the extra instructions.
     seen.length = 0;
@@ -206,6 +217,15 @@ test('a whole turn: stream, tool calls, transcript, resume; the key stays out of
     assert.strictEqual(r2.sessionId, sid);
     assert.deepStrictEqual(seen[0].roles.slice(0, 8), ['system', 'user', 'assistant', 'tool', 'tool', 'tool', 'assistant', 'user']);
     assert.match(seen[0].system, /Sign off with OK\./);
+    p.renameSession(p.findSession(sid), sid, 'Mine');
+    assert.strictEqual(p.listSessions(10)[0].title, 'Mine');
+    // Turned off in Settings: a new session keeps the first message, and no naming request is sent.
+    store.state.prefs.autoTitle = false; seen.titleAsk = null;
+    const r3 = await runs.wait(runs.start(p, { cwd: work }, await p.buildTurn({ text: 'edit a.txt', cwd: work, model: 'fake-1' }, {})));
+    await new Promise(r => setTimeout(r, 150));
+    assert.strictEqual(p.sessionMeta(p.findSession(r3.sessionId)).title, 'edit a.txt');
+    assert.strictEqual(seen.titleAsk, null);
+    store.state.prefs.autoTitle = true;
 
     // Without a key the provider says so instead of calling the API.
     reg.config.setKey('deepseek', null);

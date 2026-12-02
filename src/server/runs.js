@@ -16,6 +16,14 @@ const { stopProcess } = require('./proc');
 const RUN_ID_RE = /^[0-9a-f-]{36}$/;
 const POLL_MS = 80;
 const KEEP_MS = 10 * 60 * 1000;
+// What the model is told when a permission prompt is denied without the user's own reason.
+const DENIED = {
+  user: 'The user denied this action.',
+  stop: 'Denied: the user stopped the turn before answering the permission prompt.',
+  end: 'Denied: the turn ended before the user answered the permission prompt.',
+  quit: 'Denied: Prompter was closed before the user answered the permission prompt.',
+  lost: 'Denied: the connection to Prompter was lost before the user answered the permission prompt.',
+};
 
 function pidAlive(pid) {
   if (!pid) return false;
@@ -86,6 +94,7 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
       const r = run.parse(line);
       if (r.sessionId && !run.sessionId) {
         run.sessionId = r.sessionId; activeBySession.set(r.sessionId, run.id); saveMeta(run);
+        if (run.onSession && !run.replaying) { try { run.onSession(r.sessionId); } catch {} }
       }
       if (r.commands) lastCommands = r.commands;
       if (r.rateLimit && !run.replaying) {
@@ -114,9 +123,49 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
     if (changed && store.save) store.save();
   }
 
+  // ---- permission prompts (the built-in MCP server's approve tool: mcp/permissionTools.js)
+  // A prompt is a 'permission' event in the turn's log and its answer a 'permission_result', so a
+  // window attaching later replays both: a card still waiting, or its outcome.
+  /**
+   * Ask the user about one tool call of a running turn. Resolves with { allow, always, message }
+   * when the user answers, the turn stops or ends, Prompter quits, or `signal` aborts (the CLI's
+   * connection is gone). `rule` is the text of the rule "Always allow" would add, or null.
+   * kind 'question': the call is the agent asking the user something (AskUserQuestion); the card
+   * collects answers instead of a yes or no, and the result carries them: { ..., answers }.
+   */
+  function ask(runId, { tool, input, rule = null, kind = null }, signal = null) {
+    const run = runs.get(runId);
+    if (!run || run.done || run.finishing) return Promise.resolve({ allow: false, always: false, message: DENIED.end });
+    const id = crypto.randomUUID();
+    return new Promise(resolve => {
+      (run.asks = run.asks || new Map()).set(id, { resolve, rule, kind });
+      broadcast(run, { type: 'permission', id, tool, input, rule, ...(kind ? { kind } : {}) });
+      if (signal) {
+        if (signal.aborted) settle(run, id, { allow: false, message: DENIED.lost });
+        else signal.addEventListener('abort', () => settle(run, id, { allow: false, message: DENIED.lost }), { once: true });
+      }
+    });
+  }
+  function settle(run, id, d) {
+    const a = run.asks && run.asks.get(id);
+    if (!a) return false;
+    run.asks.delete(id);
+    const out = { allow: !!d.allow, always: !!(d.allow && d.always && a.rule), message: d.allow ? null : String(d.message || DENIED.user) };
+    if (a.kind === 'question') { out.answers = out.allow && d.answers && typeof d.answers === 'object' ? d.answers : null; out.skipped = !out.allow && !d.message; }
+    broadcast(run, { type: 'permission_result', id, behavior: out.allow ? 'allow' : 'deny', ...(out.always ? { always: true } : {}), ...(out.message ? { message: out.message } : {}), ...(out.answers ? { answers: out.answers } : {}), ...(out.skipped ? { skipped: true } : {}) });
+    a.resolve(out);
+    return true;
+  }
+  function denyAll(run, message) { for (const id of run.asks ? [...run.asks.keys()] : []) settle(run, id, { allow: false, message }); }
+  /** The user's answer to a pending prompt of a running turn. False when there is no such prompt. */
+  function answer(runId, id, d) { const run = runs.get(runId); return !!run && !run.done && settle(run, String(id), d); }
+  /** How many prompts of a run wait for an answer. */
+  function asking(runId) { const run = runs.get(runId); return run && run.asks ? run.asks.size : 0; }
+
   async function finish(run, code) {
     if (run.finishing) return;
     run.finishing = true;
+    denyAll(run, DENIED.end);
     if (run.timer) { clearInterval(run.timer); run.timer = null; }
     if (run.cleanup) { try { run.cleanup(); } catch {} run.cleanup = null; }
     if (code !== 0 && run.stderr.trim() && !run.interrupted) broadcast(run, { type: 'error', text: run.stderr.trim().slice(-4000) });
@@ -125,6 +174,15 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
     if (endHook && run.sessionId) { try { next = await endHook({ runId: run.id, sessionId: run.sessionId, cwd: run.cwd, code, stopped: !!run.stopped }); } catch {} }
     broadcast(run, { type: 'end', code, sessionId: run.sessionId, ...(run.interrupted ? { interrupted: true } : {}), ...(next ? { next } : {}) });
     run.done = true; run.code = code;
+    // A session nobody named gets a short name from its provider (autoTitle); the sidebar picks
+    // it up on its next refresh. Not while a queued turn is about to write to the session. It costs
+    // a small model request, so it can be turned off (Settings, prefs.autoTitle).
+    if (run.sessionId && !next && providerFor && !(store.state.prefs && store.state.prefs.autoTitle === false)) {
+      try {
+        const p = providerFor(run.provider), h = p && p.autoTitle && p.findSession(run.sessionId);
+        if (h) Promise.resolve(p.autoTitle(h, run.sessionId)).catch(() => {});
+      } catch {}
+    }
     for (const w of run.waiters || []) w({ events: run.events, sessionId: run.sessionId, code });
     run.waiters = null;
     for (const res of run.clients) res.end();
@@ -184,7 +242,7 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
     finally { for (const fd of fds) { try { fs.closeSync(fd); } catch {} } }
     child.unref();
     const run = newRun(runId, { sessionId, cwd, provider: provider.id, pid: child.pid, parse });
-    run.proc = child; run.cleanup = cleanup; run.resumedSession = !!sessionId || noPin;
+    run.proc = child; run.cleanup = cleanup; run.onSession = spec.onSession || null; run.resumedSession = !!sessionId || noPin;
     child.on('error', err => broadcast(run, { type: 'error', text: String(err) }));
     saveMeta(run);
     tail(run, child);
@@ -196,7 +254,7 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
     try { proc = spawn(spec.command.file, spec.command.args, { cwd: spec.cwd, env: spec.env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, windowsVerbatimArguments: !!spec.command.verbatim }); }
     catch (e) { cleanup(); throw e; }
     const run = newRun(runId, { sessionId, cwd, provider: provider.id, parse });
-    run.proc = proc; run.cleanup = cleanup; run.resumedSession = !!sessionId || noPin;
+    run.proc = proc; run.cleanup = cleanup; run.onSession = spec.onSession || null; run.resumedSession = !!sessionId || noPin;
     proc.stdout.on('data', chunk => feed(run, chunk.toString('utf8')));
     proc.stderr.on('data', c => { run.stderr = (run.stderr + c.toString('utf8')).slice(-20000); });
     proc.on('error', err => broadcast(run, { type: 'error', text: String(err) }));
@@ -245,6 +303,7 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
     const run = runs.get(runId);
     if (!run || run.done) return;
     run.stopped = true; run.interrupted = true; saveMeta(run);
+    denyAll(run, DENIED.stop);
     if (run.proc && !dir) stopProcess(run.proc, 'SIGINT');
     else killPid(run.pid, 'SIGINT');
     // A process that ignores the interrupt (stuck in a tool) must not keep the session busy.
@@ -252,10 +311,11 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
   }
 
   // Quitting Prompter: piped runs (no dataDir) end with it; detached ones keep running and are
-  // recovered next time. Only the polling stops.
+  // recovered next time. Only the polling stops. Nobody is left to answer a permission prompt.
   function detachAll() {
     for (const run of runs.values()) {
       if (run.done) continue;
+      denyAll(run, DENIED.quit);
       if (run.timer) { clearInterval(run.timer); run.timer = null; }
       if (!dir && run.proc) stopProcess(run.proc);
     }
@@ -275,7 +335,9 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
   /** Let the next end continue the queue even though this turn is being stopped ("Send now"). */
   function resumeAfterStop(runId) { const run = runs.get(runId); if (run) { run.stopped = false; saveMeta(run); } }
 
-  return { start, attach, stop, stopAll, detachAll, recover, forSession, resumeAfterStop, wait, onEnd: fn => { endHook = fn; }, commands: () => lastCommands };
+  /** The session a run belongs to, once known. */
+  const sessionOf = runId => { const r = runs.get(runId); return (r && r.sessionId) || null; };
+  return { sessionOf, start, attach, stop, stopAll, detachAll, recover, forSession, resumeAfterStop, wait, ask, answer, asking, onEnd: fn => { endHook = fn; }, commands: () => lastCommands };
 }
 
 module.exports = { createRuns };

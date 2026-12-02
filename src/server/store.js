@@ -22,7 +22,7 @@ const DEFAULTS = () => ({ rateLimit: null, pins: [], pinnedAt: {}, tops: [], top
 // right sidebar's last state; rightSidebar: 'last' (restore it), 'show' or 'hide' at startup.
 // defaultProvider: the provider new sessions start with (absent = the first one that is on).
 // agentDelegation: sessions may hand work to agents of the other providers (agent_run tool).
-const DEFAULT_PREFS = { agentDelegation: true, mcpServer: true, unpinAfterHours: 24, autoTrust: true, theme: 'roelite', mode: 'system', cacheWarn: 'both', costShow: 'both', groupOrder: [], sessionOrder: {}, confirmAboveTokens: 50000, editorCommand: '', searchEngineUrl: 'https://duckduckgo.com/?q=', showDevItems: false, agentWindowControl: false, rightOpen: false, rightSidebar: 'last' };
+const DEFAULT_PREFS = { autoTitle: true, agentDelegation: true, mcpServer: true, unpinAfterHours: 24, autoTrust: true, theme: 'roelite', mode: 'system', cacheWarn: 'both', costShow: 'both', groupOrder: [], sessionOrder: {}, confirmAboveTokens: 50000, editorCommand: '', searchEngineUrl: 'https://duckduckgo.com/?q=', showDevItems: false, agentWindowControl: false, rightOpen: false, rightSidebar: 'last' };
 
 function createStore(dataDir) {
   const file = path.join(dataDir, 'state.json');

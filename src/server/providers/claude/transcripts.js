@@ -74,8 +74,19 @@ function sessionMeta(file) {
     mtime: lastActive || st.mtimeMs, fileMtime: st.mtimeMs, size: st.size,
   };
   if (!firstPrompt && !title && !aiTitle && !lastPrompt) meta.empty = true;
-  metaCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, meta });
+  metaCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, meta, untitled: title || aiTitle ? null : firstPrompt || lastPrompt });
   return meta;
+}
+/** The first prompt of a session that has no name yet (neither the user's nor a generated one), else null. */
+function untitledPrompt(file) {
+  sessionMeta(file);
+  const c = metaCache.get(file);
+  return (c && c.untitled) || null;
+}
+/** Record a generated name the way the CLI does; a name the user gave (custom-title) still wins. */
+function setAiTitle(file, id, title) {
+  if (!ID_RE.test(id)) throw new Error('bad session id');
+  fs.appendFileSync(file, JSON.stringify({ type: 'ai-title', aiTitle: title, sessionId: id }) + '\n');
 }
 function forget(file) { metaCache.delete(file); }
 
@@ -154,4 +165,4 @@ function restoreSession(id, from, to, trashRoot) {
   return to;
 }
 
-module.exports = { restoreSession, ID_RE, parseLines, readRecords, sessionMeta, forget, listSessionFiles, findSessionFile, listSessions, loadTranscript, renameSession, trashSession };
+module.exports = { restoreSession, ID_RE, parseLines, readRecords, sessionMeta, forget, listSessionFiles, findSessionFile, listSessions, loadTranscript, renameSession, untitledPrompt, setAiTitle, trashSession };

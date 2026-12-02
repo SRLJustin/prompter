@@ -12,6 +12,7 @@ const { capturedPrompts } = require('./prompts');
 const { getFlags, thinkingDisplayChoices } = require('./flags');
 const { argsMustBeSingleLine } = require('./bin');
 const { EFFORTS } = require('./control');
+const instructionSets = require('../../instructions');
 
 // Values must start with a letter or digit: a leading "-" would be parsed by the CLI as another
 // flag, and a leading "_" allows "__proto__" as an object key in Prompter's own state.
@@ -77,6 +78,7 @@ function promptArg(text, tempFiles) {
 // the CLI exits.
 const MCP_NAME_RE = /^[a-z][a-z0-9_-]{0,30}$/;
 const MCP_ENV_KEYS = new Set(['PROMPTER_MCP_SOCKET', 'PROMPTER_MCP_TOKEN']);
+const PROMPT_TOOL_RE = /^mcp__[a-z][a-z0-9_-]{0,30}__[a-z][a-z0-9_]{0,40}$/;
 function mcpConfigArgs(servers, tempFiles) {
   if (!servers || typeof servers !== 'object') return [];
   const out = {};
@@ -125,6 +127,7 @@ async function settingArgs(o, extras = {}) {
   //   fresh    -> the CLI's own default prompt, rendered fresh (no recorded copy)
   //   captured -> a system prompt recorded in another session (e.g. the desktop app's)
   //   custom   -> text supplied by the user
+  //   set      -> one of Prompter's own instruction sets (src/server/instructions), by id
   const ins = o.instructions && o.instructions.mode ? o.instructions : null;
   let snapshotOff = false;
   if (ins) {
@@ -136,6 +139,9 @@ async function settingArgs(o, extras = {}) {
     } else if (ins.mode === 'custom') {
       text = String(ins.text || '');
       if (!text.trim()) throw new Error('custom instructions are empty');
+    } else if (ins.mode === 'set') {
+      text = instructionSets.render(ins.id, { cwd: o.cwd, provider: 'Claude Code', model: o.model });
+      if (text == null) throw new Error('unknown instruction set');
     } else if (ins.mode !== 'fresh') throw new Error('bad instructions mode');
     if (!isNew) snapshotOff = true;
     if (text != null) args.push(...promptArg(text, tempFiles));
@@ -190,6 +196,13 @@ async function turnArgs(o, extras) {
   if (o.thinkingSummaries !== false) { try { if ((await thinkingDisplayChoices()).includes('summarized')) base.push('--thinking-display', 'summarized'); } catch {} }
   // What subagents write and think, shown inside their Agent step (CLIs that have the flag).
   if (o.subagentText !== false) { try { if ((await getFlags()).some(f => f.flag === '--forward-subagent-text')) base.push('--forward-subagent-text'); } catch {} }
+  // Permission prompts: print mode has nobody to ask, so the CLI hands each prompt to this tool
+  // of the built-in MCP server and the chat asks the user (mcp/permissionTools.js). The name is
+  // routes.js's, never the request body's. The CLI's --help does not list the option.
+  if (extras && extras.permissionPromptTool && extras.mcpServers) {
+    if (!PROMPT_TOOL_RE.test(extras.permissionPromptTool)) throw new Error('bad permission prompt tool');
+    base.push('--permission-prompt-tool', extras.permissionPromptTool);
+  }
   const built = await settingArgs(o, extras);
   return { args: [...base, ...built.args], env: built.env, tempFiles: built.tempFiles };
 }

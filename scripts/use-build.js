@@ -157,7 +157,8 @@ function installLive() {
 // ---------- restart ----------
 
 /** The main process of a running install: its binary lives in one of our folders. */
-function runningPid() {
+function runningPids() {
+  const pids = [];
   const roots = [LINK, TREES.local, TREES.live].map(p => { try { return fs.realpathSync(p); } catch { return null; } }).filter(Boolean);
   for (const name of fs.readdirSync('/proc')) {
     if (!/^\d+$/.test(name)) continue;
@@ -168,21 +169,26 @@ function runningPid() {
       // Helpers (--type=), the MCP bridge (--mcp) and agent turns (--agent-turn) are not the app.
       const argv = fs.readFileSync(`/proc/${name}/cmdline`, 'utf8').replace(/\0/g, ' ');
       if (/ --(type=|mcp( |$)|agent-turn( |$))/.test(argv)) continue;
-      return Number(name);
+      pids.push(Number(name));
     } catch {}
   }
-  return 0;
+  return pids;
 }
+const runningPid = () => runningPids()[0] || 0;
 
-/** The command the desktop entry starts Prompter with, so the restart keeps its flags. */
+/**
+ * The command that starts Prompter: always the launcher behind the symlink, with the flags the
+ * desktop entry uses. The entry's own program is not used: the app writes the folder it runs from
+ * there, which is the build that is being replaced.
+ */
 function launchArgv() {
-  const fallback = [path.join(LINK, 'prompter')];
+  const launcher = path.join(LINK, 'prompter');
   try {
     const entry = fs.readFileSync(path.join(os.homedir(), '.local', 'share', 'applications', 'prompter.desktop'), 'utf8');
     const exec = (entry.match(/^Exec=(.*)$/m) || [])[1];
     const argv = exec ? exec.split(/\s+/).filter(a => a && !/^%[a-zA-Z]$/.test(a)) : [];
-    return argv.length && lstat(argv[0]) ? argv : fallback;
-  } catch { return fallback; }
+    return [launcher, ...argv.slice(1).filter(a => a.startsWith('--'))];
+  } catch { return [launcher]; }
 }
 
 function readEndpoint() { try { return JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'mcp-endpoint.json'), 'utf8')); } catch { return null; } }
@@ -194,10 +200,11 @@ function sleep(ms) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0
  * started from inside the app that is being restarted.
  */
 function restart() {
-  const pid = runningPid();
+  // Every running copy is stopped, from either build, so exactly one window is left afterwards.
+  const pids = runningPids(), pid = pids[0] || 0;
   if (!pid && !flag('start')) { log('Prompter is not running; it starts from the chosen build next time.'); return; }
   const quote = s => `'${String(s).replace(/'/g, `'\\''`)}'`;
-  const stop = pid ? `kill -TERM ${pid} 2>/dev/null; i=0; while kill -0 ${pid} 2>/dev/null; do i=$((i+1)); [ $i -gt 100 ] && kill -KILL ${pid}; sleep 0.2; done; ` : '';
+  const stop = pids.map(p => `kill -TERM ${p} 2>/dev/null; i=0; while kill -0 ${p} 2>/dev/null; do i=$((i+1)); [ $i -gt 100 ] && kill -KILL ${p}; sleep 0.2; done; `).join('');
   const script = `${stop}exec ${launchArgv().map(quote).join(' ')}`;
   const unit = `prompter-${Date.now()}`;
   if (has('systemd-run')) {
@@ -210,7 +217,11 @@ function restart() {
   for (let i = 0; i < 150; i++) {
     sleep(200);
     const ep = readEndpoint();
-    if (ep && ep.pid && ep.pid !== pid && lstat(`/proc/${ep.pid}`)) { log(`Prompter restarted (version ${ep.version}, pid ${ep.pid}).`); return; }
+    if (ep && ep.pid && !pids.includes(ep.pid) && lstat(`/proc/${ep.pid}`)) {
+      // Say which build really came up, read from the new process itself.
+      let from = ''; try { const dir = path.dirname(fs.readlinkSync(`/proc/${ep.pid}/exe`)); from = dir === fs.realpathSync(TREES.local) ? 'local build, ' : dir === fs.realpathSync(TREES.live) ? 'live build, ' : `${dir}, `; } catch {}
+      log(`Prompter restarted (${from}version ${ep.version}, pid ${ep.pid}).`); return;
+    }
   }
   die('Prompter did not come back within 30 seconds. Start it by hand and check its log.');
 }

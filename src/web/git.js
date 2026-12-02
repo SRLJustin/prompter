@@ -455,11 +455,14 @@ const GIT = (() => {
     if (G.mode !== 'git' || !A || (A.gh && (A.accounts || []).length)) return;
     const bar = document.createElement('div');
     bar.className = 'signinbar gsignin';
+    // How this computer would install gh (src/server/install.js), asked once it turns out to be missing.
+    if (!A.gh && G.ghInstall === undefined) { G.ghInstall = null; getJSON('/api/install/gh').then(i => { G.ghInstall = i; ghBanner(); }).catch(() => {}); }
+    const how = !A.gh && G.ghInstall && G.ghInstall.methods.length ? G.ghInstall.methods[0] : null;
     bar.innerHTML = !A.gh
-      ? `${icon('terminal')}<span class="t"><b>GitHub CLI (gh) is not installed.</b> Install it to sign in, see pull requests and Actions.</span><a class="pill" href="https://cli.github.com/" target="_blank" rel="noopener">Get gh</a>`
+      ? `${icon('terminal')}<span class="t"><b>GitHub CLI (gh) is not installed.</b> Install it to sign in, see pull requests and Actions.</span>${how ? `<button class="pill primary" title="${esc('Runs in a terminal you can watch:\n' + how.command)}">${icon('download')}Install gh</button>` : '<a class="pill" href="https://cli.github.com/" target="_blank" rel="noopener">Get gh</a>'}`
       : `${icon('login')}<span class="t"><b>You are not signed in to GitHub.</b> Sign in to push, pull, see pull requests and Actions. Your browser opens to finish.</span><button class="pill primary">${icon('login')}Sign in to GitHub</button>`;
     const b = bar.querySelector('button');
-    if (b) b.onclick = () => addAccount('github.com');
+    if (b) b.onclick = () => (A.gh ? addAccount('github.com') : installTool('gh', null, { then: () => { G.ghInstall = undefined; loadAccounts(true); } }));
     main.prepend(bar);
   }
   { let last = 0; addEventListener('focus', () => { if (G.mode === 'git' && G.accounts && !(G.accounts.accounts || []).length && Date.now() - last > 5000) { last = Date.now(); loadAccounts(true); } }); }

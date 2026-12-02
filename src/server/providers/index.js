@@ -64,6 +64,7 @@
  * @property {string} input                Written to stdin, then stdin is closed.
  * @property {string[]} displayArgs        Args shown to the user (long values shortened).
  * @property {() => void} [cleanup]       Called once the process has exited (e.g. remove temp files).
+ * @property {(sessionId:string) => void} [onSession]  Called when a new session's id is first reported.
  */
 
 /**
@@ -129,12 +130,13 @@
  * @property {(h:any) => Object} [sessionPrompt]
  * @property {(h:any, id:string, o:{refresh?:boolean}) => Promise<{data:Object, rateLimit?:RateLimitSnapshot}>} [sessionUsage]
  * @property {(h:any, id:string, title:string) => void} [renameSession]
+ * @property {(h:any, id:string) => Promise<void>} [autoTitle]  After a turn: give a session nobody named a short generated name.
  * @property {(h:any) => string} [trashSession]             Returns where the transcript went.
  * @property {(id:string, from:string, to:string) => string} [restoreSession]  Undo trashSession (from = trashed path, to = original).
  * @property {(h:any, o:{atUuid?:string, title?:string}) => {sessionId:string}} [forkSession]  Copy a session, optionally only up to one message.
  * @property {(h:any, format:'md'|'jsonl') => {text:string, type:string, ext:string}} [exportSession]
  * @property {(h:any) => string} [sessionFile]               Transcript path, for "show in folder".
- * @property {(opts:Object, extras?:{ mcpServers?:Object }) => Promise<TurnSpec>} buildTurn  extras.mcpServers: Prompter's built-in MCP server (capability `mcp`), see docs/MCP.md.
+ * @property {(opts:Object, extras?:{ mcpServers?:Object, permissionPromptTool?:string }) => Promise<TurnSpec>} buildTurn  extras.mcpServers: Prompter's built-in MCP server (capability `mcp`), see docs/MCP.md. extras.permissionPromptTool: the MCP tool that answers the CLI's permission prompts (capability `permissionPrompts`).
  * @property {() => (line:string) => ParsedLine} createTurnParser
  * @property {(o:{kind?:string, sessionId?:string, cwd?:string, opts:Object, mcpServers?:Object}) => Promise<{command:Command, env:Object, displayArgs:string[]|null, authChange?:boolean, cleanup?:() => void}>} [buildTerminal]
  * @property {(dir:string) => boolean} [trustFolder]

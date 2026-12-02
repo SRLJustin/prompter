@@ -23,6 +23,22 @@ There is no HTTP endpoint. The MCP server lives in the app's main process and li
 | `git_repos` | `query?` | Repositories in the Git view: path, name, GitHub owner, branch, ahead/behind, favourite. Read-only. |
 | `git_status`, `git_log` | `repo?`, `limit?` (log) | Working tree status, or recent commits of the current branch. Read-only; `repo` defaults to the session folder, and a session only sees repositories inside (or containing) its folder. |
 
+### Wake-ups (`wake_*`)
+
+A chat turn ends when the agent stops, so an agent that has to wait for something (a CI run, a deploy, a long build) would have to sleep in a command or leave it to you. With these tools it sets a wake-up, ends its turn, and the session gets a message when the wake-up fires. Only a session's own agent has them, for its own session.
+
+| Tool | Arguments | What it does |
+| --- | --- | --- |
+| `wake_after` | `seconds` (5 to 7 days), `reason`, `prompt?` | Wakes the session after the delay. |
+| `wake_when_done` | `command`, `reason`, `prompt?`, `timeout_minutes?` (default 60, at most 1440) | Starts the command in the background in the session folder (`sh -c`, PowerShell on Windows; no terminal, no input) and wakes the session when it ends, with its exit code and the end of its output. For example `gh run watch 123456 --exit-status`, `gh pr checks 12 --watch`, or `until curl -sf https://host/health; do sleep 15; done`. |
+| `wake_list` | | What the session is waiting for. |
+| `wake_cancel` | `id` | Cancels one; a command it was waiting for is stopped. |
+
+- **What you see.** Each wake-up is a line above the message box: what the agent said it is waiting for, when it wakes or how long the command has run, and a button to cancel it. The sidebar marks the session with a clock.
+- **When it fires** the session gets a message like one you queued: sent at once when the session is idle, after the current reply otherwise. The chat shows it as "Woke up: (reason)" with the command and output behind it. The turn runs with the model and permission mode of the turn that set the wake-up.
+- **Restarts.** Wake-ups are saved in `<dataDir>/wakes.json`. After Prompter restarts, a timer that came due meanwhile fires at once, and a command is started again, so the tool asks for commands that only wait or check.
+- **Limits.** Ten per session. `wake_when_done` runs a command unattended, so the agent's permission mode applies to it as to any tool that runs commands; the built-in agent only has it in Full access.
+
 ### Prompter's own window (`app_*`)
 
 | Tool | Arguments | What it does |
@@ -54,11 +70,30 @@ For every caller, the input tools refuse while the window is hidden to the tray 
 
 Terminal tools only reach shells opened through `terminal_open` / `terminal_run` in the session's folder (or below it): never a shell the user opened in the terminal pane, the agent's own Terminal view or a sign-in terminal. Each chat turn is a new process, so `terminal_run` without `id` reuses the newest such shell in the session folder.
 
+### Permission prompts (`approve`)
+
+A chat turn is `claude -p`, and print mode has nobody to ask: on its own the CLI denies every tool call it would have prompted for. Prompter therefore starts Claude Code chat turns with `--permission-prompt-tool mcp__prompter__approve`, and the CLI calls the server's `approve` tool whenever it would prompt, in every permission mode (a mode that never prompts, like Bypass, never calls it). The tool is not for the model: the CLI keeps it out of the model's tool list, and the server lists and runs it only for the chat turn it was started for.
+
+| | |
+| --- | --- |
+| The CLI sends | `{ "tool_name": "Bash", "input": { "command": "...", "description": "..." }, "tool_use_id": "toolu_..." }` (no permission suggestions) |
+| The tool answers | One text content holding JSON: `{ "behavior": "allow", "updatedInput": <the input, unchanged> }`, the same with `"updatedPermissions": [{ "type": "addRules", "rules": [{ "toolName": "Bash", "ruleContent": "curl:*" }], "behavior": "allow", "destination": "localSettings" }]` for Always allow, or `{ "behavior": "deny", "message": "..." }` |
+
+While the tool waits, the reply shows a card with the tool, what it wants to do (the command, the diff, the URL, else the raw input) and **Allow once**, **Always allow in this folder** and **Deny** with an optional reason for the model. The turn waits as long as the answer takes, and other tool calls of the turn are not held back. A window that opens the session later shows the card (or, once answered, its outcome); a session that is not in view gets a toast, a dot in the sidebar and, when the window is not focused, a system notification.
+
+- **Questions.** When the model asks you something with Claude Code's `AskUserQuestion` tool, the CLI sends that call here too. The card then shows the questions themselves: each with its options to click and a field for an answer of your own. One single-choice question is answered by the click; several questions are shown one at a time with **Previous** and **Next**, and **Send** on the last one. An option's `preview` shows beside the options while it is picked or pointed at. The tool answers `{ "behavior": "allow", "updatedInput": { ...input, "answers": { "<question>": "<label>" } } }` (several labels joined with `, `), which is where the CLI reads the answers from. **Skip** denies the call with a message telling the model to carry on with its best judgment.
+- **Always allow** adds a rule to `.claude/settings.local.json` in the session folder, as the CLI's own "don't ask again" does, so the CLI stops asking for matching calls there in every later turn and in the terminal. Prompter builds the rule and shows it on the card: a command prefix for `Bash` / `PowerShell` (`Bash(curl:*)`, with the subcommand for `git`, `npm` and the like: `Bash(git push:*)`; only the exact command line for `sudo`, shells, interpreters and compound commands), the host for `WebFetch` (`WebFetch(domain:example.com)`), the tool for `WebSearch` and MCP tools. File tools get no such button: use the Accept edits mode.
+- **Denied without an answer.** Stopping the turn, the turn ending and quitting Prompter deny every prompt still waiting, each with a message saying which. If the bridge loses its connection to Prompter (a restart), the CLI gets an error for the call and does not run the tool; a turn that outlives a restart has no built-in tools any more, so its later prompts end the same way.
+- **Without the built-in tools** (Settings, Built-in tools off, or the socket failed to open) there is nothing to ask through, and the CLI denies what it would have prompted for.
+- The window answers through `POST /api/run/<runId>/permission` with `{ id, allow, always?, message? }`. Only a prompt still waiting in that run is accepted, and the rule is the one the server offered with the prompt, never one from the request.
+- Agents started by `agent_run` get no built-in tools, so they are never asked: they keep to their read-only or edit mode.
+- Other providers' chat turns do not use it.
+
 ## How it is injected
 
 1. At startup the app opens its MCP socket ([`src/server/mcp/socket.js`](../src/server/mcp/socket.js)) and writes `<data dir>/mcp-endpoint.json` (mode 0600): the socket path and an **app token**, random per app process. Both are removed when Prompter quits.
 2. For every chat turn (`claude -p ...`) and every Terminal view (`claude [--resume <id>]`), the back end creates a **grant**: a fresh random token tied to that process's working folder. Sign-in and sign-out terminals get none.
-3. The provider adds the server to the command line. The Claude Code provider writes `{"mcpServers":{"prompter":{"type":"stdio","command":"<Prompter executable>","args":["--no-sandbox","--mcp"],"env":{"PROMPTER_MCP_SOCKET":"<socket>","PROMPTER_MCP_TOKEN":"<grant token>"}}}}` to a temp file (mode 0600) and passes `--mcp-config=<file>` (`--no-sandbox` only on Linux, and the app folder before `--mcp` when running from source). It does **not** pass `--strict-mcp-config`, so the user's own MCP servers keep working.
+3. The provider adds the server to the command line (and, for a chat turn, `--permission-prompt-tool mcp__prompter__approve`; the grant is then tied to that turn's run). The Claude Code provider writes `{"mcpServers":{"prompter":{"type":"stdio","command":"<Prompter executable>","args":["--no-sandbox","--mcp"],"env":{"PROMPTER_MCP_SOCKET":"<socket>","PROMPTER_MCP_TOKEN":"<grant token>"}}}}` to a temp file (mode 0600) and passes `--mcp-config=<file>` (`--no-sandbox` only on Linux, and the app folder before `--mcp` when running from source). It does **not** pass `--strict-mcp-config`, so the user's own MCP servers keep working.
 4. The CLI starts the bridge, which connects to the socket, authenticates with the grant token and copies JSON-RPC lines both ways.
 5. When the CLI process exits, the temp file is deleted and the grant is revoked; the token stops working. Files still in use when Prompter quits are deleted on exit; any left behind by a crash (their tokens died with that Prompter) are swept after 24 hours, the next time a run starts.
 
@@ -101,11 +136,11 @@ Settings > Prompter > **Built-in tools**. When off, new chat turns and Terminal 
 
 ## Protocol
 
-Implemented directly in [`src/server/mcp/`](../src/server/mcp/) rather than with `@modelcontextprotocol/sdk`: `protocol.js` (JSON-RPC 2.0 with `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`), `socket.js` (the socket and its authentication), `client.js` (the client side, used by the bridge and tests), `index.js` (grants, the app token, UI events), `tools.js` (browser, terminal and notify tools), `appTools.js` (the `app_*` tools), and [`../git/mcpTools.js`](../src/server/git/mcpTools.js) (read-only git tools). Prompter needs only the tools subset, and the project avoids runtime dependencies.
+Implemented directly in [`src/server/mcp/`](../src/server/mcp/) rather than with `@modelcontextprotocol/sdk`: `protocol.js` (JSON-RPC 2.0 with `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`), `socket.js` (the socket and its authentication), `client.js` (the client side, used by the bridge and tests), `index.js` (grants, the app token, UI events), `tools.js` (browser, terminal and notify tools), `appTools.js` (the `app_*` tools), `permissionTools.js` (`approve`), and [`../git/mcpTools.js`](../src/server/git/mcpTools.js) (read-only git tools). Prompter needs only the tools subset, and the project avoids runtime dependencies.
 
 - Transport: newline-delimited JSON, as in MCP's stdio transport. On the socket the first line must be `{"prompter-auth":"<token>"}`, answered `{"prompter-auth":"ok"}` or with a denial and a closed connection (nothing the client sent after the refused line is read, so one connection gets one try); a client that sends nothing for 5 seconds is disconnected. The bridge does this step, so MCP clients only see standard stdio MCP.
 - Protocol versions `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05`: a client asking for one of them gets it, any other request gets `2025-11-25`.
-- JSON-RPC batches (2025-03-26) are accepted, up to 50 messages, handled one after another. Messages from one client are handled in order.
+- JSON-RPC batches (2025-03-26) are accepted, up to 50 messages, handled one after another. Messages from one client are handled in order, except a call to `approve`, which waits for a person and is answered whenever it is ready.
 - Unknown methods answer `-32601`, unknown tools and malformed `params` `-32602`, bad JSON `-32700`. Invalid tool *arguments* and failures come back as a tool result with `isError: true`, so the model can read the message and correct itself.
 
 The desktop side of the browser tools is [`electron/mcp-bridge.js`](../electron/mcp-bridge.js) and of the `app_*` tools [`electron/appControl.js`](../electron/appControl.js), passed to the back end as `platformHooks.browser(op, args)` and `platformHooks.app(op, args)`: direct function calls in the Electron main process. Terminal tabs, notifications and the toasts for `app_*` input actions reach the UI over the window's IPC event stream `/api/mcp/events`, which `src/web/panes.js` listens to (and reopens by itself if it ends, like an EventSource).
@@ -122,8 +157,9 @@ The desktop side of the browser tools is [`electron/mcp-bridge.js`](../electron/
 - **Visible.** Tools act on the panes and the window the user sees and bring them forward; nothing runs hidden.
 - **`app_*` input tools act as the user, so only you hand them out.** They can press anything in Prompter's UI, so they are not confined to a folder. Only the app token (MCP clients you connect) gets them; session agents get them only with the **Let session agents control the Prompter window** setting on, and even then never inside a terminal. They refuse while the window is hidden or minimized and announce every action with a toast. Session agents' `app_dom` leaves terminal contents out. All `app_*` tools run only Prompter's own UI code (element lookup and the outline run in Prompter's page, never in a browser-pane page), password fields are never read, and they are part of the Built-in tools setting; turn it off to remove them.
 - **Same-user boundary.** The socket and endpoint file keep out other users and web pages. A program running as you can read the endpoint file, as it can read everything else you own; the per-folder limits above keep agents from wandering by accident, they are not a wall against your own processes.
+- **`approve` belongs to one chat turn.** It only runs for a grant that the back end tied to a chat turn, and it asks in that turn only; the app token and Terminal view grants don't have it. What it shows comes from a model, so the window escapes all of it, and the answer route takes nothing but allow or deny, the Always flag and a one-line reason.
 
-These tools give the agent little it couldn't already do through its own shell tools; they make the work visible in Prompter's panes. The agent's own permission settings still apply to them (for example, in `-p` mode a tool must be allowed before it runs, as with any MCP tool).
+These tools give the agent little it couldn't already do through its own shell tools; they make the work visible in Prompter's panes. The agent's own permission settings still apply to them, as to any MCP tool: a tool that is not allowed asks first, in a chat turn through the card described under [Permission prompts](#permission-prompts-approve) (without the built-in tools a `-p` turn can't ask, and the CLI denies it).
 
 ## Trying it by hand
 

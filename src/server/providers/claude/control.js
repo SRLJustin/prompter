@@ -1,6 +1,7 @@
 'use strict';
 // CLI control channel: a short-lived `claude -p --input-format stream-json` process answering
-// control requests (initialize, get_context_usage, get_usage). Nothing is sent to the model.
+// control requests (initialize, get_context_usage, get_usage, generate_session_title). Only
+// generate_session_title sends anything to a model: the first prompt, to the CLI's title model.
 
 const fs = require('fs');
 const os = require('os');

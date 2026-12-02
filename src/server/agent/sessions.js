@@ -6,7 +6,8 @@
 // Records:
 //   { t: 'meta', id, provider, cwd, createdAt }
 //   { t: 'title', title }                         a rename; the last one wins
-//   { t: 'system', custom, append }               the session's instructions from here on (./turn.js)
+//   { t: 'aititle', title }                       a name the model gave; shown until a rename
+//   { t: 'system', set, custom, append }          the session's instructions from here on (./turn.js)
 //   { t: 'msg', uuid, ts, m, model?, usage?, err? }
 // `m` is the message exactly as the chat completions API takes it back: { role: 'user', content },
 // { role: 'assistant', content, tool_calls?, reasoning? } or { role: 'tool', tool_call_id, content }.
@@ -82,23 +83,31 @@ function sessionMeta(file) {
   const st = fs.statSync(file);
   const c = metaCache.get(file);
   if (c && c.mtimeMs === st.mtimeMs && c.size === st.size) return c.meta;
-  let id = path.basename(file, '.jsonl'), cwd = null, provider = null, title = null, first = null, model = null, usage = null, lastAt = null, n = 0;
+  let id = path.basename(file, '.jsonl'), cwd = null, provider = null, title = null, aiTitle = null, first = null, reply = null, model = null, usage = null, lastAt = null, n = 0;
   for (const r of readRecords(file)) {
     if (r.t === 'meta') { cwd = r.cwd || cwd; provider = r.provider || provider; id = r.id || id; }
     else if (r.t === 'title' && r.title) title = r.title;
+    else if (r.t === 'aititle' && r.title) aiTitle = r.title;
     else if (r.t === 'msg' && r.m) {
       n++;
       if (!first && r.m.role === 'user') first = textOf(r.m.content);
-      if (r.m.role === 'assistant') { model = r.model || model; usage = r.usage || usage; lastAt = r.ts || lastAt; }
+      if (r.m.role === 'assistant') { model = r.model || model; usage = r.usage || usage; lastAt = r.ts || lastAt; if (!reply) reply = textOf(r.m.content); }
     }
   }
-  const clean = String(title || first || 'New session').replace(/\s+/g, ' ').trim();
+  const named = title || aiTitle;
+  const clean = String(named || first || 'New session').replace(/\s+/g, ' ').trim();
   const meta = {
-    id, cwd, provider, title: clean.length > 80 && !title ? clean.slice(0, 80) + '...' : clean, model, mtime: st.mtimeMs, size: st.size, empty: n === 0,
+    id, cwd, provider, title: clean.length > 80 && !named ? clean.slice(0, 80) + '...' : clean, model, mtime: st.mtimeMs, size: st.size, empty: n === 0,
     contextTokens: usage ? (usage.input_tokens || 0) + (usage.cache_read_input_tokens || 0) + (usage.output_tokens || 0) : null, lastApiAt: lastAt,
   };
-  metaCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, meta });
+  metaCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, meta, untitled: named || !first ? null : { prompt: first, reply: reply || '', model } });
   return meta;
+}
+/** { prompt, reply, model } of a session nobody has named yet (first message and first answer), else null. */
+function untitled(file) {
+  sessionMeta(file);
+  const c = metaCache.get(file);
+  return (c && c.untitled) || null;
 }
 
 function listSessions(dir, limit) {
@@ -155,4 +164,4 @@ function restore(from, to, trashDir, dir) {
   return to;
 }
 
-module.exports = { ID_RE, sessionsDir, fileFor, readRecords, append, create, msgRecord, apiMessages, displayMessage, transcript, sessionMeta, listSessions, findSession, fork, trash, restore, textOf, parseArgs };
+module.exports = { ID_RE, sessionsDir, fileFor, readRecords, append, create, msgRecord, apiMessages, displayMessage, transcript, sessionMeta, untitled, listSessions, findSession, fork, trash, restore, textOf, parseArgs };

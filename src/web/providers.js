@@ -7,11 +7,14 @@
 // API keys go to the back end once and are never sent back: the card only knows that one is set.
 
 (function () {
-  const PS = { list: [], defaultProvider: null, open: new Set(), status: {}, loading: new Set(), models: {} };
+  const PS = { list: [], defaultProvider: null, open: new Set(), status: {}, loading: new Set(), models: {}, tools: [], method: {} };
 
+  async function loadTools() { try { PS.tools = (await getJSON('/api/install')).tools || []; } catch {} }
   async function load() {
+    const tools = loadTools();
     try { const r = await getJSON('/api/providers'); PS.list = r.providers; PS.defaultProvider = r.defaultProvider; }
     catch (e) { PS.error = e.message; }
+    await tools;
   }
   const byId = id => PS.list.find(p => p.id === id);
   const dot = () => ` ${GL.dot} `;
@@ -34,13 +37,44 @@
     if (p.kind === 'api') {
       const st = s.status || {};
       html += line(!!st.ok, st.ok ? `Connected to <code>${esc(st.baseUrl)}</code>${dot()}${st.models} model${st.models === 1 ? '' : 's'} listed` : esc(st.error || 'Not reachable') + (st.baseUrl ? ` <span class="note">(${esc(st.baseUrl)})</span>` : ''));
+      // A local server (Ollama, LM Studio) that does not answer: not installed, or not started.
+      const i = s.install;
+      if (i && !st.ok) html += i.installed ? `<div class="note">${esc(i.label)} is installed but its server is not answering. Start ${esc(i.label)}, then check again.${i.after ? ' ' + esc(i.after.replace(/`/g, '')) : ''}</div>` : installHtml(i);
+      else if (i && i.installed && st.ok && !st.models && i.after) html += `<div class="note">No models yet. ${esc(i.after.replace(/`/g, '').replace(/^Then d/, 'D'))}</div>`;
     } else {
       const d = s.detect || {};
-      html += line(!!d.installed, d.installed ? `Installed${d.version ? dot() + esc(d.version) : ''} <span class="note">${esc(tilde(d.path || ''))}</span>` : esc(d.error || 'Not installed'));
+      html += line(!!d.installed, d.installed ? `Installed${d.version ? dot() + esc(d.version) : ''} <span class="note">${esc(tilde(d.path || ''))}</span>` : s.install && !d.error?.includes('ENOENT') && /not found/i.test(d.error || '') ? 'Not installed' : esc(d.error || 'Not installed'));
       const a = s.auth?.json;
       if (d.installed && p.capabilities.auth) html += line(!!a && a.loggedIn !== false, a && a.loggedIn !== false ? esc([a.email || 'Signed in', a.authMethod, a.subscriptionType].filter(Boolean).join(dot())) : 'Not signed in');
+      if (!d.installed) html += installHtml(s.install);
     }
     return html;
+  }
+  // Tools that are not providers: what the Git view and the npm installs above need.
+  function toolHtml(t) {
+    const state = t.installed ? `<span class="mstat ok">${GL.check}</span><span class="note">${esc(t.version || 'Installed')}</span>` : '';
+    return `<div class="prov ptool ${t.installed ? '' : 'missing'}" data-tool="${esc(t.id)}">
+      <div class="provhead"><div class="provname"><b>${esc(t.label)}</b><small title="${esc(t.installed ? t.path || '' : '')}">${esc(t.what || '')}</small></div>${state}</div>
+      ${t.installed ? '' : `<div class="provbody">${installHtml(t)}</div>`}
+    </div>`;
+  }
+  function toolsHtml() {
+    const list = PS.tools.filter(t => t.what);
+    return list.length ? `<div class="provgroup" id="provTools"><div class="provgh">Other tools <span>what the Git view and the installs above use</span><button class="linkbtn" data-toolscheck="1">Check again</button></div>${list.map(toolHtml).join('')}</div>` : '';
+  }
+  // A missing tool: the button that installs it and the exact command that runs (the back end's
+  // own list, src/server/install.js), or where to get it when this computer has no way to.
+  function installHtml(i) {
+    if (!i || i.installed) return '';
+    const ms = i.methods || [];
+    if (!ms.length) {
+      if (i.needs) return `<div class="pinstall"><button class="pill primary" data-install="${esc(i.needs.id)}">${icon('download')}Install ${esc(i.needs.label)}</button><div class="note">${esc(i.label)} is installed with npm, which comes with ${esc(i.needs.label)}. Install that first, then check again.</div></div>`;
+      return `<div class="pinstall"><div class="note">Prompter has no automatic install for ${esc(i.label)} on this computer. <a href="${esc(i.url)}" target="_blank" rel="noopener">Get it from ${esc(i.url.replace(/^https?:\/\//, '').replace(/\/.*$/, ''))}</a>, then check again.</div></div>`;
+    }
+    const m = ms.find(x => x.id === PS.method[i.id]) || ms[0];
+    const pick = ms.length > 1 ? `<select class="fi" data-installm="${esc(i.id)}" aria-label="How to install ${esc(i.label)}">${ms.map(x => `<option value="${esc(x.id)}" ${x === m ? 'selected' : ''}>with ${esc(x.label)}</option>`).join('')}</select>` : '';
+    return `<div class="pinstall"><div class="acctrow"><button class="pill primary" data-install="${esc(i.id)}" data-method="${esc(m.id)}">${icon('download')}Install ${esc(i.label)}</button>${pick}</div>
+      <div class="note">Runs <code>${esc(m.command)}</code> in a terminal you can watch.${m.sudo ? ' It asks for your password to install system-wide.' : ''}${m.note ? ' ' + esc(m.note) : ''}</div></div>`;
   }
   function keyNote(p) {
     const k = p.key; if (!k) return '';
@@ -93,6 +127,7 @@
     const groups = [['Agent CLIs', 'run the CLI you installed, signed in with your own account or plan', PS.list.filter(p => p.kind !== 'api')], ['APIs and local models', "your own API key or a local server, through Prompter's built-in agent", PS.list.filter(p => p.kind === 'api')]];
     return `<section id="provSection"><h4>Providers <span>where your models come from. Sessions can use any provider that is on, and agents can hand work to each other</span></h4>
       ${groups.map(([t, d, list]) => `<div class="provgroup"><div class="provgh">${t} <span>${d}</span></div>${list.map(cardHtml).join('')}</div>`).join('')}
+      ${toolsHtml()}
       <form class="provadd" id="provAdd" autocomplete="off"><span class="note">Add an OpenAI-compatible endpoint</span><input class="fi" name="name" placeholder="Name" maxlength="40" aria-label="Endpoint name"><input class="fi mono" name="baseUrl" placeholder="https://host/v1" aria-label="Base URL" spellcheck="false"><button class="pill" type="submit">${icon('plus')}Add</button></form>
     </section>`;
   }
@@ -135,8 +170,20 @@
     confirmDialog({ title: `Sign out of ${p.displayName}?`, body: `Signs ${p.cliName} out on this computer (runs its own logout in a terminal).`, ok: 'Sign out', danger: true }).then(ok => { if (ok) go(); });
   }
 
+  /** A tool was installed (or an install ended): what is known about it is out of date. */
+  function forget(id) {
+    delete PS.status[id];
+    const onScreen = !!$('#provSection');
+    loadTools().then(() => { if (onScreen && $('#provSection')) redraw(); });
+    if (onScreen && byId(id)) check(id, true);
+  }
+
   document.addEventListener('click', async e => {
-    const card = e.target.closest('#provSection .prov'); if (!card) return;
+    // Install buttons (provider cards and the tools list) and the tools list's own "Check again".
+    const ins = e.target.closest('#provSection [data-install]');
+    if (ins) { installTool(ins.dataset.install, ins.dataset.method || null); return; }
+    if (e.target.closest('#provSection [data-toolscheck]')) { await loadTools(); redraw(); return; }
+    const card = e.target.closest('#provSection .prov:not(.ptool)'); if (!card) return;
     const id = card.dataset.prov, p = byId(id); if (!p) return;
     if (e.target.closest('[data-provon]')) return; // the change event handles it
     if (e.target.closest('[data-provopen]')) {
@@ -161,7 +208,10 @@
   });
   document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches?.('#provSection [data-pkey]')) { e.preventDefault(); e.target.closest('.prov').querySelector('[data-pkeysave]').click(); } });
   document.addEventListener('change', async e => {
-    const card = e.target.closest('#provSection .prov'); if (!card) return;
+    // Another way to install: show its command before anything runs.
+    const im = e.target.closest('#provSection [data-installm]');
+    if (im) { PS.method[im.dataset.installm] = im.value; const st = im.closest('.pstatus'), p = st && byId(st.id.replace(/^pstatus-/, '')); if (p) st.innerHTML = statusHtml(p); else redraw(); return; }
+    const card = e.target.closest('#provSection .prov:not(.ptool)'); if (!card) return;
     const id = card.dataset.prov, p = byId(id); if (!p) return;
     if (e.target.matches('[data-provon]')) {
       const on = e.target.checked;
@@ -191,5 +241,5 @@
     for (const p of PS.list) if (p.enabled && !PS.status[p.id] && !PS.loading.has(p.id)) check(p.id);
   }
 
-  window.ProvidersUI = { load, html, afterRender, auth, open: id => { PS.open.add(id); }, list: () => PS.list };
+  window.ProvidersUI = { load, html, afterRender, auth, forget, open: id => { PS.open.add(id); }, list: () => PS.list };
 })();

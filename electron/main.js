@@ -105,8 +105,14 @@ function windowIcon() {
 // sizes, and keeps Exec pointing at wherever this copy lives now.
 function registerLinuxDesktopEntry() {
   if (process.platform !== 'linux' || !app.isPackaged) return;
-  const exe = process.env.APPIMAGE || process.execPath.replace(/\.bin$/, '');
+  let exe = process.env.APPIMAGE || process.execPath.replace(/\.bin$/, '');
   if (exe.startsWith('/usr/') || exe.startsWith('/opt/')) return; // a package owns its entry
+  // A copy reached through a symlink next to it (Prompter -> Prompter-local, scripts/use-build.js)
+  // keeps Exec on the symlink, so the entry starts whichever build the symlink points at.
+  try {
+    const dir = path.dirname(exe), link = path.join(path.dirname(dir), 'Prompter');
+    if (!process.env.APPIMAGE && fs.lstatSync(link).isSymbolicLink() && fs.realpathSync(link) === dir) exe = path.join(link, path.basename(exe));
+  } catch {}
   try {
     const share = process.env.XDG_DATA_HOME || path.join(require('os').homedir(), '.local', 'share');
     const src = nativeImage.createFromPath(path.join(ROOT, 'build', 'icon.png'));

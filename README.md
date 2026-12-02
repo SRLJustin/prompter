@@ -33,7 +33,7 @@ Free and open source, for Windows, Linux and macOS.
 | Linux (ARM) | [AppImage](https://github.com/roe69/prompter/releases/latest/download/PrompterInstaller-arm64.AppImage), [.deb](https://github.com/roe69/prompter/releases/latest/download/PrompterInstaller-arm64.deb), [.rpm](https://github.com/roe69/prompter/releases/latest/download/PrompterInstaller-arm64.rpm), [.tar.gz](https://github.com/roe69/prompter/releases/latest/download/PrompterInstaller-arm64.tar.gz) |
 
 Prompter works with the [Claude Code](https://docs.claude.com/en/docs/claude-code)
-CLI out of the box; install it and sign in once. Other providers (Codex CLI
+CLI out of the box; install it (Prompter can do that for you) and sign in once. Other providers (Codex CLI
 with a ChatGPT plan, Gemini CLI, and OpenAI, DeepSeek, Ollama, OpenRouter or
 any OpenAI-compatible API with your own key) can be turned on in **Settings,
 Providers**; they are new and not confirmed working yet, so reports and fixes
@@ -43,8 +43,11 @@ Prompter and choose **Open**. More install help is in the [guide](docs/GUIDE.md#
 ## What you get
 
 - **Your own instructions.** The Instructions picker under the message box
-  sets the system prompt per session: Claude Code's default, a prompt captured
-  from the CLI or the Claude desktop app, or one you write. Add extra
+  sets the system prompt per session. Agents of every provider start under the
+  same provider-neutral set, with eight more to pick from (autonomous,
+  collaborative, plan first, code review, debugging and others), next to the
+  CLI's own default, a prompt captured from the CLI or the Claude desktop app,
+  or one you write. Add extra
   instructions on top of any of them, and view any captured prompt in full.
   Works in chat and terminal, and can change mid-session.
 

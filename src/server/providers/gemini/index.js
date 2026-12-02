@@ -16,7 +16,8 @@ const { createCli, cleanEnv, shortArgs } = require('../cli');
 const { exportMarkdown } = require('../claude/fork');
 const paths = require('./paths');
 const { createSessions, ID_RE } = require('./sessions');
-const { settingArgs, turnArgs, mcpDefaults, removeTempFiles, PERMISSION_MODES } = require('./args');
+const { settingArgs, turnArgs, mcpDefaults, systemPromptEnv, removeTempFiles, PERMISSION_MODES } = require('./args');
+const instructionSets = require('../../instructions');
 const { createTurnParser } = require('./stream');
 const models = require('./models');
 
@@ -31,11 +32,47 @@ module.exports = {
   create(ctx) {
     const config = () => { try { const c = ctx.config && ctx.config(); return c && typeof c === 'object' ? c : {}; } catch { return {}; } };
     const cli = createCli({
-      name: 'gemini', label: 'Gemini CLI', envVar: 'GEMINI_BIN', installHint: 'Install it with `npm i -g @google/gemini-cli`.',
+      name: 'gemini', label: 'Gemini CLI', envVar: 'GEMINI_BIN', installHint: 'Install it in Settings > Providers.',
       configured: () => { const b = config().bin; return typeof b === 'string' ? b : ''; },
     });
     const sessions = createSessions({ store: ctx.store, knownFolders: ctx.knownFolders, trashRoot: path.join(ctx.dataDir, 'trash') });
     let catalog = null;
+
+    // Instructions (src/server/instructions). The CLI takes a system prompt per run and keeps none
+    // with the session, so the choice a session was started with is remembered here and applied
+    // to every later run of it: state.gemini.instructions[sessionId] = { ins, append }.
+    const MAX_REMEMBERED = 500;
+    const remembered = () => { const g = ctx.store.state.gemini; return g && typeof g === 'object' && g.instructions && typeof g.instructions === 'object' ? g.instructions : {}; };
+    function remember(id, choice) {
+      if (typeof id !== 'string' || !ID_RE.test(id)) return;
+      const st = ctx.store.state;
+      if (!st.gemini || typeof st.gemini !== 'object') st.gemini = {};
+      if (!st.gemini.instructions || typeof st.gemini.instructions !== 'object') st.gemini.instructions = {};
+      const all = st.gemini.instructions;
+      delete all[id]; // re-added last: the oldest entries are the ones dropped
+      if (choice) all[id] = choice;
+      for (const k of Object.keys(all).slice(0, Math.max(0, Object.keys(all).length - MAX_REMEMBERED))) delete all[k];
+      ctx.store.save();
+    }
+    /** @returns {{ env: Object<string,string>, onSession: ((id:string) => void)|null }} */
+    function instructionEnv(opts, cwd, tempFiles) {
+      const o = opts && typeof opts === 'object' ? opts : {};
+      const sid = typeof o.sessionId === 'string' && ID_RE.test(o.sessionId) ? o.sessionId : null;
+      const sent = (o.instructions && typeof o.instructions === 'object') || (typeof o.appendSystemPrompt === 'string' && o.appendSystemPrompt.trim());
+      let choice = null;
+      if (sent) {
+        const ins = o.instructions && typeof o.instructions === 'object' ? o.instructions : null;
+        const append = typeof o.appendSystemPrompt === 'string' && o.appendSystemPrompt.length <= 200000 ? o.appendSystemPrompt.trim() : '';
+        choice = { ins: ins && ins.mode === 'set' ? { mode: 'set', id: String(ins.id) } : ins && ins.mode === 'custom' ? { mode: 'custom', text: String(ins.text || '') } : null, append };
+      } else if (sid) choice = remembered()[sid] || null;
+      if (!choice) return { env: {}, onSession: null };
+      // The CLI's own prompt can't be added to, only replaced: extra instructions need a set or custom text under them.
+      const base = instructionSets.resolve(choice.ins, { cwd, provider: 'Gemini CLI', model: typeof o.model === 'string' ? o.model : config().defaultModel });
+      const kept = base ? choice : null;
+      if (sent && sid) remember(sid, kept);
+      const env = base ? systemPromptEnv([base, choice.append].filter(Boolean).join('\n\n'), tempFiles) : {};
+      return { env, onSession: sent && !sid && kept ? id => remember(id, kept) : null };
+    }
 
     return {
       id: 'gemini',
@@ -47,7 +84,7 @@ module.exports = {
       vendor: 'Google',
       description: 'Runs your own gemini CLI, signed in with your Google account or a Gemini API key.',
       capabilities: {
-        terminal: true, models: true, auth: false, permissionModes: true, trash: true, restore: true, export: true,
+        terminal: true, models: true, auth: false, permissionModes: true, trash: true, restore: true, export: true, instructionSets: true,
         // Per run, through GEMINI_CLI_SYSTEM_DEFAULTS_PATH: see mcpDefaults in args.js for how and its limits.
         mcp: true,
       },
@@ -81,11 +118,11 @@ module.exports = {
       // ---- chat turns
       async buildTurn(opts, extras) {
         const built = turnArgs(opts, extras, config());
-        let command;
-        try { command = cli.commandFor(built.args); } catch (e) { removeTempFiles(built.tempFiles); throw e; }
         const cwd = (opts && typeof opts.cwd === 'string' && opts.cwd) || os.homedir();
+        let command, instr;
+        try { instr = instructionEnv(opts, cwd, built.tempFiles); command = cli.commandFor(built.args); } catch (e) { removeTempFiles(built.tempFiles); throw e; }
         sessions.rememberFolder(cwd);
-        return { command, env: cleanEnv(built.env), cwd, input: built.input, displayArgs: shortArgs(built.args), cleanup: () => removeTempFiles(built.tempFiles) };
+        return { command, env: cleanEnv({ ...built.env, ...instr.env }), cwd, input: built.input, displayArgs: shortArgs(built.args), cleanup: () => removeTempFiles(built.tempFiles), ...(instr.onSession ? { onSession: instr.onSession } : {}) };
       },
       createTurnParser,
 
@@ -95,9 +132,13 @@ module.exports = {
         if (kind && kind !== 'agent' && kind !== 'claude' && kind !== 'gemini') throw new Error('unknown terminal kind');
         const args = settingArgs({ ...(opts && typeof opts === 'object' ? opts : {}), sessionId }, config());
         const tempFiles = [];
-        const extraEnv = mcpServers ? mcpDefaults(mcpServers, tempFiles) : {};
-        let command;
-        try { command = cli.commandFor(args); } catch (e) { removeTempFiles(tempFiles); throw e; }
+        let command, extraEnv;
+        try {
+          extraEnv = mcpServers ? mcpDefaults(mcpServers, tempFiles) : {};
+          // A new session started in the terminal is not known here by id, so only this run gets the choice.
+          Object.assign(extraEnv, instructionEnv({ ...(opts && typeof opts === 'object' ? opts : {}), sessionId }, cwd || os.homedir(), tempFiles).env);
+          command = cli.commandFor(args);
+        } catch (e) { removeTempFiles(tempFiles); throw e; }
         if (cwd) sessions.rememberFolder(cwd);
         return { command, env: cleanEnv({ ...extraEnv, TERM: 'xterm-256color', COLORTERM: 'truecolor' }), displayArgs: shortArgs(args), authChange: false, cleanup: () => removeTempFiles(tempFiles) };
       },

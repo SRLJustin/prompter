@@ -14,10 +14,12 @@ const os = require('os');
 const path = require('path');
 const sessions = require('../../agent/sessions');
 const { MODES } = require('../../agent/tools');
-const { listModels: fetchModels } = require('../../agent/chat');
+const { listModels: fetchModels, streamChat } = require('../../agent/chat');
+const { cleanTitle, TITLE_PROMPT } = require('../title');
 const { exportMarkdown } = require('../claude/fork');
 const { cleanEnv } = require('../cli');
 const { checkBaseUrl } = require('../config');
+const instructionSets = require('../../instructions');
 
 const MODEL_RE = /^[A-Za-z0-9][\w.:\/@+-]{0,199}$/;
 const EFFORTS = ['low', 'medium', 'high'];
@@ -88,6 +90,7 @@ function createCompat(def, ctx) {
   }
   const extraHeaders = () => (def.id === 'openrouter' ? { 'HTTP-Referer': 'https://github.com/roe69/prompter', 'X-Title': 'Prompter' } : null);
 
+  const titleTries = new Map(); // sessionId -> generated-name attempts by this Prompter
   let modelCache = null; // { at, key, live: [{ id, ... }], error }
   async function liveModels(force) {
     const k = baseUrl() + '|' + (apiKey().source || '');
@@ -120,7 +123,7 @@ function createCompat(def, ctx) {
     keyUrl: def.keyUrl || null, keyless: !!def.keyless,
     capabilities: {
       terminal: false, models: true, modelProbe: false, costs: false, contextUsage: false, rateLimits: false, planLimits: false,
-      instructions: false, customInstructions: true, capturedPrompts: false, settingsFile: false, auth: false, apiKey: true, advancedFlags: false,
+      instructions: false, customInstructions: true, instructionSets: true, capturedPrompts: false, settingsFile: false, auth: false, apiKey: true, advancedFlags: false,
       effort: !!def.effort || !!def.custom, fastMode: false, permissionModes: true, folderTrust: false,
       rename: true, trash: true, restore: true, fork: true, export: true, mcp: true,
     },
@@ -154,6 +157,20 @@ function createCompat(def, ctx) {
     sessionMeta: h => sessions.sessionMeta(h),
     transcript(h) { return { meta: sessions.sessionMeta(h), messages: sessions.transcript(sessions.readRecords(h)), cost: null }; },
     renameSession(h, id, title) { sessions.append(h, { t: 'title', title }); },
+    // A short name from the session's own model once its first answer is in: one small request.
+    async autoTitle(h, id) {
+      const src = sessions.untitled(h);
+      const tries = titleTries.get(id) || 0;
+      if (!src || !src.model || tries >= 2) return;
+      titleTries.set(id, tries + 1);
+      const k = apiKey();
+      if (!k.key && !def.keyless && !def.custom) return;
+      const ask = `First message:\n${src.prompt.slice(0, 1000)}` + (src.reply ? `\n\nStart of the answer:\n${src.reply.slice(0, 500)}` : '');
+      const r = await streamChat({ baseUrl: baseUrl(), apiKey: k.key, extraHeaders: extraHeaders(), signal: AbortSignal.timeout(60000),
+        body: { model: src.model, messages: [{ role: 'system', content: TITLE_PROMPT }, { role: 'user', content: ask }] } });
+      const title = cleanTitle(r.content);
+      if (title && sessions.untitled(h)) sessions.append(h, { t: 'aititle', title });
+    },
     trashSession: h => sessions.trash(h, trashDir),
     restoreSession: (id, from, to) => sessions.restore(from, to, trashDir, dir),
     forkSession: (h, o) => sessions.fork(dir, h, o),
@@ -186,8 +203,10 @@ function createCompat(def, ctx) {
         apiKey: k.key || null,
         providerId: def.id, providerName: def.name, baseUrl: baseUrl(), model, permissionMode: mode,
         effort: provider.capabilities.effort && opts.effort ? opts.effort : null,
-        // custom = the user's own system prompt; fresh = back to the built-in one. Kept by the session.
-        instructions: opts.instructions && opts.instructions.mode === 'custom' && text(opts.instructions.text) ? { mode: 'custom', text: text(opts.instructions.text) } : opts.instructions && opts.instructions.mode === 'fresh' ? { mode: 'fresh' } : null,
+        // set = one of Prompter's instruction sets; custom = the user's own system prompt; fresh =
+        // back to the default set. Kept by the session.
+        instructions: opts.instructions && opts.instructions.mode === 'set' && instructionSets.has(opts.instructions.id) ? { mode: 'set', id: opts.instructions.id }
+          : opts.instructions && opts.instructions.mode === 'custom' && text(opts.instructions.text) ? { mode: 'custom', text: text(opts.instructions.text) } : opts.instructions && opts.instructions.mode === 'fresh' ? { mode: 'fresh' } : null,
         appendSystemPrompt: text(opts.appendSystemPrompt),
         mcpServers: extras.mcpServers || null,
         addDirs: Array.isArray(extras.addDirs) ? extras.addDirs.filter(d => typeof d === 'string' && path.isAbsolute(d)) : [],

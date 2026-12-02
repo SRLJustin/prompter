@@ -22,6 +22,7 @@ const limits = require('./limits');
 const { ensureTrusted } = require('./globalConfig');
 const settings = require('./settings');
 const { CONFIG_DIR } = require('./paths');
+const { cleanTitle } = require('../title');
 
 const shortArgs = args => args.map(a => a.length < 200 ? a : `<${a.length} chars>`);
 
@@ -35,6 +36,7 @@ module.exports = {
     const models = createModels(ctx.store, ctx.dataDir);
     const plan = createPlan(ctx.store);
     const usageCache = new Map(); // sessionId -> { mtimeMs, data }
+    const titleTries = new Map(); // sessionId -> generated-name attempts by this Prompter
 
     return {
       id: 'claude',
@@ -47,7 +49,7 @@ module.exports = {
         terminal: true, models: true, modelProbe: true, costs: true, contextUsage: true, rateLimits: true,
         instructions: true, capturedPrompts: true, settingsFile: true, auth: true, advancedFlags: true,
         effort: true, fastMode: true, permissionModes: true, folderTrust: true, rename: true, trash: true, planLimits: true,
-        fork: true, restore: true, export: true, mcp: true,
+        fork: true, restore: true, export: true, mcp: true, instructionSets: true, permissionPrompts: true,
       },
 
       async detect() {
@@ -89,6 +91,22 @@ module.exports = {
         return { data, rateLimit: usage ? limits.snapshot(limits.fromGetUsage(usage.rate_limits), 'get_usage') : null };
       },
       renameSession: (h, id, title) => transcripts.renameSession(h, id, title),
+      // The CLI names a session itself only when run interactively. For chat turns Prompter asks
+      // it for the name (one small request on the CLI's own title model) and records it the way
+      // the CLI would, so the CLI and other apps show the same name.
+      async autoTitle(h, id) {
+        const prompt = transcripts.untitledPrompt(h);
+        const tries = titleTries.get(id) || 0;
+        if (!prompt || tries >= 2) return;
+        titleTries.set(id, tries + 1);
+        const r = await claudeControl({ cwd: transcripts.sessionMeta(h).cwd, requests: [{ subtype: 'generate_session_title', description: prompt.slice(0, 1000), persist: false }] });
+        const title = cleanTitle(r.generate_session_title && r.generate_session_title.title);
+        if (!title || !transcripts.untitledPrompt(h)) return; // named in the meantime
+        const before = fs.statSync(h);
+        transcripts.setAiTitle(h, id, title);
+        // Keep the modified time, as sessionUsage does: the name is not activity.
+        try { fs.utimesSync(h, before.atime, before.mtime); } catch {}
+      },
       trashSession: h => transcripts.trashSession(h, path.join(ctx.dataDir, 'trash')),
       restoreSession: (id, from, to) => transcripts.restoreSession(id, from, to, path.join(ctx.dataDir, 'trash')),
       forkSession: (h, o) => forkSession(h, o),
