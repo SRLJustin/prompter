@@ -1,15 +1,32 @@
 # Provider interface reference
 
-A **provider** adapts one coding-agent CLI to Prompter's back end and UI. The interface is defined by JSDoc typedefs in [`src/server/providers/index.js`](../src/server/providers/index.js); this page explains each member and how the back end uses it. The Claude Code provider in [`src/server/providers/claude/`](../src/server/providers/claude/) is the reference implementation.
+A **provider** adapts one way of running a coding agent to Prompter's back end and UI. The interface is defined by JSDoc typedefs in [`src/server/providers/index.js`](../src/server/providers/index.js); this page explains each member and how the back end uses it.
 
-Only the Claude Code provider exists today. Providers for other agents (Codex CLI, Gemini CLI, Aider, OpenCode, ...) are very welcome; see [CONTRIBUTING.md](../CONTRIBUTING.md#adding-a-provider) for a walkthrough and a skeleton.
+There are two kinds:
+
+- **CLI providers** (`kind: 'cli'`) drive an agent CLI the user installed and signed in to. The Claude Code provider in [`src/server/providers/claude/`](../src/server/providers/claude/) is the reference implementation; [`codex/`](../src/server/providers/codex/) and [`gemini/`](../src/server/providers/gemini/) are smaller and closer to what a new CLI needs.
+- **API providers** (`kind: 'api'`) talk to an OpenAI-compatible API with the user's own key, through Prompter's built-in agent. They are all one implementation, [`compat/`](../src/server/providers/compat/index.js), instantiated per preset; see [API providers](#api-providers).
+
+Users turn providers on in **Settings, Providers**. Only Claude Code is on by default.
+
+## Status and what needs testing
+
+| Provider | Kind | Status |
+| --- | --- | --- |
+| Claude Code | CLI | Confirmed working. |
+| Codex CLI (`codex`) | CLI | Unconfirmed. Written against the CLI's source and docs (`codex exec --json`, rollout files), never run against a real install. Check: event mapping, resume, session listing, sign-in status, the MCP server override. |
+| Gemini CLI (`gemini`) | CLI | Unconfirmed. Written against the CLI's source and docs (`--output-format stream-json`, session files). Check: event mapping, resume, approval modes in headless runs, the built-in tools through `GEMINI_CLI_SYSTEM_DEFAULTS_PATH`. |
+| OpenAI, DeepSeek, Ollama, OpenRouter, Google AI Studio, xAI, Mistral, Groq, LM Studio, custom endpoints | API | Unconfirmed. The built-in agent is tested end to end against a stand-in API (`test/agent.test.js`), not against each service. Check: streaming, tool calls, thinking text, usage numbers, models that reject optional fields. |
+
+When a provider works end to end for you, set `confirmed: true` on it and say in the pull request what you tested (new session, resume, tools, stop, terminal view, sign-in). The UI labels everything else "unconfirmed".
 
 ## Rules every provider must follow
 
-- Launch only the user's own installed, unmodified CLI, signed in with the user's own account.
-- Never read, copy, store, proxy or transmit the CLI's credentials or tokens. Sign-in and sign-out go through the CLI's own commands, run in a terminal.
+- CLI providers launch only the user's own installed, unmodified CLI, signed in with the user's own account.
+- Never read, copy, store, proxy or transmit a CLI's credentials or tokens. Sign-in and sign-out go through the CLI's own commands, run in a terminal.
+- API providers use only the key the user gave Prompter for that service ([`config.js`](../src/server/providers/config.js)): send it only to that provider's base URL, and never return it to the window, log it or put it on a command line.
 - Run everything locally, for the one user of this machine.
-- Don't copy credential-like data into Prompter's data dir. (The Claude provider keeps its `settings.json` backups next to the original for this reason.)
+- Don't copy credential-like data into Prompter's data dir. (The Claude provider keeps its `settings.json` backups next to the original for this reason. API keys in `secrets.json` are the one exception: the user typed them into Prompter.)
 
 Pull requests that break these rules can't be merged.
 
@@ -17,19 +34,26 @@ Pull requests that break these rules can't be merged.
 
 ```js
 // src/server/providers/index.js
-const MODULES = [
+const CLI_MODULES = [
   require('./claude'),
+  require('./codex'),
+  require('./gemini'),
   require('./yourcli'), // add yours here
 ];
 ```
 
-`createProviders(ctx)` calls `create(ctx)` on every module once at server start and returns:
+`createProviders(ctx)` calls `create(ctx)` on every module once at server start, builds the API providers from `PRESETS` in `compat/index.js` and from the endpoints the user added, and returns:
 
 | Member | Meaning |
 | --- | --- |
-| `list` | All provider instances, in `MODULES` order. |
+| `list` | All provider instances, on or off: CLI modules in order, then API presets, then user-added endpoints. |
 | `get(id)` | Provider by id, or `null`. |
-| `default()` | The first provider. **All routes currently use this one**; see [Current limitations](#current-limitations). |
+| `enabled()` | The providers the user turned on. Only these are used for sessions and listed to the window. |
+| `forSession(id)` | The enabled provider that has this session, or `null`. Session routes use it, so session ids need no provider prefix (every provider so far uses UUIDs). |
+| `default()` | The provider for requests that name none: the user's default (`prefs.defaultProvider`) if it is on, else the first enabled one. |
+| `config` | Provider settings and API keys ([`config.js`](../src/server/providers/config.js)). |
+
+How a request finds its provider: a session route uses `forSession`; other routes take `?provider=<id>` (or `provider` in the body of `/api/send` and `/api/term` for a new session) and fall back to `default()`. A provider that is off answers 404.
 
 ## `ProviderModule`
 
@@ -47,6 +71,8 @@ What `src/server/providers/<id>/index.js` exports.
 | --- | --- |
 | `dataDir` | Prompter's writable data dir (the OS app-data folder, or `PROMPTER_DATA_DIR`). Put anything your provider must write here (e.g. `path.join(ctx.dataDir, 'trash')`), never next to the code: the packaged app is read-only. |
 | `store` | `{ state, save() }`. Prompter's persisted state (`<dataDir>/state.json`). Mutate `state`, then call `save()`. Prefer your own key (`state.<providerId>...`) for provider data. |
+| `config()` | This provider's settings from Settings, Providers (`state.providers[<id>]` without `enabled`), e.g. `{ bin, defaultModel, models }`; `{}` when nothing is set. Read it on every call, it changes while the app runs. |
+| `knownFolders()` | Folders the other providers' sessions use (for CLIs whose session files don't store the folder). |
 
 ## `Provider`: identity
 
@@ -55,7 +81,14 @@ What `src/server/providers/<id>/index.js` exports.
 | `id` | `string` | Same as the module id. |
 | `displayName` | `string` | Shown in the UI ("New session - runs your own `claude` CLI (Claude Code)"). |
 | `assistantName` | `string` | Input placeholder ("Message Claude..."). |
-| `cliName` | `string` | The command name, shown in the UI and used in "copy resume command". |
+| `cliName` | `string \| null` | The command name, shown in the UI and used in "copy resume command". `null` for API providers. |
+| `kind` | `'cli' \| 'api'` | Default `'cli'`. |
+| `confirmed` | `boolean` | Tested and known to work. Leave `false` for a new provider; the UI then labels it "unconfirmed". |
+| `vendor`, `description` | `string` | Shown on the provider's card in Settings. |
+| `permissionModes` | `PermissionMode[]` | The modes this provider offers in the message bar: `{ id, label, tiny, description, danger? }`. Reuse the ids `plan`, `acceptEdits` and `bypassPermissions` where they fit (delegated agents are started with `plan` or `defaultPermissionMode`); `danger` makes the UI confirm before switching. Absent means Claude Code's modes. |
+| `defaultPermissionMode` | `string` | The mode used, and sent, when the user picked none. |
+| `efforts` | `string[]` | Reasoning effort levels for the Effort control (capability `effort`). |
+| `settingsFields` | `SettingsField[]` | Rows on the provider's card: `{ key, label, type: 'text' \| 'model' \| 'list' \| 'secret', placeholder?, help? }`. Values are validated by the back end (`model` and `list` entries with `isValidModel`) and arrive in `ctx.config()`. `secret` is the API key field: it is stored by `config.js`, never in the settings. |
 | `capabilities` | `Object<string, boolean>` | Feature flags, sent to the UI in `/api/app`. |
 | `paths()` *(optional)* | `() => Object` | Paths shown in the UI, e.g. `{ configDir, settingsFile, settingsBackup }`. Not in the JSDoc typedef yet; `/api/app` calls it when present. |
 
@@ -81,6 +114,10 @@ The Claude provider sets all of these to `true`:
 | `folderTrust` | Auto-trusting a folder before opening the CLI there | `trustFolder` |
 | `rename`, `trash` | Sidebar actions | `renameSession`, `trashSession` |
 | `mcp` | Prompter's built-in MCP server ([MCP.md](MCP.md)) is added to every agent process | `buildTurn(opts, extras)` and `buildTerminal({ ..., mcpServers })` receive `mcpServers` and pass it to the CLI |
+| `customInstructions` | A custom system prompt and extra instructions, without captured prompts (the built-in agent) | `buildTurn` options `instructions`, `appendSystemPrompt` |
+| `apiKey` | The provider takes an API key in Settings | a `secret` entry in `settingsFields` |
+
+The UI shows a control only when its flag is set, so a provider without a flag simply doesn't have that feature: no Effort row, no Instructions section, no Terminal view, no cost chip, no plan bars, no Advanced options.
 
 ## `Provider`: required members
 
@@ -156,7 +193,7 @@ UI events:
 | Event | Fields |
 | --- | --- |
 | `init` | `sessionId`, `model`, `cwd`, `permissionMode`, `fastMode`, `fastDisabled`, `outputStyle` (all optional except `sessionId`). |
-| `delta` | `kind: 'start'` (new assistant message, optional `id`), `kind: 'text'` or `kind: 'thinking'` with `text`. Live streaming before the full message arrives. |
+| `delta` | `kind: 'start'` (new assistant message, optional `id`), `kind: 'text'` or `kind: 'thinking'` with `text`. Live streaming before the full message arrives. For the live token counter, optionally also `kind: 'usage'` with `output` (the exact output tokens of the current message so far) and `kind: 'tick'` with `chars` (output that isn't shown, such as tool input being written); without them the counter estimates from the streamed text. |
 | `assistant` | `message`: the complete assistant message (content blocks as in `transcript`). Replaces streamed deltas. |
 | `user` | `message`: a user message, typically carrying `tool_result` blocks. |
 | `result` | End of the turn: `isError`, `result`, `cost`, `durationMs`, `subtype`, `usage`, `modelUsage`. |
@@ -191,11 +228,36 @@ Leave out what your CLI can't do and set the matching capability to `false`. A r
 | `saveSettings(obj)` | `POST /api/settings` | Write the whole file (keep a backup next to it), return the new text. |
 | `setSettingKeys(set)` | `POST /api/settings` | Set dotted keys (`{ "permissions.defaultMode": "plan" }`), return the new text. Throw `SyntaxError` if the file isn't valid JSON. |
 
-## Current limitations
+### Members for Settings, Providers
 
-These are good first contributions for whoever adds the second provider:
+| Member | Called by | Meaning |
+| --- | --- | --- |
+| `status(force)` | `GET /api/providers/<id>/status` | API providers: `{ ok, error?, models, baseUrl, key }`, whether the endpoint answers with this key. CLI providers are checked with `detect()` and `authStatus()` instead. |
+| `onConfigChanged()` | `POST /api/providers/<id>` | The user changed this provider's settings: drop caches that depend on them. |
 
-- **Routes use `providers.default()` only.** There is no provider picker, and session ids aren't namespaced by provider yet. Sessions already carry `provider` in `/api/sessions`.
-- **The UI doesn't read `capabilities` yet.** The flags reach the UI in `/api/app`, but features are still shown unconditionally. Routes answer HTTP 501 when an optional member is missing, but the UI still requests those endpoints and shows the error, so hide the matching features by capability flag when you add a provider that lacks them.
-- **Run options are Claude-shaped.** The message bar sends Claude Code's options (effort, fast mode, permission modes). Map what makes sense for your CLI and ignore the rest.
-- **The interactive terminal kind is still called `claude`** in the UI's requests (`kind: 'claude'` or no kind means "the agent"; `kind: 'agent'` is also accepted).
+## API providers
+
+[`compat/index.js`](../src/server/providers/compat/index.js) implements the interface once for every OpenAI-compatible endpoint. A preset is one entry in `PRESETS`:
+
+```js
+{ id: 'deepseek', name: 'DeepSeek', vendor: 'DeepSeek', baseUrl: 'https://api.deepseek.com',
+  keyEnv: 'DEEPSEEK_API_KEY', keyUrl: 'https://platform.deepseek.com/api_keys',
+  models: ['deepseek-chat', 'deepseek-reasoner'], echoReasoning: true, description: '...' }
+```
+
+- `keyEnv`: the environment variable used when no key is stored. `keyless: true` for local servers.
+- `models`: shown only when the endpoint's own `GET /models` can't be read.
+- `effort: true` when its models take `reasoning_effort`; `echoReasoning: true` when it wants the thinking text sent back during a tool loop.
+
+Endpoints the user adds in Settings get the id `custom-<name>` and the same implementation.
+
+A turn is one process of the built-in agent ([`src/server/agent/turn.js`](../src/server/agent/turn.js)), started the way a CLI would be: `buildTurn` returns the command (`prompter --agent-turn`, or `node turn.js` outside the desktop app), and the turn as JSON for stdin, API key included (so it is in neither the arguments nor the environment). The process writes UI events as JSON lines, so `createTurnParser` only parses them. What the agent does:
+
+- Streams `POST <baseUrl>/chat/completions` and assembles text, thinking (`reasoning_content` or `reasoning`) and tool calls. Optional request fields a server rejects with HTTP 400 (`stream_options`, `reasoning_effort`, `tools`) are dropped and the request retried, each at most once.
+- Runs its tools ([`agent/tools.js`](../src/server/agent/tools.js)): `Read`, `LS`, `Glob`, `Grep`, `Write`, `Edit`, `Bash`, named and shaped like Claude Code's so the chat view renders them the same way. The permission mode decides what is refused: `plan` reads only, `acceptEdits` also writes inside the session folder, `bypassPermissions` also runs shell commands and writes anywhere. There is nobody to ask during a turn, so a refused call is answered with the reason.
+- Connects to the MCP servers it was handed (Prompter's own) and offers their tools as `mcp__<server>__<tool>`.
+- Appends every message to `<dataDir>/sessions/<providerId>/<sessionId>.jsonl` ([`agent/sessions.js`](../src/server/agent/sessions.js)) as it goes, in the shape the API takes back, so resuming is replaying the file. Old tool output is replaced by a stub when the request would outgrow the model's context window.
+- Uses `AGENTS.md` (else `CLAUDE.md`) from the session folder as project instructions.
+
+Not there yet: asking the user for approval mid-turn, images, context compaction beyond dropping old tool output, cost figures, and a terminal view.
+

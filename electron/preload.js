@@ -3,7 +3,7 @@
 // the page gets a small, fixed API on window.prompter and never sees ipcRenderer itself.
 // Everything here is also re-validated in the main process.
 
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const invoke = (channel, ...args) => ipcRenderer.invoke(channel, ...args);
 
@@ -109,6 +109,21 @@ contextBridge.exposeInMainWorld('prompter', {
     openFolder: (o = {}) => invoke('prompter:dialog', 'openFolder', { defaultPath: o.defaultPath ? String(o.defaultPath) : undefined }),
     /** Save text through a save dialog; resolves with the chosen path or null. */
     saveText: (o = {}) => invoke('prompter:dialog', 'saveText', { defaultPath: o.defaultPath ? String(o.defaultPath) : undefined, content: String(o.content ?? ''), filters: Array.isArray(o.filters) ? o.filters.map(f => ({ name: String(f.name || ''), extensions: (f.extensions || []).map(String) })) : undefined }),
+  },
+
+  attachments: {
+    /** Save a pasted/dropped File into Prompter's attachments folder -> { path, name, size }. */
+    save: async file => {
+      let fromPath = '';
+      try { fromPath = webUtils.getPathForFile(file) || ''; } catch {}
+      const o = { name: String(file.name || ''), type: String(file.type || '') };
+      if (fromPath) return invoke('prompter:attach', 'save', { ...o, fromPath });
+      return invoke('prompter:attach', 'save', { ...o, bytes: new Uint8Array(await file.arrayBuffer()) });
+    },
+    /** An attached image's bytes for a thumbnail -> { type, bytes } or null. */
+    preview: p => invoke('prompter:attach', 'preview', { path: String(p || '') }),
+    /** A local image or video an agent mentioned -> { type, path, bytes } or null (not media, missing, too big). */
+    media: (p, cwd) => invoke('prompter:attach', 'media', { path: String(p || ''), cwd: cwd ? String(cwd) : '' }),
   },
 
   browser: {

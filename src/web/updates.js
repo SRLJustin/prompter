@@ -85,7 +85,10 @@
     const s = st, a = s.auth || {}, lc = s.lastCheck;
     // A state push mid-typing must not wipe a half-pasted token.
     const typed = document.getElementById('updToken'), keep = typed ? typed.value : '', hadFocus = typed && document.activeElement === typed;
-    if (!s.enabled) { el.innerHTML = '<h4>Updates</h4><div class="note">Updates are turned off (PROMPTER_UPDATE_DISABLE=1).</div>'; return; }
+    if (!s.enabled) {
+      const why = s.offReason === 'local' ? `This is a local build (${esc(s.current)}), so it never offers or installs releases over your changes. Set PROMPTER_UPDATE_REPO to test updates.` : 'Updates are turned off (PROMPTER_UPDATE_DISABLE=1).';
+      el.innerHTML = `<h4>Updates</h4><div class="note">${why}</div>`; return;
+    }
     const kind = s.install ? KIND[s.install.kind] || s.install.kind : '';
     // The repository is public, so no token is needed. The token field appears only when GitHub
     // answered an anonymous check with 404/401 (private) or a rate limit, or a token is saved.

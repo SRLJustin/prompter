@@ -9,7 +9,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { ID_RE } = require('./transcripts');
 const { capturedPrompts } = require('./prompts');
-const { getFlags } = require('./flags');
+const { getFlags, thinkingDisplayChoices } = require('./flags');
 const { argsMustBeSingleLine } = require('./bin');
 const { EFFORTS } = require('./control');
 
@@ -176,12 +176,20 @@ async function settingArgs(o, extras = {}) {
       env[k] = String(v);
     }
   }
+  // Server-chosen folders only (pasted attachments, src/server/attachments.js), never the UI's.
+  for (const d of Array.isArray(extras.addDirs) ? extras.addDirs : []) if (typeof d === 'string' && path.isAbsolute(d)) args.push('--add-dir', d);
   args.push(...mcpConfigArgs(extras.mcpServers, tempFiles)); // last: nothing after it can throw
   return { args, env, tempFiles };
 }
 
 async function turnArgs(o, extras) {
   const base = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', ...EXTRA_ARGS];
+  // Thinking text: by default the CLI streams thinking blocks with no text (signature only);
+  // --thinking-display summarized asks for summaries (the showThinkingSummaries setting is
+  // ignored in print mode). Only when this CLI has the option.
+  if (o.thinkingSummaries !== false) { try { if ((await thinkingDisplayChoices()).includes('summarized')) base.push('--thinking-display', 'summarized'); } catch {} }
+  // What subagents write and think, shown inside their Agent step (CLIs that have the flag).
+  if (o.subagentText !== false) { try { if ((await getFlags()).some(f => f.flag === '--forward-subagent-text')) base.push('--forward-subagent-text'); } catch {} }
   const built = await settingArgs(o, extras);
   return { args: [...base, ...built.args], env: built.env, tempFiles: built.tempFiles };
 }

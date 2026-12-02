@@ -1,7 +1,7 @@
 {
   "name": "prompter",
   "productName": "Prompter",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Desktop app for the Claude Code CLI: chat and terminal views, per-conversation cost and plan-limit %, model picker, sessions sidebar and a built-in MCP server. Runs your own claude CLI. Not affiliated with Anthropic.",
   "keywords": [
@@ -132,7 +132,7 @@
       "icon": "build/icons/png",
       "category": "Development",
       "maintainer": "roe69",
-      "description": "Desktop front end for coding-agent CLIs (Claude Code today; more providers welcome). Not affiliated with Anthropic.",
+      "description": "Desktop front end for coding agents: Claude Code, plus Codex CLI, Gemini CLI and API or local models. Not affiliated with Anthropic.",
       "synopsis": "Desktop front end for coding-agent CLIs"
     },
     "appImage": {

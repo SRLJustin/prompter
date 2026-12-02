@@ -32,7 +32,7 @@ module.exports = {
 
   /** @returns {import('../index').Provider} */
   create(ctx) {
-    const models = createModels(ctx.store);
+    const models = createModels(ctx.store, ctx.dataDir);
     const plan = createPlan(ctx.store);
     const usageCache = new Map(); // sessionId -> { mtimeMs, data }
 
@@ -41,6 +41,8 @@ module.exports = {
       displayName: 'Claude Code',
       assistantName: 'Claude',
       cliName: 'claude',
+      kind: 'cli', confirmed: true, vendor: 'Anthropic',
+      description: 'Runs your own claude CLI, signed in with your Claude plan or an API key.',
       capabilities: {
         terminal: true, models: true, modelProbe: true, costs: true, contextUsage: true, rateLimits: true,
         instructions: true, capturedPrompts: true, settingsFile: true, auth: true, advancedFlags: true,

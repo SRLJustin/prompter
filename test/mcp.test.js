@@ -81,6 +81,7 @@ test('tools/list lists every built-in tool with an object schema', async () => {
     const r = await (await s.client()).rpc('tools/list');
     const names = r.result.tools.map(t => t.name).sort();
     assert.deepStrictEqual(names, [
+      'agent_run', 'agents_list',
       'app_click', 'app_dom', 'app_key', 'app_logs', 'app_navigate', 'app_reload', 'app_screenshot', 'app_state', 'app_type',
       'browser_back', 'browser_forward', 'browser_navigate', 'browser_open', 'browser_read', 'browser_reload', 'browser_screenshot', 'browser_tabs',
       'git_log', 'git_repos', 'git_status', 'notify', 'terminal_open', 'terminal_read', 'terminal_run',

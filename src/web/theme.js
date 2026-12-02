@@ -21,6 +21,7 @@ const THEMES = {
   claude: { label: 'Claude', note: 'Warm greys and Claude orange, the original Claude Deck look', variants: { dark: { bg: '#262624' }, light: { bg: '#faf9f5' } } },
   midnight: { label: 'Midnight', note: 'Cool neutral dark with a blue accent', variants: { dark: { bg: '#0e1117' } } },
   paper: { label: 'Paper', note: 'Clean neutral light with ink-blue accents', variants: { light: { bg: '#f7f7f5' } } },
+  oled: { label: 'OLED', note: 'True black everywhere (pixels off), RoeLite gold accent', variants: { dark: { bg: '#000000' } } },
   contrast: { label: 'High contrast', note: 'Black and white, strong borders, yellow accent', variants: { dark: { bg: '#000000' } } },
   nord: { label: 'Nord', note: 'The Nord palette: polar night and frost blue', variants: { dark: { bg: '#2e3440' } } },
   solarized: { label: 'Solarized', note: 'Ethan Schoonover\'s Solarized, blue accent', variants: { dark: { bg: '#002b36' }, light: { bg: '#fdf6e3' } } },

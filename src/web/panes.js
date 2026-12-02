@@ -175,7 +175,10 @@
     t.xterm.paste(String(text));
     // Enter goes through xterm's own input path so it is posted after the pasted text.
     if (enter) { if (typeof t.xterm.input === 'function') t.xterm.input('\r', true); else setTimeout(() => postJSON(`/api/term/${t.termId}/input`, { data: '\r' }).catch(() => {}), 150); }
+    return t;
   }
+  /** Show a dock tab by terminal id (from a "Run in terminal" status line). */
+  function focusTerm(termId) { const t = D.tabs.find(x => x.termId === termId); if (!t) return false; openDock(false); selectDockTab(t); return true; }
   function moveDockTab(t, dir) {
     const i = D.tabs.indexOf(t), j = i + dir;
     if (i < 0 || j < 0 || j >= D.tabs.length) return;
@@ -255,7 +258,7 @@
   function syncBrowserView() {
     if (!bridge) return;
     const r = browserHost.getBoundingClientRect();
-    const blocked = $$('.modal.on').length > 0;
+    const blocked = $$('.modal.on').length > 0 || document.body.classList.contains('gitmode');
     bridge.browser.setLayout({
       open: browserOpen(),
       visible: browserOpen() && !blocked && r.width > 0 && r.height > 0,
@@ -269,7 +272,7 @@
     $('#browserTabs').innerHTML = B.tabs.map(t => {
       let label = t.title || '';
       if (!label) { try { label = new URL(t.url).host || t.url; } catch { label = t.url || 'New tab'; } }
-      return `<div class="ptab ${t.id === B.activeId ? 'on' : ''}" data-id="${t.id}" title="${esc(t.url || '')}">${t.loading ? '<span class="spin"></span>' : ''}<span class="pt">${esc(label || 'New tab')}</span><span class="px" data-x="1" title="Close tab">${GL.cross}</span></div>`;
+      return `<div class="ptab ${t.id === B.activeId ? 'on' : ''}" data-id="${t.id}" title="${esc(t.url || '')}">${t.loading ? spinHtml() : ''}<span class="pt">${esc(label || 'New tab')}</span><span class="px" data-x="1" title="Close tab">${GL.cross}</span></div>`;
     }).join('');
     const a = activeBrowserTab();
     $('#browserBack').disabled = !a || !a.canGoBack;
@@ -339,6 +342,9 @@
     $('#browserTabs').addEventListener('auxclick', e => { const el = e.target.closest('.ptab'); if (el && e.button === 1) bridge.browser.close(el.dataset.id); });
 
     new ResizeObserver(() => syncBrowserView()).observe(browserHost);
+    // Switching to or from the Git view shows or hides the native view with the rest of the pane.
+    let wasGit = document.body.classList.contains('gitmode');
+    new MutationObserver(() => { const g = document.body.classList.contains('gitmode'); if (g !== wasGit) { wasGit = g; requestAnimationFrame(syncBrowserView); } }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
     window.addEventListener('resize', syncBrowserView);
     const mo = new MutationObserver(syncBrowserView);
     $$('.modal').forEach(m => mo.observe(m, { attributes: true, attributeFilter: ['class'] }));
@@ -352,7 +358,7 @@
     dock: {
       tabs: () => D.tabs.slice(), active: () => D.active, byKey: k => D.tabs.find(x => x.key === k) || null,
       newShell, close: closeDockTab, select: selectDockTab, open: openDock, hide: closeDock, isOpen: () => document.body.classList.contains('dockopen'),
-      sendText, move: moveDockTab, rename: renameDockTab, restart: restartShell, info: termInfo, cwd: dockCwd,
+      sendText, focusTerm, move: moveDockTab, rename: renameDockTab, restart: restartShell, info: termInfo, cwd: dockCwd,
     },
     browser: {
       tabs: () => B.tabs.slice(), active: activeBrowserTab, byId: id => B.tabs.find(x => x.id === id) || null,

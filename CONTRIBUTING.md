@@ -8,21 +8,24 @@ Prompter, see the [README](README.md).
   you expected.
 - Fixes: fork, branch, and open a pull request against `main`. Keep a change
   small and say how you tested it.
-- **Other agent CLIs:** Prompter is meant to be a front end for any coding-agent
-  CLI, and only Claude Code is supported today. If you use **Codex CLI, Gemini
-  CLI, Aider, OpenCode, Goose or Cline**, a pull request adding a provider for
-  it is very welcome. Partial providers are fine; see
-  [Adding a provider](#adding-a-provider) and the **New provider** issue
-  template. Making the UI honour provider capabilities and adding a provider
-  picker are the next steps toward multi-agent support
-  ([Current limitations](docs/PROVIDERS.md#current-limitations)).
+- **Other providers:** Claude Code is the only provider confirmed working. The
+  **Codex CLI** and **Gemini CLI** providers and the **API providers** (OpenAI,
+  DeepSeek, Ollama, OpenRouter and other OpenAI-compatible endpoints, through
+  the built-in agent) are implemented but marked *unconfirmed*: they were
+  written against documentation, not against a signed-in account. If you use
+  one, turn it on in Settings, try it, and send fixes; when one works end to
+  end, set `confirmed: true` on it in a pull request that says what you
+  tested. Providers for **Aider, OpenCode, Goose or Cline** are welcome too;
+  see [Adding a provider](#adding-a-provider) and
+  [what needs testing](docs/PROVIDERS.md#status-and-what-needs-testing).
 
 ## Ground rules
 
 These apply to every change, and to providers in particular:
 
-- Prompter only launches the user's **own installed, unmodified** CLI, signed in with the user's **own account**.
-- It **never** reads, copies, stores, proxies or transmits the CLI's credentials or tokens. Sign-in and sign-out use the CLI's own commands, run in a terminal.
+- CLI providers only launch the user's **own installed, unmodified** CLI, signed in with the user's **own account**.
+- Prompter **never** reads, copies, stores, proxies or transmits a CLI's credentials or tokens. Sign-in and sign-out use the CLI's own commands, run in a terminal.
+- API providers use a key the user typed into Prompter for that service. It is stored only in `secrets.json` in the data dir (0600, keychain-encrypted when possible), sent only to that provider's base URL, and never returned to the window, logged, or put on a command line.
 - Everything runs **locally, for the one user of the machine**. Prompter has no network listener: the window talks to the back end over IPC, and the built-in MCP server only listens on a 0600 local socket (a named pipe on Windows) with a token. Don't add a port or weaken that.
 - Prompter isn't affiliated with Anthropic or any other agent vendor. Don't use their logos or branding in the UI.
 
@@ -152,6 +155,9 @@ For a commit that genuinely needs typography in a doc,
 | `src/server/vendor.js` | Front-end libraries from `node_modules` for `app://prompter/vendor/` (no CDNs). |
 | `src/server/providers/index.js` | Provider registry and interface (JSDoc, the source of truth). |
 | `src/server/providers/claude/` | The Claude Code provider, the reference implementation. |
+| `src/server/providers/codex/`, `gemini/` | Codex CLI and Gemini CLI providers (unconfirmed). `cli.js` finds and launches a CLI for them. |
+| `src/server/providers/compat/`, `config.js` | API providers (OpenAI-compatible presets and user-added endpoints); provider settings and API key storage. |
+| `src/server/agent/` | The built-in agent the API providers run: one process per turn (`turn.js`), its tools, chat-completions client, transcripts and MCP client. |
 | `src/web/` | The UI, plain JS: `transport.js` (IPC to the back end), `app.js`, `panes.js` (terminal and browser panes), `git.js`, `agent.js` (hooks for the `app_*` tools), `contextmenu/`, `theme.js` and `themes.css`, `helpers.js`. |
 | `scripts/` | `check.js`, `rebuild-native.js`, `setup-hooks.js`, packaging and signing helpers. |
 | `test/` | Unit tests (`node:test`). |
@@ -325,9 +331,11 @@ module.exports = {
 
 ### 3. Register it
 
-Add `require('./acme')` to `MODULES` in `src/server/providers/index.js`. Routes currently use the first provider (`providers.default()`), so to try yours end to end, temporarily put it first in the list. Making the provider selectable in the UI is part of the multi-provider work; include it in your PR or open an issue to coordinate.
+Add `require('./acme')` to `CLI_MODULES` in `src/server/providers/index.js`. It then appears in **Settings, Providers**, off until you turn it on there; once on, the model menu offers it for new sessions and its sessions join the sidebar. Set `confirmed: false` until it has been used end to end.
 
-Caveat: the UI still requests every feature (see [Current limitations](docs/PROVIDERS.md#current-limitations)). For a partial provider such as the skeleton above, endpoints like `/api/catalog`, `/api/models`, `/api/flags` and `/api/settings` answer HTTP 501 (not supported), and the UI shows that as an error until it honours `capabilities`. Hiding those features by capability flag is a welcome part of a first provider PR.
+The UI shows a feature only when its capability flag is set (effort, instructions, terminal view, costs, plan usage, advanced options...), and a provider lists its own `permissionModes`, `efforts` and `settingsFields` (see [docs/PROVIDERS.md](docs/PROVIDERS.md)). The Codex and Gemini providers are closer starting points for a new CLI than the Claude one.
+
+For a service with an OpenAI-compatible API there is nothing to write: add a preset to `PRESETS` in `src/server/providers/compat/index.js` (or let users add the endpoint themselves in Settings).
 
 ### 4. Map the output carefully
 
@@ -368,11 +376,14 @@ npm run package:linux:x64  # on Linux: unpacked app only, in dist/linux-unpacked
 Releases come from the **Build All Installers** workflow (`.github/workflows/build-all.yml`):
 
 - **Prerelease on demand**: run **Build All Installers** (Actions tab, or
-  `gh workflow run build-all.yml -f channel=prerelease`). It is published as
-  `v<next>-pre<run>` and offered to the in-app **Prerelease** update channel.
+  `gh workflow run build-all.yml -f channel=prerelease`, optionally
+  `-f version=x.y.z`). It is published as `v<next>`, the next patch after the
+  latest release unless a version is given, and offered to the in-app
+  **Prerelease** update channel. Only one pre-release exists at a time.
   Pushes to `main` build nothing.
-- **Stable release on a `v*` tag**: set `version` in `package.json` (plain
-  `x.y.z`), commit to `main`, then
+- **Release it**: edit the pre-release on GitHub, untick **Set as a
+  pre-release**, tick **Set as the latest release**. Nothing is rebuilt.
+- **Stable release on a `v*` tag** (builds directly):
   `git tag v<version> && git push origin v<version>`. The release is marked
   latest and offered to everyone.
 

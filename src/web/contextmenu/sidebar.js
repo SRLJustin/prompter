@@ -11,9 +11,15 @@
   const caps = () => PROV().capabilities || {};
 
   // ---------------------------------------------------------------- session actions (with Undo)
+  // Favourites (the top group; stored as "pins") and pins (top of a chat's own folder: "tops").
   async function setPin(ids, on) {
     await postJSON('/api/sessions/bulk', { action: on ? 'pin' : 'unpin', ids });
-    for (const id of ids) { const s = sess(id); if (s) s.pinned = on; }
+    for (const id of ids) { const s = sess(id); if (s) { s.pinned = on; if (on) { s.pinnedAt = Date.now(); orderFirst('__pinned', id); } } }
+    renderList();
+  }
+  async function setTop(ids, on) {
+    await postJSON('/api/sessions/bulk', { action: on ? 'top' : 'untop', ids });
+    for (const id of ids) { const s = sess(id); if (s) { s.top = on; if (on) { s.topAt = Date.now(); orderFirst(folderKey(s), id); } } }
     renderList();
   }
   async function setArchived(ids, on, { undo = true } = {}) {
@@ -65,7 +71,9 @@
       { id: 'terminal', label: 'Open in terminal', icon: 'terminal', visible: caps().terminal !== false, enabled: !running, hint: termBusyHint, run: async () => { await openSession(s.id); openTerminal(); } },
       { id: 'stop', label: 'Stop reply', icon: 'dot', visible: running, run: () => { postJSON('/api/stop/' + s.running).catch(() => {}); toast('Stopping...'); } },
       CM.sep(),
-      { id: 'pin', label: s.pinned ? 'Unpin' : 'Pin', icon: 'pin', accel: 'Mod+Shift+P', visible: !s.archived, run: () => setPin([s.id], !s.pinned) },
+      { id: 'fav', label: s.pinned ? 'Remove from favourites' : 'Add to favourites', icon: 'star', visible: !s.archived, run: () => setPin([s.id], !s.pinned) },
+      { id: 'pin', label: s.top ? 'Unpin' : 'Pin to top of folder', icon: 'pin', accel: 'Mod+Shift+P', visible: !s.archived && !s.pinned, run: () => setTop([s.id], !s.top) },
+      { id: 'idle', label: 'Mark inactive', icon: 'sleep', visible: !s.running && groupKeyOf(s) === '__active', run: () => { setInactive(s.id, true); toast('Marked inactive', { undo: () => setInactive(s.id, false) }); } },
       { id: 'rename', label: 'Rename...', icon: 'rename', accel: 'F2', visible: caps().rename !== false, run: () => { S.renaming = s.id; renderList(); } },
       { id: 'unread', label: unread ? 'Mark as read' : 'Mark as unread', icon: 'dot', accel: 'Mod+Shift+U', visible: !isCur, run: () => toggleUnread(s) },
       { id: 'archive', label: s.archived ? 'Unarchive' : 'Archive', icon: 'archive', accel: 'Mod+Shift+A', run: () => setArchived([s.id], !s.archived) },
@@ -94,8 +102,10 @@
     const any = f => list.some(f);
     return [
       { type: 'header', label: `${list.length} sessions` },
-      { id: 'pin', label: 'Pin', icon: 'pin', visible: any(s => !s.pinned && !s.archived), run: () => setPin(ids, true) },
-      { id: 'unpin', label: 'Unpin', icon: 'pin', visible: any(s => s.pinned), run: () => setPin(ids, false) },
+      { id: 'fav', label: 'Add to favourites', icon: 'star', visible: any(s => !s.pinned && !s.archived), run: () => setPin(ids, true) },
+      { id: 'unfav', label: 'Remove from favourites', icon: 'star', visible: any(s => s.pinned), run: () => setPin(ids, false) },
+      { id: 'pin', label: 'Pin to top of folder', icon: 'pin', visible: any(s => !s.top && !s.pinned && !s.archived), run: () => setTop(ids, true) },
+      { id: 'unpin', label: 'Unpin', icon: 'pin', visible: any(s => s.top), run: () => setTop(ids, false) },
       { id: 'read', label: 'Mark as read', icon: 'dot', visible: any(isUnread), run: () => { ids.forEach(markSeen); renderList(); } },
       { id: 'unread', label: 'Mark as unread', icon: 'dot', run: () => { CFG.unread = [...new Set([...CFG.unread, ...ids.filter(i => i !== S.current)])]; saveCfg(); renderList(); } },
       { id: 'archive', label: 'Archive', icon: 'archive', visible: any(s => !s.archived), run: () => setArchived(ids, true) },
@@ -147,8 +157,7 @@
     const unread = all.filter(isUnread);
     const markRead = { id: 'read', label: 'Mark all as read', icon: 'dot', visible: unread.length > 0, run: () => { unread.forEach(s => markSeen(s.id)); renderList(); } };
     if (key === '__pinned') return [...head, CM.sep(), markRead,
-      { id: 'unpinall', label: 'Unpin all', icon: 'pin', visible: all.length > 0, run: async () => { const ids = all.map(s => s.id); await setPin(ids, false); toast('Unpinned all', { undo: () => setPin(ids, true) }); } },
-      CM.sep(), { id: 'expiry', label: 'Pin expiry settings...', icon: 'gear', run: async () => { await openSettings(); $('#unpinHours')?.focus(); } }];
+      { id: 'unfavall', label: 'Remove all from favourites', icon: 'star', visible: all.length > 0, run: async () => { const ids = all.map(s => s.id); await setPin(ids, false); toast('Removed all from favourites', { undo: () => setPin(ids, true) }); } }];
     if (key === '__archived') return [...head, CM.sep(),
       { id: 'unarchiveall', label: 'Unarchive all', icon: 'archive', visible: all.length > 0, run: () => setArchived(all.map(s => s.id), false) },
       { id: 'trashall', label: 'Delete all archived...', icon: 'trash', danger: true, visible: all.length > 0, enabled: !all.some(s => s.running), hint: 'A session is busy', confirm: () => trashConfirm(all.map(s => s.id)), run: () => trash(all.map(s => s.id)) },
@@ -288,7 +297,7 @@
     else if (k === 'Enter' && !mod) { e.preventDefault(); openSession(s.id); }
     else if (k === 'F2') { e.preventDefault(); S.renaming = s.id; renderList(); }
     else if (k === 'Delete' && !s.running) { e.preventDefault(); if (await confirmDialog(trashConfirm([s.id]))) run(() => trash([s.id])); }
-    else if (mod && e.shiftKey && k.toLowerCase() === 'p' && !s.archived) run(() => setPin([s.id], !s.pinned));
+    else if (mod && e.shiftKey && k.toLowerCase() === 'p' && !s.archived && !s.pinned) run(() => setTop([s.id], !s.top));
     else if (mod && e.shiftKey && k.toLowerCase() === 'u' && s.id !== S.current) run(() => toggleUnread(s));
     else if (mod && e.shiftKey && k.toLowerCase() === 'a') run(() => setArchived([s.id], !s.archived));
   });

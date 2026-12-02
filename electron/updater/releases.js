@@ -4,10 +4,11 @@
 // Channels (Settings > Updates > Update channel):
 //   'latest'      the highest non-pre-release: GitHub's "Set as a pre-release" unticked and no
 //                 semver pre-release part in the tag. The release workflow publishes these from
-//                 version tags (v1.2.3) and manual "release" dispatches.
+//                 version tags (v1.2.3) and manual "release" dispatches, and a pre-release
+//                 becomes one when it is edited into the latest release on GitHub.
 //   'prerelease'  the highest release of any kind, pre-releases included. The release workflow
-//                 publishes one from every push to main (v1.2.4-pre000123), so this channel
-//                 carries the newest main.
+//                 publishes these on demand as plain versions (v1.2.4, "Set as a pre-release"
+//                 ticked), so this channel carries the newest build.
 // Older settings files may hold 'stable' or 'auto'; both read as 'latest' (normalizeChannel).
 // Drafts are never offered. Tags that are not semantic versions are skipped.
 

@@ -41,7 +41,7 @@
       { id: 'clipq', label: 'Insert clipboard as quote', icon: 'copy', run: () => fromClipboard('quote') },
       { id: 'clipc', label: 'Insert clipboard as code block', icon: 'copy', run: () => fromClipboard('code') },
       CM.sep(),
-      { id: 'clear', label: 'Clear draft', icon: 'trash', enabled: !!v, run: () => { const old = inp().value; inp().value = ''; autosize(); validateSend(); toast('Draft cleared', { undo: () => { inp().value = old; autosize(); validateSend(); inp().focus(); } }); } },
+      { id: 'clear', label: 'Clear draft', icon: 'trash', enabled: !!v, run: () => { const old = inp().value; S.cleared = { text: old, att: ATT.list.slice() }; inp().value = ''; autosize(); validateSend(); toast('Draft cleared', { undo: () => { inp().value = old; autosize(); validateSend(); inp().focus(); } }); } },
       { id: 'send', label: 'Send', icon: 'open', accel: 'Enter', enabled: !$('#sendBtn').disabled && !S.runId, run: () => send() },
       { id: 'sendterm', label: 'Send in terminal', icon: 'terminal', visible: caps().terminal !== false, enabled: !!v.trim() && (!!S.current || !!CFG.newCwd), run: () => { const t = inp().value; inp().value = ''; autosize(); validateSend(); openTerminal({ then: t.trim() }); } },
     ];
@@ -61,7 +61,8 @@
     const favs = CFG.favModels.map(findModel).filter(Boolean);
     const sel = findModel(effectiveModel().use || CFG.model || S.models?.settingsModel);
     const cat = sel?.catalog;
-    const levels = cat?.supportedEffortLevels || S.catalog?.efforts || ['low', 'medium', 'high', 'xhigh', 'max'];
+    const levels = cat?.supportedEffortLevels || PROV().efforts || S.catalog?.efforts || ['low', 'medium', 'high', 'xhigh', 'max'];
+    const pcap = PROV().capabilities || {};
     const fastOk = cat ? !!cat.supportsFastMode : !!sel?.pricing?.fast;
     const pick = id => { CFG.model = id; CFG.customModel = ''; if (!findModel(id)?.has1m) CFG.ctx1m = false; saveCfg(); syncPills(); updateCache(); };
     return [
@@ -69,14 +70,17 @@
       CM.sep(),
       ...favs.map(m => ({ id: 'fav-' + m.id, type: 'radio', label: m.label, checked: CFG.model === m.id && !CFG.customModel, run: () => pick(m.id) })),
       { id: 'default', type: 'radio', label: 'Settings default', sub: prettyModel(''), checked: !CFG.model && !CFG.customModel, run: () => pick('') },
-      { id: 'effort', label: 'Effort', enabled: !(cat && cat.supportsEffort === false), hint: 'This model has no effort setting', submenu: [['', 'Auto'], ...levels.map(l => [l, l[0].toUpperCase() + l.slice(1)])].map(([v, t]) => ({ id: 'e-' + (v || 'auto'), type: 'radio', label: t, checked: CFG.effort === v, run: () => { CFG.effort = v; saveCfg(); syncPills(); } })) },
+      { id: 'effort', label: 'Effort', visible: !!pcap.effort, enabled: !(cat && cat.supportsEffort === false), hint: 'This model has no effort setting', submenu: [['', 'Auto'], ...levels.map(l => [l, l[0].toUpperCase() + l.slice(1)])].map(([v, t]) => ({ id: 'e-' + (v || 'auto'), type: 'radio', label: t, checked: CFG.effort === v, run: () => { CFG.effort = v; saveCfg(); syncPills(); } })) },
       { id: 'fast', label: 'Fast mode', visible: fastOk, submenu: [['', 'Auto'], ['on', 'On'], ['off', 'Off']].map(([v, t]) => ({ id: 'f-' + (v || 'auto'), type: 'radio', label: t, checked: CFG.fast === v, run: () => { CFG.fast = v; saveCfg(); syncPills(); } })) },
       { id: 'ctx1m', type: 'checkbox', label: '1M context', visible: !!sel?.has1m, checked: !!CFG.ctx1m, run: () => { CFG.ctx1m = !CFG.ctx1m; saveCfg(); syncPills(); updateCache(); } },
       CM.sep(),
       { id: 'reset', label: 'Reset to settings default', visible: !!(CFG.model || CFG.customModel), run: () => { CFG.model = ''; CFG.customModel = ''; saveCfg(); syncPills(); updateCache(); } },
-      { id: 'adv', label: 'Advanced options...', icon: 'sliders', run: () => openAdvanced() },
+      { id: 'perm', label: 'Permission mode', icon: 'shield', submenu: () => permList().map(([v, t, d, , danger]) => ({ id: 'p-' + (v || 'default'), type: 'radio', label: t, sub: d, checked: curPerm() === v, danger, enabled: !permUnavailable(sel)[v], hint: permUnavailable(sel)[v], run: () => setPerm(v) })) },
+      { id: 'instr', label: 'Instructions', icon: 'list', visible: instrOptions().length > 0, submenu: instrRadio },
+      { id: 'append', label: 'Edit extra instructions...', icon: 'edit', visible: instrOptions().length > 0, run: () => { $('#modelMenu').dataset.append = '1'; toggleMenu('modelMenu', true); setTimeout(() => $('#appendText')?.focus(), 50); } },
+      { id: 'adv', label: 'Advanced options...', icon: 'sliders', visible: !!pcap.advancedFlags, run: () => openAdvanced() },
+      { id: 'providers', label: 'Providers...', icon: 'plug', run: () => openSettings(PROV().id) },
       { id: 'copy', label: 'Copy model ID', icon: 'copy', visible: !!(selModel() || sel), run: () => copyText(selModel() || sel.id, 'model ID') },
-      { id: 'check', label: 'Check model access', icon: 'refresh', visible: caps().modelProbe !== false, run: () => { loadModels({ recheck: true }); toast('Checking models in the background'); } },
     ];
   });
   function instrRadio() {
@@ -84,19 +88,10 @@
     return instrOptions().map(o => ({ id: 'i-' + o.v, type: 'radio', label: o.t, sub: o.d, checked: v === o.v, run: () => {
       if (S.current) { if (o.v === '__recorded') delete CFG.instrSess[S.current]; else CFG.instrSess[S.current] = o.v; } else CFG.instrNew = o.v;
       saveCfg(); syncInstr(); updateCache(); renderSetup();
-      if (o.v === 'custom') { toggleMenu('instrMenu', true); setTimeout(() => $('#customText')?.focus(), 50); }
+      syncPills();
+      if (o.v === 'custom') { toggleMenu('modelMenu', true); setTimeout(() => $('#customText')?.focus(), 50); }
     } }));
   }
-  pill('#instrBtn', 'Instructions', () => {
-    const o = instrOptions().find(x => x.v === curInstr());
-    return [
-      { id: 'open', label: 'Open instructions menu', icon: 'list', run: openDrop('instrMenu') },
-      CM.sep(), ...instrRadio(), CM.sep(),
-      { id: 'view', label: 'View instructions...', icon: 'eye', visible: caps().capturedPrompts !== false, run: () => openViewer(o?.view || (S.current ? 'session' : 'cli')) },
-      { id: 'append', label: 'Edit extra instructions...', icon: 'edit', run: () => { $('#instrMenu').dataset.append = '1'; toggleMenu('instrMenu', true); setTimeout(() => $('#appendText')?.focus(), 50); } },
-      { id: 'reset', label: 'Reset to session default', visible: !!S.current && curInstr() !== '__recorded', run: () => { delete CFG.instrSess[S.current]; saveCfg(); syncInstr(); updateCache(); } },
-    ];
-  });
   function recentFolders(n) {
     const seen = new Set(), out = [];
     for (const s of [...S.sessions].sort((a, b) => b.mtime - a.mtime)) if (s.cwd && !isScratch(s.cwd) && !seen.has(s.cwd)) { seen.add(s.cwd); out.push(s.cwd); if (out.length >= n) break; }
@@ -126,37 +121,24 @@
       { id: 'clear', label: 'Clear choice', visible: !!CFG.newCwd, run: () => { CFG.newCwd = ''; saveCfg(); syncFolder(); validateSend(); renderSetup(); } },
     ];
   });
-  pill('#permBtn', 'Permission mode', () => [
-    { id: 'open', label: 'Open permission menu', icon: 'list', run: openDrop('permMenu') },
-    CM.sep(),
-    ...PERMS.map(([v, t, d]) => ({ id: 'p-' + (v || 'default'), type: 'radio', label: t, sub: d, checked: CFG.perm === v, danger: v === 'bypassPermissions', run: () => setPerm(v) })),
-    CM.sep(),
-    { id: 'setdefault', label: 'Set as default in settings.json', icon: 'gear', visible: !!CFG.perm && caps().settingsFile !== false,
-      confirm: () => (CFG.perm === 'bypassPermissions' ? { title: 'Make Bypass the default?', body: `Every new ${PROV().displayName} session (CLI, apps and Prompter) would run all tools without asking.`, ok: 'Set default', danger: true } : null),
-      run: async () => { await postJSON('/api/settings', { set: { 'permissions.defaultMode': CFG.perm === 'default' ? null : CFG.perm } }); toast('Saved to settings.json'); loadCatalog(true); } },
-  ]);
   function costTable() {
     const c = S.cost; if (!c) return '';
     const rows = Object.entries(c.byModel).sort((a, b) => b[1].usd - a[1].usd);
     return ['| Model | Replies | Input | Cache read | Output | Cost |', '|---|---:|---:|---:|---:|---:|',
       ...rows.map(([m, r]) => `| ${prettyModel(m)} | ${r.replies} | ${fmtK(r.inp + r.cw)} | ${fmtK(r.cr)} | ${fmtK(r.out)} | ${r.priced ? money(r.usd) : 'no price'} |`), `| **Total** | | | | | **${money(c.total)}** |`].join('\n');
   }
-  pill('#costBtn', 'Cost', () => [
-    { id: 'open', label: 'Show breakdown', icon: 'list', run: openDrop('costMenu') },
-    { id: 'total', label: 'Copy total', icon: 'copy', visible: !!S.cost, run: () => copyText(money(S.cost.total), 'total') },
-    { id: 'table', label: 'Copy breakdown as table', icon: 'copy', visible: !!S.cost, run: () => copyText(costTable(), 'table') },
-    { id: 'refresh', label: 'Refresh', icon: 'refresh', visible: !!S.current, run: async () => { S.cost = await getJSON(`/api/session/${S.current}/cost`); renderCost(); } },
-  ]);
   function ctxSummary() {
     const c = S.ctx?.context; if (!c) return '';
     return [`Context ${c.percentage}% ${GL.dot} ${fmtK(c.totalTokens)} of ${fmtK(c.maxTokens)} tokens`, ...c.categories.filter(x => x.tokens > 0).map(x => `${x.name}: ${fmtK(x.tokens)}`)].join('\n');
   }
   const compactItem = () => ({ id: 'compact', label: 'Compact conversation', icon: 'terminal', visible: !!S.current && caps().terminal !== false, enabled: !S.runId, hint: 'Wait for the reply to finish', run: () => openTerminal({ then: '/compact' }) });
   const newHere = () => ({ id: 'new', label: 'New session in this folder', icon: 'plus', visible: !!S.cwd && !isScratch(S.cwd), run: () => newSession(S.cwd) });
-  pill('#ctxBtn', 'Context', () => [
+  pill('#ctxBtn', 'Context and cost', () => [
     { id: 'open', label: 'Show details', icon: 'list', run: openDrop('ctxMenu') },
-    { id: 'refresh', label: 'Refresh', icon: 'refresh', enabled: !S.runId, run: () => loadContext(S.current, true) },
-    { id: 'copy', label: 'Copy summary', icon: 'copy', visible: !!S.ctx?.context, run: () => copyText(ctxSummary(), 'summary') },
+    { id: 'refresh', label: 'Refresh', icon: 'refresh', visible: !!S.current, run: async () => { if (!S.runId) loadContext(S.current, true); S.cost = await getJSON(`/api/session/${S.current}/cost`); renderCost(); } },
+    { id: 'copy', label: 'Copy context summary', icon: 'copy', visible: !!S.ctx?.context, run: () => copyText(ctxSummary(), 'summary') },
+    { id: 'total', label: 'Copy cost total', icon: 'copy', visible: !!S.cost, run: () => copyText(money(S.cost.total), 'total') },
+    { id: 'table', label: 'Copy cost breakdown as table', icon: 'copy', visible: !!S.cost, run: () => copyText(costTable(), 'table') },
     CM.sep(), compactItem(), newHere(),
   ]);
   // Send / Stop: no menu (not even the browser's).
@@ -224,10 +206,10 @@
     },
   });
   CM.register('setacct', {
-    priority: 70, match: t => t.closest('#setModal .acctrow [data-acct]') ? t.closest('#setModal .acctrow') : null, label: 'Account',
-    build: () => [
-      { id: 'login', label: 'Sign in / switch account...', icon: 'login', run: () => { $('#setModal').classList.remove('on'); openTerminal({ kind: 'login', label: `${PROV().cliName} auth login` }); } },
-      { id: 'logout', label: 'Sign out...', icon: 'logout', confirm: CMSignOutConfirm(), run: () => { $('#setModal').classList.remove('on'); openTerminal({ kind: 'logout', label: `${PROV().cliName} auth logout` }); } },
+    priority: 70, match: t => t.closest('#setModal .acctrow [data-provauth]') ? t.closest('#setModal .prov') : null, label: 'Account',
+    build: ctx => [
+      { id: 'login', label: 'Sign in / switch account...', icon: 'login', run: () => ProvidersUI.auth(ctx.el.dataset.prov, 'login') },
+      { id: 'logout', label: 'Sign out...', icon: 'logout', run: () => ProvidersUI.auth(ctx.el.dataset.prov, 'logout') },
       { id: 'email', label: 'Copy email', icon: 'copy', visible: !!S.auth?.json?.email, run: () => copyText(S.auth.json.email, 'email') },
     ],
   });

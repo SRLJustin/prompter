@@ -8,7 +8,7 @@
 'use strict';
 
 var RLogic = (() => {
-  const LEFT = { def: 292, min: 200, maxFrac: 0.5 };
+  const LEFT = { def: 216, min: 200, maxFrac: 0.5 };
   const RIGHT = { def: 440, min: 260, maxFrac: 0.7 };
   const MAIN_MIN = 360; // the chat column keeps at least this much when both sidebars are wide
   const STEP = 16, BIG_STEP = 64; // arrow keys; Shift+arrow

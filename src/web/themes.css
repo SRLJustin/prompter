@@ -80,6 +80,37 @@
   --cat-skills: #d9a6c9; --cat-messages: #ff6b35; --cat-mcp-tools: #8ccfc0; --cat-autocompact-buffer: #3a3733;
 }
 
+/* ========== OLED (dark only): true black surfaces so OLED pixels switch off; RoeLite's text,
+   gold accent and syntax colours, with surfaces told apart by subtle borders, not grey fills. */
+[data-theme="oled"] {
+  color-scheme: dark;
+  --bg: #000000; --bg2: #000000; --bg-grad: none;
+  --side: #000000; --surface: #000000; --inset: #000000; --raised: #0d0d0c;
+  --overlay: rgba(0, 0, 0, .82);
+  --text: #eeeadf; --text2: #c9c2b3; --muted: #a29b8d; --placeholder: #8f897d;
+  --border: rgba(238, 234, 223, .13); --border2: rgba(238, 234, 223, .22);
+  --hover: color-mix(in srgb, var(--text) 7%, transparent);
+  --active: color-mix(in srgb, var(--text) 11%, transparent);
+  --focus: 0 0 0 1px color-mix(in srgb, var(--accent) 75%, transparent);
+  --accent: #ff9f09; --accent2: #ffb02b; --onAccent: #1a1008; --accentText: #ffc14f;
+  --gold: #ff9f09; --gold2: #ffc14f; --goldText: #ffd486;
+  --link: #ffd486; --linkHover: #ffc14f;
+  --code: #000000; --codeText: #ebe1c8; --codeBar: #0d0d0c;
+  --ok: #22c55e; --warn: #ffc107; --err: #f08068; --info: #b8c8d4; --onErr: #2a0a04;
+  --addFg: #8ee0a8; --delFg: #f7ada0;
+  --shadow-sm: none; --shadow: none; --shadow-lg: 0 0 0 1px rgba(238, 234, 223, .16);
+  --userBg: #0d0d0c; --userBorder: rgba(238, 234, 223, .16);
+  --toastBg: #ffd486; --toastFg: #1a1008;
+  --logoBg: #000000;
+  --syn-keyword: #ff8c1a; --syn-string: #a8c97a; --syn-number: #ffc14f; --syn-title: #ffd486; --syn-comment: #9c9586;
+  --syn-type: #ffa366; --syn-attr: #f0c27a; --syn-variable: #ebe1c8; --syn-meta: #b8c8d4; --syn-regexp: #e6a86b; --syn-symbol: #d9a6ff;
+  --term-bg: #000000; --term-fg: #eeeadf;
+  --term-black: #1a1917; --term-red: #f08068; --term-green: #a8c97a; --term-yellow: #ffc14f; --term-blue: #8fb3d9; --term-magenta: #d9a6c9; --term-cyan: #8ccfc0; --term-white: #eeeadf;
+  --term-bright-black: #7d776b; --term-bright-red: #ff9f8a; --term-bright-green: #c3e09a; --term-bright-yellow: #ffd486; --term-bright-blue: #b0cdee; --term-bright-magenta: #f0c2e0; --term-bright-cyan: #b0e6da; --term-bright-white: #fff6e3;
+  --cat-system-prompt: #ff9f09; --cat-system-tools: #8f887a; --cat-system-tools-deferred: #5c5750; --cat-custom-agents: #8fb3d9; --cat-memory-files: #ffd486;
+  --cat-skills: #d9a6c9; --cat-messages: #ff6b35; --cat-mcp-tools: #8ccfc0; --cat-autocompact-buffer: #2a2825;
+}
+
 /* ========== Claude, dark ==========
    The original Claude Deck palette: warm greys, cream text, Claude orange accent. */
 [data-theme="claude"][data-mode="dark"] {
@@ -87,14 +118,14 @@
   --bg: #262624; --bg2: #262624; --bg-grad: none;
   --side: #1f1e1d; --surface: #30302e; --inset: #2b2a28; --raised: #363532;
   --overlay: rgba(20, 20, 19, .6);
-  --text: #ece9e1; --text2: #c3bfb5; --muted: #8f8b81; --placeholder: #8f8b81;
+  --text: #ece9e1; --text2: #c3bfb5; --muted: #aca9a2; --placeholder: #8f8b81;
   --border: #3a3936; --border2: #4a4844;
   --hover: #2b2a28; --active: #363532;
-  --accent: #d97757; --accent2: #e08a6c; --onAccent: #1f1e1d; --accentText: #e08a6c;
+  --accent: #d97757; --accent2: #e08a6c; --onAccent: #1f1e1d; --accentText: #e18f72;
   --accentSoft: #43302a; --userBg: #141413; --userBorder: #3a3936;
   --gold: #d97757; --gold2: #e08a6c; --goldText: #ece9e1;
   --code: #1f1e1d; --codeText: #e6e2d9; --codeBar: #1a1918;
-  --ok: #5cb87a; --warn: #e0a930; --err: #e06c5f; --info: #a3b5c2; --onErr: #1f1e1d;
+  --ok: #5cb87a; --warn: #e0a930; --err: #e78b81; --info: #a3b5c2; --onErr: #1f1e1d;
   --addBg: #1f3326; --addFg: #8fd6a4; --delBg: #3d2321; --delFg: #f0a198;
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, .3);
   --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 10px 28px rgba(0, 0, 0, .35);
@@ -115,10 +146,10 @@
   --bg: #faf9f5; --bg2: #faf9f5; --bg-grad: none;
   --side: #f3f1ea; --surface: #ffffff; --inset: #f6f4ee; --raised: #ffffff;
   --overlay: rgba(41, 38, 27, .35);
-  --text: #29261b; --text2: #5e5a4f; --muted: #75705f; --placeholder: #8c877b;
+  --text: #29261b; --text2: #5e5a4f; --muted: #666153; --placeholder: #8c877b;
   --border: #e3dfd4; --border2: #d3cec2;
   --hover: #ebe8df; --active: #e4e0d5;
-  --accent: #c96442; --accent2: #b4552f; --onAccent: #ffffff; --accentText: #a8502c;
+  --accent: #c96442; --accent2: #b4552f; --onAccent: #ffffff; --accentText: #a14d2a;
   --accentSoft: #f5e3da; --userBg: #f0ede4; --userBorder: #e3dfd4;
   --gold: #c96442; --gold2: #b4552f; --goldText: #29261b;
   --code: #f4f2ec; --codeText: #29261b; --codeBar: #ece9e1;
@@ -169,7 +200,7 @@
   --bg: #f7f7f5; --bg2: #f7f7f5; --bg-grad: none;
   --side: #efefec; --surface: #ffffff; --inset: #f5f5f3; --raised: #ffffff;
   --overlay: rgba(31, 35, 40, .3);
-  --text: #1f2328; --text2: #4b5159; --muted: #646b75; --placeholder: #8a9099;
+  --text: #1f2328; --text2: #4b5159; --muted: #5f666f; --placeholder: #8a9099;
   --border: #e2e3e5; --border2: #cfd2d6;
   --accent: #1f4e8c; --accent2: #173d70; --onAccent: #ffffff; --accentText: #1f4e8c;
   --gold: #3d4652; --gold2: #5a6470; --goldText: #2b323b;
@@ -227,14 +258,14 @@
   --bg: #2e3440; --bg2: #2e3440; --bg-grad: none;
   --side: #292e39; --surface: #3b4252; --inset: #333a47; --raised: #434c5e;
   --overlay: rgba(36, 41, 51, .6);
-  --text: #eceff4; --text2: #d8dee9; --muted: #a3acbd; --placeholder: #8892a6;
+  --text: #eceff4; --text2: #d8dee9; --muted: #cbd0d9; --placeholder: #8892a6;
   --border: #434c5e; --border2: #4c566a;
-  --accent: #88c0d0; --accent2: #8fbcbb; --onAccent: #2e3440; --accentText: #88c0d0;
+  --accent: #88c0d0; --accent2: #8fbcbb; --onAccent: #2e3440; --accentText: #a5cfdb;
   --gold: #ebcb8b; --gold2: #f0d9a8; --goldText: #ebcb8b;
   --link: #88c0d0; --linkHover: #8fbcbb;
   --code: #292e39; --codeText: #d8dee9; --codeBar: #2b303c;
-  --ok: #a3be8c; --warn: #ebcb8b; --err: #bf616a; --info: #81a1c1; --onErr: #eceff4;
-  --addFg: #a3be8c; --delFg: #d08770;
+  --ok: #a3be8c; --warn: #ebcb8b; --err: #dfb0b4; --info: #81a1c1; --onErr: #2e3440;
+  --addFg: #b6cca4; --delFg: #e6beb2;
   --shadow-sm: 0 1px 3px rgba(20, 23, 29, .35);
   --shadow: 0 4px 16px rgba(20, 23, 29, .4);
   --shadow-lg: 0 8px 32px rgba(20, 23, 29, .5);
@@ -254,13 +285,13 @@
   --bg: #002b36; --bg2: #002b36; --bg-grad: none;
   --side: #00252e; --surface: #073642; --inset: #04313c; --raised: #0b3d4a;
   --overlay: rgba(0, 20, 26, .6);
-  --text: #eee8d5; --text2: #93a1a1; --muted: #839496; --placeholder: #657b83;
+  --text: #eee8d5; --text2: #a1adad; --muted: #a9b5b7; --placeholder: #657b83;
   --border: #0f4553; --border2: #1d5563;
-  --accent: #268bd2; --accent2: #4ba0dc; --onAccent: #fdf6e3; --accentText: #4ba0dc;
-  --gold: #b58900; --gold2: #d0a020; --goldText: #d0a020;
+  --accent: #268bd2; --accent2: #4ba0dc; --onAccent: #002b36; --accentText: #6ab0e2;
+  --gold: #b58900; --gold2: #d0a020; --goldText: #d2a429;
   --code: #00212a; --codeText: #93a1a1; --codeBar: #002731;
-  --ok: #859900; --warn: #b58900; --err: #dc322f; --info: #2aa198; --onErr: #fdf6e3;
-  --addFg: #a4b82c; --delFg: #f06a66;
+  --ok: #859900; --warn: #b58900; --err: #eb8886; --info: #2aa198; --onErr: #002b36;
+  --addFg: #a4b82c; --delFg: #f38c89;
   --shadow-sm: 0 1px 3px rgba(0, 16, 20, .4);
   --shadow: 0 4px 16px rgba(0, 16, 20, .45);
   --shadow-lg: 0 8px 32px rgba(0, 16, 20, .55);
@@ -280,10 +311,10 @@
   --bg: #fdf6e3; --bg2: #fdf6e3; --bg-grad: none;
   --side: #f5eed9; --surface: #fffbef; --inset: #f7f0dc; --raised: #fffbef;
   --overlay: rgba(0, 43, 54, .25);
-  --text: #073642; --text2: #3f5a62; --muted: #586e75; --placeholder: #839496;
+  --text: #073642; --text2: #3f5a62; --muted: #54686f; --placeholder: #839496;
   --border: #e6dfc8; --border2: #d6cfb6;
-  --accent: #268bd2; --accent2: #1f74b0; --onAccent: #fdf6e3; --accentText: #1f6fa8;
-  --gold: #b58900; --gold2: #946f00; --goldText: #7a5c00;
+  --accent: #268bd2; --accent2: #1f74b0; --onAccent: #002b36; --accentText: #1b6497;
+  --gold: #9c7600; --gold2: #946f00; --goldText: #7a5c00;
   --code: #f7f0dc; --codeText: #3f5a62; --codeBar: #eee8d5;
   --ok: #6b7a00; --warn: #946f00; --err: #c3291f; --info: #1f8079; --onErr: #fdf6e3;
   --addFg: #5a6800; --delFg: #b02a1c;

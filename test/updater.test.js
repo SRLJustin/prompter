@@ -34,7 +34,7 @@ test('semver: precedence per semver.org, leading v accepted', () => {
 const rel = (tag, o = {}) => ({ tag_name: tag, draft: false, prerelease: false, html_url: `https://github.com/roe69/prompter/releases/tag/${tag}`, assets: [], ...o });
 
 test('semver: the workflow\'s pre-release versions order by run number and below their release', () => {
-  // build-all.yml: v<next>-pre<6-digit run number>
+  // Older build-all.yml pre-releases were v<next>-pre<6-digit run number>; still ordered right.
   const order = ['0.1.0', '0.1.1-pre000099', '0.1.1-pre000100', '0.1.1-pre001000', '0.1.1', '0.1.2-pre000101', '0.2.0'];
   for (let i = 0; i < order.length - 1; i++) assert.strictEqual(semver.compare(order[i], order[i + 1]), -1, `${order[i]} < ${order[i + 1]}`);
   assert.strictEqual(semver.compare('v0.1.1-pre000123', '0.1.1-pre000123'), 0);
@@ -45,6 +45,18 @@ test('releases: channel setting is latest or prerelease; old values read as late
   assert.deepStrictEqual(CHANNELS, ['latest', 'prerelease']);
   for (const c of ['latest', 'stable', 'auto', undefined, null, 'bogus']) assert.strictEqual(normalizeChannel(c), 'latest', String(c));
   assert.strictEqual(normalizeChannel('prerelease'), 'prerelease');
+});
+
+test('releases: a plain-version pre-release is Prerelease-only until it is made a release', () => {
+  // build-all.yml publishes v<next> with "Set as a pre-release" ticked; releasing it unticks that.
+  const before = [rel('v0.1.0'), rel('v0.1.1', { prerelease: true })];
+  assert.strictEqual(pickRelease(before, { channel: 'latest', current: '0.1.0' }).newer, false);
+  assert.strictEqual(pickRelease(before, { channel: 'prerelease', current: '0.1.0' }).latest.version, '0.1.1');
+  // The previous scheme's pre-release sorts below it, so those installs move up to it.
+  assert.strictEqual(pickRelease(before, { channel: 'prerelease', current: '0.1.1-pre000018' }).newer, true);
+  const after = [rel('v0.1.0'), rel('v0.1.1')];
+  assert.strictEqual(pickRelease(after, { channel: 'latest', current: '0.1.0' }).latest.version, '0.1.1');
+  assert.strictEqual(pickRelease(after, { channel: 'latest', current: '0.1.1' }).newer, false);
 });
 
 test('releases: Latest picks the newest non-prerelease, Prerelease the newest of all', () => {
@@ -383,6 +395,14 @@ test('linux-dir: staging leaves the install alone until the swap', async () => {
     assert.strictEqual(fs.readFileSync(path.join(dir, 'prompter.bin'), 'utf8'), 'new');
     assert.strictEqual(fs.readFileSync(path.join(staged.old, 'prompter.bin'), 'utf8'), 'old');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('config: local builds (no prompterUpdateRepo) never update unless a repo is set in the env', () => {
+  const { offReason } = require('../electron/updater/config');
+  assert.strictEqual(offReason({ env: {}, pkg: { prompterUpdateRepo: 'x/y' } }), null);
+  assert.strictEqual(offReason({ env: {}, pkg: {} }), 'local');
+  assert.strictEqual(offReason({ env: { PROMPTER_UPDATE_REPO: 'me/fork' }, pkg: {} }), null);
+  assert.strictEqual(offReason({ env: { PROMPTER_UPDATE_DISABLE: '1' }, pkg: { prompterUpdateRepo: 'x/y' } }), 'disabled');
 });
 
 test('config: update repo from env, then build, then default', () => {

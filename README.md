@@ -27,7 +27,11 @@ Free and open source, for Windows, Linux and macOS.
 | Linux (ARM) | [AppImage](https://github.com/roe69/prompter/releases/latest/download/PrompterInstaller-arm64.AppImage), [.deb](https://github.com/roe69/prompter/releases/latest/download/PrompterInstaller-arm64.deb), [.rpm](https://github.com/roe69/prompter/releases/latest/download/PrompterInstaller-arm64.rpm), [.tar.gz](https://github.com/roe69/prompter/releases/latest/download/PrompterInstaller-arm64.tar.gz) |
 
 Prompter works with the [Claude Code](https://docs.claude.com/en/docs/claude-code)
-CLI today; install it and sign in once. On a Mac, the first time, right-click
+CLI out of the box; install it and sign in once. Other providers (Codex CLI
+with a ChatGPT plan, Gemini CLI, and OpenAI, DeepSeek, Ollama, OpenRouter or
+any OpenAI-compatible API with your own key) can be turned on in **Settings,
+Providers**; they are new and not confirmed working yet, so reports and fixes
+are welcome. On a Mac, the first time, right-click
 Prompter and choose **Open**. More install help is in the [guide](docs/GUIDE.md#installing).
 
 ## What you get
@@ -48,6 +52,11 @@ Prompter and choose **Open**. More install help is in the [guide](docs/GUIDE.md#
 
   ![The Git view: repository list with favourites, changed files, a diff and the commit box](docs/screenshot-git.png)
 
+- **Your choice of provider.** Claude Code is the default. Turn on Codex CLI,
+  Gemini CLI, or an API or local model (OpenAI, DeepSeek, Ollama, OpenRouter,
+  any OpenAI-compatible endpoint) in Settings, pick one per session, and let
+  agents hand work to each other ("have Codex review this"). See
+  [Providers](docs/GUIDE.md#providers).
 - **Chat and terminal views** of the same session. Switch any time with Ctrl+`.
 - **Cost of every conversation**, and how much of your plan limit it used.
 - **Every session in one sidebar**, grouped by folder. Pin, search and drag to reorder.
@@ -62,7 +71,7 @@ Prompter and choose **Open**. More install help is in the [guide](docs/GUIDE.md#
 
 - [Guide](docs/GUIDE.md): installing, features, shortcuts and updates
 - [FAQ, privacy and security](docs/FAQ.md)
-- [Contributing](CONTRIBUTING.md): build from source, add support for another agent CLI
+- [Contributing](CONTRIBUTING.md): build from source, add or fix a provider
 - [Changelog](CHANGELOG.md)
 
 Found a bug or want a feature? [Open an issue](https://github.com/roe69/prompter/issues/new/choose).

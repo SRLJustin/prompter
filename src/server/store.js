@@ -5,7 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const DEFAULTS = () => ({ rateLimit: null, pins: [], pinnedAt: {}, archived: [], modelStatus: {}, prefs: {}, trash: {} });
+const DEFAULTS = () => ({ rateLimit: null, pins: [], pinnedAt: {}, tops: [], topAt: {}, archived: [], modelStatus: {}, prefs: {}, trash: {} });
 // theme: a colour theme id from src/web/theme.js (THEMES). mode: 'system' | 'dark' | 'light',
 // used by themes that have both variants. cacheWarn: what the cold-cache warning shows ('both' =
 // % of plan limit with $ in brackets, 'pct', 'usd', 'off'). confirmAboveTokens: ask for a second
@@ -20,13 +20,18 @@ const DEFAULTS = () => ({ rateLimit: null, pins: [], pinnedAt: {}, archived: [],
 // sessionOrder: the sidebar's drag-and-drop order (group keys; session ids per group key).
 // sideWidth / rightWidth: dragged sidebar widths in CSS px (absent = default). rightOpen: the
 // right sidebar's last state; rightSidebar: 'last' (restore it), 'show' or 'hide' at startup.
-const DEFAULT_PREFS = { mcpServer: true, unpinAfterHours: 24, autoTrust: true, theme: 'roelite', mode: 'system', cacheWarn: 'both', costShow: 'both', groupOrder: [], sessionOrder: {}, confirmAboveTokens: 50000, editorCommand: '', searchEngineUrl: 'https://duckduckgo.com/?q=', showDevItems: false, agentWindowControl: false, rightOpen: false, rightSidebar: 'last' };
+// defaultProvider: the provider new sessions start with (absent = the first one that is on).
+// agentDelegation: sessions may hand work to agents of the other providers (agent_run tool).
+const DEFAULT_PREFS = { agentDelegation: true, mcpServer: true, unpinAfterHours: 24, autoTrust: true, theme: 'roelite', mode: 'system', cacheWarn: 'both', costShow: 'both', groupOrder: [], sessionOrder: {}, confirmAboveTokens: 50000, editorCommand: '', searchEngineUrl: 'https://duckduckgo.com/?q=', showDevItems: false, agentWindowControl: false, rightOpen: false, rightSidebar: 'last' };
 
 function createStore(dataDir) {
   const file = path.join(dataDir, 'state.json');
   let state = DEFAULTS();
   try { state = Object.assign(state, JSON.parse(fs.readFileSync(file, 'utf8'))); } catch {}
   state.pinnedAt = state.pinnedAt || {};
+  // pins = Favourites (the sidebar's top group); tops = chats pinned to the top of their own folder.
+  if (!Array.isArray(state.tops)) state.tops = [];
+  state.topAt = state.topAt && typeof state.topAt === 'object' ? state.topAt : {};
   if (!state.trash || typeof state.trash !== 'object' || Array.isArray(state.trash)) state.trash = {};
   state.prefs = state.prefs && typeof state.prefs === 'object' ? state.prefs : {};
   // Before colour themes, prefs.theme held the mode (system / dark / light) of the one palette.
@@ -51,6 +56,7 @@ function createStore(dataDir) {
     if (on) list.unshift(id);
     state[key] = list;
     if (key === 'pins') { if (on) state.pinnedAt[id] = Date.now(); else delete state.pinnedAt[id]; }
+    if (key === 'tops') { if (on) state.topAt[id] = Date.now(); else delete state.topAt[id]; }
     save();
   }
 
@@ -69,8 +75,8 @@ function createStore(dataDir) {
   }
 
   // Where trashed transcripts went, so Delete can be undone. Only the newest 300 are kept.
-  function rememberTrash(id, from, to) {
-    state.trash[id] = { from, to, at: Date.now() };
+  function rememberTrash(id, from, to, provider = null) {
+    state.trash[id] = { from, to, at: Date.now(), ...(provider ? { provider } : {}) };
     const ids = Object.keys(state.trash);
     if (ids.length > 300) for (const k of ids.sort((a, b) => state.trash[a].at - state.trash[b].at).slice(0, ids.length - 300)) delete state.trash[k];
     save();

@@ -1,72 +1,232 @@
 'use strict';
 // Chat turns: one CLI process per turn, its events replayed to every SSE client.
+//
+// Turns outlive Prompter. Each CLI runs detached, reading its prompt from a file and writing its
+// output to files in <dataDir>/runs, which Prompter tails. Quitting Prompter leaves the turn
+// running; on the next start recover() picks every run up again (still running, or finished
+// while Prompter was closed) and replays its output, so the UI reconnects as if nothing happened.
+// Without a dataDir (tests), runs use pipes and end with Prompter like before.
 
+const fs = require('fs');
+const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { stopProcess } = require('./proc');
 
+const RUN_ID_RE = /^[0-9a-f-]{36}$/;
+const POLL_MS = 80;
+const KEEP_MS = 10 * 60 * 1000;
+
+function pidAlive(pid) {
+  if (!pid) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
+// A recovered run's pid may have been reused by an unrelated process since. On Linux, compare
+// the process's start time with when the run started; elsewhere trust the pid.
+function sameProcess(pid, startedAt) {
+  if (process.platform !== 'linux' || !startedAt) return true;
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const startTicks = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]);
+    const btime = Number((fs.readFileSync('/proc/stat', 'utf8').match(/^btime (\d+)/m) || [])[1]);
+    if (!startTicks || !btime) return true;
+    const startedMs = (btime + startTicks / 100) * 1000;
+    return Math.abs(startedMs - startedAt) < 120000;
+  } catch { return true; }
+}
+function killPid(pid, signal) {
+  if (!pid) return;
+  if (process.platform === 'win32') {
+    const k = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+    k.on('error', () => {});
+    return;
+  }
+  // Detached runs lead their own process group: signal the group, so tools the CLI started stop too.
+  try { process.kill(-pid, signal); } catch { try { process.kill(pid, signal); } catch {} }
+}
+
 /**
- * @param {{ store: object, activeBySession: Map<string,string> }} deps
+ * @param {{ store: object, activeBySession: Map<string,string>, dataDir?: string, providerFor?: (id: string) => object }} deps
  */
-function createRuns({ store, activeBySession }) {
+function createRuns({ store, activeBySession, dataDir = null, providerFor = null }) {
   const runs = new Map();
   let lastCommands = [];
+  // Called when a turn ends, before 'end' goes out: (info) -> Promise<{ runId, text } | null>.
+  // Queued messages use it to start the session's next turn; the 'end' event carries that run as
+  // `next` so a UI watching the session can follow it (src/server/queue.js).
+  let endHook = null;
+  const dir = dataDir ? path.join(dataDir, 'runs') : null;
+  const files = runId => ({ meta: path.join(dir, `${runId}.json`), input: path.join(dir, `${runId}.in`), out: path.join(dir, `${runId}.out`), err: path.join(dir, `${runId}.err`) });
 
   function broadcast(run, ev) {
     run.events.push(ev);
     const data = `data: ${JSON.stringify(ev)}\n\n`;
     for (const res of run.clients) res.write(data);
   }
+  function saveMeta(run) {
+    if (!dir) return;
+    const m = { runId: run.id, sessionId: run.sessionId, cwd: run.cwd, provider: run.provider, pid: run.pid, startedAt: run.startedAt, stopped: !!run.stopped, interrupted: !!run.interrupted };
+    try { fs.writeFileSync(files(run.id).meta + '.tmp', JSON.stringify(m)); fs.renameSync(files(run.id).meta + '.tmp', files(run.id).meta); } catch {}
+  }
+
+  function newRun(runId, o) {
+    const run = { id: runId, proc: null, pid: o.pid || null, events: [], clients: new Set(), done: false, sessionId: o.sessionId || null, cwd: o.cwd, provider: o.provider, startedAt: o.startedAt || Date.now(), stopped: !!o.stopped, interrupted: !!o.interrupted, buf: '', stderr: '', parse: o.parse };
+    runs.set(runId, run);
+    if (run.sessionId) activeBySession.set(run.sessionId, runId);
+    return run;
+  }
+
+  // One chunk of the CLI's stdout: complete lines become UI events.
+  function feed(run, chunk) {
+    run.buf += chunk;
+    let i;
+    while ((i = run.buf.indexOf('\n')) >= 0) {
+      const line = run.buf.slice(0, i); run.buf = run.buf.slice(i + 1);
+      if (!line.trim()) continue;
+      const r = run.parse(line);
+      if (r.sessionId && !run.sessionId) {
+        run.sessionId = r.sessionId; activeBySession.set(r.sessionId, run.id); saveMeta(run);
+      }
+      if (r.commands) lastCommands = r.commands;
+      if (r.rateLimit && !run.replaying) {
+        store.state.rateLimit = { ...r.rateLimit, at: Date.now() }; store.save();
+        broadcast(run, { type: 'ratelimit', info: store.state.rateLimit });
+      }
+      for (const ev of r.events) {
+        if (ev.type === 'result' && ev.modelUsage) noteModelLimits(ev.modelUsage);
+        if (ev.type === 'result' && run.interrupted) ev.interrupted = true; // stopped on purpose, not a failure
+        broadcast(run, ev);
+      }
+    }
+  }
+  // The CLI reports each model's real context window and output limit with every result; the
+  // model picker shows them (store.state.modelLimits, by model id).
+  function noteModelLimits(usage) {
+    let changed = false;
+    const lim = store.state.modelLimits = store.state.modelLimits || {};
+    for (const [model, u] of Object.entries(usage || {})) {
+      const id = String(model).replace(/\[1m\]$/i, '[1m]'); // a 1M run is kept apart from the standard window
+      if (!u || !(u.contextWindow > 0)) continue;
+      const cur = lim[id] || {};
+      const next = { contextWindow: Math.max(u.contextWindow, cur.contextWindow || 0), maxOutputTokens: u.maxOutputTokens || cur.maxOutputTokens || null, at: Date.now() };
+      if (cur.contextWindow !== next.contextWindow || cur.maxOutputTokens !== next.maxOutputTokens) { lim[id] = next; changed = true; }
+    }
+    if (changed && store.save) store.save();
+  }
+
+  async function finish(run, code) {
+    if (run.finishing) return;
+    run.finishing = true;
+    if (run.timer) { clearInterval(run.timer); run.timer = null; }
+    if (run.cleanup) { try { run.cleanup(); } catch {} run.cleanup = null; }
+    if (code !== 0 && run.stderr.trim() && !run.interrupted) broadcast(run, { type: 'error', text: run.stderr.trim().slice(-4000) });
+    if (run.sessionId && activeBySession.get(run.sessionId) === run.id) activeBySession.delete(run.sessionId);
+    let next = null;
+    if (endHook && run.sessionId) { try { next = await endHook({ runId: run.id, sessionId: run.sessionId, cwd: run.cwd, code, stopped: !!run.stopped }); } catch {} }
+    broadcast(run, { type: 'end', code, sessionId: run.sessionId, ...(run.interrupted ? { interrupted: true } : {}), ...(next ? { next } : {}) });
+    run.done = true; run.code = code;
+    for (const w of run.waiters || []) w({ events: run.events, sessionId: run.sessionId, code });
+    run.waiters = null;
+    for (const res of run.clients) res.end();
+    run.clients.clear();
+    if (dir) for (const f of Object.values(files(run.id))) fs.unlink(f, () => {});
+    setTimeout(() => runs.delete(run.id), KEEP_MS).unref();
+  }
+
+  // Follow a file-backed run: read new output every POLL_MS; when the process is gone, read the
+  // rest and finish. `child` is set when this Prompter started it (exit code known).
+  function tail(run, child) {
+    const f = files(run.id);
+    let off = 0, eoff = 0, exited = child ? null : undefined, exitCode = null;
+    const readNew = () => {
+      try {
+        const fd = fs.openSync(f.out, 'r');
+        try {
+          const size = fs.fstatSync(fd).size;
+          if (size > off) { const b = Buffer.alloc(size - off); fs.readSync(fd, b, 0, b.length, off); off = size; feed(run, b.toString('utf8')); }
+        } finally { fs.closeSync(fd); }
+      } catch {}
+      try {
+        const st = fs.statSync(f.err);
+        if (st.size > eoff) {
+          const fd = fs.openSync(f.err, 'r');
+          try { const n = Math.min(st.size - eoff, 64000); const b = Buffer.alloc(n); fs.readSync(fd, b, 0, n, st.size - n); eoff = st.size; run.stderr = (run.stderr + b.toString('utf8')).slice(-20000); } finally { fs.closeSync(fd); }
+        }
+      } catch {}
+    };
+    if (child) child.on('exit', code => { exited = true; exitCode = code; });
+    const tick = () => {
+      readNew();
+      const gone = child ? exited === true : !(pidAlive(run.pid) && run.samePid !== false);
+      if (gone) { readNew(); run.replaying = false; finish(run, child ? exitCode : (run.stopped ? 130 : 0)); }
+    };
+    run.replaying = !child;
+    readNew(); run.replaying = false;
+    run.timer = setInterval(tick, POLL_MS);
+  }
 
   /** @param {import('./providers').Provider} provider @param {import('./providers').TurnSpec} spec */
-  function start(provider, { sessionId, cwd }, spec) {
+  function start(provider, { sessionId, cwd, noPin = false }, spec) {
     const runId = crypto.randomUUID();
     let cleaned = false;
     const cleanup = () => { if (!cleaned && spec.cleanup) { cleaned = true; try { spec.cleanup(); } catch {} } };
+    const parse = provider.createTurnParser();
+    if (!dir) return startPiped(provider, runId, { sessionId, cwd, noPin }, spec, parse, cleanup);
+    const f = files(runId);
+    let child;
+    const fds = [];
+    try {
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(f.input, spec.input == null ? '' : String(spec.input), { mode: 0o600 });
+      fds.push(fs.openSync(f.input, 'r'), fs.openSync(f.out, 'w', 0o600), fs.openSync(f.err, 'w', 0o600));
+      child = spawn(spec.command.file, spec.command.args, { cwd: spec.cwd, env: spec.env, stdio: fds, detached: true, windowsHide: true, windowsVerbatimArguments: !!spec.command.verbatim });
+    } catch (e) { cleanup(); for (const x of Object.values(f)) fs.unlink(x, () => {}); throw e; }
+    finally { for (const fd of fds) { try { fs.closeSync(fd); } catch {} } }
+    child.unref();
+    const run = newRun(runId, { sessionId, cwd, provider: provider.id, pid: child.pid, parse });
+    run.proc = child; run.cleanup = cleanup; run.resumedSession = !!sessionId || noPin;
+    child.on('error', err => broadcast(run, { type: 'error', text: String(err) }));
+    saveMeta(run);
+    tail(run, child);
+    return runId;
+  }
+
+  function startPiped(provider, runId, { sessionId, cwd, noPin }, spec, parse, cleanup) {
     let proc;
     try { proc = spawn(spec.command.file, spec.command.args, { cwd: spec.cwd, env: spec.env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, windowsVerbatimArguments: !!spec.command.verbatim }); }
     catch (e) { cleanup(); throw e; }
-    const run = { proc, events: [], clients: new Set(), done: false, sessionId, cwd, provider: provider.id };
-    runs.set(runId, run);
-    if (sessionId) activeBySession.set(sessionId, runId);
-    const parse = provider.createTurnParser();
-    let buf = '';
-    proc.stdout.on('data', chunk => {
-      buf += chunk.toString('utf8');
-      let i;
-      while ((i = buf.indexOf('\n')) >= 0) {
-        const line = buf.slice(0, i); buf = buf.slice(i + 1);
-        if (!line.trim()) continue;
-        const r = parse(line);
-        if (r.sessionId && !run.sessionId) {
-          run.sessionId = r.sessionId; activeBySession.set(r.sessionId, runId);
-          // Sessions started in Prompter pin themselves.
-          if (!sessionId && !store.state.pins.includes(r.sessionId)) store.setListFlag('pins', r.sessionId, true);
-        }
-        if (r.commands) lastCommands = r.commands;
-        if (r.rateLimit) {
-          store.state.rateLimit = { ...r.rateLimit, at: Date.now() }; store.save();
-          broadcast(run, { type: 'ratelimit', info: store.state.rateLimit });
-        }
-        for (const ev of r.events) broadcast(run, ev);
-      }
-    });
-    let stderr = '';
-    proc.stderr.on('data', c => { stderr += c.toString('utf8'); if (stderr.length > 20000) stderr = stderr.slice(-20000); });
+    const run = newRun(runId, { sessionId, cwd, provider: provider.id, parse });
+    run.proc = proc; run.cleanup = cleanup; run.resumedSession = !!sessionId || noPin;
+    proc.stdout.on('data', chunk => feed(run, chunk.toString('utf8')));
+    proc.stderr.on('data', c => { run.stderr = (run.stderr + c.toString('utf8')).slice(-20000); });
     proc.on('error', err => broadcast(run, { type: 'error', text: String(err) }));
-    proc.on('close', code => {
-      cleanup();
-      if (code !== 0 && stderr.trim()) broadcast(run, { type: 'error', text: stderr.trim().slice(-4000) });
-      broadcast(run, { type: 'end', code, sessionId: run.sessionId });
-      run.done = true;
-      for (const res of run.clients) res.end();
-      run.clients.clear();
-      if (run.sessionId && activeBySession.get(run.sessionId) === runId) activeBySession.delete(run.sessionId);
-      setTimeout(() => runs.delete(runId), 10 * 60 * 1000).unref();
-    });
+    proc.on('close', code => finish(run, code));
     proc.stdin.on('error', () => {});
     proc.stdin.end(spec.input);
     return runId;
+  }
+
+  /** Pick up runs a previous Prompter started: still running ones are followed, finished ones replayed and closed. */
+  function recover() {
+    if (!dir || !providerFor) return [];
+    let names = [];
+    try { names = fs.readdirSync(dir); } catch { return []; }
+    const found = [];
+    for (const n of names) {
+      const m = n.match(/^(.+)\.json$/);
+      if (!m || !RUN_ID_RE.test(m[1]) || runs.has(m[1])) continue;
+      let meta; try { meta = JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8')); } catch { continue; }
+      const provider = providerFor(meta.provider);
+      if (!provider || !provider.createTurnParser) continue;
+      const run = newRun(m[1], { ...meta, parse: provider.createTurnParser() });
+      run.samePid = pidAlive(meta.pid) ? sameProcess(meta.pid, meta.startedAt) : false;
+      run.resumedSession = true; // never re-pin
+      tail(run, null);
+      found.push(run.id);
+    }
+    // Leftovers without metadata (a crash between writes) are of no use.
+    for (const n of names) { const m = n.match(/^(.+)\.(in|out|err|json\.tmp)$/); if (m && RUN_ID_RE.test(m[1]) && !names.includes(m[1] + '.json')) fs.unlink(path.join(dir, n), () => {}); }
+    return found;
   }
 
   function attach(runId, req, res) {
@@ -83,12 +243,39 @@ function createRuns({ store, activeBySession }) {
 
   function stop(runId) {
     const run = runs.get(runId);
-    if (run && !run.done) stopProcess(run.proc, 'SIGINT');
+    if (!run || run.done) return;
+    run.stopped = true; run.interrupted = true; saveMeta(run);
+    if (run.proc && !dir) stopProcess(run.proc, 'SIGINT');
+    else killPid(run.pid, 'SIGINT');
+    // A process that ignores the interrupt (stuck in a tool) must not keep the session busy.
+    setTimeout(() => { if (!run.done) { if (run.proc && !dir) stopProcess(run.proc); else killPid(run.pid, 'SIGKILL'); } }, 8000).unref();
   }
 
-  function stopAll() { for (const run of runs.values()) if (!run.done) stopProcess(run.proc); }
+  // Quitting Prompter: piped runs (no dataDir) end with it; detached ones keep running and are
+  // recovered next time. Only the polling stops.
+  function detachAll() {
+    for (const run of runs.values()) {
+      if (run.done) continue;
+      if (run.timer) { clearInterval(run.timer); run.timer = null; }
+      if (!dir && run.proc) stopProcess(run.proc);
+    }
+  }
+  function stopAll() { for (const run of runs.values()) if (!run.done) { if (run.proc && !dir) stopProcess(run.proc); else killPid(run.pid, 'SIGTERM'); } }
 
-  return { start, attach, stop, stopAll, commands: () => lastCommands };
+  /** Resolves when the run has ended: { events, sessionId, code }. Null for an unknown run. */
+  function wait(runId) {
+    const run = runs.get(runId);
+    if (!run) return null;
+    if (run.done) return Promise.resolve({ events: run.events, sessionId: run.sessionId, code: run.code });
+    return new Promise(resolve => { (run.waiters = run.waiters || []).push(resolve); });
+  }
+
+  /** The running turn of a session, if any: its run id. */
+  function forSession(sessionId) { const id = activeBySession.get(sessionId); return id && runs.has(id) && !runs.get(id).done ? id : null; }
+  /** Let the next end continue the queue even though this turn is being stopped ("Send now"). */
+  function resumeAfterStop(runId) { const run = runs.get(runId); if (run) { run.stopped = false; saveMeta(run); } }
+
+  return { start, attach, stop, stopAll, detachAll, recover, forSession, resumeAfterStop, wait, onEnd: fn => { endHook = fn; }, commands: () => lastCommands };
 }
 
 module.exports = { createRuns };

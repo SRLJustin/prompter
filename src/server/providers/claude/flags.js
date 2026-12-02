@@ -48,4 +48,21 @@ function getFlags() {
   });
 }
 
-module.exports = { getFlags, parseHelp };
+// --thinking-display isn't listed in --help, so ask the CLI directly: an invalid value is refused
+// while the arguments are parsed (no API call) with the allowed choices when the option exists,
+// and as an unknown option when it doesn't. Cached once known.
+let thinkingDisplay = null;
+function thinkingDisplayChoices() {
+  if (thinkingDisplay) return thinkingDisplay;
+  thinkingDisplay = new Promise(resolve => {
+    execClaude(['-p', '--thinking-display', '__prompter_probe__'], { env: cleanEnv(), timeout: 15000, maxBuffer: 1e5 }, (err, stdout, stderr) => {
+      const m = String(stderr || '').match(/Allowed choices are ([\w, -]+)/i);
+      const choices = m ? m[1].split(',').map(x => x.trim()).filter(Boolean) : [];
+      if (!choices.length && !/unknown option/i.test(String(stderr || ''))) thinkingDisplay = null; // inconclusive: ask again next time
+      resolve(choices);
+    });
+  });
+  return thinkingDisplay;
+}
+
+module.exports = { getFlags, parseHelp, thinkingDisplayChoices };

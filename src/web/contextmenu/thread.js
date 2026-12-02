@@ -313,6 +313,7 @@
         { id: 'copy', label: 'Copy thinking', icon: 'copy', visible: !!txt.trim(), run: () => copyText(txt, 'thinking') },
         { id: 'all', label: anyClosed ? 'Expand all thinking' : 'Collapse all thinking', run: () => setOpen(all, anyClosed) },
         CM.sep(),
+        { id: 'defopen', type: 'checkbox', label: 'Expand thinking by default', checked: CFG.thinkingOpen !== false, run: () => setThinkingDefault(CFG.thinkingOpen === false) },
         { id: 'show', type: 'checkbox', label: 'Show thinking in transcript', checked: CFG.showThinking !== false, run: () => { CFG.showThinking = CFG.showThinking === false; saveCfg(); document.body.classList.toggle('hidethinking', CFG.showThinking === false); } },
       ];
     },

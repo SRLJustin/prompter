@@ -38,12 +38,16 @@ checksums, handling auth on redirects) are pure functions tested by `test/update
 
 `build-all.yml` publishes:
 
-- a **pre-release** `v<next>-pre<run number, 6 digits>` (for example `v0.1.1-pre000123`) on
-  each manual run of Build All Installers. `<next>` is `package.json`'s version, or its next patch once that
-  version has a stable release, so a pre-release always sorts above the last stable release.
-  The fixed-width number keeps semver and Squirrel's NuGet ordering the same.
-- a **release** `v<version>` when a tag `v<version>` matching `package.json` is pushed, or from
-  a manual run with channel `release`. It is marked latest.
+- a **pre-release** `v<next>` (for example `v0.1.1`) on each manual run of Build All Installers.
+  `<next>` is the run's `version` input if given, otherwise the latest release's next patch (or
+  `package.json`'s version when that is higher). It is set up exactly as a release would be (plain
+  version, name, generated notes, full assets) with only **Set as a pre-release** ticked, so
+  releasing it is a GitHub edit: untick **Set as a pre-release**, tick **Set as the latest
+  release**, save. Nothing is rebuilt. Running again for the same `<next>` replaces that
+  pre-release and moves its tag to the new commit (an app already on that version is not offered
+  the rebuild, since the version is the same).
+- a **release** `v<version>` when a tag `v<version>` is pushed, or from a manual run with channel
+  `release`. It is marked latest.
 
 Every build carries the version of the release it goes into (`npm pkg set version=...` in each
 build job), so `app.getVersion()` and the tag compare exactly.
@@ -67,7 +71,7 @@ the newest by date.
    job to the repository it runs in.
 3. `roe69/prompter`.
 
-`PROMPTER_UPDATE_DISABLE=1` turns the updater off.
+`PROMPTER_UPDATE_DISABLE=1` turns the updater off. Local builds (`npm start`, or a package built outside the release workflow, which is what writes `prompterUpdateRepo` into package.json) have it off too, so a release never replaces your own changes; setting `PROMPTER_UPDATE_REPO` turns it back on for testing.
 
 The updater uses the REST API only:
 

@@ -11,6 +11,7 @@ const { priceTable } = require('./globalConfig');
 const { listSessionFiles, sessionMeta } = require('./transcripts');
 const { readSettingsModel } = require('./settings');
 const { stopProcess } = require('../../proc');
+const { createModelCatalog } = require('./modelCatalog');
 
 const FAMILY_ORDER = ['fable', 'mythos', 'opus', 'sonnet', 'haiku'];
 // The CLI separates a model's name from its blurb with " <middle dot> "; built from the code
@@ -30,8 +31,9 @@ function prettyId(id) {
 }
 
 /** @param {{ state: object, save: () => void }} store  Prompter's persisted state. */
-function createModels(store) {
+function createModels(store, dataDir = null) {
   const st = () => store.state;
+  const builtIn = createModelCatalog(dataDir);
   const probing = new Map();
   const probeQueue = [];
   let probeActive = 0;
@@ -99,18 +101,43 @@ function createModels(store) {
       const d = m.description || '';
       if (m.displayName && !/default|custom/i.test(m.displayName)) r.label = m.displayName;
       else if (d.includes(SEP)) r.label = d.split(SEP)[0];
+      if (!/\d/.test(r.label)) r.label = prettyId(id); // "Opus" alone is ambiguous next to older Opus versions
       const blurb = d.includes(SEP) ? d.split(SEP).slice(1).join(SEP) : (/custom model/i.test(d) ? '' : d);
       if (blurb && !r.blurb) r.blurb = blurb;
     }
+    // Every other model the CLI knows (its price table) and any a session used: the /model menu
+    // only lists the newest of each family, but older and other models can be picked too.
+    const known = id => rows.has(id) || [...rows.values()].some(r => r.aliases.includes(id));
+    const extra = id => { if (/^claude-[a-z]+-\d/.test(id) && !known(id)) rows.set(id, { id, label: prettyId(id), blurb: '', aliases: [], catalog: null, has1m: false, sessions: 0, usedAt: null, extra: true }); };
+    for (const id of Object.keys(costs)) extra(id);
+    const metas = [];
+    for (const f of listSessionFiles()) { let meta; try { meta = sessionMeta(f); } catch { continue; } metas.push(meta); if (meta.model) extra(String(meta.model).replace(/\[1m\]$/, '')); }
+    const limits = s.modelLimits || {};
+    const builtInModels = await builtIn.get().catch(() => ({}));
+    const builtInFor = id => builtInModels[id] || builtInModels[String(id).replace(/-\d{8}$/, '')] || null;
     for (const r of rows.values()) {
       r.pricing = costs[r.id] || null;
+      // Context window: what the CLI reported for this model, else 1M when it offers a 1M variant.
+      // Context window: what the CLI reported for this model in a reply, else its built-in catalog
+      // (the larger window when a 1M variant is offered), else 1M when the menu has a 1M variant.
+      // Standard window, and the larger one where the model has a 1M variant ("[1m]"): e.g. Opus
+      // 4.6 is 200K unless 1M is picked; 4.7 and later are 1M natively (no choice to make).
+      const l = limits[r.id] || r.aliases.map(a => limits[a]).find(Boolean);
+      const l1m = limits[r.id + '[1m]'];
+      const b = builtInFor(r.id);
+      r.contextWindow = l?.contextWindow || b?.window || null;
+      const big = l1m?.contextWindow || b?.maxWindow || (r.has1m && !b ? 1000000 : null);
+      r.window1m = big && (!r.contextWindow || big > r.contextWindow) ? big : null;
+      r.has1m = !!r.window1m;
+      if (!r.contextWindow && !r.window1m && r.catalog && /\[1m\]$/.test(r.catalog.value)) r.contextWindow = 1000000;
+      r.maxOutputTokens = l?.maxOutputTokens || b?.maxOutput || null;
+      r.cutoff = b?.cutoff || null;
       const fm = r.id.match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/);
       r.family = fm ? fm[1] : 'other';
       r.version = fm ? Number(fm[2]) * 100 + Number(fm[3] || 0) : 0;
     }
-    for (const f of listSessionFiles()) {
-      let meta; try { meta = sessionMeta(f); } catch { continue; }
-      const r = meta.model && rows.get(meta.model);
+    for (const meta of metas) {
+      const r = meta.model && rows.get(String(meta.model).replace(/\[1m\]$/, ''));
       if (!r) continue;
       r.sessions++;
       if (!r.usedAt || meta.mtime > r.usedAt) r.usedAt = meta.mtime;

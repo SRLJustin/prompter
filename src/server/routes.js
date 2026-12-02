@@ -14,7 +14,12 @@ const files = require('./files');
 const { createGitService } = require('./git/service');
 const { describeBridgeCommand } = require('./mcp');
 const { createGitRoutes } = require('./git/routes');
+const { attachDirsFor } = require('./attachments');
+const { createQueue } = require('./queue');
+const fileSearch = require('./fileSearch');
+const { screenText } = require('./mcp/tools');
 const { THEMES, MODES } = require('../web/theme');
+const { checkBaseUrl } = require('./providers/config');
 
 // Working folders from the UI must be absolute paths to existing directories (a relative path
 // would resolve against wherever Prompter happened to start).
@@ -34,6 +39,13 @@ function createRouter(ctx) {
   const mcpStatus = ctx.mcpStatus || (() => ({ state: 'off', error: null, socket: null, bridge: null, command: null }));
   const scratchRoot = path.join(dataDir, 'scratch');
   const P = () => providers.default();
+  // Providers the user turned on (Settings > Providers). Sessions find their provider by id; other
+  // requests name one with ?provider= (or `provider` in the body) and fall back to the default.
+  const enabledList = () => (typeof providers.enabled === 'function' ? providers.enabled() : providers.list);
+  const getProv = id => enabledList().find(pr => pr.id === id) || null;
+  const sessionProv = id => (typeof providers.forSession === 'function' ? providers.forSession(id) : enabledList().find(pr => pr.isValidSessionId(id) && pr.findSession(id)) || null);
+  const validSessionId = id => enabledList().some(pr => pr.isValidSessionId(id));
+  const turnProvider = body => (body.sessionId ? (validSessionId(body.sessionId) ? sessionProv(body.sessionId) : null) : body.provider ? getProv(String(body.provider)) : P());
   const gitRoute = createGitRoutes({ git: ctx.git || createGitService({ dataDir }), json, readBody });
 
   function openFolder(dir) {
@@ -69,11 +81,34 @@ function createRouter(ctx) {
 
   // Built-in MCP server (docs/MCP.md): a per-process grant for providers that can take it, unless
   // the user turned it off. Returns the extras for buildTurn / buildTerminal and a revoke().
+  // One chat turn from a send body (the UI's Send, or the next queued message): validated, built
+  // and started. Returns { runId, args }; throws with .status for the HTTP answer.
+  async function startTurn(provider, body, { noMcp = false, noPin = false } = {}) {
+    const fail = (status, msg) => Object.assign(new Error(msg), { status });
+    if (body.sessionId && !validSessionId(body.sessionId)) throw fail(400, 'bad session id');
+    if (!provider) throw fail(body.sessionId ? 404 : 400, body.sessionId ? 'session not found' : 'that provider is not turned on (Settings > Providers)');
+    if (!body.text || typeof body.text !== 'string') throw fail(400, 'text required');
+    if (body.sessionId && !provider.isValidSessionId(body.sessionId)) throw fail(400, 'bad session id');
+    if (body.sessionId && activeBySession.has(body.sessionId)) throw fail(409, 'session busy (running or open in terminal)');
+    if (body.cwd === '__nofolder' && !body.sessionId) body.cwd = makeScratch(scratchRoot);
+    if (body.cwd && !isDir(body.cwd)) throw fail(400, `folder not found: ${body.cwd}`);
+    const g = noMcp ? { extras: {}, revoke() {} } : mcpGrant(provider, body.cwd, body.sessionId);
+    const addDirs = attachDirsFor(dataDir, body.text); // pasted attachments the message refers to
+    let spec; try { spec = await provider.buildTurn(body, addDirs.length ? { ...g.extras, addDirs } : g.extras); } catch (e) { g.revoke(); throw fail(400, e.message); }
+    return { runId: runs.start(provider, { sessionId: body.sessionId, cwd: body.cwd, noPin }, withRevoke(spec, g.revoke)), args: spec.displayArgs, provider: provider.id };
+  }
+  const queue = createQueue({ startTurn: body => startTurn(turnProvider(body), body), file: dataDir ? path.join(dataDir, 'queue.json') : null });
+  if (typeof runs.onEnd === 'function') {
+    runs.onEnd(({ sessionId, stopped }) => (stopped ? null : queue.drain(sessionId)));
+    // Turns left running (or finished) while Prompter was closed, then queues that can go on.
+    if (typeof runs.recover === 'function') setImmediate(() => { try { runs.recover(); } catch {} queue.resumeIdle(sid => !activeBySession.has(sid)); });
+  }
+
   function mcpGrant(provider, cwd, sessionId) {
     if (!mcp || !provider.capabilities || !provider.capabilities.mcp || store.state.prefs.mcpServer === false) return { extras: {}, revoke() {} };
     // The socket failed to open (Settings says why): the session runs without the tools.
     let g;
-    try { g = mcp.grant({ cwd: cwd || os.homedir(), sessionId: sessionId || null }); }
+    try { g = mcp.grant({ cwd: cwd || os.homedir(), sessionId: sessionId || null, provider: provider.id }); }
     catch { return { extras: {}, revoke() {} }; }
     return { extras: { mcpServers: g.servers }, revoke: g.revoke };
   }
@@ -85,15 +120,99 @@ function createRouter(ctx) {
       platform: process.platform,
       paths: { home: os.homedir(), sep: path.sep, dataDir, scratchRoot, state: store.file, trash: path.join(dataDir, 'trash') },
       terminal: { backend: ptyBackend(), shell: ptyBackend() ? defaultShell().name : null },
-      providers: providers.list.map(p => ({ id: p.id, displayName: p.displayName, assistantName: p.assistantName, cliName: p.cliName, capabilities: p.capabilities, paths: p.paths ? p.paths() : {} })),
+      providers: enabledList().map(providerInfo),
       defaultProvider: P().id,
     };
   }
+  // What the window needs to know about a provider to draw its controls.
+  function providerInfo(p) {
+    return {
+      id: p.id, displayName: p.displayName, assistantName: p.assistantName, cliName: p.cliName || null, kind: p.kind || 'cli', confirmed: p.confirmed === true || (p.confirmed == null && p.id === 'claude'),
+      custom: !!p.custom, vendor: p.vendor || null, description: p.description || '', capabilities: p.capabilities || {}, paths: p.paths ? p.paths() : {},
+      permissionModes: p.permissionModes || null, defaultPermissionMode: p.defaultPermissionMode || null, efforts: p.efforts || null,
+    };
+  }
 
-  return async function route(req, res, url) {
+  // ---- Settings > Providers
+  const cfg = providers.config || null;
+  function providerSettings(p) {
+    const c = cfg ? cfg.get(p.id) : {};
+    const fields = p.settingsFields || [];
+    const settings = {};
+    for (const f of fields) if (f.type !== 'secret' && c[f.key] != null) settings[f.key] = c[f.key];
+    const envName = String(c.keyEnv || '').trim() || (fields.find(f => f.key === 'keyEnv') || {}).placeholder || '';
+    return {
+      ...providerInfo(p), enabled: providers.isEnabled ? providers.isEnabled(p.id) : true, isDefault: P().id === p.id,
+      keyUrl: p.keyUrl || null, keyless: !!p.keyless, fields, settings,
+      key: fields.some(f => f.type === 'secret') ? { stored: !!(cfg && cfg.keyStorage(p.id)), storage: cfg ? cfg.keyStorage(p.id) : null, env: /^[A-Za-z_][A-Za-z0-9_]*$/.test(envName) && process.env[envName] ? envName : null, keychain: !!(cfg && cfg.canEncrypt()) } : null,
+    };
+  }
+  // One settings value from the window, checked against the provider's field list.
+  function checkSetting(p, key, v) {
+    const f = (p.settingsFields || []).find(x => x.key === key && x.type !== 'secret');
+    if (!f) throw new Error(`unknown setting ${String(key).slice(0, 40)}`);
+    if (v == null || v === '') return null;
+    if (f.type === 'list') {
+      const list = (Array.isArray(v) ? v : String(v).split('\n')).map(x => String(x).trim()).filter(Boolean);
+      if (list.length > 200) throw new Error(`${f.label}: at most 200 entries`);
+      for (const x of list) if (p.isValidModel ? !p.isValidModel(x) : !/^[\w.:\/@+-]{1,200}$/.test(x)) throw new Error(`${f.label}: "${x.slice(0, 60)}" is not a valid model ID`);
+      return [...new Set(list)];
+    }
+    const sv = String(v).trim();
+    if (sv.length > 1000 || /[\r\n\0]/.test(sv)) throw new Error(`${f.label} must be one line`);
+    if (f.type === 'model' && (p.isValidModel ? !p.isValidModel(sv) : false)) throw new Error(`${f.label}: not a valid model ID`);
+    if (key === 'baseUrl') return checkBaseUrl(sv);
+    if (key === 'keyEnv' && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(sv)) throw new Error(`${f.label} must be an environment variable name`);
+    return sv;
+  }
+
+  // ---- agents of other providers (the built-in MCP server's agent_run tool; src/server/mcp/agentTools.js)
+  const MAX_DELEGATED = 3;
+  let delegated = 0;
+  const delegatedSessions = new Map(); // session id -> folder: only these can be continued with agent_run
+  const agents = {
+    enabled: () => store.state.prefs.agentDelegation !== false,
+    async list() {
+      const out = [];
+      for (const p of enabledList()) {
+        let models = [], def = null;
+        if (p.listModels) { try { const l = await p.listModels({}); models = (l.models || []).map(m => m.id); def = l.settingsModel || (l.defaultModel && l.defaultModel.resolvedModel) || null; } catch {} }
+        out.push({ id: p.id, name: p.displayName, kind: p.kind || 'cli', confirmed: providerInfo(p).confirmed, defaultModel: def, models: models.slice(0, 40), moreModels: Math.max(0, models.length - 40) });
+      }
+      return out;
+    },
+    /** Run one turn on another provider and wait for it: { text, isError, sessionId, provider }. */
+    async run({ provider: pid, prompt, model = null, cwd, sessionId = null, readOnly = false }) {
+      if (!agents.enabled()) throw new Error('Handing work to other providers is turned off in Settings.');
+      const p = getProv(String(pid || ''));
+      if (!p) throw new Error(`No provider "${String(pid).slice(0, 40)}" is turned on. Use agents_list to see the ones that are.`);
+      if (sessionId && !(delegatedSessions.get(sessionId) === cwd && p.isValidSessionId(sessionId) && p.findSession(sessionId))) throw new Error(`No earlier agent_run conversation ${String(sessionId).slice(0, 60)} with ${p.displayName} in this folder (they last until Prompter restarts).`);
+      if (model && p.isValidModel && !p.isValidModel(model)) throw new Error('bad model id');
+      if (delegated >= MAX_DELEGATED) throw new Error(`${MAX_DELEGATED} delegated agents are running already; wait for one to finish.`);
+      delegated++;
+      try {
+        const body = { text: prompt, cwd, ...(sessionId ? { sessionId } : {}), ...(model ? { model } : {}), permissionMode: readOnly ? 'plan' : (p.defaultPermissionMode || 'acceptEdits') };
+        // No built-in tools for the delegate, so it can't delegate further; and it doesn't pin itself.
+        const { runId } = await startTurn(p, body, { noMcp: true, noPin: true });
+        const r = await runs.wait(runId);
+        const evs = (r && r.events) || [];
+        const result = [...evs].reverse().find(e => e.type === 'result');
+        const lastText = () => { for (const e of [...evs].reverse()) { if (e.type !== 'assistant' || !e.message || !Array.isArray(e.message.content)) continue; const t = e.message.content.filter(b => b.type === 'text').map(b => b.text).join('\n').trim(); if (t) return t; } return ''; };
+        const errs = evs.filter(e => e.type === 'error').map(e => e.text).join('\n');
+        if (r && r.sessionId) delegatedSessions.set(r.sessionId, cwd);
+        const text = (result && typeof result.result === 'string' && result.result.trim()) || lastText() || errs || '(the agent ended without a reply)';
+        return { text, isError: !!(result ? result.isError : true), sessionId: (r && r.sessionId) || null, provider: p.id, providerName: p.displayName };
+      } finally { delegated--; }
+    },
+  };
+
+  async function route(req, res, url) {
     const p = url.pathname;
     const seg = p.split('/');
-    const provider = P();
+    // The provider this request is about: named in the query, the session's own (below), or the default.
+    const named = url.searchParams.get('provider');
+    let provider = named ? getProv(named) : P();
+    if (!provider) return json(res, 404, { error: `provider "${String(named).slice(0, 40)}" is not turned on` });
     // Optional provider members (docs/PROVIDERS.md): answer 501 instead of crashing with a 500
     // when the active provider doesn't implement one.
     const lacks = (...names) => names.some(n => typeof provider[n] !== 'function');
@@ -102,6 +221,59 @@ function createRouter(ctx) {
     if (p.startsWith('/api/git/') && await gitRoute(req, res, url)) return;
     if (req.method === 'GET' && p === '/api/app') return json(res, 200, appInfo());
     if (req.method === 'GET' && p === '/api/provider/detect') return json(res, 200, await provider.detect());
+    if (seg[1] === 'api' && seg[2] === 'providers') {
+      const all = providers.list;
+      if (req.method === 'GET' && !seg[3]) return json(res, 200, { providers: all.map(providerSettings), defaultProvider: P().id });
+      if (!cfg) return json(res, 501, { error: 'provider settings are not available' });
+      if (req.method === 'POST' && !seg[3]) {
+        // Add an OpenAI-compatible endpoint of the user's own.
+        const b = await readBody(req);
+        try { const id = cfg.addCustom({ name: b.name, baseUrl: b.baseUrl }); providers.rebuild(); return json(res, 200, { ok: true, id }); }
+        catch (e) { return json(res, 400, { error: e.message }); }
+      }
+      const target = all.find(x => x.id === seg[3]);
+      if (!target) return json(res, 404, { error: 'no such provider' });
+      if (req.method === 'GET' && seg[4] === 'status') {
+        // Is it usable right now: installed / reachable, signed in. Asked for one provider at a time.
+        const out = { id: target.id };
+        try { out.detect = await target.detect(); } catch (e) { out.detect = { installed: false, error: e.message }; }
+        if (target.status) { try { out.status = await target.status(url.searchParams.has('refresh')); } catch (e) { out.status = { ok: false, error: e.message }; } }
+        if (target.authStatus && out.detect.installed) { try { out.auth = await target.authStatus(); } catch {} }
+        return json(res, 200, out);
+      }
+      if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' });
+      const b = await readBody(req);
+      if (seg[4] === 'remove') {
+        if (!target.custom) return json(res, 400, { error: 'only endpoints you added can be removed; turn this one off instead' });
+        if ([...activeBySession.keys()].some(sid => { const o = sessionProv(sid); return o && o.id === target.id; })) return json(res, 409, { error: 'a session of this provider is running' });
+        if (enabledList().length === 1 && enabledList()[0].id === target.id) return json(res, 400, { error: 'At least one provider has to stay on. Turn another one on first.' });
+        cfg.removeCustom(target.id); providers.rebuild();
+        return json(res, 200, { ok: true });
+      }
+      if (seg[4]) return json(res, 404, { error: 'not found' });
+      try {
+        const patch = {};
+        if (b.settings != null) {
+          if (typeof b.settings !== 'object' || Array.isArray(b.settings)) throw new Error('settings must be an object');
+          for (const [k, v] of Object.entries(b.settings)) patch[k] = checkSetting(target, k, v);
+        }
+        if (b.enabled != null) {
+          if (!b.enabled && enabledList().length === 1 && enabledList()[0].id === target.id) throw new Error('At least one provider has to stay on.');
+          patch.enabled = !!b.enabled;
+        }
+        if ('apiKey' in b) {
+          if (!(target.settingsFields || []).some(f => f.type === 'secret')) throw new Error(`${target.displayName} signs in through its own CLI; it takes no API key here`);
+          cfg.setKey(target.id, b.apiKey == null ? null : String(b.apiKey));
+        }
+        if (Object.keys(patch).length) cfg.set(target.id, patch);
+        if (b.default === true) {
+          if (!providers.isEnabled(target.id)) throw new Error('Turn the provider on first.');
+          store.state.prefs.defaultProvider = target.id; store.save();
+        }
+        if (target.onConfigChanged) target.onConfigChanged();
+      } catch (e) { return json(res, 400, { error: e.message }); }
+      return json(res, 200, { ok: true, provider: providerSettings(target), defaultProvider: P().id });
+    }
     if (req.method === 'GET' && p === '/api/commands') return json(res, 200, runs.commands());
     if (req.method === 'GET' && p === '/api/catalog') return lacks('catalog') ? unsupported() : json(res, 200, await provider.catalog(url.searchParams.has('refresh')));
     if (req.method === 'GET' && p === '/api/flags') return lacks('flags') ? unsupported() : json(res, 200, (await provider.flags()).filter(f => !f.blocked));
@@ -139,11 +311,13 @@ function createRouter(ctx) {
     }
     if (req.method === 'POST' && seg[1] === 'api' && seg[2] === 'session' && seg[3] && seg[4]) {
       const id = seg[3];
-      if (!provider.isValidSessionId(id)) return json(res, 400, { error: 'bad id' });
+      if (!validSessionId(id)) return json(res, 400, { error: 'bad id' });
       const body = await readBody(req);
       if (seg[4] === 'restore') {
-        if (lacks('restoreSession')) return unsupported();
         const t = (store.state.trash || {})[id];
+        if (t && t.provider && !getProv(t.provider)) return json(res, 404, { error: 'the provider this session belongs to is turned off' });
+        if (t && t.provider) provider = getProv(t.provider);
+        if (lacks('restoreSession')) return unsupported();
         if (!t) return json(res, 404, { error: 'nothing to restore' });
         try { provider.restoreSession(id, t.from, t.to); } catch (e) { return json(res, 409, { error: e.message }); }
         store.forgetTrash(id);
@@ -151,7 +325,8 @@ function createRouter(ctx) {
       }
       if (seg[4] === 'pin') { store.setListFlag('pins', id, body.on !== false); return json(res, 200, { ok: true }); }
       if (seg[4] === 'archive') { store.setListFlag('archived', id, body.on !== false); if (body.on !== false) store.setListFlag('pins', id, false); return json(res, 200, { ok: true }); }
-      const h = provider.findSession(id);
+      provider = sessionProv(id);
+      const h = provider && provider.findSession(id);
       if (!h) return json(res, 404, { error: 'not found' });
       if (activeBySession.has(id)) return json(res, 409, { error: 'session is busy' });
       if (seg[4] === 'rename') {
@@ -165,7 +340,7 @@ function createRouter(ctx) {
         const from = provider.sessionFile ? provider.sessionFile(h) : null;
         const dest = provider.trashSession(h);
         store.setListFlag('pins', id, false);
-        if (from && dest) store.rememberTrash(id, dest, from);
+        if (from && dest) store.rememberTrash(id, dest, from, provider.id);
         return json(res, 200, { ok: true, movedTo: dest, restorable: !!(from && dest && provider.restoreSession) });
       }
       if (seg[4] === 'fork') {
@@ -185,27 +360,31 @@ function createRouter(ctx) {
     if (req.method === 'POST' && p === '/api/sessions/bulk') {
       // One request (and one Undo) for multi-session menu actions.
       const b = await readBody(req);
-      const ACTIONS = ['pin', 'unpin', 'archive', 'unarchive', 'trash', 'restore'];
+      const ACTIONS = ['pin', 'unpin', 'top', 'untop', 'archive', 'unarchive', 'trash', 'restore'];
       if (!ACTIONS.includes(b.action)) return json(res, 400, { error: 'unknown action' });
       if (!Array.isArray(b.ids) || !b.ids.length || b.ids.length > 500) return json(res, 400, { error: 'ids must be a list of 1 to 500 session ids' });
       const results = [];
       for (const raw of b.ids) {
         const id = String(raw);
-        if (!provider.isValidSessionId(id)) { results.push({ id, error: 'bad id' }); continue; }
+        if (!validSessionId(id)) { results.push({ id, error: 'bad id' }); continue; }
         try {
-          if (b.action === 'pin' || b.action === 'unpin') store.setListFlag('pins', id, b.action === 'pin');
+          if (b.action === 'pin' || b.action === 'unpin') store.setListFlag('pins', id, b.action === 'pin'); // favourites
+          else if (b.action === 'top' || b.action === 'untop') store.setListFlag('tops', id, b.action === 'top'); // pinned to the top of its folder
           else if (b.action === 'archive' || b.action === 'unarchive') { store.setListFlag('archived', id, b.action === 'archive'); if (b.action === 'archive') store.setListFlag('pins', id, false); }
           else if (b.action === 'restore') {
-            if (lacks('restoreSession')) throw new Error('not supported');
             const t = (store.state.trash || {})[id]; if (!t) throw new Error('nothing to restore');
-            provider.restoreSession(id, t.from, t.to); store.forgetTrash(id);
+            const pr = t.provider ? getProv(t.provider) : provider;
+            if (!pr) throw new Error('its provider is turned off');
+            if (typeof pr.restoreSession !== 'function') throw new Error('not supported');
+            pr.restoreSession(id, t.from, t.to); store.forgetTrash(id);
           } else {
-            if (lacks('trashSession')) throw new Error('not supported');
             if (activeBySession.has(id)) throw new Error('session is busy');
-            const h = provider.findSession(id); if (!h) throw new Error('not found');
-            const from = provider.sessionFile ? provider.sessionFile(h) : null;
-            const dest = provider.trashSession(h); store.setListFlag('pins', id, false);
-            if (from && dest) store.rememberTrash(id, dest, from);
+            const pr = sessionProv(id);
+            const h = pr && pr.findSession(id); if (!h) throw new Error('not found');
+            if (typeof pr.trashSession !== 'function') throw new Error('not supported');
+            const from = pr.sessionFile ? pr.sessionFile(h) : null;
+            const dest = pr.trashSession(h); store.setListFlag('pins', id, false);
+            if (from && dest) store.rememberTrash(id, dest, from, pr.id);
           }
           results.push({ id, ok: true });
         } catch (e) { results.push({ id, error: e.message }); }
@@ -225,6 +404,11 @@ function createRouter(ctx) {
       const line = Number.isInteger(b.line) && b.line > 0 ? b.line : null, col = Number.isInteger(b.col) && b.col > 0 ? b.col : null;
       try { return json(res, 200, await openTarget(abs, mode, line, col)); }
       catch (e) { return json(res, e.status || 500, { error: e.message }); }
+    }
+    // "@" mentions in the message box: files and folders matching what was typed (names only).
+    if (req.method === 'GET' && p === '/api/files/search') {
+      const q = String(url.searchParams.get('q') || '').slice(0, 1000), cwd = url.searchParams.get('cwd') || '';
+      try { return json(res, 200, { items: await fileSearch.search(cwd, q) }); } catch (e) { return json(res, 400, { error: e.message }); }
     }
     if (req.method === 'POST' && p === '/api/paths/stat') {
       const b = await readBody(req);
@@ -281,6 +465,7 @@ function createRouter(ctx) {
       }
       if (b.showDevItems != null) store.state.prefs.showDevItems = !!b.showDevItems;
       if (b.mcpServer != null) store.state.prefs.mcpServer = !!b.mcpServer;
+      if (b.agentDelegation != null) store.state.prefs.agentDelegation = !!b.agentDelegation;
       if (b.agentWindowControl != null) store.state.prefs.agentWindowControl = !!b.agentWindowControl;
       if (b.unpinAfterHours != null) {
         const h = Number(b.unpinAfterHours);
@@ -308,16 +493,25 @@ function createRouter(ctx) {
     if (req.method === 'GET' && p === '/api/auth') return lacks('authStatus') ? unsupported() : json(res, 200, await provider.authStatus());
     if (req.method === 'GET' && p === '/api/prompts') return lacks('capturedPrompts') ? unsupported() : json(res, 200, provider.capturedPrompts());
     if (req.method === 'GET' && p === '/api/sessions') {
-      const list = provider.listSessions(Number(url.searchParams.get('limit') || 400));
-      store.expirePins(list);
-      const pins = new Set(store.state.pins), arch = new Set(store.state.archived);
-      for (const s of list) { s.running = activeBySession.get(s.id) || null; s.pinned = pins.has(s.id); s.archived = arch.has(s.id); s.provider = provider.id; }
+      // Every enabled provider's sessions in one list, newest first. One that fails doesn't hide the rest.
+      const limit = Number(url.searchParams.get('limit') || 400);
+      let list = [];
+      for (const pr of enabledList()) {
+        let own = []; try { own = pr.listSessions(limit); } catch {}
+        for (const s of own) { s.provider = pr.id; if (providers.noteSession) providers.noteSession(s.id, pr.id); }
+        list = list.concat(own);
+      }
+      if (enabledList().length > 1) list = list.sort((a, b) => (b.mtime || 0) - (a.mtime || 0)).slice(0, limit);
+      // Favourites stay until you remove them (they used to expire as "pins").
+      const pins = new Set(store.state.pins), tops = new Set(store.state.tops), arch = new Set(store.state.archived);
+      for (const s of list) { s.running = activeBySession.get(s.id) || null; s.queued = queue.list(s.id).length; s.pinned = pins.has(s.id); if (s.pinned) s.pinnedAt = store.state.pinnedAt[s.id] || null; s.top = tops.has(s.id); if (s.top) s.topAt = store.state.topAt[s.id] || null; s.archived = arch.has(s.id); }
       return json(res, 200, list);
     }
     if (req.method === 'GET' && seg[1] === 'api' && seg[2] === 'session' && seg[3]) {
       const id = seg[3];
-      if (!provider.isValidSessionId(id)) return json(res, 400, { error: 'bad id' });
-      const h = provider.findSession(id);
+      if (!validSessionId(id)) return json(res, 400, { error: 'bad id' });
+      provider = sessionProv(id);
+      const h = provider && provider.findSession(id);
       if (!h) return json(res, 404, { error: 'not found' });
       if (seg[4] === 'prompt') return lacks('sessionPrompt') ? unsupported() : json(res, 200, provider.sessionPrompt(h));
       if (seg[4] === 'usage') {
@@ -337,18 +531,43 @@ function createRouter(ctx) {
         res.writeHead(200, { 'Content-Type': x.type + '; charset=utf-8', 'Content-Disposition': `attachment; filename="${name}"` });
         return res.end(x.text);
       }
-      return json(res, 200, { ...provider.transcript(h), running: activeBySession.get(id) || null });
+      return json(res, 200, { ...provider.transcript(h), running: activeBySession.get(id) || null, provider: provider.id });
     }
     if (req.method === 'POST' && p === '/api/send') {
-      const body = await readBody(req);
-      if (!body.text || typeof body.text !== 'string') return json(res, 400, { error: 'text required' });
-      if (body.sessionId && !provider.isValidSessionId(body.sessionId)) return json(res, 400, { error: 'bad session id' });
-      if (body.sessionId && activeBySession.has(body.sessionId)) return json(res, 409, { error: 'session busy (running or open in terminal)' });
-      if (body.cwd === '__nofolder' && !body.sessionId) body.cwd = makeScratch(scratchRoot);
-      if (body.cwd && !isDir(body.cwd)) return json(res, 400, { error: `folder not found: ${body.cwd}` });
-      const g = mcpGrant(provider, body.cwd, body.sessionId);
-      let spec; try { spec = await provider.buildTurn(body, g.extras); } catch (e) { g.revoke(); return json(res, 400, { error: e.message }); }
-      return json(res, 200, { runId: runs.start(provider, body, withRevoke(spec, g.revoke)), args: spec.displayArgs });
+      try { const body = await readBody(req); return json(res, 200, await startTurn(turnProvider(body), body)); }
+      catch (e) { return json(res, e.status || 400, { error: e.message }); }
+    }
+    // Messages queued while a session's reply runs (src/server/queue.js): they are sent in order,
+    // one per turn, whether or not the UI is still showing that session.
+    if (seg[1] === 'api' && seg[2] === 'queue' && seg[3]) {
+      const sid = seg[3];
+      if (!validSessionId(sid)) return json(res, 400, { error: 'bad session id' });
+      if (req.method === 'GET') return json(res, 200, { items: queue.list(sid) });
+      if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' });
+      const b = await readBody(req);
+      try {
+        if (!seg[4]) {
+          if (!b.text || typeof b.text !== 'string') return json(res, 400, { error: 'text required' });
+          const item = queue.add(sid, { ...b, sessionId: sid });
+          // Nothing running any more (it ended while this was on its way): send it now.
+          const started = activeBySession.has(sid) ? null : await queue.drain(sid);
+          return json(res, 200, { items: queue.list(sid), queued: item.id, started });
+        }
+        if (seg[4] === 'edit') {
+          if (typeof b.text !== 'string' || !b.text.trim()) return json(res, 400, { error: 'text required' });
+          if (!queue.edit(sid, Number(b.id), b.text)) return json(res, 404, { error: 'not queued' });
+          return json(res, 200, { items: queue.list(sid) });
+        }
+        if (seg[4] === 'remove') { const item = queue.take(sid, Number(b.id)); return json(res, 200, { items: queue.list(sid), item: item ? queue.view(item) : null }); }
+        if (seg[4] === 'now') {
+          if (!queue.front(sid, Number(b.id))) return json(res, 404, { error: 'not queued' });
+          const cur = runs.forSession(sid);
+          if (cur) { runs.stop(cur); runs.resumeAfterStop(cur); return json(res, 200, { items: queue.list(sid), stopping: cur }); }
+          if (activeBySession.has(sid)) return json(res, 409, { error: 'session is open in a terminal' });
+          return json(res, 200, { started: await queue.drain(sid), items: queue.list(sid) });
+        }
+      } catch (e) { return json(res, e.status || 400, { error: e.message }); }
+      return json(res, 404, { error: 'not found' });
     }
     if (req.method === 'GET' && seg[1] === 'api' && seg[2] === 'run' && seg[3]) {
       if (!runs.attach(seg[3], req, res)) return json(res, 404, { error: 'no such run' });
@@ -382,8 +601,15 @@ function createRouter(ctx) {
           return json(res, 200, { cwd, termId: r.termId, shell: r.shell, args: null });
         } catch (e) { return json(res, 500, { error: e.message }); }
       }
+      if (body.sessionId && !validSessionId(body.sessionId)) return json(res, 400, { error: 'bad session id' });
+      // The session's own provider, else the one named, else the default. Sign-in terminals may be
+      // for a provider that is still off (signing in is part of setting it up).
+      if (body.sessionId) provider = sessionProv(body.sessionId);
+      else if (body.provider) provider = providers.list.find(x => x.id === String(body.provider)) || null;
+      if (!provider) return json(res, 404, { error: body.sessionId ? 'session not found' : 'no such provider' });
+      const agentKind = !body.kind || body.kind === 'claude' || body.kind === 'agent';
+      if (agentKind && !enabledList().includes(provider)) return json(res, 404, { error: `${provider.displayName || provider.id} is not turned on (Settings > Providers)` });
       if (lacks('buildTerminal')) return unsupported();
-      if (body.sessionId && !provider.isValidSessionId(body.sessionId)) return json(res, 400, { error: 'bad session id' });
       if (body.sessionId && activeBySession.has(body.sessionId)) {
         const cur = activeBySession.get(body.sessionId);
         if (String(cur).startsWith('term:')) return json(res, 200, { termId: cur.slice(5), reused: true });
@@ -413,7 +639,15 @@ function createRouter(ctx) {
       if (req.method === 'POST' && seg[4] === 'input') { const b = await readBody(req); terms.input(t, b.data); return json(res, 200, { ok: true }); }
       if (req.method === 'POST' && seg[4] === 'resize') { const b = await readBody(req); terms.resize(t, b.cols, b.rows); return json(res, 200, { ok: true }); }
       if (req.method === 'POST' && seg[4] === 'kill') { terms.kill(t); return json(res, 200, { ok: true }); }
-      if (req.method === 'GET' && seg[4] === 'info') return json(res, 200, terms.info(t));
+      if (req.method === 'GET' && seg[4] === 'info') return json(res, 200, { ...terms.info(t), written: terms.output(t).end });
+      // "Run in terminal" from a reply: the text printed since a point (escape codes removed), the
+      // program in the foreground (the shell again = the command finished) and the byte count.
+      if (req.method === 'GET' && seg[4] === 'output') {
+        const { buf, end } = terms.output(t), since = Math.max(0, Number(url.searchParams.get('since')) || 0);
+        const part = buf.slice(Math.max(0, buf.length - Math.max(0, end - since)));
+        const i = terms.info(t);
+        return json(res, 200, { text: screenText(part.toString('utf8')), end, process: i.process, pid: i.pid, alive: i.alive });
+      }
       if (req.method === 'POST' && seg[4] === 'signal') {
         const b = await readBody(req);
         if (!['SIGINT', 'SIGTERM', 'SIGKILL'].includes(b.signal)) return json(res, 400, { error: 'signal must be SIGINT, SIGTERM or SIGKILL' });
@@ -421,7 +655,9 @@ function createRouter(ctx) {
       }
     }
     json(res, 404, { error: 'not found' });
-  };
+  }
+  route.agents = agents;
+  return route;
 }
 
 module.exports = { createRouter, json, readBody };

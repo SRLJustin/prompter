@@ -200,3 +200,25 @@ test('watch: edits, commits and branch switches are reported; ignored folders ar
   sub.close();
   assert.deepStrictEqual(svc.watching(), []);
 });
+
+test('scanFolder finds and adds every repository under a folder, skipping submodules and dependency folders', async () => {
+  const fs = require('fs'), os = require('os'), path = require('path');
+  const { execFileSync } = require('child_process');
+  const { createGitService } = require('../src/server/git/service');
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-scan-')));
+  const init = d => { fs.mkdirSync(d, { recursive: true }); execFileSync('git', ['init', '-q', d]); };
+  init(path.join(base, 'a'));
+  init(path.join(base, 'group', 'b'));
+  init(path.join(base, 'group', 'b', 'nested'));                 // a separate repo inside another: kept
+  init(path.join(base, 'x', 'node_modules', 'dep'));            // dependency folder: skipped
+  init(path.join(base, '.hidden', 'c'));                         // hidden folder: skipped
+  fs.mkdirSync(path.join(base, 'a', 'sub'));                     // submodule (.git file into modules): skipped
+  fs.writeFileSync(path.join(base, 'a', 'sub', '.git'), 'gitdir: ../.git/modules/sub\n');
+  const g = createGitService({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-scan-data-')), sessionFolders: () => [] });
+  const r = await g.scanFolder(base);
+  assert.deepStrictEqual(r.repos.map(p => path.relative(base, p)).sort(), ['a', path.join('group', 'b'), path.join('group', 'b', 'nested')]);
+  assert.strictEqual(r.added, 3);
+  const list = await g.listRepos({ summaries: false });
+  assert.ok(r.repos.every(p => list.repos.some(x => x.path === p)), 'all found repositories are in the list');
+  await assert.rejects(g.scanFolder('relative/path'), /absolute/);
+});

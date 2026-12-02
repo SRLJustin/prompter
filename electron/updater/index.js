@@ -9,7 +9,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { resolveRepo, disabled } = require('./config');
+const { resolveRepo, offReason } = require('./config');
 const { createTokenStore, ghToken, ghInstalled } = require('./auth');
 const github = require('./github');
 const http = require('./http');
@@ -32,7 +32,8 @@ function createUpdater({ app, dialog, shell, safeStorage, dataDir, send, getWind
   const settingsFile = path.join(dir, 'settings.json');
   const tokens = createTokenStore(dir, safeStorage);
   const { repo, from: repoFrom } = resolveRepo();
-  const off = disabled() || smoke;
+  const offWhy = smoke ? 'smoke' : offReason();
+  const off = !!offWhy;
   const userAgent = `Prompter-Updater/${app.getVersion()} (${process.platform}; ${process.arch})`;
 
   let settings = { ...DEFAULTS };
@@ -71,6 +72,7 @@ function createUpdater({ app, dialog, shell, safeStorage, dataDir, send, getWind
   function publicState() {
     return {
       enabled: !off,
+      offReason: offWhy,
       current: app.getVersion(),
       repo, repoFrom,
       channel: settings.channel,

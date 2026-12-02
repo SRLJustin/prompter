@@ -23,12 +23,16 @@ const { resolveAsset } = require('../src/server/assets');
 const { createUpdater } = require('./updater');
 const { createTray } = require('./tray');
 const { isExecutable } = require('../src/server/files');
+const attachments = require('../src/server/attachments');
 const themes = require('../src/web/theme');
 
 const APP_ID = 'com.roe69.prompter';
 const ROOT = path.join(__dirname, '..');
 const SMOKE = process.argv.includes('--smoke') || process.env.PROMPTER_SMOKE === '1';
 const MCP_STDIO = process.argv.includes('--mcp');
+// `prompter --agent-turn`: one chat turn of the built-in agent (API providers), no window.
+const AGENT_TURN = process.argv.includes('--agent-turn');
+const HEADLESS = MCP_STDIO || AGENT_TURN;
 const APP_ORIGIN = 'app://prompter';
 const APP_URL = APP_ORIGIN + '/';
 
@@ -40,12 +44,13 @@ let tray = null;       // status-area icon (electron/tray.js)
 let updater = null;    // self-updater (electron/updater, docs/UPDATES.md)
 let quitting = false;
 let control = null;    // app_* MCP tools (./appControl.js)
-const mainLog = MCP_STDIO ? null : captureMainLog();
+const mainLog = HEADLESS ? null : captureMainLog();
 
 // PROMPTER_DATA_DIR moves all app data (state, scratch folders, window state, browser profile)
 // elsewhere, e.g. for development or a portable install. Must happen before the instance lock.
-if (MCP_STDIO) {
+if (HEADLESS) {
   // `prompter --mcp`: only the stdio bridge to the running app's MCP socket, no window.
+  // `prompter --agent-turn`: only the built-in agent's turn process, no window.
 } else if (process.env.PROMPTER_DATA_DIR) app.setPath('userData', path.resolve(process.env.PROMPTER_DATA_DIR));
 // A smoke run never touches the real profile.
 else if (SMOKE) {
@@ -58,6 +63,8 @@ else if (SMOKE) {
 
 if (MCP_STDIO) {
   require('./mcp-stdio').runFromElectron(app);
+} else if (AGENT_TURN) {
+  require('./agent-turn').runFromElectron(app);
 } else if (require('./squirrel').handleSquirrelEvent(app)) {
   // Windows installer event: shortcuts are being created/removed; the app quits on its own.
 } else if (!app.requestSingleInstanceLock()) {
@@ -188,6 +195,19 @@ function mcpBridgeCommand() {
   return { command: process.execPath, args };
 }
 
+/** How the API providers start the built-in agent's turn process: this same executable with --agent-turn. */
+function agentTurnCommand() {
+  const b = mcpBridgeCommand();
+  return { command: b.command, args: b.args.map(a => (a === '--mcp' ? '--agent-turn' : a)) };
+}
+
+// API keys of API providers (Settings > Providers) are encrypted with the OS keychain when there is one.
+const keySecrets = {
+  available: () => { try { return safeStorage.isEncryptionAvailable() && (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text'); } catch { return false; } },
+  encrypt: s => safeStorage.encryptString(String(s)).toString('base64'),
+  decrypt: b64 => safeStorage.decryptString(Buffer.from(String(b64), 'base64')),
+};
+
 /**
  * The command an MCP client outside Prompter should run, shown in Settings. On a Squirrel install
  * (Windows) that is the version-free %LOCALAPPDATA%\Prompter\prompter-mcp.cmd shim, refreshed here
@@ -214,6 +234,8 @@ async function startCore() {
     dataDir: app.getPath('userData'),
     mcpBridge: mcpBridgeCommand(),
     mcpCommand: mcpClientCommand(),
+    agentCommand: agentTurnCommand(),
+    secrets: keySecrets,
     // browser / app: the built-in MCP server's tools act on this window and its browser pane.
     platformHooks: { desktop: true, openPath: openFolder, openFile, showItemInFolder, browser: bridge.browser, app: control.app },
   });
@@ -454,6 +476,15 @@ function registerIpc() {
     if (op === 'openPath') return openFile(a);
     if (op === 'showItemInFolder') return showItemInFolder(a);
     throw new Error('unknown shell op');
+  }));
+  // Composer attachments (src/server/attachments.js): save pasted/dropped files, image previews.
+  ipcMain.handle('prompter:attach', guard(async (op, a) => {
+    if (!core) throw new Error('not ready');
+    a = a && typeof a === 'object' ? a : {};
+    if (op === 'save') return attachments.save(core.dataDir, { name: a.name ? String(a.name).slice(0, 255) : '', type: a.type ? String(a.type).slice(0, 100) : '', bytes: a.bytes instanceof Uint8Array || a.bytes instanceof ArrayBuffer ? a.bytes : null, fromPath: typeof a.fromPath === 'string' && a.fromPath.length < 4096 ? a.fromPath : null });
+    if (op === 'preview') return attachments.preview(core.dataDir, a.path);
+    if (op === 'media') return attachments.mediaPreview(a.path, typeof a.cwd === 'string' ? a.cwd : null);
+    throw new Error('unknown attach op');
   }));
   ipcMain.handle('prompter:dialog', guard(async (op, o) => {
     o = o && typeof o === 'object' ? o : {};

@@ -14,6 +14,9 @@ test('stream parser maps CLI events to UI events', () => {
   assert.strictEqual(init.events[0].type, 'init');
   const d = parse(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'hi' } } }));
   assert.deepStrictEqual(d.events, [{ type: 'delta', kind: 'text', text: 'hi' }]);
+  // For the live token counter: the API's own output count, and tool input as it is written.
+  assert.deepStrictEqual(parse(JSON.stringify({ type: 'stream_event', event: { type: 'message_delta', usage: { output_tokens: 42 } } })).events, [{ type: 'delta', kind: 'usage', output: 42 }]);
+  assert.deepStrictEqual(parse(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'input_json_delta', partial_json: '{"a":' } } })).events, [{ type: 'delta', kind: 'tick', chars: 5 }]);
   assert.deepStrictEqual(parse('not json').events, []);
   assert.strictEqual(parse(JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { a: 1 } })).rateLimit, null);
   const rl = parse(JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { utilization: 0.31, unifiedWindows: { seven_day: { utilization: 0.31, resetsAt: 1796583600 } } } }));

@@ -1,0 +1,158 @@
+'use strict';
+// Transcripts of the built-in agent (API providers): one JSONL file per session in
+// <dataDir>/sessions/<providerId>/<sessionId>.jsonl. Written by the turn process (./turn.js),
+// read by the provider (../providers/compat).
+//
+// Records:
+//   { t: 'meta', id, provider, cwd, createdAt }
+//   { t: 'title', title }                         a rename; the last one wins
+//   { t: 'system', custom, append }               the session's instructions from here on (./turn.js)
+//   { t: 'msg', uuid, ts, m, model?, usage?, err? }
+// `m` is the message exactly as the chat completions API takes it back: { role: 'user', content },
+// { role: 'assistant', content, tool_calls?, reasoning? } or { role: 'tool', tool_call_id, content }.
+// `reasoning` (the model's thinking text) is kept for display only and never sent back.
+
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+const sessionsDir = (dataDir, providerId) => path.join(dataDir, 'sessions', providerId);
+const fileFor = (dir, id) => path.join(dir, `${id}.jsonl`);
+
+function readRecords(file) {
+  const out = [];
+  for (const l of fs.readFileSync(file, 'utf8').split('\n')) { if (!l.trim()) continue; try { out.push(JSON.parse(l)); } catch {} }
+  return out;
+}
+function append(file, rec) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  fs.appendFileSync(file, JSON.stringify(rec) + '\n', { mode: 0o600 });
+}
+function create(dir, { provider, cwd }) {
+  const id = crypto.randomUUID();
+  append(fileFor(dir, id), { t: 'meta', id, provider, cwd, createdAt: Date.now() });
+  return id;
+}
+const msgRecord = (m, extra = {}) => ({ t: 'msg', uuid: crypto.randomUUID(), ts: Date.now(), m, ...extra });
+
+/** The messages to send back to the API: as stored, without display-only fields. */
+function apiMessages(recs) {
+  const out = [];
+  let open = []; // tool call ids of the last assistant message still without a result
+  // A turn that was killed mid-tool leaves calls unanswered, which strict APIs reject for good:
+  // answer them here.
+  const close = () => { for (const id of open) out.push({ role: 'tool', tool_call_id: id, content: 'Interrupted before this finished.' }); open = []; };
+  for (const r of recs) {
+    if (r.t !== 'msg' || !r.m) continue;
+    const { reasoning, ...m } = r.m;
+    if (m.role === 'tool') { if (!open.includes(m.tool_call_id)) continue; open = open.filter(id => id !== m.tool_call_id); }
+    else close();
+    out.push(m);
+    if (m.role === 'assistant') open = (m.tool_calls || []).map(t => t.id);
+  }
+  close();
+  return out;
+}
+
+function textOf(content) {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) return content.map(p => (p && typeof p.text === 'string' ? p.text : '')).join('');
+  return '';
+}
+function parseArgs(s) { try { const v = JSON.parse(s || '{}'); return v && typeof v === 'object' ? v : { value: v }; } catch { return { arguments: String(s || '') }; } }
+
+/** One stored message as the UI's (Anthropic-style) message: { type, message, ts, uuid }. */
+function displayMessage(r) {
+  const m = r.m, ts = r.ts ? new Date(r.ts).toISOString() : null;
+  if (m.role === 'user') return { type: 'user', message: { role: 'user', content: textOf(m.content) }, ts, uuid: r.uuid };
+  if (m.role === 'tool') return { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: m.tool_call_id, content: textOf(m.content), ...(r.err ? { is_error: true } : {}) }] }, ts, uuid: r.uuid };
+  const content = [];
+  if (m.reasoning) content.push({ type: 'thinking', thinking: m.reasoning });
+  const text = textOf(m.content);
+  if (text) content.push({ type: 'text', text });
+  for (const tc of m.tool_calls || []) content.push({ type: 'tool_use', id: tc.id, name: tc.function && tc.function.name, input: parseArgs(tc.function && tc.function.arguments) });
+  return { type: 'assistant', message: { role: 'assistant', id: r.uuid, content, ...(r.model ? { model: r.model } : {}), ...(r.usage ? { usage: r.usage } : {}) }, ts, uuid: r.uuid };
+}
+const transcript = recs => recs.filter(r => r.t === 'msg' && r.m).map(displayMessage);
+
+const metaCache = new Map(); // file -> { mtimeMs, size, meta }
+function sessionMeta(file) {
+  const st = fs.statSync(file);
+  const c = metaCache.get(file);
+  if (c && c.mtimeMs === st.mtimeMs && c.size === st.size) return c.meta;
+  let id = path.basename(file, '.jsonl'), cwd = null, provider = null, title = null, first = null, model = null, usage = null, lastAt = null, n = 0;
+  for (const r of readRecords(file)) {
+    if (r.t === 'meta') { cwd = r.cwd || cwd; provider = r.provider || provider; id = r.id || id; }
+    else if (r.t === 'title' && r.title) title = r.title;
+    else if (r.t === 'msg' && r.m) {
+      n++;
+      if (!first && r.m.role === 'user') first = textOf(r.m.content);
+      if (r.m.role === 'assistant') { model = r.model || model; usage = r.usage || usage; lastAt = r.ts || lastAt; }
+    }
+  }
+  const clean = String(title || first || 'New session').replace(/\s+/g, ' ').trim();
+  const meta = {
+    id, cwd, provider, title: clean.length > 80 && !title ? clean.slice(0, 80) + '...' : clean, model, mtime: st.mtimeMs, size: st.size, empty: n === 0,
+    contextTokens: usage ? (usage.input_tokens || 0) + (usage.cache_read_input_tokens || 0) + (usage.output_tokens || 0) : null, lastApiAt: lastAt,
+  };
+  metaCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, meta });
+  return meta;
+}
+
+function listSessions(dir, limit) {
+  let names = [];
+  try { names = fs.readdirSync(dir); } catch { return []; }
+  const out = [];
+  for (const n of names) {
+    if (!n.endsWith('.jsonl') || !ID_RE.test(n.slice(0, -6))) continue;
+    try { const m = sessionMeta(path.join(dir, n)); if (!m.empty) out.push(m); } catch {}
+  }
+  return out.sort((a, b) => b.mtime - a.mtime).slice(0, limit);
+}
+function findSession(dir, id) {
+  if (!ID_RE.test(String(id || ''))) return null;
+  const f = fileFor(dir, id);
+  try { return fs.statSync(f).isFile() ? f : null; } catch { return null; }
+}
+
+/** Copy a session, optionally only up to (and including) the message with `atUuid`. */
+function fork(dir, file, { atUuid = null, title = null } = {}) {
+  const recs = readRecords(file);
+  const id = crypto.randomUUID(), out = [];
+  let hit = !atUuid;
+  for (const r of recs) {
+    if (r.t === 'meta') { out.push({ ...r, id, createdAt: Date.now() }); continue; }
+    out.push(r);
+    if (atUuid && r.uuid === atUuid) { hit = true; break; }
+  }
+  if (!hit) throw new Error('that message is not in this session');
+  // A cut must not end on an assistant message whose tool calls were never answered.
+  while (out.length && out[out.length - 1].t === 'msg' && out[out.length - 1].m.role === 'assistant' && (out[out.length - 1].m.tool_calls || []).length) out.pop();
+  if (title) out.push({ t: 'title', title });
+  const dest = fileFor(dir, id);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(dest, out.map(r => JSON.stringify(r)).join('\n') + '\n', { mode: 0o600 });
+  return { sessionId: id };
+}
+
+function trash(file, trashDir) {
+  fs.mkdirSync(trashDir, { recursive: true });
+  let dest = path.join(trashDir, path.basename(file));
+  if (fs.existsSync(dest)) dest = path.join(trashDir, `${Date.now()}-${path.basename(file)}`);
+  fs.renameSync(file, dest);
+  metaCache.delete(file);
+  return dest;
+}
+function restore(from, to, trashDir, dir) {
+  const inside = (child, parent) => { const rel = path.relative(parent, child); return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel); };
+  if (!inside(path.resolve(from), path.resolve(trashDir)) || !inside(path.resolve(to), path.resolve(dir))) throw new Error('not a trashed session of this provider');
+  if (!fs.existsSync(from)) throw new Error('the trashed transcript is gone');
+  if (fs.existsSync(to)) throw new Error('a session with this id exists already');
+  fs.mkdirSync(path.dirname(to), { recursive: true });
+  fs.renameSync(from, to);
+  return to;
+}
+
+module.exports = { ID_RE, sessionsDir, fileFor, readRecords, append, create, msgRecord, apiMessages, displayMessage, transcript, sessionMeta, listSessions, findSession, fork, trash, restore, textOf, parseArgs };

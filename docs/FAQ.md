@@ -74,12 +74,37 @@ Yes, whatever the CLI is set up to use. Plan limits only show for Claude plan
 logins; costs show for every setup.
 
 ### Does it replace the CLI?
-No. Prompter needs the CLI and uses it for everything. You can keep using
+No. For Claude Code, Codex and Gemini, Prompter needs the CLI and uses it for everything. You can keep using
 `claude` in your terminal; both see the same sessions.
 
-### Does it support Codex, Gemini CLI or Aider?
-Not yet. Prompter is built around provider plugins, and Claude Code is the
-first one. Pull requests adding other agent CLIs are welcome, see below.
+### Does it support ChatGPT, Gemini, DeepSeek, Ollama or other models?
+Yes, as providers you turn on in **Settings, Providers**:
+
+- **Codex CLI** uses your ChatGPT plan (or an OpenAI API key) through OpenAI's
+  own `codex` CLI, signed in the way that CLI signs in. **Gemini CLI** does the
+  same for a Google account.
+- **API providers** (OpenAI, DeepSeek, OpenRouter, Google AI Studio, xAI,
+  Mistral, Groq) use an API key you paste in, and **Ollama** and **LM Studio**
+  use models running on your own computer. You can add any other
+  OpenAI-compatible endpoint. These run through Prompter's built-in agent,
+  which can read, search and edit files in the session folder and, in Full
+  access mode, run shell commands.
+
+Only Claude Code is confirmed working. The others are marked *unconfirmed*:
+they were written against each provider's documentation and need people who
+use them to test and fix them. A ChatGPT or Gemini *subscription* only works
+through that vendor's own CLI; an API key is billed per token by the provider.
+
+### Where are my API keys kept?
+In Prompter's data folder, in `secrets.json`, readable only by your user and
+encrypted with your system keychain when there is one (Settings says which).
+A key is sent only to that provider's base URL. It is never shown again in the
+window, and the built-in agent's file tools can't read it. (In Full access
+mode the agent runs shell commands as you, and those can reach anything you
+can.) You can instead name an
+environment variable (for example `OPENAI_API_KEY`) and store nothing.
+Sign-ins of the CLI providers stay inside those CLIs; Prompter never reads
+their credentials.
 
 ### Is it free?
 Yes. MIT licensed and open source.

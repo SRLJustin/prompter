@@ -1,0 +1,195 @@
+'use strict';
+// Settings > Providers: where models come from. One card per provider (agent CLIs you installed,
+// API services you have a key for, local servers, endpoints you added) with what each needs:
+// on/off, whether it is installed / reachable / signed in, sign-in, API key, base URL, models.
+// Claude Code's card also holds its own defaults and settings.json editor (app.js builds that part).
+//
+// API keys go to the back end once and are never sent back: the card only knows that one is set.
+
+(function () {
+  const PS = { list: [], defaultProvider: null, open: new Set(), status: {}, loading: new Set(), models: {} };
+
+  async function load() {
+    try { const r = await getJSON('/api/providers'); PS.list = r.providers; PS.defaultProvider = r.defaultProvider; }
+    catch (e) { PS.error = e.message; }
+  }
+  const byId = id => PS.list.find(p => p.id === id);
+  const dot = () => ` ${GL.dot} `;
+
+  function kindLabel(p) { return p.kind === 'api' ? (p.keyless ? 'Local server' : 'API key') : 'CLI, your own sign-in'; }
+  // One line under the name: what it is, then what is known about it right now.
+  function summary(p) {
+    const s = PS.status[p.id], parts = [p.vendor && p.vendor !== p.displayName ? p.vendor : null, kindLabel(p)].filter(Boolean);
+    if (p.enabled && s) {
+      if (p.kind === 'api') parts.push(s.status?.ok ? `${s.status.models} model${s.status.models === 1 ? '' : 's'}` : (s.status?.error || 'not reachable'));
+      else parts.push(!s.detect?.installed ? 'not installed' : s.auth?.json ? (s.auth.json.email || (s.auth.json.loggedIn === false ? 'not signed in' : 'signed in')) : (s.detect.version || 'installed'));
+    }
+    return parts.join(dot());
+  }
+  function statusHtml(p) {
+    const s = PS.status[p.id];
+    if (!s) return `<span class="note">${PS.loading.has(p.id) ? 'Checking...' : ''}</span>`;
+    const line = (ok, text) => `<div class="pstat ${ok ? 'ok' : 'bad'}"><span class="mstat ${ok ? 'ok' : 'bad'}">${ok ? GL.check : GL.cross}</span><span>${text}</span></div>`;
+    let html = '';
+    if (p.kind === 'api') {
+      const st = s.status || {};
+      html += line(!!st.ok, st.ok ? `Connected to <code>${esc(st.baseUrl)}</code>${dot()}${st.models} model${st.models === 1 ? '' : 's'} listed` : esc(st.error || 'Not reachable') + (st.baseUrl ? ` <span class="note">(${esc(st.baseUrl)})</span>` : ''));
+    } else {
+      const d = s.detect || {};
+      html += line(!!d.installed, d.installed ? `Installed${d.version ? dot() + esc(d.version) : ''} <span class="note">${esc(tilde(d.path || ''))}</span>` : esc(d.error || 'Not installed'));
+      const a = s.auth?.json;
+      if (d.installed && p.capabilities.auth) html += line(!!a && a.loggedIn !== false, a && a.loggedIn !== false ? esc([a.email || 'Signed in', a.authMethod, a.subscriptionType].filter(Boolean).join(dot())) : 'Not signed in');
+    }
+    return html;
+  }
+  function keyNote(p) {
+    const k = p.key; if (!k) return '';
+    if (k.stored) return k.storage === 'keychain' ? 'A key is saved, encrypted with your system keychain.' : "A key is saved in Prompter's data folder, in a file only your user can read (no system keychain was available).";
+    if (k.env) return `Using the key in the ${k.env} environment variable.`;
+    return p.keyless ? 'No key needed.' : 'No key yet.';
+  }
+  function fieldHtml(p, f) {
+    const v = p.settings[f.key];
+    const help = f.help ? `<div class="note">${esc(f.help)}</div>` : '';
+    if (f.type === 'secret') {
+      return `<label>${esc(f.label)}</label><div><div class="pkey"><input class="fi mono" type="password" data-pkey="${esc(p.id)}" placeholder="${esc(p.key?.stored ? 'Saved. Paste a new key to replace it' : f.placeholder || '')}" autocomplete="off" spellcheck="false" aria-label="${esc(p.displayName)} API key"><button class="pill" data-pkeysave="${esc(p.id)}">Save key</button>${p.key?.stored ? `<button class="pill" data-pkeydel="${esc(p.id)}">Remove</button>` : ''}</div><div class="note">${esc(keyNote(p))}${p.keyUrl ? ` Get one at <a href="${esc(p.keyUrl)}" target="_blank" rel="noopener">${esc(p.keyUrl.replace(/^https?:\/\//, ''))}</a>.` : ''}</div></div>`;
+    }
+    if (f.type === 'list') return `<label>${esc(f.label)}</label><div><textarea class="fi mono" rows="2" data-pf="${esc(f.key)}" placeholder="${esc(f.placeholder || '')}" spellcheck="false">${esc((Array.isArray(v) ? v : []).join('\n'))}</textarea>${help}</div>`;
+    if (f.type === 'model') {
+      const opts = PS.models[p.id] || [];
+      return `<label>${esc(f.label)}</label><div><input class="fi mono" data-pf="${esc(f.key)}" value="${esc(v || '')}" placeholder="the provider's own default" list="pmodels-${esc(p.id)}" autocomplete="off" spellcheck="false"><datalist id="pmodels-${esc(p.id)}">${opts.map(m => `<option value="${esc(m)}"></option>`).join('')}</datalist>${help}</div>`;
+    }
+    return `<label>${esc(f.label)}</label><div><input class="fi mono" data-pf="${esc(f.key)}" value="${esc(v || '')}" placeholder="${esc(f.placeholder || '')}" autocomplete="off" spellcheck="false">${help}</div>`;
+  }
+  function bodyHtml(p) {
+    let html = `<div class="note">${esc(p.description)}</div>`;
+    if (!p.confirmed) html += `<div class="note warn">Not confirmed working yet: this integration is new and was written against the provider's documentation. If something breaks, please open an issue or a pull request.</div>`;
+    if (!p.enabled) return html + `<div class="note">Turn it on to set it up and use it for sessions.</div>`;
+    html += `<div class="pstatus" id="pstatus-${esc(p.id)}">${statusHtml(p)}</div>`;
+    const acts = [];
+    if (p.kind !== 'api' && p.capabilities.auth) acts.push(`<button class="pill" data-provauth="login">${icon('login')}Sign in / switch</button>`, `<button class="pill" data-provauth="logout">${icon('logout')}Sign out</button>`);
+    if (p.kind !== 'api' && !p.capabilities.auth && p.capabilities.terminal) acts.push(`<span class="note">Sign in inside the CLI itself: open a session's Terminal view.</span>`);
+    acts.push(`<button class="pill" data-provcheck="1">${icon('refresh')}${p.kind === 'api' ? 'Test connection' : 'Check again'}</button>`);
+    if (!p.isDefault) acts.push(`<button class="pill" data-provdefault="1">Use for new sessions</button>`);
+    if (p.custom) acts.push(`<button class="pill danger" data-provremove="1">${icon('trash')}Remove</button>`);
+    html += `<div class="acctrow pacts">${acts.join('')}</div>`;
+    if (p.fields.length) html += `<div class="sgrid pfields">${p.fields.map(f => fieldHtml(p, f)).join('')}</div>`;
+    if (p.id === 'claude' && window.claudeSettingsHtml) html += `<div id="claudeSet">${claudeSettingsHtml()}</div>`;
+    return html;
+  }
+  function cardHtml(p) {
+    const open = PS.open.has(p.id);
+    return `<div class="prov ${open ? 'open' : ''} ${p.enabled ? '' : 'off'}" data-prov="${esc(p.id)}">
+      <div class="provhead">
+        <button class="provopen" data-provopen="1" aria-expanded="${open}" aria-label="${open ? 'Hide' : 'Show'} ${esc(p.displayName)} settings">${icon('chev', 'i chev')}</button>
+        <div class="provname" data-provopen="1"><b>${esc(p.displayName)}</b>${p.isDefault && p.enabled ? '<em class="def" title="New sessions start with this provider">default</em>' : ''}${p.confirmed ? '' : '<em class="al" title="New integration, not confirmed working yet">unconfirmed</em>'}<small>${esc(summary(p))}</small></div>
+        <label class="provon" title="${p.enabled ? 'Turn off: hides its sessions and models' : 'Turn on'}"><input type="checkbox" data-provon="1" ${p.enabled ? 'checked' : ''} aria-label="Use ${esc(p.displayName)}"><span>${p.enabled ? 'On' : 'Off'}</span></label>
+      </div>
+      ${open ? `<div class="provbody">${bodyHtml(p)}</div>` : ''}
+    </div>`;
+  }
+  function html() {
+    if (PS.error && !PS.list.length) return `<section><h4>Providers</h4><div class="errbox">${esc(PS.error)}</div></section>`;
+    const groups = [['Agent CLIs', 'run the CLI you installed, signed in with your own account or plan', PS.list.filter(p => p.kind !== 'api')], ['APIs and local models', "your own API key or a local server, through Prompter's built-in agent", PS.list.filter(p => p.kind === 'api')]];
+    return `<section id="provSection"><h4>Providers <span>where your models come from. Sessions can use any provider that is on, and agents can hand work to each other</span></h4>
+      ${groups.map(([t, d, list]) => `<div class="provgroup"><div class="provgh">${t} <span>${d}</span></div>${list.map(cardHtml).join('')}</div>`).join('')}
+      <form class="provadd" id="provAdd" autocomplete="off"><span class="note">Add an OpenAI-compatible endpoint</span><input class="fi" name="name" placeholder="Name" maxlength="40" aria-label="Endpoint name"><input class="fi mono" name="baseUrl" placeholder="https://host/v1" aria-label="Base URL" spellcheck="false"><button class="pill" type="submit">${icon('plus')}Add</button></form>
+    </section>`;
+  }
+
+  function redraw(id) {
+    const sec = $('#provSection'); if (!sec) return;
+    if (id) { const card = sec.querySelector(`.prov[data-prov="${CSS.escape(id)}"]`), p = byId(id); if (card && p) { card.outerHTML = cardHtml(p); return; } }
+    sec.outerHTML = html();
+  }
+  async function check(id, refresh) {
+    const p = byId(id); if (!p || !p.enabled) return;
+    PS.loading.add(id);
+    const el = $(`#pstatus-${CSS.escape(id)}`); if (el && !PS.status[id]) el.innerHTML = statusHtml(p);
+    try { PS.status[id] = await getJSON(`/api/providers/${id}/status${refresh ? '?refresh' : ''}`); } catch (e) { PS.status[id] = { detect: { installed: false, error: e.message }, status: { ok: false, error: e.message } }; }
+    PS.loading.delete(id);
+    // The model list for the "Default model" field's suggestions.
+    if (!PS.models[id] || refresh) { try { PS.models[id] = ((await getJSON(`/api/models?provider=${encodeURIComponent(id)}`)).models || []).map(m => m.id).slice(0, 300); } catch {} }
+    if (document.activeElement?.closest?.(`.prov[data-prov="${CSS.escape(id)}"] .pfields`)) {
+      // Typing in this card: only the status lines change, the fields stay as they are.
+      const st = $(`#pstatus-${CSS.escape(id)}`); if (st) st.innerHTML = statusHtml(p);
+      return;
+    }
+    redraw(id);
+  }
+  // After any change: the list of providers that are on (and the default) may differ, and with it
+  // the model menu, the sidebar and the message bar.
+  async function changed(id, r, o) {
+    if (r && r.provider) { const i = PS.list.findIndex(p => p.id === id); if (i >= 0) PS.list[i] = r.provider; }
+    if (r && r.defaultProvider) { PS.defaultProvider = r.defaultProvider; for (const p of PS.list) p.isDefault = p.id === r.defaultProvider; }
+    if (window.providersChanged) await window.providersChanged(id, o);
+  }
+  async function post(id, body, okMsg) {
+    try { const r = await postJSON(`/api/providers/${id}`, body); await changed(id, r, { newDefault: body.default === true }); if (okMsg) toast(okMsg); return true; }
+    catch (e) { toast(e.message); return false; }
+  }
+  function auth(id, what) {
+    const p = byId(id); if (!p) return;
+    const go = () => { $('#setModal').classList.remove('on'); openTerminal({ kind: what, provider: id, label: `${what === 'login' ? 'Sign in to' : 'Sign out of'} ${p.displayName}${what === 'login' ? ' (finish in your browser if it opens)' : ''}` }); };
+    if (what === 'login') return go();
+    confirmDialog({ title: `Sign out of ${p.displayName}?`, body: `Signs ${p.cliName} out on this computer (runs its own logout in a terminal).`, ok: 'Sign out', danger: true }).then(ok => { if (ok) go(); });
+  }
+
+  document.addEventListener('click', async e => {
+    const card = e.target.closest('#provSection .prov'); if (!card) return;
+    const id = card.dataset.prov, p = byId(id); if (!p) return;
+    if (e.target.closest('[data-provon]')) return; // the change event handles it
+    if (e.target.closest('[data-provopen]')) {
+      if (PS.open.has(id)) PS.open.delete(id); else { PS.open.add(id); check(id); if (id === 'claude' && window.loadClaudeSettings) loadClaudeSettings().then(() => redraw(id)); }
+      redraw(id); return;
+    }
+    const a = e.target.closest('[data-provauth]'); if (a) { auth(id, a.dataset.provauth); return; }
+    if (e.target.closest('[data-provcheck]')) { delete PS.status[id]; redraw(id); check(id, true); return; }
+    if (e.target.closest('[data-provdefault]')) { if (await post(id, { default: true }, `New sessions start with ${p.displayName}`)) redraw(); return; }
+    if (e.target.closest('[data-provremove]')) {
+      if (!(await confirmDialog({ title: `Remove ${p.displayName}?`, body: 'Its sessions stay on disk but are no longer listed, and its saved key is deleted.', ok: 'Remove', danger: true }))) return;
+      try { await postJSON(`/api/providers/${id}/remove`, {}); PS.open.delete(id); await load(); await changed(id); redraw(); } catch (err) { toast(err.message); }
+      return;
+    }
+    if (e.target.closest('[data-pkeysave]')) {
+      const inp = card.querySelector('[data-pkey]'), key = inp.value.trim();
+      if (!key) { inp.focus(); return; }
+      if (await post(id, { apiKey: key }, 'Key saved')) { delete PS.status[id]; redraw(id); check(id, true); }
+      return;
+    }
+    if (e.target.closest('[data-pkeydel]')) { if (await post(id, { apiKey: null }, 'Key removed')) { delete PS.status[id]; redraw(id); check(id, true); } }
+  });
+  document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches?.('#provSection [data-pkey]')) { e.preventDefault(); e.target.closest('.prov').querySelector('[data-pkeysave]').click(); } });
+  document.addEventListener('change', async e => {
+    const card = e.target.closest('#provSection .prov'); if (!card) return;
+    const id = card.dataset.prov, p = byId(id); if (!p) return;
+    if (e.target.matches('[data-provon]')) {
+      const on = e.target.checked;
+      if (!(await post(id, { enabled: on }, on ? `${p.displayName} is on` : `${p.displayName} is off`))) { e.target.checked = !on; return; }
+      if (on) { PS.open.add(id); check(id); } else PS.open.delete(id);
+      redraw(); return;
+    }
+    const f = e.target.closest('[data-pf]');
+    if (f) {
+      const key = f.dataset.pf, v = f.tagName === 'TEXTAREA' ? f.value.split('\n').map(x => x.trim()).filter(Boolean) : f.value.trim();
+      if (await post(id, { settings: { [key]: v } }, 'Saved')) { p.settings = byId(id).settings; if (['bin', 'baseUrl', 'keyEnv'].includes(key)) check(id, true); }
+    }
+  });
+  document.addEventListener('submit', async e => {
+    if (e.target.id !== 'provAdd') return;
+    e.preventDefault();
+    const f = e.target;
+    try {
+      const r = await postJSON('/api/providers', { name: f.name.value, baseUrl: f.baseUrl.value });
+      await load(); PS.open.add(r.id); await changed(r.id); redraw(); check(r.id);
+      toast('Endpoint added. Add a key if it needs one.');
+    } catch (err) { toast(err.message); }
+  });
+
+  /** Open the cards worth seeing first: the default provider's, and check every provider that is on. */
+  function afterRender() {
+    for (const p of PS.list) if (p.enabled && !PS.status[p.id] && !PS.loading.has(p.id)) check(p.id);
+  }
+
+  window.ProvidersUI = { load, html, afterRender, auth, open: id => { PS.open.add(id); }, list: () => PS.list };
+})();

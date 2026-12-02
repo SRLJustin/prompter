@@ -104,7 +104,7 @@ svg.i.big { width: 40px; height: 40px; color: var(--muted); stroke-width: 1.4; }
 .gwho-t small { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .gwho .gtag { margin-left: 0; flex: none; }
 .gwho .chev { width: 12px; height: 12px; transform: rotate(-90deg); opacity: .6; flex: none; }
-.gwho.warn .gavatar { background: color-mix(in srgb, var(--warn) 22%, transparent); color: var(--warn); }
+.gwho.warn .gavatar { background: color-mix(in srgb, var(--warn) 22%, transparent); color: var(--text); }
 .gwho.warn .gwho-t b { color: var(--warn); }
 .gavatar { width: 28px; height: 28px; border-radius: var(--pr-radius-pill); display: grid; place-items: center; background: var(--accentSoft); color: var(--accentText); font-size: 12px; font-weight: 600; flex: none; }
 .gcommit input, .gcommit textarea, .gfield input, .gfield select, .gfield textarea, .gclone-top select, .gclone-top input {
@@ -270,7 +270,7 @@ button.gid-arow:hover { background: var(--hover); }
 .gbr:hover .ago { display: inline; visibility: hidden; }
 
 /* Leave the top-right corner to the floating pane toggles (#paneToggles). */
-body.gitmode .gtoolbar { padding-right: calc(var(--pane-toggles-w, 150px) + 12px); }
+body.gitmode .gtoolbar { padding-right: 12px; } /* the pane toggles are hidden in Git view */
 
 .grepo .gown { color: var(--muted); font-weight: 400; }
 
@@ -342,3 +342,16 @@ body.gitmode #sidefoot .modeseg button .lbl { display: inline; }
 #gitRepoList .grepo.active::before { display: none; }
 #gitRepoList .grepo.active { background: color-mix(in srgb, var(--accent) 8%, var(--active)); color: var(--text); }
 #gitRepoList .grepo.active:hover { background: color-mix(in srgb, var(--accent) 12%, var(--active)); }
+
+/* Git view is its own screen: the prompting panes (terminal, browser, right sidebar) and their
+   toggles are hidden while it shows, and come back as they were in prompting mode. The browser's
+   native view is hidden too (panes.js syncBrowserView). */
+body.gitmode #dock, body.gitmode #dockResizer, body.gitmode #right,
+body.gitmode #dockToggle, body.gitmode #browserToggle, body.gitmode #rightToggle { display: none !important; }
+
+/* ---------- sessions and the Git view: the message box's Git button, commit lines in replies ---------- */
+#gitOpenBtn .gcn:empty { display: none; }
+#gitOpenBtn .gcn { color: var(--accentText); font-variant-numeric: tabular-nums; }
+.commitnote .sm { flex: 0 1 auto; }
+.commitnote .linkbtn { flex: none; font-size: 12px; color: var(--link); }
+.commitnote .linkbtn:hover { color: var(--linkHover); text-decoration: underline; }

@@ -4,8 +4,21 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.1]
+
+### Added
+
+- **Session commits.** When a session commits, the reply shows a "Committed" line with the commit's summary and a **View diff** link that opens it in the Git view's History, also for commits in repositories nested inside the session folder. The message box has a **Git** button that opens the session's repository in the Git view and lists the commits the session made; the Git view's toolbar has **Back to session**. Ctrl+Shift+G from a session goes to that session's repository.
+- **Providers.** Settings has a Providers section instead of a Claude Code one: turn on Codex CLI (ChatGPT plans, through OpenAI's own CLI), Gemini CLI, and API or local models (OpenAI, DeepSeek, Ollama, OpenRouter, Google AI Studio, xAI, Mistral, Groq, LM Studio, or any OpenAI-compatible endpoint you add) next to Claude Code. Each card shows whether the provider is installed or reachable and signed in, and holds its settings; Claude Code's defaults and `settings.json` editor moved into its card. Pick a provider per new session in the model menu; sessions of all providers share the sidebar. Only Claude Code is confirmed working: the others are marked unconfirmed and need testing.
+- **Built-in agent** for API and local providers: reads, searches and edits files and (in Full access mode) runs shell commands, with Read only / Edit files / Full access modes, streaming, thinking text, custom instructions and Prompter's built-in tools.
+- **Agents of other providers**: sessions can hand a task to an agent of another provider (`agents_list` and `agent_run` in the built-in MCP server), for example a Codex review of a Claude change. Can be turned off in Settings.
+
 ### Changed
 
+- Sidebar: chats in Active and chats pinned in a folder can be dragged (or moved with Alt+Up/Down) into your own order, like favourites. Active chats have a "Mark inactive" button in place of the pin, which sends the chat back to its folder until its next reply. Active chats also keep their place while they stay active (new ones are added on top) instead of re-sorting on every reply. The pin and favourite buttons swapped places, so the star sits next to the menu button.
+- `@` file references find files and folders inside repositories nested in the session folder (a workspace of separate clones), at any depth, by name or by path. A typed folder narrows the search to anything below it (`plugins/osrs/acc` finds `plugins/osrs/_api/.../accountmanager`).
+- `@` file references list main code before test and resources folders (and what is in them), unless the search asks for those. Those rows carry a `test` or `resources` tag and a quieter name.
+- `@` file references: a typed path (`../repo/name`, `~/code/repo/name`, an absolute path) searches inside the repository on that path instead of only listing one folder at a time; `../name` searches the folder above the session folder.
 - Prompter is one self-contained Electron app: no local HTTP server and no browser "web mode". The UI loads from the app's own `app://prompter/` protocol with a strict CSP (`connect-src 'none'`) and reaches the back end over IPC (`window.prompter.api` / `window.prompter.stream`), handled in the main process by the same route code through an in-process dispatcher. Nothing listens on TCP; the per-launch token cookie, Host / Origin checks and the saved port are gone. `npm run web`, `bin/web.js` and the Python terminal fallback are removed.
 - The built-in MCP server moved from HTTP to a local per-user socket (a 0600 Unix domain socket, or a named pipe on Windows) that the agent CLI reaches through a stdio bridge, `prompter --mcp`, authenticated with a per-run token as before.
 - Browser storage (model picker, sidebar state and other UI choices) is copied once from the old `http://127.0.0.1:<port>` origin, so it survives the move.
@@ -38,6 +51,8 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ### Fixed
 
+- A reply with nothing to show (only blank text, or thinking the CLI sent without its text) no longer leaves an empty bubble in the thread.
+- Readability: the Undo button in toasts was gold on a gold toast in most themes and is now the toast's own text colour. Secondary text, error text, links and diff colours were too faint in Claude, Nord and Solarized (and slightly in Paper) and are stronger; Solarized's accent buttons and Nord's and Solarized Dark's danger buttons use dark text.
 - Git view speed: switching back to a repository is instant, hovering one in the list starts loading it, and lists with thousands of changed files stay fast. Its git reads no longer take git's lock, so they never collide with an agent's git commands.
 - Git view: loading shows spinners, and no panel stays stuck on "Loading".
 - The message box keeps its controls on one row: the folder and instruction labels shorten instead of pushing Send onto a second line.
@@ -67,5 +82,6 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/roe69/prompter/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/roe69/prompter/releases/tag/v0.1.0

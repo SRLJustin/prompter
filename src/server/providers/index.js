@@ -1,21 +1,52 @@
 'use strict';
 // Provider registry.
 //
-// A provider adapts one coding-agent CLI (Claude Code today; Codex CLI, Gemini CLI, Aider,
-// OpenCode... are welcome as contributions) to Prompter's server and UI. To add one, create
-// src/server/providers/<id>/index.js exporting a ProviderModule and list it in MODULES below.
-// Methods a CLI can't support may be left out; set the matching `capabilities` flag to false
-// and the UI hides that feature. See CONTRIBUTING.md.
+// A provider adapts one way of running a coding agent to Prompter's server and UI. Two kinds:
+//  - CLI providers (kind 'cli') drive an agent CLI the user installed and signed in to themselves:
+//    Claude Code, Codex CLI (ChatGPT plans), Gemini CLI. To add one, create
+//    src/server/providers/<id>/index.js exporting a ProviderModule and list it in CLI_MODULES.
+//  - API providers (kind 'api') talk to an OpenAI-compatible API with the user's own key through
+//    Prompter's built-in agent (./compat, ../agent): OpenAI, DeepSeek, Ollama, OpenRouter... and
+//    endpoints the user adds in Settings. To add a service, add a preset in ./compat/index.js.
+// Methods a provider can't support may be left out; set the matching `capabilities` flag to false
+// and the UI hides that feature. See docs/PROVIDERS.md.
+//
+// The user turns providers on and sets them up in Settings > Providers (./config.js). Only Claude
+// Code is on by default and confirmed working; the others are marked unconfirmed until tested.
 //
 // Rules every provider must follow:
-//  - Launch only the user's own installed, unmodified CLI, signed in with the user's own account.
-//  - Never read, copy, store, proxy or transmit the CLI's credentials or tokens.
+//  - CLI providers launch only the user's own installed, unmodified CLI, signed in with the
+//    user's own account, and never read, copy, store, proxy or transmit its credentials or tokens.
+//  - API providers send the user's key only to that provider's own base URL, and never to the window.
 //  - Run everything locally for the one user of this machine.
 
 /**
  * @typedef {Object} ProviderContext
  * @property {string} dataDir                     Prompter's writable data dir.
  * @property {{ state: object, save: () => void }} store  Persisted Prompter state.
+ * @property {() => object} config                This provider's settings from Settings > Providers
+ *                                                (e.g. { bin, defaultModel, models }); {} when unset.
+ * @property {() => string[]} knownFolders        Folders the other providers' sessions use.
+ */
+
+/**
+ * One permission mode a provider offers in the message bar.
+ * @typedef {Object} PermissionMode
+ * @property {string} id            Sent as `permissionMode` (reuse plan / acceptEdits / bypassPermissions where they fit).
+ * @property {string} label
+ * @property {string} tiny          Short label for the segmented control.
+ * @property {string} description
+ * @property {boolean} [danger]     Runs things unasked: the UI confirms before switching to it.
+ */
+
+/**
+ * One row of a provider's settings in Settings > Providers.
+ * @typedef {Object} SettingsField
+ * @property {string} key           Key in the provider's settings object.
+ * @property {string} label
+ * @property {'text'|'secret'|'model'|'list'} type  secret = an API key (stored apart, never sent back).
+ * @property {string} [placeholder]
+ * @property {string} [help]
  */
 
 /**
@@ -76,7 +107,17 @@
  * @property {string} id
  * @property {string} displayName          e.g. "Claude Code".
  * @property {string} assistantName        e.g. "Claude" (used in "Message Claude...").
- * @property {string} cliName              e.g. "claude".
+ * @property {string|null} cliName         e.g. "claude"; null for API providers.
+ * @property {'cli'|'api'} [kind]          Default 'cli'.
+ * @property {boolean} [confirmed]         Tested and known to work (only Claude Code so far).
+ * @property {string} [vendor]             Who makes the models, for the provider list.
+ * @property {string} [description]        One line for Settings > Providers.
+ * @property {PermissionMode[]} [permissionModes]  Absent = Claude Code's modes.
+ * @property {string} [defaultPermissionMode]
+ * @property {string[]} [efforts]          Reasoning effort levels (capability `effort`).
+ * @property {SettingsField[]} [settingsFields]
+ * @property {(force?:boolean) => Promise<{ok:boolean, error?:string}>} [status]  Settings > Providers "Test".
+ * @property {() => void} [onConfigChanged]  The user changed this provider's settings.
  * @property {Object<string,boolean>} capabilities  Feature flags the UI reads from /api/app.
  * @property {() => Promise<{installed:boolean, path?:string, version?:string, error?:string}>} detect
  * @property {(id:string) => boolean} isValidSessionId
@@ -120,20 +161,81 @@
  * @property {(ctx: ProviderContext) => Provider} create
  */
 
+const path = require('path');
+const { createProviderConfig } = require('./config');
+const { createCompat, PRESETS } = require('./compat');
+
 /** @type {ProviderModule[]} */
-const MODULES = [
+const CLI_MODULES = [
   require('./claude'),
+  require('./codex'),
+  require('./gemini'),
 ];
 
+// How to start the built-in agent's turn process when the host didn't say (tests, plain Node).
+const defaultAgentCommand = () => ({ command: process.execPath, args: [path.join(__dirname, '..', 'agent', 'turn.js')] });
+
+/**
+ * @param {Object} ctx
+ * @param {string} ctx.dataDir
+ * @param {{ state: object, save: () => void }} ctx.store
+ * @param {Object} [ctx.secrets]        OS-keychain encryption for API keys (./config.js).
+ * @param {() => { command:string, args:string[] }} [ctx.agentCommand]  Starts src/server/agent/turn.js.
+ */
 function createProviders(ctx) {
-  const list = MODULES.map(m => m.create(ctx));
-  const byId = new Map(list.map(p => [p.id, p]));
+  const { dataDir, store } = ctx;
+  const config = createProviderConfig({ store, dataDir, secrets: ctx.secrets || null });
+  const agentCommand = ctx.agentCommand || defaultAgentCommand;
+  const sessionOwner = new Map(); // session id -> provider id, learned from session lists
+  let all = [];
+
+  const knownFolders = self => () => {
+    const out = new Set();
+    for (const p of all) { if (p.id === self || !config.enabled(p.id)) continue; try { for (const s of p.listSessions(200)) if (s.cwd) out.add(s.cwd); } catch {} }
+    return [...out];
+  };
+  const cli = CLI_MODULES.map(m => m.create({ dataDir, store, config: () => config.get(m.id), knownFolders: knownFolders(m.id) }));
+  const api = new Map(); // id -> provider; made once per preset or user-added endpoint
+  function apiProvider(def) {
+    let p = api.get(def.id);
+    if (!p || p.baseUrlDefault !== def.baseUrl || p.displayName !== def.name) {
+      p = createCompat(def, { dataDir, config: () => config.get(def.id), key: { get: () => config.getKey(def.id), storage: () => config.keyStorage(def.id) }, agentCommand });
+      p.baseUrlDefault = def.baseUrl;
+      api.set(def.id, p);
+    }
+    return p;
+  }
+  function build() {
+    all = [...cli, ...PRESETS.map(apiProvider), ...config.customs().map(c => apiProvider({ id: c.id, name: c.name, baseUrl: c.baseUrl, custom: true, keyless: true }))];
+    return all;
+  }
+  build();
+
+  const get = id => all.find(p => p.id === id) || null;
+  const enabled = () => all.filter(p => config.enabled(p.id));
+  /** The provider new sessions use unless the user picks another: their choice, else the first one that is on. */
+  function def() {
+    const want = store.state.prefs && store.state.prefs.defaultProvider;
+    const on = enabled();
+    return on.find(p => p.id === want) || on[0] || all[0]; // routes keep at least one provider on
+  }
+  /** The enabled provider that has this session, or null. */
+  function forSession(id) {
+    const known = get(sessionOwner.get(id));
+    if (known && config.enabled(known.id) && known.isValidSessionId(id) && known.findSession(id)) return known;
+    for (const p of enabled()) { try { if (p.isValidSessionId(id) && p.findSession(id)) { sessionOwner.set(id, p.id); return p; } } catch {} }
+    return null;
+  }
+
   return {
-    list,
-    get: id => byId.get(id) || null,
-    // Only one provider exists today; routes use the default until the UI can pick one.
-    default: () => list[0],
+    get list() { return all; },
+    get, enabled, forSession, config,
+    isEnabled: id => config.enabled(id),
+    default: def,
+    noteSession: (id, providerId) => { sessionOwner.set(id, providerId); },
+    /** After a custom endpoint was added or removed. */
+    rebuild: build,
   };
 }
 
-module.exports = { createProviders };
+module.exports = { createProviders, CLI_MODULES };

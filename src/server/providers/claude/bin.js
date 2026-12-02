@@ -132,4 +132,4 @@ function argsMustBeSingleLine() {
   return !!(l && l.viaCmd);
 }
 
-module.exports = { resolveLauncher, commandFor, spawnClaude, execClaude, argsMustBeSingleLine, NotInstalledError, findOnPath, escapeCmdArg, unsafeForCmd };
+module.exports = { resolveLauncher, commandFor, spawnClaude, execClaude, argsMustBeSingleLine, NotInstalledError, findOnPath, escapeCmdArg, unsafeForCmd, parseCmdShim, fallbackDirs, isFile };

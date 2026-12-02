@@ -17,7 +17,7 @@ test('clampWidth keeps widths in range and falls back on junk', () => {
 test('clampSide: left at most half the window, both sidebars leave room for the chat', () => {
   assert.strictEqual(R.clampSide('left', 2000, 1600, 0), 800);
   assert.strictEqual(R.clampSide('left', 100, 1600, 0), 200);
-  assert.strictEqual(R.clampSide('left', undefined, 1600, 0), 292);
+  assert.strictEqual(R.clampSide('left', undefined, 1600, 0), 216);
   assert.strictEqual(R.clampSide('right', 1200, 1600, 0), 1120);
   // left 800 open: right gets at most 1600 - 800 - MAIN_MIN
   assert.strictEqual(R.clampSide('right', 1200, 1600, 800), 1600 - 800 - R.MAIN_MIN);

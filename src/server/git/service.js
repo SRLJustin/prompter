@@ -203,6 +203,48 @@ function createGitService({ dataDir, sessionFolders = () => [] }) {
     }
     return { repos: list, favourites: state.favourites.filter(p => list.some(r => r.path === p)), roots: cache.roots, customRoots: state.roots != null };
   }
+  /**
+   * Find every repository under a folder and add them all: a breadth-first walk with many
+   * directory reads in flight at once. Skips build/dependency folders, hidden folders and
+   * symlinks (no loops); looks inside repositories too (nested ones). Stops after `limitMs` or
+   * `maxDirs` and says so. Returns { found, added, repos, stopped, dirs, ms }.
+   */
+  async function scanFolder(p, { limitMs = 120000, maxDirs = 400000, depth = 12, concurrency = 32 } = {}) {
+    if (typeof p !== 'string' || !path.isAbsolute(p) || !isDir(p)) throw bad('choose an existing folder (absolute path)');
+    const start = Date.now(), base = real(p) || p;
+    const found = [];
+    let queue = [[base, 0]], dirs = 0, stopped = null;
+    const visit = async ([dir, d]) => {
+      let ents; try { ents = await fs.promises.readdir(dir, { withFileTypes: true }); } catch { return; }
+      dirs++;
+      const g = ents.find(e => e.name === '.git' && (e.isDirectory() || e.isFile()));
+      // A submodule's .git is a file pointing into its parent's .git/modules: part of that repo, not its own.
+      let sub = false;
+      if (g && g.isFile()) { try { sub = /[\\/]modules[\\/]/.test(await fs.promises.readFile(path.join(dir, '.git'), 'utf8')); } catch {} }
+      if (g && !sub && hasGit(dir)) found.push(dir);
+      if (d >= depth) return;
+      for (const e of ents) {
+        if (!e.isDirectory() || e.name.startsWith('.') || SKIP_DIRS.has(e.name)) continue;
+        queue.push([path.join(dir, e.name), d + 1]);
+      }
+    };
+    while (queue.length) {
+      if (Date.now() - start > limitMs) { stopped = 'time'; break; }
+      if (dirs > maxDirs) { stopped = 'size'; break; }
+      const batch = queue.splice(0, concurrency * 4);
+      let i = 0;
+      await Promise.all(Array.from({ length: Math.min(concurrency, batch.length) }, async () => { while (i < batch.length) await visit(batch[i++]); }));
+    }
+    let added = 0;
+    for (const dir of found) {
+      const r = real(dir); if (!r) continue;
+      if (!state.added.includes(r) && !(cache && cache.repos.has(r))) added++;
+      if (!state.added.includes(r)) state.added.push(r);
+      state.removed = state.removed.filter(x => x !== r);
+    }
+    if (found.length) { save(); scan(); }
+    return { found: found.length, added, repos: found.sort(), stopped, dirs, ms: Date.now() - start };
+  }
   async function addRepo(p) {
     if (typeof p !== 'string' || !path.isAbsolute(p) || !isDir(p)) throw bad('choose an existing folder (absolute path)');
     const r = await git(real(p), ['rev-parse', '--show-toplevel'], { okCodes: [0, 128] });
@@ -400,6 +442,41 @@ function createGitService({ dataDir, sessionFolders = () => [] }) {
     if (!c) throw new GitError('commit not found', { status: 404 });
     const files = P.parseNameStatus(await out(repo, ['diff-tree', '-r', '-M', '--root', '-m', '--first-parent', '--no-commit-id', '--name-status', '-z', s]));
     return { commit: c, files };
+  }
+  /**
+   * Which of these (possibly abbreviated) commit ids exist, and where: for the commits a session
+   * made. Looked up in the repositories containing `dirs` and in repositories directly inside
+   * them (a workspace of nested repositories). Read-only; nothing is added to the Git view.
+   * @returns {Promise<{id: string, sha: string, repo: string, at: number, summary: string, own: boolean}[]>}
+   */
+  async function findCommits(dirs, ids) {
+    const want = [...new Set((Array.isArray(ids) ? ids : []).filter(x => typeof x === 'string' && /^[0-9a-f]{7,40}$/i.test(x)))].slice(0, 400);
+    const repoSet = new Set();
+    for (const d of (Array.isArray(dirs) ? dirs : []).slice(0, 40)) {
+      if (typeof d !== 'string' || !path.isAbsolute(d) || d.length > 4096) continue;
+      const r = real(d); if (!r || !isDir(r)) continue;
+      const top = findTop(r); if (top) repoSet.add(real(top) || top);
+      try { for (const e of fs.readdirSync(r, { withFileTypes: true }).slice(0, 400)) if (e.isDirectory() && !e.name.startsWith('.') && e.name !== 'node_modules' && hasGit(path.join(r, e.name))) repoSet.add(path.join(r, e.name)); } catch {}
+    }
+    const found = [], left = new Set(want);
+    for (const repo of [...repoSet].slice(0, 40)) {
+      if (!left.size) break;
+      const asked = [...left];
+      let chk; try { chk = await git(repo, ['cat-file', '--batch-check'], { input: asked.map(x => x + '^{commit}').join('\n') + '\n', okCodes: [0, 1, 128] }); } catch { continue; }
+      if (chk.code !== 0) continue;
+      const lines = chk.stdout.split('\n'), have = new Map(); // full sha -> the id asked for
+      asked.forEach((id, i) => { const m = /^([0-9a-f]{40,64}) commit\b/.exec(lines[i] || ''); if (m) have.set(m[1], id); });
+      if (!have.size) continue;
+      let text; try { text = await out(repo, ['log', '--no-walk=unsorted', '--format=%H%x00%ct%x00%ce%x00%s', ...have.keys()]); } catch { continue; }
+      // Committed with this repository's own identity (false for commits that were only fetched).
+      const me = (await git(repo, ['config', 'user.email'], { okCodes: [0, 1] }).catch(() => null))?.stdout.trim().toLowerCase() || null;
+      for (const l of text.split('\n')) {
+        const [sha, ct, email, summary] = l.split('\0'); const id = have.get(sha);
+        if (!id) continue;
+        found.push({ id, sha, repo, at: Number(ct) * 1000, summary: summary || '', own: !me || String(email).toLowerCase() === me }); left.delete(id);
+      }
+    }
+    return found;
   }
   async function commitDiff(repoPath, id, file, origPath) {
     const repo = known(repoPath);
@@ -701,9 +778,9 @@ function createGitService({ dataDir, sessionFolders = () => [] }) {
 
   return {
     subscribe, watching: () => [...live.keys()],
-    listRepos, addRepo, removeRepo, setFavourite, setRoots, openPath, defaultRoots, known,
+    listRepos, addRepo, scanFolder, removeRepo, setFavourite, setRoots, openPath, defaultRoots, known,
     status, fileDiff, commit, discard, ignore,
-    log, commitInfo, commitDiff, revert,
+    log, commitInfo, commitDiff, findCommits, revert,
     branches, checkout, createBranch, deleteBranch, merge,
     fetch: fetchRepo, pull, push, lastFetched,
     identity, setIdentity, accounts, switchAccount, emails, avatar,

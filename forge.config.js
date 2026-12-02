@@ -56,7 +56,7 @@ module.exports = {
       OriginalFilename: `${NAME}.exe`,
       ProductName: NAME,
       InternalName: NAME,
-      // Numeric only: a pre-release build (0.1.1-pre000123) keeps its full version in
+      // Numeric only: a version with a pre-release part (0.1.1-pre000123) keeps its full version in
       // ProductVersion (appVersion) and the Squirrel package.
       FileVersion: version.split(/[-+]/)[0],
       LegalCopyright: COPYRIGHT,

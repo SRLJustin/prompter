@@ -25,7 +25,8 @@ name: Prune old releases
 
 on:
   release:
-    types: [published]
+    # released: also a pre-release edited into a release on GitHub.
+    types: [published, released]
   schedule:
     # Daily, off the hour so it does not land in the crowd at :00.
     - cron: '17 4 * * *'
@@ -92,8 +93,7 @@ jobs:
           KEEP_TAG: ${{ inputs.keep_tag || (github.event_name == 'release' && github.event.release.prerelease && github.event.release.tag_name) || '' }}
         run: |
           set -euo pipefail
-          # Published pre-releases, newest first by version (the -preNNNNNN suffix is fixed
-          # width). A pre-release published moments ago can lag in the list, so retry briefly
+          # Published pre-releases, newest first by version. A pre-release published moments ago can lag in the list, so retry briefly
           # before deciding the tag to keep is not there.
           list() {
             gh api "repos/$REPO/releases" --paginate \

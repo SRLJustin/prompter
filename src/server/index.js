@@ -32,6 +32,10 @@ function newToken() { return crypto.randomBytes(32).toString('base64url'); }
  * @param {{ command:string, args:string[] }} [o.mcpBridge]  How an MCP client starts the stdio bridge
  *                                    (`prompter --mcp`). Without it the MCP socket is not opened.
  * @param {string} [o.mcpSocketPath]  Override the socket path (tests).
+ * @param {{ command:string, args:string[] }} [o.agentCommand]  How to start the built-in agent's turn
+ *                                    process (`prompter --agent-turn`; src/server/agent/turn.js). Default: node.
+ * @param {Object} [o.secrets]        { available(), encrypt(s), decrypt(b64) }: OS-keychain encryption for the
+ *                                    API keys of API providers (src/server/providers/config.js).
  * @param {{ command:string, args:string[], stable?:string|null }} [o.mcpCommand]  The command an MCP
  *                                    client outside Prompter should run (shown in Settings; on
  *                                    Windows the version-free shim when there is one).
@@ -44,8 +48,8 @@ async function start(o = {}) {
 
   const store = createStore(dataDir);
   const activeBySession = new Map(); // sessionId -> runId | 'term:<id>'
-  const providers = createProviders({ dataDir, store });
-  const runs = createRuns({ store, activeBySession });
+  const providers = createProviders({ dataDir, store, secrets: o.secrets || null, agentCommand: o.agentCommand ? () => o.agentCommand : undefined });
+  const runs = createRuns({ store, activeBySession, dataDir, providerFor: id => providers.get(id) });
   const terms = createTerminals({ activeBySession });
   const platformHooks = o.platformHooks || {};
   // A plain shell in the terminal pane (also used by the built-in MCP server's terminal tools).
@@ -56,19 +60,21 @@ async function start(o = {}) {
     return { termId, cwd, shell: sh.name };
   }
   // Git view (src/server/git): scans the parent folders of the folders sessions use.
-  const git = createGitService({ dataDir, sessionFolders: () => { try { return providers.default().listSessions(400).map(s => s.cwd).filter(Boolean); } catch { return []; } } });
+  const git = createGitService({ dataDir, sessionFolders: () => providers.enabled().flatMap(pr => { try { return pr.listSessions(400).map(s => s.cwd).filter(Boolean); } catch { return []; } }) });
 
   // The app token: for MCP clients the user registers outside Prompter (docs/MCP.md).
   const appToken = newToken();
   const appTokenBuf = Buffer.from(appToken);
   const matchesAppToken = t => { const b = Buffer.from(String(t)); return b.length === appTokenBuf.length && crypto.timingSafeEqual(b, appTokenBuf); };
+  let route = null;
   const mcp = createMcp({
+    agents: () => (route ? route.agents : null),
     matchesAppToken, hooks: () => platformHooks, terms, git, prefs: () => store.state.prefs,
     startShell: cwd => startShell(cwd, { cols: 120, rows: 30 }), app: { name: 'Prompter', version: pkg.version },
   });
   const mcpStatus = { state: o.mcpBridge ? 'starting' : 'off', error: null, socket: null, bridge: o.mcpBridge || null, command: o.mcpCommand || null };
   // What Settings shows about the built-in MCP server: listening, failed (with why) or off.
-  const route = createRouter({
+  route = createRouter({
     providers, store, runs, terms, activeBySession, dataDir, platformHooks, mcp, startShell, git, mcpStatus: () => mcpStatus,
     app: { name: 'Prompter', version: pkg.version },
   });
@@ -96,7 +102,7 @@ async function start(o = {}) {
   }
 
   const provider = providers.default();
-  if (provider.catalog) provider.catalog().catch(() => {});
+  if (provider.catalog) Promise.resolve().then(() => provider.catalog()).catch(() => {});
 
   return {
     request, stream, dataDir, appToken,
@@ -104,7 +110,7 @@ async function start(o = {}) {
     mcpStatus: () => ({ ...mcpStatus }),
     prefs: () => store.state.prefs, // read-only view for the desktop shell (window background colour)
     async close() {
-      runs.stopAll(); terms.killAll(); mcp.close();
+      runs.detachAll(); terms.killAll(); mcp.close(); // chat turns keep running; recovered next start
       if (socket) {
         try { const cur = JSON.parse(fs.readFileSync(endpointFile, 'utf8')); if (cur.pid === process.pid) fs.unlinkSync(endpointFile); } catch {}
         await socket.close();

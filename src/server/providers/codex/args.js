@@ -1,0 +1,132 @@
+'use strict';
+// Building `codex` arguments from the run options the UI sends. Every value is validated; options
+// Codex doesn't have (fast mode, output style, agents, budgets, free-form flags and env) are ignored.
+//
+// Checked against the CLI source (codex-rs/exec/src/cli.rs, codex-rs/utils/cli, codex-rs/tui/src/cli.rs):
+//  - `codex exec [OPTIONS] [PROMPT]` / `codex exec [OPTIONS] resume <SESSION_ID> [PROMPT]`; a prompt
+//    of `-` reads it from stdin.
+//  - In `exec`, only some options are "global" (--json, --skip-git-repo-check, -m, -c). --sandbox and
+//    --add-dir are not, so every option is placed BEFORE the `resume` subcommand; the CLI inherits
+//    them into the resumed run.
+//  - `exec` has no --ask-for-approval flag and never prompts; `-c approval_policy="never"` states
+//    that explicitly so the model isn't told it may ask (and a resumed thread doesn't inherit
+//    another policy).
+//  - MCP servers: `-c mcp_servers.<name>.command|args|env=<TOML>`, added to the user's own servers.
+//    NOTE: this puts the server's env (Prompter's per-process MCP token) in codex's argv, readable
+//    by other processes of the same user while it runs. Codex has no --mcp-config file option; the
+//    alternative, env_vars forwarding, would need the token in codex's own environment instead.
+
+const path = require('path');
+const { override } = require('./toml');
+const { ID_RE } = require('./sessions');
+
+// Must start with a letter or digit: a leading "-" would be read as another flag.
+const MODEL_RE = /^[A-Za-z0-9][\w.:\/-]{0,99}$/;
+const SERVER_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const ENV_RE = /^[A-Za-z_][A-Za-z0-9_]{0,100}$/;
+const SECRET_KEY = /TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|KEY/i;
+// codex-rs/protocol/src/openai_models.rs also knows none, minimal and persistent; these are the
+// levels the bundled model catalog (codex-rs/models-manager/models.json) lists for current models.
+// Not every model takes every level (the smallest ones stop at max, gpt-5.5 at xhigh).
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+const SANDBOX = { plan: 'read-only', acceptEdits: 'workspace-write', bypassPermissions: 'danger-full-access' };
+const PERMISSION_MODES = [
+  { id: 'plan', label: 'Read only', tiny: 'Read', description: 'Codex can read files and answer, but not edit files or run commands that change anything (sandbox: read-only).' },
+  { id: 'acceptEdits', label: 'Workspace', tiny: 'Work', description: 'Edits and commands inside the folder, no network (sandbox: workspace-write).' },
+  { id: 'bypassPermissions', label: 'Full access', tiny: 'Full', description: 'No sandbox: Codex can change any file and use the network without asking (sandbox: danger-full-access).', danger: true },
+];
+const DEFAULT_MODE = 'acceptEdits';
+const MAX_INSTRUCTIONS = 200000;
+
+const bad = what => { throw new Error('invalid ' + what); };
+const given = v => v !== undefined && v !== null && v !== '';
+
+/** `-c mcp_servers...` overrides; `secrets` collects env values that must not be displayed. */
+function mcpArgs(mcpServers, secrets) {
+  const args = [];
+  if (!mcpServers || typeof mcpServers !== 'object') return args;
+  for (const [name, s] of Object.entries(mcpServers)) {
+    if (!SERVER_RE.test(name) || !s || typeof s !== 'object' || typeof s.command !== 'string' || !s.command) continue; // stdio servers only
+    const key = `mcp_servers.${name}`;
+    args.push('-c', override(`${key}.command`, s.command));
+    args.push('-c', override(`${key}.args`, (Array.isArray(s.args) ? s.args : []).map(String)));
+    const env = {};
+    for (const [k, v] of Object.entries(s.env && typeof s.env === 'object' ? s.env : {})) {
+      if (!ENV_RE.test(k) || v === null || v === undefined) continue;
+      env[k] = String(v);
+      if (SECRET_KEY.test(k) && env[k]) secrets.push(env[k]);
+    }
+    if (Object.keys(env).length) args.push('-c', override(`${key}.env`, env));
+  }
+  return args;
+}
+
+/** Options shared by `codex exec` and the interactive `codex`: model, effort, instructions, MCP, dirs. */
+function commonArgs(opts, extras, config, secrets) {
+  const args = [];
+  const model = given(opts.model) ? opts.model : config.defaultModel;
+  if (given(opts.model) && (typeof opts.model !== 'string' || !MODEL_RE.test(opts.model))) bad('model');
+  if (given(model) && typeof model === 'string' && MODEL_RE.test(model)) args.push('-m', model); // a bad saved default is skipped, not fatal
+  if (given(opts.effort)) {
+    if (typeof opts.effort !== 'string' || !EFFORTS.includes(opts.effort)) bad('effort');
+    args.push('-c', override('model_reasoning_effort', opts.effort));
+  }
+  if (given(opts.appendSystemPrompt)) {
+    if (typeof opts.appendSystemPrompt !== 'string' || opts.appendSystemPrompt.length > MAX_INSTRUCTIONS) bad('appendSystemPrompt');
+    // config.toml `developer_instructions`: "inserted as a developer role message". This replaces a
+    // developer_instructions the user set in their own config.toml for this run.
+    if (opts.appendSystemPrompt.trim()) args.push('-c', override('developer_instructions', opts.appendSystemPrompt));
+  }
+  args.push(...mcpArgs(extras && extras.mcpServers, secrets));
+  return args;
+}
+function addDirArgs(extras, mode) {
+  const args = [];
+  if (mode === 'plan') return args; // nothing is writable in read-only
+  for (const d of extras && Array.isArray(extras.addDirs) ? extras.addDirs : []) if (typeof d === 'string' && path.isAbsolute(d) && !/[\r\n\0]/.test(d)) args.push('--add-dir', d);
+  return args;
+}
+function modeOf(opts, fallback) {
+  if (!given(opts.permissionMode)) return fallback;
+  if (typeof opts.permissionMode !== 'string' || !Object.hasOwn(SANDBOX, opts.permissionMode)) bad('permissionMode');
+  return opts.permissionMode;
+}
+function sessionOf(opts) {
+  if (!given(opts.sessionId)) return null;
+  if (typeof opts.sessionId !== 'string' || !ID_RE.test(opts.sessionId)) bad('sessionId');
+  return opts.sessionId;
+}
+
+/** Shown to the user: secret values replaced, wherever they appear. */
+function redact(args, secrets) {
+  if (!secrets.length) return args;
+  const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp([...new Set(secrets)].sort((a, b) => b.length - a.length).map(esc).join('|'), 'g');
+  return args.map(a => a.replace(re, '<token>'));
+}
+
+/** One chat turn: `codex exec --json ... [resume <id>] -`, prompt on stdin. */
+function turnArgs(opts, extras, config) {
+  if (!opts || typeof opts !== 'object') bad('request');
+  if (typeof opts.text !== 'string' || !opts.text.trim()) bad('text');
+  if (given(opts.cwd) && typeof opts.cwd !== 'string') bad('cwd');
+  const secrets = [], mode = modeOf(opts, DEFAULT_MODE), sessionId = sessionOf(opts);
+  const args = ['exec', '--json', '--skip-git-repo-check', '--sandbox', SANDBOX[mode], '-c', override('approval_policy', 'never'),
+    ...commonArgs(opts, extras, config || {}, secrets), ...addDirArgs(extras, mode)];
+  if (sessionId) args.push('resume', sessionId);
+  args.push('-');
+  return { args, displayArgs: redact(args, secrets) };
+}
+
+/** The interactive CLI: `codex [resume <id>] ...`. Sandbox flags only when a mode was chosen. */
+function terminalArgs(opts, extras, config) {
+  opts = opts && typeof opts === 'object' ? opts : {};
+  const secrets = [], mode = modeOf(opts, null), sessionId = sessionOf(opts);
+  const args = sessionId ? ['resume', sessionId] : [];
+  // Interactive runs can ask: keep the CLI's on-request approvals, except in full access.
+  if (mode) args.push('--sandbox', SANDBOX[mode], '--ask-for-approval', mode === 'bypassPermissions' ? 'never' : 'on-request');
+  args.push(...commonArgs(opts, extras, config || {}, secrets), ...addDirArgs(extras, mode));
+  return { args, displayArgs: redact(args, secrets) };
+}
+
+module.exports = { turnArgs, terminalArgs, redact, MODEL_RE, EFFORTS, SANDBOX, PERMISSION_MODES, DEFAULT_MODE };

@@ -12,11 +12,16 @@ name: Build All Installers
 #
 # Channels (the in-app updater's "Update channel", electron/updater/releases.js):
 #   Run workflow (workflow_dispatch, default "prerelease")
-#                         -> PRE-RELEASE v<next>-pre<run number, 6 digits>, e.g. v0.1.1-pre000123,
-#                            where <next> is package.json's version, or its next patch once that
-#                            version has a stable release. The "Prerelease" channel follows these.
-#                            "release" builds the stable release instead, "none" builds only.
-#   push of a tag v<ver>  -> RELEASE v<ver> (must equal package.json's version), marked latest.
+#                         -> PRE-RELEASE v<next>, a plain version set up exactly like a release
+#                            (name, notes, assets), only ticked "Set as a pre-release". <next> is
+#                            the "version" input if given, otherwise the latest stable release's
+#                            next patch (or package.json's version when that is higher). Releasing
+#                            it is a GitHub edit: untick pre-release, tick "Set as the latest
+#                            release". The "Prerelease" channel follows these. Re-running for the
+#                            same <next> replaces that pre-release (and moves its tag).
+#                            "release" publishes <next> as the latest release directly, "none"
+#                            builds only.
+#   push of a tag v<ver>  -> RELEASE v<ver>, marked latest.
 #   push to main          -> nothing.
 # The built app carries the release's version, so the updater compares like with like.
 #
@@ -48,6 +53,12 @@ on:
         type: choice
         options: [prerelease, release, none]
         default: prerelease
+      # Empty: the latest stable release's next patch (or package.json's version if higher).
+      version:
+        description: 'Version x.y.z (empty = next patch after the latest release)'
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -104,8 +115,8 @@ jobs:
         with:
           node-version: '22'
 
-      # channel: prerelease | release | none. version: what the app is built as (no "v").
-      # tag: the release tag, v<version>.
+      # channel: prerelease | release | none. version: what the app is built as (plain x.y.z,
+      # no "v"). tag: the release tag, v<version>.
       - name: Resolve channel, version and tag
         id: tag
         env:
@@ -115,55 +126,53 @@ jobs:
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_CHANNEL: ${{ inputs.channel }}
-          RUN_NUMBER: ${{ github.run_number }}
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
+          plain() { echo "$1" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; }
+          # The higher of two plain x.y.z versions.
+          vmax() { printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1; }
           base=$(node -p "require('./package.json').version")
-          if ! echo "$base" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "::error::package.json version '$base' must be a plain x.y.z (pre-release parts are added here)."
+          if ! plain "$base"; then
+            echo "::error::package.json version '$base' must be a plain x.y.z."
             exit 1
           fi
+          # The highest published stable release (plain x.y.z tag, pre-release unticked).
+          latest=$(gh api "repos/$REPO/releases" --paginate \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name | ltrimstr("v")' |
+            grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true)
           if [ "$EVENT" = "push" ] && [ "$REF_TYPE" = "tag" ]; then
             channel=release
-            if [ "$REF_NAME" != "v$base" ]; then
-              echo "::error::Tag $REF_NAME does not match package.json's version $base (expected v$base)."
-              exit 1
-            fi
-          elif [ "$EVENT" = "push" ]; then
-            channel=prerelease
+            version="${REF_NAME#v}"
           else
             channel="${INPUT_CHANNEL:-prerelease}"
-          fi
-          # Whether <version> already has a stable (published, not pre-release) release.
-          stable_exists() {
-            V="$1" gh api "repos/$REPO/releases" --paginate \
-              --jq '[.[] | select((.tag_name | ltrimstr("v")) == env.V and .draft == false and .prerelease == false)] | length' |
-              awk '{ n += $1 } END { exit !(n > 0) }'
-          }
-          case "$channel" in
-            release)
-              version="$base"
-              if stable_exists "$version"; then
-                echo "::error::A published release for $version already exists in $REPO - refusing to overwrite. Bump package.json's version."
-                exit 1
-              fi ;;
-            prerelease|none)
-              next="$base"
-              if stable_exists "$base"; then
-                IFS=. read -r ma mi pa <<< "$base"
-                next="$ma.$mi.$((pa + 1))"
+            version="${INPUT_VERSION#v}"
+            if [ -z "$version" ]; then
+              if [ -n "$latest" ]; then
+                IFS=. read -r ma mi pa <<< "$latest"
+                version=$(vmax "$ma.$mi.$((pa + 1))" "$base")
+              else
+                version="$base"
               fi
-              # One alphanumeric identifier with a fixed width: Squirrel's NuGet versions and
-              # semver then order these the same way (pre000099 < pre000100).
-              version="$next-pre$(printf '%06d' "$RUN_NUMBER")" ;;
-            *) echo "::error::Unknown channel '$channel'."; exit 1 ;;
-          esac
+            fi
+          fi
+          case "$channel" in prerelease|release|none) ;; *) echo "::error::Unknown channel '$channel'."; exit 1 ;; esac
+          if ! plain "$version"; then
+            echo "::error::Version '$version' must be a plain x.y.z."
+            exit 1
+          fi
+          if [ "$channel" != "none" ]; then
+            if [ -n "$latest" ] && [ "$(vmax "$version" "$latest")" = "$latest" ]; then
+              echo "::error::$version is not above the latest release $latest (a published release is never overwritten)."
+              exit 1
+            fi
+          fi
           {
             echo "channel=$channel"
             echo "version=$version"
             echo "tag=v$version"
           } >> "$GITHUB_OUTPUT"
-          echo "Channel $channel, version $version, tag v$version." | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Channel $channel, version $version, tag v$version (latest release: ${latest:-none})." | tee -a "$GITHUB_STEP_SUMMARY"
 
   build-windows:
     needs: [lint, preflight]
@@ -655,9 +664,33 @@ jobs:
           echo "=== Checksums ==="
           cat bundle/sha256sums.txt
 
-      # Re-running a version replaces the assets of its existing draft/pre-release in place
-      # instead of creating a second release for the same tag.
-      - name: Replace assets in the existing draft or pre-release
+      # Only one pre-release may exist. A new pre-release replaces the old one outright (release AND
+      # tag) before it is created, so a same-version tag is re-pointed at the commit just built and
+      # the generated notes compare against the last release, not the outgoing pre-release.
+      # A stable release replaces only a pre-release of its own version.
+      - name: Remove the earlier pre-release
+        if: ${{ needs.preflight.outputs.channel != 'none' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ env.RELEASE_REPO }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+          ALL: ${{ needs.preflight.outputs.channel == 'prerelease' }}
+        run: |
+          set -euo pipefail
+          mapfile -t rows < <(gh api "repos/$REPO/releases" --paginate \
+            --jq '.[] | select(.draft == false and .prerelease == true and (env.ALL == "true" or (.tag_name | ltrimstr("v")) == env.VERSION)) | "\(.tag_name)\t\(.id)"')
+          [ "${#rows[@]}" -gt 0 ] || { echo "No earlier pre-release to replace."; exit 0; }
+          for row in "${rows[@]}"; do
+            tag="${row%%$'\t'*}"; id="${row##*$'\t'}"
+            echo "Deleting the earlier pre-release $tag (id=$id) and its tag."
+            gh api -X DELETE "repos/$REPO/releases/$id"
+            gh api -X DELETE "repos/$REPO/git/refs/tags/$tag" || echo "::warning::Tag $tag was already gone."
+          done
+
+      # Re-running a version replaces the assets of its existing draft in place instead of
+      # creating a second release for the same tag.
+      - name: Replace assets in the existing draft
         id: draft_sync
         if: ${{ needs.preflight.outputs.channel != 'none' }}
         env:
@@ -673,9 +706,9 @@ jobs:
             exit 1
           fi
           mapfile -t draft_ids < <(gh api "repos/$REPO/releases" --paginate \
-            --jq ".[] | select((.tag_name | ltrimstr(\"v\")) == env.VERSION and (.draft == true or .prerelease == true)) | .id")
+            --jq ".[] | select((.tag_name | ltrimstr(\"v\")) == env.VERSION and .draft == true) | .id")
           if [ "${#draft_ids[@]}" -eq 0 ]; then
-            echo "No existing draft or pre-release for $TAG."
+            echo "No existing draft for $TAG."
             echo "synced=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -685,7 +718,8 @@ jobs:
             gh api -X DELETE "repos/$REPO/releases/$id"
           done
           echo "id=$keep" >> "$GITHUB_OUTPUT"
-          gh api -X PATCH "repos/$REPO/releases/$keep" -F draft=true > /dev/null ||
+          # A draft has no tag yet: point it at the commit just built.
+          gh api -X PATCH "repos/$REPO/releases/$keep" -F draft=true -f target_commitish="$GITHUB_SHA" > /dev/null ||
             echo "::warning::Could not take $TAG back to a draft - replacing its assets while it is public."
 
           echo "Replacing assets on $TAG (id=$keep)."
@@ -767,15 +801,14 @@ jobs:
           target_commitish: ${{ github.sha }}
           draft: true
           prerelease: ${{ needs.preflight.outputs.channel == 'prerelease' }}
-          body: |
-            ${{ needs.preflight.outputs.channel == 'prerelease' && 'Pre-release: an automatic build of main, offered to the "Prerelease" update channel.' || 'Release.' }}
-            Built from ${{ github.sha }} (${{ github.ref_name }}), run ${{ github.run_number }}.
-          generate_release_notes: ${{ needs.preflight.outputs.channel == 'release' }}
+          # Written as the release it will become: releasing a pre-release is only unticking
+          # "Set as a pre-release" and ticking "Set as the latest release" on GitHub.
+          generate_release_notes: true
           fail_on_unmatched_files: true
           files: bundle/**/*
 
-      # prerelease: offered only to the Prerelease channel, never /releases/latest.
-      # release: marked latest, offered to everyone.
+      # prerelease: offered only to the Prerelease channel, never /releases/latest, until it is
+      # edited into the latest release on GitHub. release: marked latest, offered to everyone.
       - name: Publish
         if: ${{ needs.preflight.outputs.channel != 'none' }}
         env:

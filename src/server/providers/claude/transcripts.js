@@ -43,7 +43,7 @@ function sessionMeta(file) {
   const head = parseLines(readSlice(file, 0, Math.min(CHUNK, st.size)), false, st.size > CHUNK);
   const tailStart = Math.max(0, st.size - CHUNK);
   const tail = tailStart > 0 ? parseLines(readSlice(file, tailStart, st.size - tailStart), true, false) : head;
-  let cwd = null, firstPrompt = null, title = null, aiTitle = null, lastPrompt = null, entrypoint = null, model = null, lastUsage = null, lastApiAt = null;
+  let cwd = null, firstPrompt = null, title = null, aiTitle = null, lastPrompt = null, entrypoint = null, model = null, lastUsage = null, lastApiAt = null, lastActive = null;
   for (const r of head) {
     if (!cwd && r.cwd) cwd = r.cwd;
     if (!entrypoint && r.entrypoint) entrypoint = r.entrypoint;
@@ -56,6 +56,10 @@ function sessionMeta(file) {
     if (r.type === 'last-prompt' && r.lastPrompt) lastPrompt = r.lastPrompt;
     if (!cwd && r.cwd) cwd = r.cwd;
     if (r.type === 'assistant' && !r.isSidechain && r.message && r.message.usage && r.message.model !== '<synthetic>') { lastUsage = r.message.usage; model = r.message.model || model; lastApiAt = Date.parse(r.timestamp) || lastApiAt; }
+    // Last activity: the newest message of the conversation itself. The CLI also appends
+    // bookkeeping records (session-owner, mode, tools-used...) whenever a session is merely
+    // resumed, e.g. for a context-usage check, which would make an untouched chat look new.
+    if ((r.type === 'user' || r.type === 'assistant') && !r.isSidechain && !r.isMeta && r.timestamp) { const t = Date.parse(r.timestamp); if (t && (!lastActive || t > lastActive)) lastActive = t; }
   }
   let contextTokens = null;
   if (lastUsage) contextTokens = (lastUsage.input_tokens || 0) + (lastUsage.cache_read_input_tokens || 0) + (lastUsage.cache_creation_input_tokens || 0) + (lastUsage.output_tokens || 0);
@@ -67,7 +71,7 @@ function sessionMeta(file) {
   const meta = {
     id: path.basename(file, '.jsonl'), cwd, entrypoint, model, contextTokens, lastApiAt, cacheTtlMs,
     title: (title || aiTitle || firstPrompt || lastPrompt || '(empty session)').slice(0, 140),
-    mtime: st.mtimeMs, size: st.size,
+    mtime: lastActive || st.mtimeMs, fileMtime: st.mtimeMs, size: st.size,
   };
   if (!firstPrompt && !title && !aiTitle && !lastPrompt) meta.empty = true;
   metaCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, meta });
@@ -103,7 +107,9 @@ function loadTranscript(file, recs) {
   for (const r of recs || readRecords(file)) {
     if (r.isSidechain) continue;
     if (r.type === 'user' || r.type === 'assistant') {
-      if (r.isMeta) continue;
+      // Injected by the CLI, not typed by the user: a skill's instructions are kept (shown inside
+      // the Skill step that loaded them); other meta records (reminders, caveats) are dropped.
+      if (r.isMeta) { if (r.sourceToolUseID && r.type === 'user') out.push({ type: 'user', meta: true, source: r.sourceToolUseID, message: r.message, uuid: r.uuid || null }); continue; }
       if (r.type === 'user' && typeof r.message?.content === 'string' && isNoise(r.message.content)) continue;
       // uuid / parentUuid let the UI fork, retry and copy message ids; requestId is shown in reply details.
       out.push({ type: r.type, message: r.message, ts: r.timestamp, uuid: r.uuid || null, parentUuid: r.parentUuid || null, requestId: r.requestId || null });

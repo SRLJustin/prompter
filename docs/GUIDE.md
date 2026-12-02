@@ -67,7 +67,10 @@ the npm version. If it does not, set `CLAUDE_BIN` to the CLI's full path.
 - **Themes**: RoeLite (near-black and gold, the default), Claude, Midnight,
   Paper, High contrast, Nord and Solarized, in dark and light. See
   [docs/THEMES.md](THEMES.md).
-- **Settings editor** for `~/.claude/settings.json`, with a backup before every
+- **Providers**: Claude Code by default, plus Codex CLI, Gemini CLI and API
+  or local models you turn on. See [Providers](#providers).
+- **Settings editor** for `~/.claude/settings.json` (in Claude Code's card
+  under Settings, Providers), with a backup before every
   change.
 - **Automatic updates** with checksum (and on Windows, signature) checks.
 
@@ -113,11 +116,57 @@ at any time: the new instructions apply from your next reply, and switching
 means the whole conversation is re-read once instead of coming from the prompt
 cache (the cache warning says so before you send).
 
+## Providers
+
+**Settings, Providers** lists where your models can come from. Claude Code is
+on by default; everything else is off until you turn it on, and is marked
+*unconfirmed* until someone has tested it properly.
+
+- **Agent CLIs** (Claude Code, Codex CLI, Gemini CLI): install the CLI
+  yourself, then turn the provider on. The card shows whether the CLI was
+  found and whether you are signed in, with **Sign in** and **Sign out**
+  buttons that run the CLI's own commands in a terminal. Codex CLI is how a
+  ChatGPT plan is used; Gemini signs in inside its own terminal view.
+- **APIs and local models** (OpenAI, DeepSeek, OpenRouter, Google AI Studio,
+  xAI, Mistral, Groq, Ollama, LM Studio): paste an API key, or name an
+  environment variable that holds it; local servers need none. **Test
+  connection** lists the models the endpoint offers. Change the base URL for
+  a proxy or another host, and **Add an OpenAI-compatible endpoint** for
+  anything else.
+
+With more than one provider on, the model menu under the message box has a
+**Provider** list for new sessions; a session keeps the provider it started
+with, and the sidebar tags sessions of the non-default ones. The menu then
+shows that provider's models and permission modes. **Use for new sessions**
+on a card makes it the default.
+
+API and local providers run through Prompter's built-in agent. Its modes:
+**Read only** (reads and searches), **Edit files** (the default: also creates
+and edits files inside the session folder, no shell commands) and **Full
+access** (also runs shell commands and edits files anywhere, without asking).
+There is no terminal view, cost or plan-usage display for these. A model
+needs tool calling to act on files; without it, it can only chat. An
+`AGENTS.md` (or `CLAUDE.md`) in the folder is given to the model as project
+instructions.
+
+**Agents of other providers.** With Built-in tools on, a session can hand a
+task to an agent of another provider when you ask ("have Codex review this
+change", "ask the local model") or when another model suits the task. The
+other agent works in the same folder, never with full access, and appears as
+its own session in the sidebar so you can see what it did. It uses that
+provider's quota or credit. Turn this off under **Settings, Other providers'
+agents**.
+
 ## Git view
 
 Press Ctrl+Shift+G, or click **Git** at the top of the sidebar footer, to
 switch between prompting and Git. In a session whose folder is a repository,
-the **Open in Git view** button next to the pane toggles opens it there.
+the **Git** button in the message box (and Ctrl+Shift+G) opens that repository;
+**Back to session** in the Git toolbar returns to the session.
+
+When a session commits, its reply shows a **Committed** line with a **View
+diff** link that opens the commit in History, also for repositories nested
+inside the session folder. The **Git** button lists the session's commits.
 
 ![The Git view: repository list with favourites, changed files, a diff and the commit box](screenshot-git.png)
 

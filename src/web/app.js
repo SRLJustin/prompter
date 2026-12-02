@@ -83,7 +83,19 @@ function ago(ms) { const s = (Date.now() - ms) / 1000; if (s < 60) return 'now';
 function dur(ms) { const m = Math.round(Math.abs(ms) / 60000); return m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${Math.floor(m / 1440)}d ${Math.floor((m % 1440) / 60)}h`; }
 // Server-provided app info (/api/app): name, paths, provider capabilities.
 let APP = null;
-const PROV = () => (APP && APP.providers.find(p => p.id === APP.defaultProvider)) || { id: 'claude', displayName: 'Claude Code', assistantName: 'Claude', cliName: 'claude', capabilities: {} };
+// The provider in use: the open session's own, else the one picked for the new session
+// (CFG.provider), else the default. Providers are turned on in Settings > Providers.
+function provId() {
+  const list = (APP && APP.providers) || [];
+  // For a session the list doesn't hold (yet), the provider its saved choices were made under.
+  const sess = S.current ? ((S.meta && S.meta.id === S.current && S.meta.provider) || S.sessions.find(x => x.id === S.current)?.provider || S.pendingProv || CFG.runOpts?.[S.current]?.optsFor) : null;
+  const want = sess || (S.current ? null : CFG.provider) || (APP && APP.defaultProvider);
+  return list.some(p => p.id === want) ? want : ((APP && APP.defaultProvider) || 'claude');
+}
+const PROV = () => (APP && APP.providers.find(p => p.id === provId())) || { id: 'claude', displayName: 'Claude Code', assistantName: 'Claude', cliName: 'claude', capabilities: {} };
+// A provider-scoped API path, and the name of its cached copy in this window's storage.
+const pq = path => path + (path.includes('?') ? '&' : '?') + 'provider=' + encodeURIComponent(provId());
+const provCache = name => (provId() === 'claude' ? `prompter.${name}` : `prompter.${name}.${provId()}`);
 const slashed = p => String(p || '').replace(/\\/g, '/');
 const base = p => slashed(p).split('/').filter(Boolean).pop() || p;
 const tilde = p => {
@@ -98,14 +110,21 @@ const isScratch = p => slashed(p).includes('/scratch-workspaces/') || isOwnScrat
 // terminal shell; `;` and '' quoting), elsewhere POSIX single quotes so $ and ` stay literal.
 function resumeCommand(cwd, id) {
   const cli = PROV().cliName, dir = cwd || '.';
-  if (APP && APP.platform === 'win32') return `cd '${dir.replace(/'/g, "''")}'; ${cli} --resume ${id}`;
-  return `cd '${dir.replace(/'/g, "'\\''")}' && ${cli} --resume ${id}`;
+  if (!cli) return ''; // API providers have no CLI to resume in
+  const resume = PROV().id === 'codex' ? `${cli} resume ${id}` : `${cli} --resume ${id}`;
+  if (APP && APP.platform === 'win32') return `cd '${dir.replace(/'/g, "''")}'; ${resume}`;
+  return `cd '${dir.replace(/'/g, "'\\''")}' && ${resume}`;
 }
 const NOFOLDER = '__nofolder';
 // getJSON / postJSON / getText / openStream: transport.js (IPC to the main process).
 
 const IC = {
-  terminal: '<path d="M4 17l6-5-6-5M12 19h8"/>', file: '<path d="M14 3H6a2 2 0 00-2 2v14a2 2 0 002 2h12a2 2 0 002-2V9z"/><path d="M14 3v6h6"/>',
+  unpin: '<path d="M9 4h6l-1 5 3 3v2H7v-2l3-3z"/><path d="M12 14v6"/><path d="M4 4l16 16"/>', play: '<path d="M7 5l12 7-12 7z"/>',
+  download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>', zoomin: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5M8 11h6M11 8v6"/>', zoomout: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5M8 11h6"/>',
+  bolt: '<path d="M13 3L5 14h6l-1 7 8-11h-6z"/>', sleep: '<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>',
+  star: '<path d="M12 3.5l2.6 5.3 5.9.9-4.25 4.1 1 5.8L12 16.9l-5.25 2.7 1-5.8L3.5 9.7l5.9-.9z"/>',
+  terminal: '<path d="M4 17l6-5-6-5M12 19h8"/>', shield: '<path d="M12 3l7 3v6c0 4.5-3 8-7 9-4-1-7-4.5-7-9V6z"/>', image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/>',
+  video: '<rect x="3" y="5" width="13" height="14" rx="2"/><path d="M16 10l5-3v10l-5-3"/>', x: '<path d="M6 6l12 12M18 6L6 18"/>', file: '<path d="M14 3H6a2 2 0 00-2 2v14a2 2 0 002 2h12a2 2 0 002-2V9z"/><path d="M14 3v6h6"/>',
   edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/>', search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 010 18M12 3a14 14 0 000 18"/>', list: '<path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/>',
   bot: '<rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 4v4M9 13h.01M15 13h.01"/>', spark: '<path d="M12 3l2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5z"/>',
@@ -120,20 +139,24 @@ const IC = {
   refresh: '<path d="M20 11a8 8 0 10-2.3 5.7M20 5v6h-6"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 01-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 010-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 014 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 010 4h-.1a1.7 1.7 0 00-1.5 1z"/>',
 };
+// Spinners are re-created whenever their row re-renders (the sidebar refreshes often), which
+// would restart the rotation and make it jump. A negative delay puts every new spinner at the
+// phase of one shared clock, so a re-rendered spinner continues where the old one was.
+const spinHtml = (extra = '') => `<span class="spin" style="animation-delay:-${Math.round((document.timeline?.currentTime ?? performance.now()) % 800)}ms"${extra}></span>`;
 const icon = (n, cls = 'i') => `<svg class="${cls}" viewBox="0 0 24 24">${IC[n] || IC.tool}</svg>`;
 
 // ============================================================ state
 const DEFAULT_CFG = {
-  model: '', ctx1m: false, favModels: [], customModel: '', effort: '', fast: '', perm: '', outputStyle: '', agent: '', fallback: [], budget: '', env: '', flags: {},
+  provider: '', optsFor: '', model: '', ctx1m: false, favModels: [], customModel: '', effort: '', fast: '', perm: '', outputStyle: '', agent: '', fallback: [], budget: '', env: '', flags: {},
   instrNew: '__default', instrSess: {}, instrApplied: {}, customText: '', append: '',
-  closedGroups: [], lastSeen: {}, unread: [], newCwd: '', collapsed: false, lastSession: null,
+  closedGroups: [], lastSeen: {}, unread: [], inactive: {}, activeOrder: [], newCwd: '', collapsed: false, lastSession: null,
 };
 const CFG = Object.assign(JSON.parse(JSON.stringify(DEFAULT_CFG)), store.get('prompter.v4', {}));
 const saveCfg = () => store.set('prompter.v4', CFG);
 
 const S = {
   sessions: [], current: null, cwd: null, meta: null, view: 'chat',
-  runId: null, es: null, replaying: false, live: null, toolEls: new Map(), seen: new Set(),
+  runId: null, es: null, replaying: false, live: null, toolEls: new Map(), seen: new Set(), commits: [],
   catalog: null, models: null, prompts: null, flags: null, printCmds: [], limits: null, auth: null, ctx: null,
   lastArgs: null, runModel: null, startedAt: 0, timer: null, coldArmed: 0, showAllGroups: new Set(), renaming: null,
   term: null, xterm: null, fit: null, slash: { items: [], sel: 0 },
@@ -141,20 +164,64 @@ const S = {
 
 // ============================================================ data loading
 async function loadSessions() { try { S.sessions = await getJSON('/api/sessions'); } catch { return; } if (!S.renaming && !S.drag && !(window.CM && CM.isOpen())) renderList(); if (!S.current && !$('#setup')?.matches(':hover')) renderSetup(); }
-async function loadCatalog(refresh) { try { S.catalog = await getJSON('/api/catalog' + (refresh ? '?refresh' : '')); store.set('prompter.catalogCache', { ...S.catalog, commands: [] }); } catch {} syncPills(); renderAccount(); }
-async function loadPrompts() { if (!S.prompts) { try { S.prompts = await getJSON('/api/prompts'); } catch { S.prompts = []; } } return S.prompts; }
+async function loadCatalog(refresh) { const id = provId(); try { const c = await getJSON(pq('/api/catalog' + (refresh ? '?refresh' : ''))); if (provId() !== id) return; S.catalog = c; store.set(provCache('catalogCache'), { ...S.catalog, commands: [] }); } catch {} syncPills(); renderAccount(); }
+async function loadPrompts() { if (!PROV().capabilities.capturedPrompts) { S.prompts = []; return S.prompts; } if (!S.prompts) { const id = provId(); let p; try { p = await getJSON(pq('/api/prompts')); } catch { p = []; } if (provId() === id) S.prompts = p; } return S.prompts || []; }
 async function loadPrintCmds() { try { S.printCmds = await getJSON('/api/commands'); } catch {} }
 async function loadLimits() { try { S.limits = (await getJSON('/api/limits')).rateLimit; } catch {} renderLimits(); loadPlan(); }
 // Plan windows with "$ per 1%" calibration (provider-computed; no model call). Cached 2 min server-side.
 async function loadPlan(refresh) {
   if (!PROV().capabilities.planLimits) return;
-  try { S.plan = await getJSON('/api/plan' + (refresh ? '?refresh' : '')); store.set('prompter.planCache', S.plan); } catch {}
+  try { S.plan = await getJSON(pq('/api/plan' + (refresh ? '?refresh' : ''))); store.set('prompter.planCache', S.plan); } catch {}
   renderLimits(); updateCache(); renderCost();
 }
 // Server prefs win over this window's cached choice (theme.js), so all windows agree.
 function applyThemePref() { if (S.prefs) setAppearance({ theme: S.prefs.theme, mode: S.prefs.mode }); }
 async function loadPrefs() { try { S.prefs = await getJSON('/api/prefs'); } catch {} applyThemePref(); updateCache(); renderCost(); if (!S.drag && !S.renaming) renderList(); }
-async function loadAuth() { try { S.auth = await getJSON('/api/auth'); } catch {} renderAccount(); }
+async function loadAuth() {
+  const id = provId();
+  if (!PROV().capabilities.auth) { S.auth = null; renderAccount(); return; }
+  try { const a = await getJSON(pq('/api/auth')); if (provId() !== id) return; S.auth = a; } catch {}
+  renderAccount();
+}
+// The active provider changed (another session opened, or another one picked for the new
+// session): show its cached model list and catalog at once, then load everything that is per
+// provider. True when it did change.
+let lastProv = null;
+function syncProvider() {
+  const id = provId();
+  if (id === lastProv) return false;
+  lastProv = id;
+  S.models = store.get(provCache('modelsCache'), null); S.catalog = store.get(provCache('catalogCache'), null);
+  S.prompts = null; S.promptsLoaded = false; S.flags = null; S.auth = null;
+  sanitizeRunOpts();
+  applyProvider(); syncPills(); renderAccount(); renderLimits(); updateCache();
+  loadCatalog(); loadModels(); loadAuth(); loadPrompts().then(() => { syncInstr(); syncPills(); });
+  return true;
+}
+// Run choices made under one provider that another doesn't have fall back to its defaults.
+function sanitizeRunOpts() {
+  const p = PROV(), c = p.capabilities || {};
+  if ((CFG.optsFor || 'claude') !== p.id) {
+    // The choices in memory were made under another provider: use this one's last ones (new
+    // session) or its defaults, never another provider's model ID.
+    const o = (!S.current && CFG.provOpts && CFG.provOpts[p.id]) || {};
+    for (const k of OPT_KEYS) CFG[k] = o[k] ?? DEFAULT_CFG[k];
+  }
+  CFG.optsFor = p.id;
+  if (p.permissionModes ? (CFG.perm && !p.permissionModes.some(m => m.id === CFG.perm)) : (CFG.perm && !PERMS.some(x => x[0] === CFG.perm))) CFG.perm = '';
+  if (!c.effort || (p.efforts && CFG.effort && !p.efforts.includes(CFG.effort))) CFG.effort = '';
+  if (!c.fastMode) CFG.fast = '';
+  if (p.id !== 'claude') CFG.ctx1m = false;
+}
+// Picked in the model menu for the next new session. Each provider keeps its own model and options.
+function pickProvider(id) {
+  if (S.current || id === provId() || !APP?.providers.some(p => p.id === id)) return;
+  CFG.provOpts = CFG.provOpts || {};
+  CFG.provOpts[provId()] = Object.fromEntries(OPT_KEYS.map(k => [k, CFG[k]]));
+  CFG.provider = id;
+  syncProvider(); saveCfg(); renderSetup();
+  if (menuOpen('modelMenu')) RENDER.modelMenu(true);
+}
 
 // ============================================================ sidebar
 function isUnread(s) {
@@ -170,19 +237,25 @@ function markSeen(id) {
   if (keys.length > 600) for (const k of keys.sort((a, b) => CFG.lastSeen[a] - CFG.lastSeen[b]).slice(0, keys.length - 600)) delete CFG.lastSeen[k];
   saveCfg();
 }
+// With more than one provider on, sessions of the others say whose they are.
+function provTag(s) {
+  if (!APP || APP.providers.length < 2 || !s.provider || s.provider === APP.defaultProvider) return '';
+  const p = APP.providers.find(x => x.id === s.provider);
+  return p ? `<span class="ptag" title="${esc(p.displayName)}">${esc(p.assistantName)}</span>` : '';
+}
 function itemHtml(s) {
   const unread = isUnread(s);
   const title = S.renaming === s.id ? `<input value="${esc(s.title)}" data-rename="${s.id}">` : esc(s.title);
   // Rows are a roving-tabindex list: only the current session is in the tab order (see sidebar provider).
-  const drag = S.canDrag && S.renaming !== s.id;
+  const drag = S.canDrag && S.renaming !== s.id, inActive = groupKeyOf(s) === '__active';
   return `<div class="item ${s.id === S.current ? 'active' : ''} ${unread ? 'unread' : ''} ${S.bulk?.has(s.id) ? 'sel' : ''}" data-id="${s.id}"${drag ? ' draggable="true"' : ''} tabindex="${s.id === S.current ? 0 : -1}" role="option" aria-selected="${s.id === S.current}" title="${esc(s.title)}${s.cwd ? '\n' + esc(tilde(s.cwd)) : ''}">
-    ${s.running ? '<span class="spin"></span>' : unread ? '<span class="udot"></span>' : ''}<span class="t">${title}</span><span class="ago">${ago(s.mtime)}</span><button class="more" data-more="${s.id}" title="More actions" aria-haspopup="menu" aria-expanded="false" tabindex="-1">${icon('more')}</button></div>`;
+    ${s.running ? spinHtml() : unread ? '<span class="udot"></span>' : ''}${s.top && !s.pinned && !s.archived ? `<span class="toppin" title="Pinned">${icon('pin')}</span>` : ''}<span class="t">${title}</span>${provTag(s)}${s.queued ? `<span class="qbadge" title="${s.queued} queued message${s.queued > 1 ? 's' : ''}">+${s.queued}</span>` : ''}${s.archived || s.pinned || !isWarm(s) || s.running ? `<span class="ago">${ago(s.mtime)}</span>` : `<span class="ago warm" title="Prompt cache warm for ${Math.ceil(cacheLeft(s) / 60000)} more min">${Math.ceil(cacheLeft(s) / 60000)}m</span>`}${s.archived ? '' : `${s.pinned ? '' : inActive ? (s.running ? '' : `<button class="rowbtn idle" data-idle="${s.id}" title="Mark inactive: move back to its folder" aria-label="Mark inactive" tabindex="-1">${icon('sleep')}</button>`) : `<button class="rowbtn pin ${s.top ? 'on' : ''}" data-top="${s.id}" title="${s.top ? 'Unpin' : 'Pin to the top of this folder'}" aria-label="${s.top ? 'Unpin' : 'Pin'}" tabindex="-1">${icon(s.top ? 'unpin' : 'pin')}</button>`}<button class="rowbtn star ${s.pinned ? 'on' : ''}" data-fav="${s.id}" title="${s.pinned ? 'Remove from favourites' : 'Add to favourites'}" aria-label="${s.pinned ? 'Remove from favourites' : 'Add to favourites'}" tabindex="-1">${icon('star')}</button>`}<button class="more" data-more="${s.id}" title="More actions" aria-haspopup="menu" aria-expanded="false" tabindex="-1">${icon('more')}</button></div>`;
 }
 function groupHtml(key, name, items, opts = {}) {
   const q = $('#search').value.trim();
   const closed = !q && (opts.defaultClosed ? !CFG.closedGroups.includes('open:' + key) : CFG.closedGroups.includes(key));
   const limit = S.showAllGroups.has(key) || q ? 1000 : (opts.limit || 8);
-  let html = `<div class="group ${closed ? 'closed' : ''} ${opts.cls || ''}" data-key="${esc(key)}" data-defclosed="${opts.defaultClosed ? 1 : ''}"><div class="ghead" tabindex="0" role="button" aria-expanded="${!closed}"${S.canDrag && !opts.cls ? ' draggable="true"' : ''} title="${esc(opts.title || name)}${S.canDrag && !opts.cls ? '\nDrag (or Alt+Up/Down) to reorder' : ''}">${icon('chev', 'i chev')}${opts.icon ? icon(opts.icon, 'i') : ''}<span class="name">${esc(name)}</span><span class="count">${items.length}</span></div><div class="gitems">`;
+  let html = `<div class="group ${closed ? 'closed' : ''} ${opts.cls || ''}" data-key="${esc(key)}" data-defclosed="${opts.defaultClosed ? 1 : ''}"><div class="ghead" tabindex="0" role="button" aria-expanded="${!closed}"${S.canDrag && !opts.cls ? ' draggable="true"' : ''} title="${esc(opts.title || name)}${S.canDrag && !opts.cls ? '\nDrag (or Alt+Up/Down) to reorder' : ''}">${icon('chev', 'i chev')}${opts.icon ? icon(opts.icon, 'i') : ''}<span class="name">${esc(name)}</span>${opts.newIn ? `<button class="gnew" data-gnew="${esc(opts.newIn)}" title="New session in ${esc(opts.newIn === NOFOLDER ? 'a new scratch folder' : tilde(opts.newIn))}" aria-label="New session in ${esc(name)}" tabindex="-1">${icon('plus')}</button>` : ''}<span class="count">${items.length}</span></div><div class="gitems">`;
   html += items.slice(0, limit).map(itemHtml).join('');
   if (items.length > limit) html += `<div class="showmore" data-showall="${esc(key)}">Show ${items.length - limit} more</div>`;
   return html + '</div></div>';
@@ -190,8 +263,28 @@ function groupHtml(key, name, items, opts = {}) {
 // The group a session belongs to when it isn't pinned or archived: its folder, or one of the
 // no-folder buckets. A session's folder is fixed, so it can only move within that group.
 const folderKey = s => s.cwd && !isScratch(s.cwd) ? s.cwd : isOwnScratch(s.cwd) ? NOFOLDER : (s.cwd ? '__scratch' : '__none');
-const groupKeyOf = s => s.archived ? '__archived' : s.pinned ? '__pinned' : folderKey(s);
-const groupName = key => key === '__pinned' ? 'Pinned' : key === '__archived' ? 'Archived' : key === '__scratch' ? 'Desktop app (no folder)' : key === NOFOLDER ? 'No folder' : key === '__none' ? 'Unknown folder' : base(key);
+// Warm: the last reply's prompt cache hasn't expired yet (5 min or 1 h, from the transcript), or
+// a reply is running. Such chats sit in "Active" until it expires.
+const cacheLeft = s => (s.lastApiAt ? (s.cacheTtlMs || 300e3) - (Date.now() - s.lastApiAt) : 0);
+const isWarm = s => !!s.running || cacheLeft(s) > 0;
+// Marked inactive (CFG.inactive: id -> when): back in its folder until its next reply.
+const isActive = s => !!s.running || (isWarm(s) && !((CFG.inactive[s.id] || 0) >= (s.lastApiAt || 0)));
+function setInactive(id, on) {
+  if (on) CFG.inactive[id] = Date.now(); else delete CFG.inactive[id];
+  for (const k of Object.keys(CFG.inactive)) if (Date.now() - CFG.inactive[k] > 2 * 3600e3) delete CFG.inactive[k]; // caches last an hour at most
+  saveCfg(); renderList();
+}
+const groupKeyOf = s => s.archived ? '__archived' : s.pinned ? '__pinned' : isActive(s) ? '__active' : folderKey(s);
+const groupName = key => key === '__pinned' ? 'Favourites' : key === '__active' ? 'Active' : key === '__archived' ? 'Archived' : key === '__scratch' ? 'Desktop app (no folder)' : key === NOFOLDER ? 'No folder' : key === '__none' ? 'Unknown folder' : base(key);
+// The order chats entered Active in, newest arrival first (CFG.activeOrder); chats that left are dropped.
+function activeSeq() {
+  const now = S.sessions.filter(s => groupKeyOf(s) === '__active'), ids = new Set(now.map(s => s.id));
+  const kept = (CFG.activeOrder || []).filter(id => ids.has(id)), had = new Set(kept);
+  const fresh = now.filter(s => !had.has(s.id)).sort((a, b) => (b.lastApiAt || b.mtime) - (a.lastApiAt || a.mtime)).map(s => s.id);
+  const seq = [...fresh, ...kept];
+  if (seq.join() !== (CFG.activeOrder || []).join()) { CFG.activeOrder = seq; saveCfg(); }
+  return seq;
+}
 // Groups (key -> sessions), each in its saved drag order (prefs.sessionOrder; unknown sessions
 // first by recency), and the group keys in their saved order (prefs.groupOrder).
 function sidebarGroups(sessions) {
@@ -201,12 +294,28 @@ function sidebarGroups(sessions) {
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push(s);
   }
+  // Pinned chats keep their place: newest pin first, not most recent activity. A dragged
+  // order (prefs.sessionOrder.__pinned) still wins.
+  const favs = groups.get('__pinned');
+  if (favs) favs.sort((a, b) => (b.pinnedAt || 0) - (a.pinnedAt || 0));
   for (const [k, items] of groups) {
     const byId = new Map(items.map(s => [s.id, s]));
-    groups.set(k, PLogic.mergeOrder(so[k], items.map(s => s.id)).map(id => byId.get(id)));
+    // Active: a chat keeps its place while it stays active (new arrivals go on top), so rows
+    // don't swap around as replies come in. A dragged order still wins.
+    if (k === '__active') { const seq = activeSeq(); items.sort((a, b) => seq.indexOf(a.id) - seq.indexOf(b.id)); }
+    let ordered = PLogic.mergeOrder(so[k], items.map(s => s.id)).map(id => byId.get(id));
+    // Chats pinned in a folder stay at its top: newest pin first, then the dragged order.
+    if (k !== '__pinned' && k !== '__archived' && k !== '__active') {
+      const known = new Set(Array.isArray(so[k]) ? so[k] : []);
+      const fresh = ordered.filter(s => s.top && !known.has(s.id)).sort((a, b) => (b.topAt || 0) - (a.topAt || 0));
+      ordered = [...fresh, ...ordered.filter(s => s.top && known.has(s.id)), ...ordered.filter(s => !s.top)];
+    }
+    groups.set(k, ordered);
   }
   const natural = [...groups.keys()].sort((a, b) => (b === '__pinned') - (a === '__pinned') || (a === '__archived') - (b === '__archived'));
-  return { groups, order: PLogic.mergeOrder(S.prefs?.groupOrder, natural, ['__archived']) };
+  let order = PLogic.mergeOrder(S.prefs?.groupOrder, natural.filter(k => k !== '__active'), ['__archived']);
+  if (groups.has('__active')) { const at = order[0] === '__pinned' ? 1 : 0; order = [...order.slice(0, at), '__active', ...order.slice(at)]; }
+  return { groups, order };
 }
 function renderList() {
   const q = $('#search').value.trim().toLowerCase();
@@ -216,12 +325,13 @@ function renderList() {
   let html = '';
   for (const key of order) {
     const items = groups.get(key);
-    if (key === '__pinned') html += groupHtml(key, 'Pinned', items, { icon: 'pin', limit: 50 });
+    if (key === '__pinned') html += groupHtml(key, 'Favourites', items, { icon: 'star', limit: 50 });
+    else if (key === '__active') html += groupHtml(key, 'Active', items, { icon: 'bolt', limit: 50, title: 'Chats whose prompt cache is still warm: replying now is cheaper' });
     else if (key === '__archived') html += groupHtml(key, 'Archived', items, { icon: 'archive', defaultClosed: true, limit: 30 });
-    else html += groupHtml(key, groupName(key), items, { title: key.startsWith('__') ? groupName(key) : tilde(key) });
+    else html += groupHtml(key, groupName(key), items, { title: key.startsWith('__') ? groupName(key) : tilde(key), newIn: key === NOFOLDER || !key.startsWith('__') ? key : null });
   }
   // While a chat is dragged and nothing is pinned yet, an empty Pinned group is the drop target.
-  if (html && S.canDrag && !groups.has('__pinned')) html = `<div class="group pinzone" data-key="__pinned"><div class="ghead">${icon('pin', 'i')}<span class="name">Drop here to pin</span></div><div class="gitems"></div></div>` + html;
+  if (html && S.canDrag && !groups.has('__pinned')) html = `<div class="group pinzone" data-key="__pinned"><div class="ghead">${icon('star', 'i')}<span class="name">Drop here to add to favourites</span></div><div class="gitems"></div></div>` + html;
   $('#list').innerHTML = html || '<div class="showmore">No sessions</div>';
   if (!$('#list .item[tabindex="0"]')) $('#list .item')?.setAttribute('tabindex', '0');
   const inp = $('#list input[data-rename]');
@@ -241,6 +351,11 @@ function saveSessionOrder(key, ids) {
   so[key] = PLogic.nextSaved(ids, [], 2000);
   S.prefs = { ...(S.prefs || {}), sessionOrder: so };
   return postJSON('/api/prefs', { sessionOrder: { [key]: so[key] } }).then(p => { S.prefs = p; }).catch(err => toast(err.message));
+}
+// A chat just pinned or added to favourites goes first, also in a group with a dragged order.
+function orderFirst(key, id) {
+  const cur = S.prefs?.sessionOrder?.[key];
+  if (Array.isArray(cur) && cur.includes(id)) saveSessionOrder(key, [id, ...cur.filter(x => x !== id)]);
 }
 const groupIds = key => (sidebarGroups(S.sessions).groups.get(key) || []).map(s => s.id);
 const visibleGroupKeys = () => $$('#list .group:not(.pinzone)').map(g => g.dataset.key);
@@ -355,6 +470,25 @@ $('#list').addEventListener('click', e => {
   if (e.target.closest('input')) return;
   const more = e.target.closest('[data-more]');
   if (more) { e.stopPropagation(); CM.openFor(more.closest('.item'), more); return; }
+  // Row buttons: pin = top of its folder, star = favourites; in Active the pin is "mark inactive".
+  const idle = e.target.closest('[data-idle]');
+  if (idle) { e.stopPropagation(); const id = idle.dataset.idle; setInactive(id, true); toast('Marked inactive', { undo: () => setInactive(id, false) }); return; }
+  const rb = e.target.closest('[data-fav], [data-top]');
+  if (rb) {
+    e.stopPropagation();
+    const fav = 'fav' in rb.dataset, id = rb.dataset.fav || rb.dataset.top, s = S.sessions.find(x => x.id === id); if (!s) return;
+    const key = fav ? 'pinned' : 'top', was = !!s[key];
+    const set = async on => {
+      s[key] = on; if (fav && on) s.pinnedAt = Date.now(); if (!fav && on) s.topAt = Date.now();
+      if (on) orderFirst(fav ? '__pinned' : folderKey(s), id);
+      renderList();
+      try { await postJSON('/api/sessions/bulk', { action: fav ? (on ? 'pin' : 'unpin') : (on ? 'top' : 'untop'), ids: [id] }); } catch (err) { s[key] = !on; renderList(); toast(err.message); }
+    };
+    set(!was).then(() => toast(fav ? (was ? 'Removed from favourites' : 'Added to favourites') : (was ? 'Unpinned' : 'Pinned to the top of its folder'), { undo: () => set(was) }));
+    return;
+  }
+  const gnew = e.target.closest('[data-gnew]');
+  if (gnew) { e.stopPropagation(); clearBulk(); newSession(gnew.dataset.gnew); syncFolder(); validateSend(); document.body.classList.remove('sideopen'); return; }
   const it = e.target.closest('.item');
   if (it && (e.ctrlKey || e.metaKey || e.shiftKey)) { toggleBulk(it.dataset.id, e.shiftKey); return; }
   if (it) { clearBulk(); openSession(it.dataset.id); document.body.classList.remove('sideopen'); return; }
@@ -417,10 +551,11 @@ function renderLimits() {
   const cls = pct => pct >= 90 ? 'hot' : pct >= 70 ? 'warm' : '';
   el.innerHTML = ws.length ? ws.slice(0, 3).map(w => {
     const pct = Math.round(w.percent || 0);
-    return `<span class="lmini${w.active ? ' active' : ''}"><span class="ln">${esc(shortLabel(w))}</span><span class="lbar"><span style="width:${Math.min(100, pct)}%" class="${cls(pct)}"></span></span><span class="lp">${pct}%</span></span>`;
+    const r = w.resetsAt ? until(w.resetsAt).replace(/^resets in /, '') : '';
+    return `<span class="lmini${w.active ? ' active' : ''}"><span class="ln">${esc(shortLabel(w))}</span><span class="lbar"><span style="width:${Math.min(100, pct)}%" class="${cls(pct)}"></span></span><span class="lp">${pct}%</span><span class="lr" title="${esc(w.resetsAt ? until(w.resetsAt) : '')}">${esc(r)}</span></span>`;
   }).join('') : '<span class="lmini empty">Usage appears after a reply</span>';
   el.title = ws.length ? ws.map(w => `${w.label}: ${Math.round(w.percent || 0)}%${w.resetsAt ? ', ' + until(w.resetsAt) : ''}`).join('\n') + '\nClick for details' : 'Plan usage';
-  $('.limwrap').hidden = CFG.showLimits === false;
+  $('.limwrap').hidden = CFG.showLimits === false || !(PROV().capabilities.rateLimits || PROV().capabilities.planLimits);
   if (menuOpen('limitsPop')) renderLimitsPop();
 }
 function renderLimitsPop() {
@@ -433,13 +568,12 @@ function renderLimitsPop() {
 }
 function renderAccount() {
   const a = S.auth?.json;
-  const email = a?.email || (S.auth ? 'Not signed in' : '...');
+  const pv = PROV(), hasAuth = !!pv.capabilities.auth;
+  const email = !hasAuth ? pv.displayName : a?.email || (a?.loggedIn ? `Signed in to ${pv.displayName}` : S.auth ? 'Not signed in' : '...');
   const sub = [S.catalog?.subscriptionType, a?.authMethod].filter(Boolean).join(` ${GL.dot} `);
-  const initial = (a?.email || '?').trim()[0]?.toUpperCase() || '?';
-  $('#account').innerHTML = `<button class="avatar" id="acctAvatar" title="${esc(email + (sub ? '\n' + sub : '') + '\nClick for account settings')}" aria-label="Account: ${esc(email)}">${esc(initial)}</button>
-    <button class="iconbtn" id="acctSettings" title="Settings">${icon('gear')}</button>`;
-  $('#acctSettings').onclick = openSettings;
-  $('#acctAvatar').onclick = openSettings;
+  // One button: accounts, sign-in and plan usage live in Settings > Providers, per provider.
+  $('#account').innerHTML = `<button class="iconbtn" id="acctSettings" title="${esc('Settings\n' + pv.displayName + (hasAuth ? ': ' + email : '') + (sub ? ` ${GL.dot} ` + sub : ''))}" aria-label="Settings">${icon('gear')}</button>`;
+  $('#acctSettings').onclick = () => openSettings();
   renderSignin();
 }
 // A clear banner when the agent CLI is missing or not signed in. Sign in runs the CLI's own
@@ -454,13 +588,13 @@ function renderSignin() {
   document.body.classList.toggle('signedout', out || missing);
   if (bar.hidden) { bar.innerHTML = ''; return; }
   bar.innerHTML = missing
-    ? `${icon('terminal')}<span class="t"><b>Claude Code is not installed.</b> Install the CLI, then restart Prompter.</span><a class="pill" href="https://docs.claude.com/en/docs/claude-code" target="_blank" rel="noopener">Install guide</a>`
+    ? `${icon('terminal')}<span class="t"><b>${esc(PROV().displayName)} is not installed.</b> Install the CLI, or set its path in Settings ${GL.dot} Providers.</span>${PROV().id === 'claude' ? '<a class="pill" href="https://docs.claude.com/en/docs/claude-code" target="_blank" rel="noopener">Install guide</a>' : ''}`
     : `${icon('login')}<span class="t"><b>You are not signed in.</b> Sign in to start a session. Your browser opens to finish.</span><button class="pill primary" id="signinBtn">${icon('login')}Sign in</button>`;
   const b = $('#signinBtn');
-  if (b) b.onclick = () => openTerminal({ kind: 'login', label: 'Sign in: claude auth login (finish in your browser)' });
+  if (b) b.onclick = () => openTerminal({ kind: 'login', label: `Sign in to ${PROV().displayName} (finish in your browser)` });
 }
 // Signing in in another terminal or browser tab is picked up when the window is focused again.
-{ let last = 0; addEventListener('focus', () => { if (S.auth && !S.auth.json?.loggedIn && Date.now() - last > 5000) { last = Date.now(); loadAuth(); } }); }
+{ let last = 0; addEventListener('focus', () => { if (S.auth && PROV().capabilities.auth && !S.auth.json?.loggedIn && Date.now() - last > 5000) { last = Date.now(); loadAuth(); } }); }
 function setCollapsed(c) {
   if (innerWidth <= 760) { document.body.classList.toggle('sideopen', !c); return; }
   document.body.classList.toggle('collapsed', c); CFG.collapsed = c; saveCfg();
@@ -479,6 +613,73 @@ const FOLD_LINES = 24;
 // Data the context menus need that the rendered DOM loses: Markdown source of .md blocks, code
 // block source/language, tool input/output, and per-message ids (uuid, message id, usage).
 const MDSRC = new WeakMap(), CODE = new WeakMap(), TOOL = new WeakMap(), META = new WeakMap();
+// ---------- "Run in terminal" for commands in replies ----------
+// Shell code blocks get a Run button: the command is typed into a terminal in the chat's folder
+// (the pane opens), a status line under the block follows it live, and once the shell is back
+// at its prompt the agent gets the command and its output as your next message (queued while
+// a reply runs). "Don't tell" on the status line skips that.
+const SHELL_LANGS = new Set(['bash', 'sh', 'shell', 'zsh', 'console', 'shellsession', 'fish', 'powershell', 'ps1', 'pwsh', 'cmd', 'bat']);
+function runnable(lang, src) {
+  if (!window.Panes || !src.trim() || src.length > 4000) return false;
+  if (SHELL_LANGS.has(String(lang).toLowerCase())) return true;
+  return !lang && src.split('\n').length <= 3 && /^\s*(sudo|npm|npx|pnpm|yarn|git|cd|ls|cat|apt|brew|pip|python3?|node|make|docker|systemctl|curl|wget|chmod|mkdir|rm|mv|cp)\b/.test(src);
+}
+const SHELL_NAMES = /(^|[\\/])(bash|zsh|fish|sh|dash|ksh|tcsh|csh|pwsh|powershell|cmd)(\.exe)?$/i;
+async function runInTerminal(pre, src) {
+  const cmd = src.replace(/^\s*\$\s+/gm, '').trim(); // "$ cmd" prompts copied from docs
+  const sid = S.current, body = { ...settingsBody(), cwd: S.cwd };
+  let row = pre.nextElementSibling?.classList.contains('termrun') ? pre.nextElementSibling : null;
+  if (!row) { row = document.createElement('div'); row.className = 'termrun'; pre.after(row); }
+  const st = { notify: true, done: false };
+  const draw = (state, line) => {
+    row.className = 'termrun ' + state;
+    row.innerHTML = `<span class="tr-dot"></span><span class="tr-line">${esc(line || '')}</span><span class="sp"></span>`
+      + (state === 'running' && sid ? `<button class="linkbtn" data-tr="mute">${st.notify ? "Don't tell the agent" : 'Tell the agent when done'}</button>` : '')
+      + `<button class="tr-open" data-tr="open" title="Show this terminal">${icon('terminal')}</button>`;
+  };
+  let tab;
+  try { tab = await window.Panes.sendText(cmd, { enter: true, cwd: S.cwd }); } catch (e) { toast(e.message); return; }
+  if (!tab?.termId) { draw('failed', "Couldn't start a terminal"); return; }
+  row.onclick = e => {
+    const b = e.target.closest('[data-tr]'); if (!b) return;
+    if (b.dataset.tr === 'open') window.Panes.focusTerm(tab.termId);
+    if (b.dataset.tr === 'mute') { st.notify = !st.notify; draw('running', row.querySelector('.tr-line')?.textContent); }
+  };
+  let since = 0; try { since = (await getJSON(`/api/term/${tab.termId}/info`)).written || 0; } catch {}
+  draw('running', 'Running in the terminal...');
+  const t0 = Date.now(); let busySeen = false, idle = 0, last = '';
+  while (!st.done) {
+    await new Promise(r => setTimeout(r, 400));
+    let o; try { o = await getJSON(`/api/term/${tab.termId}/output?since=${since}`); } catch { draw('failed', 'The terminal was closed'); return; }
+    const lines = o.text.split('\n').map(l => l.trimEnd()).filter(Boolean);
+    // Skip the echoed command line itself; show the newest output line (prompts like "Password:").
+    const out = lines.filter(l => !l.endsWith(cmd.split('\n')[0].slice(-40)));
+    last = out[out.length - 1] || last;
+    if (!o.alive) { st.done = true; break; }
+    const atShell = !o.process || SHELL_NAMES.test(o.process);
+    if (!atShell) busySeen = true;
+    // Finished: back at the shell (after running something, or after a short command that never showed).
+    idle = atShell && (busySeen || Date.now() - t0 > 1500) ? idle + 1 : 0;
+    if (idle >= 2) st.done = true;
+    else draw('running', last || 'Running in the terminal...');
+  }
+  let o = { text: '' }; try { o = await getJSON(`/api/term/${tab.termId}/output?since=${since}`); } catch {}
+  // Just what the command printed: not the echoed command line, not the shell prompt after it.
+  const outLines = o.text.split('\n').map(l => l.trimEnd());
+  while (outLines.length && !outLines[0].trim()) outLines.shift();
+  if (outLines.length && outLines[0].includes(cmd.split('\n')[0].slice(-40))) outLines.shift();
+  while (outLines.length && !outLines[outLines.length - 1].trim()) outLines.pop();
+  if (outLines.length && /[$#%>]\s*$/.test(outLines[outLines.length - 1]) && outLines[outLines.length - 1].length < 200) outLines.pop();
+  const output = outLines.join('\n').trim();
+  const tail = output.split('\n').slice(-60).join('\n');
+  draw('done', st.notify && sid ? 'Finished: output sent to the agent' : 'Finished');
+  if (!st.notify || !sid) return;
+  const text = `I ran this in the terminal:\n\`\`\`\n${cmd}\n\`\`\`\nTerminal output${output.split('\n').length > 60 ? ' (last 60 lines)' : ''}:\n\`\`\`\n${tail || '(no output)'}\n\`\`\``;
+  try {
+    const r = await postJSON(`/api/queue/${sid}`, { ...body, text });
+    if (S.current === sid) { S.queueItems = r.items; if (r.started) followRun(r.started); else renderQueue(); }
+  } catch (e) { toast("Couldn't send the result to the agent: " + e.message); }
+}
 function enhanceCode(code) {
   const pre = code.parentElement;
   const src = code.textContent.replace(/\n$/, '');
@@ -493,7 +694,9 @@ function enhanceCode(code) {
   pre.tabIndex = 0;
   const bar = document.createElement('div'); bar.className = 'bar';
   bar.innerHTML = `<span class="lang">${esc(lang || 'text')}</span><span class="lines">${n} line${n > 1 ? 's' : ''}</span><span class="sp"></span>`
+    + (runnable(lang, src) ? `<button class="copy" data-run title="Run in a terminal in this chat's folder; the agent is told when it finishes">${icon('play')}<span>Run</span></button>` : '')
     + `<button class="copy" data-wrap title="Wrap long lines">Wrap</button><button class="copy" data-copy>${icon('copy')}<span>Copy</span></button>`;
+  const rb = bar.querySelector('[data-run]'); if (rb) rb.onclick = e => { e.stopPropagation(); runInTerminal(pre, src); };
   bar.querySelector('[data-copy]').onclick = async e => {
     const b = e.currentTarget;
     try { await navigator.clipboard.writeText(src); } catch { prompt('Copy:', src); return; }
@@ -567,6 +770,19 @@ function diffHtml(rows, ctx = 3) {
   if (skipped) html += `<div class="gap">${GL.hdots} ${skipped} unchanged</div>`;
   return html;
 }
+// An Agent step: what it was asked (the brief) beside what it is doing (its live messages and
+// tool steps, then its result). Either side folds; the divider drags; both are remembered for
+// every agent (CFG.agentSplit / CFG.agentFold).
+function agentSplitHtml(inp) {
+  const f = CFG.agentFold || {};
+  const brief = DOMPurify.sanitize(marked.parse(String(inp.prompt || '')));
+  const meta = [inp.subagent_type, inp.model].filter(Boolean).map(esc).join(` ${GL.dot} `);
+  return `<div class="agentsplit ${f.brief ? 'fold-brief' : ''} ${f.act ? 'fold-act' : ''}" style="--split:${Number(CFG.agentSplit) || 42}%">
+    <section class="as-side as-brief"><button class="as-head" data-as="brief" title="Fold or unfold the brief">${icon('chev', 'i chev')}<b>Brief</b>${meta ? `<small>${meta}</small>` : ''}</button><div class="as-body md">${brief}</div></section>
+    <div class="as-div" title="Drag to resize ${GL.dot} double-click to reset"></div>
+    <section class="as-side as-act"><button class="as-head" data-as="act" title="Fold or unfold the activity">${icon('chev', 'i chev')}<b>Activity</b><small class="as-count"></small></button><div class="as-body"><div class="as-empty">Waiting for the agent...</div></div></section>
+  </div>`;
+}
 function toolBody(name, inp) {
   inp = inp || {};
   if (name === 'Edit' || name === 'MultiEdit') {
@@ -584,7 +800,7 @@ function toolBody(name, inp) {
     return { html: `<div class="todos">${todos.map(t => `<div class="todo ${esc(t.status)}"><span class="box"></span><span>${esc(t.status === 'in_progress' && t.activeForm ? t.activeForm : t.content)}</span></div>`).join('')}</div>`, stat: `${todos.filter(t => t.status === 'completed').length}/${todos.length}`, open: true };
   }
   if (name === 'Bash') return { html: `<pre class="term"><span class="cmd">$ ${esc(inp.command)}</span></pre>` };
-  if (name === 'Task' || name === 'Agent') return { html: `<pre class="term">${esc(inp.prompt || '')}</pre>` };
+  if (name === 'Task' || name === 'Agent') return { html: agentSplitHtml(inp) };
   return { html: `<pre class="term">${esc(JSON.stringify(inp, null, 2))}</pre>` };
 }
 const resultText = c => typeof c === 'string' ? c : Array.isArray(c) ? c.map(b => b.type === 'text' ? b.text : b.type === 'image' ? '[image]' : '').join('\n') : JSON.stringify(c);
@@ -594,9 +810,9 @@ function makeTool(b) {
   el.className = 'tool' + (body.open ? ' open' : '');
   el.dataset.name = b.name;
   TOOL.set(el, { id: b.id, name: b.name, input: b.input || {}, output: null, isError: false });
-  el.innerHTML = `<div class="head" tabindex="0">${icon(info.ic, 'i ico')}<span class="verb">${esc(info.verb)}</span><span class="arg">${esc(String(info.arg || '').split('\n')[0])}</span><span class="stat">${body.stat || ''}<span class="pending"><span class="spin"></span></span></span>${icon('chev', 'i chev')}</div><div class="body">${body.html}</div>`;
+  el.innerHTML = `<div class="head" tabindex="0">${icon(info.ic, 'i ico')}<span class="verb">${esc(info.verb)}</span><span class="arg">${esc(String(info.arg || '').split('\n')[0])}</span><span class="stat">${body.stat || ''}<span class="pending">${spinHtml()}</span></span>${icon('chev', 'i chev')}</div><div class="body">${body.html}</div>`;
   el.querySelector('.head').onclick = () => el.classList.toggle('open');
-  if (!S.runId || S.replaying) el.querySelector('.pending').remove();
+  if (!S.runId || S.replaying) { el.querySelector('.pending').remove(); const w = el.querySelector('.as-empty'); if (w) w.textContent = 'Past agents keep only their result.'; }
   return el;
 }
 // Consecutive tool calls collapse into one "steps" block, like Claude's apps.
@@ -620,27 +836,280 @@ function updateSteps(g) {
   for (const t of tools) { const v = t.querySelector('.verb')?.textContent || 'Step'; counts.set(v, (counts.get(v) || 0) + 1); }
   g.querySelector('.stitle').textContent = `${tools.length} steps ${GL.dot} ` + [...counts].map(([v, n]) => n > 1 ? `${v} ${GL.times}${n}` : v).join(', ');
   g.classList.toggle('err', tools.some(t => t.classList.contains('err')));
-  g.querySelector('.spend').innerHTML = tools.some(t => t.querySelector('.pending')) ? '<span class="spin"></span>' : '';
+  g.querySelector('.spend').innerHTML = tools.some(t => t.querySelector('.pending')) ? spinHtml() : '';
 }
 function settleSteps(c) { c.querySelectorAll('.steps.live').forEach(g => { g.classList.remove('live', 'open'); updateSteps(g); }); }
-function applyResult(b) {
+// ---------- media in the chat: images and videos agents produce or look at ----------
+// Image blocks in tool results (screenshots, images an agent read) and local media files a reply
+// names by path (an image it generated, a recording it saved) show as previews in the reply,
+// outside the collapsed steps. Click one for full size.
+const MEDIA_EXT = 'png|jpe?g|gif|webp|bmp|svg|mp4|webm|mov|m4v|ogv';
+const MEDIA_PATH_RE = new RegExp(`(?<![\\w/.:\\\\-])((?:~|[A-Za-z]:)?[\\w.~/\\\\-]*?[\\w-]+\\.(?:${MEDIA_EXT}))(?![\\w/\\\\])`, 'gi');
+function mediaPaths(text) {
+  const out = [];
+  for (const m of String(text || '').matchAll(MEDIA_PATH_RE)) if (!out.includes(m[1])) out.push(m[1]);
+  return out.slice(0, 8);
+}
+function mediaFromBlocks(content) {
+  const out = [];
+  const walk = c => { for (const b of Array.isArray(c) ? c : []) {
+    if (b && b.type === 'image' && b.source?.type === 'base64' && /^image\/(png|jpeg|gif|webp)$/.test(b.source.media_type || '')) out.push({ kind: 'image', src: `data:${b.source.media_type};base64,${b.source.data}` });
+    else if (b && b.type === 'tool_result') walk(b.content);
+  } };
+  walk(content);
+  return out;
+}
+function mediaEl(item) {
+  const el = item.kind === 'video' ? document.createElement('video') : document.createElement('img');
+  el.src = item.src;
+  if (item.kind === 'video') { el.controls = true; el.preload = 'metadata'; el.muted = true; }
+  else { el.alt = item.name || ''; el.loading = 'lazy'; el.decoding = 'async'; el.onclick = () => openLightbox(item); }
+  if (item.name || item.path) el.title = item.path || item.name;
+  return el;
+}
+// A strip right after `anchor` (a reply's text, or a tool / its steps group), made on first use.
+function mediaStrip(anchor) {
+  const next = anchor.nextElementSibling;
+  if (next && next.classList.contains('mediastrip')) return next;
+  const s = document.createElement('div'); s.className = 'mediastrip';
+  anchor.after(s); return s;
+}
+function showToolMedia(toolEl, content) {
+  const items = mediaFromBlocks(content);
+  if (!items.length) return;
+  const strip = mediaStrip(toolEl.closest('.steps') || toolEl);
+  for (const it of items) strip.appendChild(mediaEl(it));
+}
+// Local files named in a reply (or written by a tool): loaded through the desktop bridge, which
+// only reads media files. Inline markdown images with a local src are loaded the same way.
+async function showLocalMedia(anchor, text, cwd = S.cwd) {
+  const api = window.prompter?.attachments?.media; if (!api) return;
+  const done = new Set();
+  for (const img of anchor.querySelectorAll?.('img') || []) {
+    const src = img.getAttribute('src') || '';
+    if (/^(data:|blob:|https?:)/.test(src)) continue;
+    done.add(src);
+    try { const r = await api(src, cwd); if (r) { img.src = URL.createObjectURL(new Blob([r.bytes], { type: r.type })); img.onclick = () => openLightbox({ kind: 'image', src: img.src, path: r.path }); } else img.remove(); } catch { img.remove(); }
+  }
+  for (const p of mediaPaths(text)) {
+    if (done.has(p)) continue;
+    let r; try { r = await api(p, cwd); } catch { continue; }
+    if (!r || done.has(r.path)) continue;
+    done.add(r.path);
+    const url = URL.createObjectURL(new Blob([r.bytes], { type: r.type }));
+    mediaStrip(anchor).appendChild(mediaEl({ kind: r.type.startsWith('video/') ? 'video' : 'image', src: url, path: r.path, name: base(r.path) }));
+  }
+}
+const MEDIA_Q = [];
+let mediaBusy = false;
+function queueMedia(anchor, text) {
+  MEDIA_Q.push([anchor, text, S.cwd]);
+  if (mediaBusy) return;
+  mediaBusy = true;
+  const next = () => {
+    const job = MEDIA_Q.shift();
+    if (!job) { mediaBusy = false; return; }
+    const go = () => showLocalMedia(job[0], job[1], job[2]).catch(() => {}).finally(next);
+    window.requestIdleCallback ? requestIdleCallback(go, { timeout: 500 }) : setTimeout(go, 30);
+  };
+  next();
+}
+// Image inspector: zoom (wheel at the pointer, buttons, keys + - 0 1), drag to pan, fit / 1:1,
+// download, and open or show in folder for files on disk. For your attachments, images agents
+// read or produce, and images in replies.
+function openLightbox(item) {
+  let lb = $('#lightbox');
+  if (!lb) {
+    lb = document.createElement('div'); lb.id = 'lightbox'; lb.tabIndex = -1;
+    lb.innerHTML = `<div class="lbstage"><img alt="" draggable="false"></div><div class="lbbar"><span class="lbname"></span><span class="sp"></span>`
+      + `<button class="pill" data-lb="out" title="Zoom out (-)">${icon('zoomout')}</button><button class="pill lbpct" data-lb="fit" title="Fit to window (0)">100%</button><button class="pill" data-lb="in" title="Zoom in (+)">${icon('zoomin')}</button>`
+      + `<button class="pill" data-lb="one" title="Actual size (1)">1:1</button><button class="pill" data-lb="dl" title="Download">${icon('download')}</button>`
+      + `<button class="pill" data-lb="open" title="Open with your image viewer">${icon('open')}</button><button class="pill" data-lb="folder" title="Show in folder">${icon('folder')}</button><button class="pill" data-lb="close" title="Close (Esc)">${icon('x')}</button></div>`;
+    document.body.appendChild(lb);
+    const stage = lb.querySelector('.lbstage'), img = lb.querySelector('img');
+    const V = lb.view = { s: 1, x: 0, y: 0, fit: 1 };
+    const apply = () => { img.style.transform = `translate(${V.x}px, ${V.y}px) scale(${V.s})`; lb.querySelector('.lbpct').textContent = Math.round(V.s * 100) + '%'; stage.classList.toggle('zoomed', V.s > V.fit + 0.001); };
+    const zoomAt = (ns, cx, cy) => {
+      ns = Math.min(32, Math.max(0.05, ns));
+      const r = stage.getBoundingClientRect(), px = cx - r.left - r.width / 2, py = cy - r.top - r.height / 2;
+      V.x = px - (px - V.x) * (ns / V.s); V.y = py - (py - V.y) * (ns / V.s); V.s = ns; apply();
+    };
+    const fit = () => { const r = stage.getBoundingClientRect(); V.fit = Math.min(1, r.width / (img.naturalWidth || 1), r.height / (img.naturalHeight || 1)); V.s = V.fit; V.x = V.y = 0; apply(); };
+    lb.fitNow = fit; lb.apply = apply;
+    img.onload = fit;
+    stage.addEventListener('wheel', e => { e.preventDefault(); zoomAt(V.s * Math.pow(1.0015, -e.deltaY), e.clientX, e.clientY); }, { passive: false });
+    let drag = null;
+    stage.addEventListener('pointerdown', e => { if (e.target !== img) return; drag = { x: e.clientX - V.x, y: e.clientY - V.y, moved: false }; stage.setPointerCapture(e.pointerId); });
+    stage.addEventListener('pointermove', e => { if (!drag) return; V.x = e.clientX - drag.x; V.y = e.clientY - drag.y; drag.moved = true; apply(); });
+    stage.addEventListener('pointerup', () => { drag = null; });
+    stage.addEventListener('dblclick', e => { if (V.s > V.fit + 0.001) fit(); else zoomAt(Math.max(1, V.fit * 2), e.clientX, e.clientY); });
+    stage.addEventListener('click', e => { if (e.target === stage) closeLightbox(); });
+    lb.addEventListener('click', e => {
+      const b = e.target.closest('[data-lb]'); if (!b) return;
+      const r = stage.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2, it = lb.item;
+      switch (b.dataset.lb) {
+        case 'in': zoomAt(V.s * 1.25, cx, cy); break;
+        case 'out': zoomAt(V.s / 1.25, cx, cy); break;
+        case 'fit': fit(); break;
+        case 'one': V.x = V.y = 0; V.s = 1; apply(); break;
+        case 'dl': { const a = document.createElement('a'); a.href = img.src; a.download = it.name || (it.path ? base(it.path) : 'image.png'); document.body.appendChild(a); a.click(); a.remove(); break; }
+        case 'open': Promise.resolve(window.prompter?.shell.openPath(it.path)).catch(err => toast(err.message)); break;
+        case 'folder': Promise.resolve(window.prompter?.shell.showItemInFolder(it.path)).catch(err => toast(err.message)); break;
+        case 'close': closeLightbox(); break;
+      }
+    });
+    lb.addEventListener('keydown', e => {
+      const r = stage.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+      if (e.key === 'Escape') { e.stopPropagation(); closeLightbox(); }
+      else if (e.key === '+' || e.key === '=') zoomAt(V.s * 1.25, cx, cy);
+      else if (e.key === '-') zoomAt(V.s / 1.25, cx, cy);
+      else if (e.key === '0') fit();
+      else if (e.key === '1') { V.x = V.y = 0; V.s = 1; apply(); }
+    });
+    window.addEventListener('resize', () => { if (lb.classList.contains('on')) fit(); });
+  }
+  lb.item = item;
+  const img = lb.querySelector('img');
+  lb.querySelector('.lbname').textContent = item.path ? tilde(item.path) : (item.name || 'Image');
+  lb.querySelector('.lbname').title = item.path || '';
+  for (const k of ['open', 'folder']) lb.querySelector(`[data-lb="${k}"]`).hidden = !(item.path && window.prompter?.shell);
+  lb.classList.add('on'); lb.focus();
+  if (img.src === item.src && img.complete) lb.fitNow(); else img.src = item.src;
+}
+// Inspect an image file on disk (an attachment, a file a reply named): loaded through the bridge.
+async function inspectFile(p, name) {
+  const api = window.prompter?.attachments; if (!api) return false;
+  let r = null;
+  try { r = (await api.preview(p)) || (await api.media(p, S.cwd)); } catch { try { r = await api.media(p, S.cwd); } catch {} }
+  if (!r || !/^image\//.test(r.type)) return false;
+  openLightbox({ kind: 'image', src: URL.createObjectURL(new Blob([r.bytes], { type: r.type })), path: r.path || p, name: name || base(p) });
+  return true;
+}
+function closeLightbox() { $('#lightbox')?.classList.remove('on'); }
+// A subagent's own messages (--forward-subagent-text), inside its Agent step: what it writes and
+// thinks, and the tools it runs, as they happen. The status line names what it is doing.
+function addSubagentMessage(ev) {
+  const el = S.toolEls.get(ev.parent); if (!el) return;
+  const body = el.querySelector('.as-act .as-body') || el.querySelector('.body'); if (!body) return;
+  body.querySelector(':scope > .as-empty')?.remove();
+  let log = body.querySelector(':scope > .sublog');
+  if (!log) { log = document.createElement('div'); log.className = 'sublog'; body.prepend(log); }
+  const key = 's:' + (ev.message?.id || '') + ':';
+  for (const b of ev.message?.content || []) {
+    const k = key + (b.type === 'tool_use' ? b.id : b.type === 'text' ? b.text.length + b.text.slice(0, 30) : 'h' + (b.thinking || '').length);
+    if (seen(k)) continue;
+    if (b.type === 'text' && b.text.trim()) log.appendChild(md(b.text));
+    else if (b.type === 'thinking' && b.thinking?.trim()) { const t = document.createElement('div'); t.className = 'subthink'; t.textContent = b.thinking.trim(); log.appendChild(t); }
+    else if (b.type === 'tool_use') {
+      const i = toolInfo(b.name, b.input), d = document.createElement('div'); d.className = 'substep';
+      d.innerHTML = `${icon(i.ic)}<b>${esc(i.verb)}</b> <span>${esc(String(i.arg || '').split('\n')[0])}</span>`;
+      log.appendChild(d);
+      const n = log.querySelectorAll('.substep').length, cnt = el.querySelector('.as-count');
+      if (cnt) cnt.textContent = `${n} step${n > 1 ? 's' : ''}`;
+      if (!S.replaying) setWork('Agent: ' + workLabel(b));
+    }
+  }
+}
+// Commits a session makes get a line in the reply with a link to the diff, and are listed under
+// the message box's Git button. Any commit id in the output of a shell step that involves git is
+// looked up in the session's repositories (/api/git/find-commits); it counts as made by that
+// step when the commit was created around the time the step ran, with the repository's own
+// identity (so old commits a "git log" prints, and fetched ones, are left out). Lookups are batched: opening a long session asks once.
+const COMMIT_Q = { items: [], t: 0 };
+function noteCommits(el, td, out, rec) {
+  const cmd = td?.input?.command;
+  if (typeof cmd !== 'string' || !/git|commit/i.test(cmd) || !S.cwd) return;
+  const at = rec?.ts ? Date.parse(rec.ts) : S.runId && !S.replaying ? Date.now() : NaN;
+  if (!at) return;
+  const ids = [...new Set(String(out).match(/\b[0-9a-f]{7,40}\b/g) || [])].filter(x => /[a-f]/.test(x) && /\d/.test(x)).slice(0, 40);
+  if (!ids.length) return;
+  // Where the command ran: "cd <dir> && ..." or "git -C <dir>", else the session folder.
+  const dirs = [];
+  for (const m of cmd.matchAll(/(?:\bcd\s+|\bgit\s+-C\s+)(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))/g)) {
+    const d = m[1] || m[2] || m[3];
+    dirs.push(/^([\\/]|[A-Za-z]:[\\/])/.test(d) ? d : S.cwd + '/' + d);
+  }
+  COMMIT_Q.items.push({ el, ids, dirs, at, session: S.current });
+  clearTimeout(COMMIT_Q.t); COMMIT_Q.t = setTimeout(flushCommits, 200);
+}
+async function flushCommits() {
+  const items = COMMIT_Q.items.splice(0).filter(i => i.session === S.current);
+  if (!items.length) return;
+  const session = S.current;
+  const nested = typeof GIT !== 'undefined' ? GIT.state.repos.map(r => r.path).filter(p => p.replace(/\\/g, '/').startsWith(String(S.cwd).replace(/\\/g, '/') + '/')) : [];
+  const dirs = [...new Set([S.cwd, ...items.flatMap(i => i.dirs), ...nested])].slice(0, 40);
+  const ids = [...new Set(items.flatMap(i => i.ids))];
+  const found = new Map();
+  try { for (let i = 0; i < ids.length; i += 400) for (const c of (await postJSON('/api/git/find-commits', { dirs, ids: ids.slice(i, i + 400) })).commits) found.set(c.id, c); } catch { return; }
+  if (S.current !== session) return;
+  for (const it of items) {
+    if (!it.el.isConnected) continue;
+    let at = it.el.closest('.steps') || it.el;
+    while (at.nextElementSibling?.classList.contains('commitnote')) at = at.nextElementSibling;
+    for (const id of it.ids) {
+      const c = found.get(id);
+      // Made while this step ran (or shortly before it reported): 30 minutes back, 2 forward.
+      if (!c || !c.own || c.at < it.at - 30 * 60e3 || c.at > it.at + 2 * 60e3 || S.commits.some(x => x.sha === c.sha)) continue;
+      S.commits.push({ sha: c.sha, summary: c.summary, dirs: [c.repo], at: c.at });
+      const n = document.createElement('div'); n.className = 'sysnote inreply commitnote';
+      n.innerHTML = `<span class="dot ok"></span><span class="st">Committed</span><span class="sm" title="${esc(c.summary)}\n${esc(tilde(c.repo))}">${esc(c.sha.slice(0, 7))} ${esc(c.summary)}</span><button class="linkbtn" data-commit="${esc(c.sha)}" title="Show this commit's diff in the Git view">View diff</button>`;
+      at.after(n); at = n;
+    }
+  }
+  S.commits.sort((a, b) => a.at - b.at);
+}
+function applyResult(b, rec) {
   const el = S.toolEls.get(b.tool_use_id); if (!el) return;
   el.querySelector('.pending')?.remove();
   if (b.is_error) el.classList.add('err');
   const name = el.dataset.name;
+  if (!b.is_error) showToolMedia(el, b.content);
+  if (name === 'Write' && !b.is_error) { const fp = TOOL.get(el)?.input?.file_path; if (fp && new RegExp(`\\.(${MEDIA_EXT})$`, 'i').test(fp)) showLocalMedia(el.closest('.steps') || el, fp); }
   if (['Edit', 'MultiEdit', 'Write', 'TodoWrite'].includes(name) && !b.is_error) { const td = TOOL.get(el); if (td) td.output = resultText(b.content); return; }
   let txt = resultText(b.content);
   const td = TOOL.get(el); if (td) { td.output = txt; td.isError = !!b.is_error; }
+  if (!b.is_error) noteCommits(el, td, txt, rec);
   if (txt.length > 30000) txt = txt.slice(0, 30000) + '\n... (truncated)';
   const body = el.querySelector('.body');
+  const act = el.querySelector('.as-act .as-body');
+  if (act) {
+    act.querySelector(':scope > .as-empty')?.remove();
+    const r = document.createElement('div'); r.className = 'as-result' + (b.is_error ? ' err' : '');
+    r.innerHTML = `<div class="as-lbl">${b.is_error ? 'Error' : 'Result'}</div>`;
+    r.appendChild(b.is_error ? Object.assign(document.createElement('pre'), { className: 'term err', textContent: txt }) : md(txt));
+    act.appendChild(r);
+    if (b.is_error) el.classList.add('open');
+    const g = el.closest('.steps'); if (g) updateSteps(g);
+    return;
+  }
   if (name === 'Bash') { const pre = body.querySelector('.term'); pre.insertAdjacentHTML('beforeend', `<span class="out">${esc(txt || '(no output)')}</span>`); if (b.is_error) pre.classList.add('err'); }
   else body.insertAdjacentHTML('beforeend', `<pre class="term ${b.is_error ? 'err' : ''}">${esc(txt)}</pre>`);
   if (b.is_error) el.classList.add('open');
   const g = el.closest('.steps'); if (g) updateSteps(g);
 }
-const thread = () => $('#thread');
-const nearBottom = () => { const m = $('#msgs'); return m.scrollHeight - m.scrollTop - m.clientHeight < 160; };
-const scrollDown = force => { const m = $('#msgs'); if (force || nearBottom()) m.scrollTop = m.scrollHeight; };
+const thread = () => S.renderTarget || $('#thread');
+// Stick to the bottom: while you're at the bottom (within a few px), the thread stays there as it
+// grows or the view shrinks: streamed text, image previews loading, the status line moving, the
+// message box growing or the queue row appearing. Scrolling up releases it; reaching the bottom
+// (or sending) sets it again. A ResizeObserver catches every size change, not just the ones the
+// code knows about.
+S.stick = true;
+const atBottom = m => m.scrollHeight - m.scrollTop - m.clientHeight < 24;
+const nearBottom = () => S.stick;
+const scrollDown = force => { const m = $('#msgs'); if (force) S.stick = true; if (S.stick) m.scrollTop = m.scrollHeight; };
+{
+  const m = $('#msgs');
+  let lastTop = 0;
+  m.addEventListener('scroll', () => {
+    // Only a move up by the user releases it; growth below never fires scroll events.
+    if (m.scrollTop < lastTop - 2 && !atBottom(m)) S.stick = false;
+    else if (atBottom(m)) S.stick = true;
+    lastTop = m.scrollTop;
+  }, { passive: true });
+  const follow = () => { if (S.stick) m.scrollTop = m.scrollHeight; lastTop = m.scrollTop; };
+  const ro = new ResizeObserver(follow);
+  ro.observe(m); ro.observe($('#thread'));
+}
 // CLI-injected notices (background task finished, etc.) show as one quiet line, not a bubble.
 function sysNotice(text) {
   const m = String(text).match(/^\s*<task-notification>([\s\S]*)<\/task-notification>/);
@@ -655,36 +1124,61 @@ function userBubble(text, rec) {
   const n = sysNotice(text); if (n) return n;
   const d = document.createElement('div'); d.className = 'msg user';
   d.tabIndex = -1; d.setAttribute('role', 'article'); d.setAttribute('aria-label', 'Your message');
-  d.innerHTML = `<div class="bubble">${esc(text)}</div>`;
+  const { body, files } = splitAttachments(text);
+  d.innerHTML = `<div class="bubble">${esc(body)}</div>${files.length ? `<div class="uatt">${files.map(attChipHtml).join('')}</div>` : ''}`;
+  if (files.length) { d.classList.add('hasatt'); hydrateAttChips(d); }
   META.set(d, { text, uuid: rec?.uuid || null, parentUuid: rec?.parentUuid || null, ts: rec?.ts || null });
   return d;
 }
+// The reply in progress. The "Working..." line sits below it while a turn runs (it is moved to
+// the end after every event), so it is looked past: otherwise each tool step after it would
+// start a bubble of its own.
+// The thread's last element, not counting the "Working..." line.
+function lastItem() { const l = thread().lastElementChild; return l && l.id === 'working' ? l.previousElementSibling : l; }
 function lastAssistant() {
-  const last = thread().lastElementChild;
+  const w = $('#working');
+  const last = lastItem();
   if (last && last.classList.contains('assistant') && !last.dataset.closed) return last;
   const d = document.createElement('div'); d.className = 'msg assistant';
   d.tabIndex = -1; d.setAttribute('role', 'article'); d.setAttribute('aria-label', `${PROV().assistantName}'s reply`);
   META.set(d, { records: [], uuids: [] });
-  thread().appendChild(d); return d;
+  if (w && w.parentElement === thread()) thread().insertBefore(d, w); else thread().appendChild(d);
+  return d;
 }
 function thinkPreview(text) { return String(text || '').replace(/\s+/g, ' ').trim().slice(0, 140); }
 function addThinking(c, text, live) {
-  const t = document.createElement('div'); t.className = 'thinking' + (live ? ' live open' : '');
+  // Expanded unless the user chose collapsed (Settings, or the thinking card's context menu).
+  const t = document.createElement('div'); t.className = 'thinking' + (live ? ' live' : '') + (CFG.thinkingOpen !== false ? ' open' : '');
   t.innerHTML = `<div class="head"><span class="tico">${icon('spark')}</span><span class="tlabel">${live ? 'Thinking' : 'Thought process'}</span><span class="prev"></span><span class="sp"></span>${icon('chev', 'i chev')}</div><div class="body"></div>`;
   t.querySelector('.head').onclick = () => t.classList.toggle('open');
   setThinking(t, text);
   c.appendChild(t); return t;
 }
 function setThinking(t, text) {
-  t.querySelector('.body').textContent = text;
+  t.querySelector('.body').textContent = String(text || '').trim();
   t.querySelector('.prev').textContent = thinkPreview(text);
 }
-function settleThinking(t) { if (!t) return; t.classList.remove('live', 'open'); t.querySelector('.tlabel').textContent = 'Thought process'; }
+// The CLI often streams thinking without its text (only a signature). An empty row would just
+// say "Thinking" with nothing to open, so it is dropped once it settles empty.
+/** Expanded or collapsed by default; applies to the cards already shown too. */
+function setThinkingDefault(open) {
+  CFG.thinkingOpen = !!open; saveCfg();
+  for (const t of document.querySelectorAll('#thread .thinking')) t.classList.toggle('open', !!open);
+}
+function settleThinking(t) {
+  if (!t) return;
+  if (!t.querySelector('.body').textContent.trim()) { t.remove(); return; }
+  t.classList.remove('live'); if (CFG.thinkingOpen === false) t.classList.remove('open');
+  t.querySelector('.tlabel').textContent = 'Thought process';
+}
 const isNoise = t => !t || /^\s*<(system-reminder|local-command|command-|bash-)/.test(t) || t.startsWith('Caveat:');
 const seen = k => { if (S.seen.has(k)) return true; S.seen.add(k); return false; };
 function closeAssistant() {
-  const last = thread().lastElementChild;
+  const last = lastItem();
   if (last && last.classList.contains('assistant') && !last.dataset.closed) {
+    // A reply that never showed anything (only empty text or signature-only thinking): no bubble.
+    for (const m of last.querySelectorAll(':scope > .md')) if (!m.textContent.trim() && !m.querySelector('img, video, audio, hr, table, pre')) m.remove();
+    if (!last.children.length) { last.remove(); return false; }
     last.dataset.closed = '1';
     const text = [...last.querySelectorAll(':scope > .md')].map(m => m.innerText).join('\n\n');
     const f = document.createElement('div'); f.className = 'bfoot';
@@ -696,7 +1190,7 @@ function closeAssistant() {
 function setTurnMeta(html) {
   const bubbles = thread().querySelectorAll('.msg.assistant');
   const b = bubbles[bubbles.length - 1];
-  const last = thread().lastElementChild;
+  const last = lastItem();
   // only if that bubble belongs to the turn that just ended (nothing but notices after it)
   let ok = !!b, el = b;
   while (ok && el && el !== last) { el = el.nextElementSibling; if (el && el.classList.contains('user')) ok = false; }
@@ -704,14 +1198,84 @@ function setTurnMeta(html) {
   if (slot) slot.innerHTML = html;
   else thread().insertAdjacentHTML('beforeend', `<div class="turnmeta">${html}</div>`);
 }
-// Per-turn API-equivalent cost for loaded history (live turns use the CLI's own figure).
+// The exact model a reply used: "Opus 5.5" from claude-opus-5-5 (the catalog's label is often
+// just the family), "1M" for the long-context variant; anything else as the CLI names it.
+function exactModel(id) {
+  const v = String(id || ''), m = v.match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?(\[1m\])?$/i);
+  if (!m) return v ? prettyModel(v) : prettyModel('');
+  return `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? '.' + m[3] : ''}${m[4] ? ' 1M' : ''}`;
+}
+// A reply's footer: its models, how long it took (live turns), and what this reply alone cost:
+// % of the plan limit with $ in brackets (Settings > Conversation cost shows), priced per message
+// from the transcript (S.costMap), never the CLI's session total.
+function turnFootHtml(b) {
+  const recs = (META.get(b)?.records || []).filter(r => r.model && r.model !== '<synthetic>');
+  const models = [...new Set(recs.map(r => r.model))];
+  const byModel = {};
+  for (const r of recs) { const usd = S.costMap?.[r.id]; if (usd > 0) byModel[r.model] = (byModel[r.model] || 0) + usd; }
+  const usd = Object.values(byModel).reduce((a, x) => a + x, 0);
+  const mode = costMode() === 'off' ? 'off' : costMode();
+  const chip = usd > 0 ? PLogic.costChip({ mode, usd, share: S.plan ? PLogic.planShare(S.plan.limits, byModel) : null, billing: S.plan?.billing }) : null;
+  const parts = [esc((models.length ? models : [S.runModel]).filter(Boolean).map(exactModel).join(', '))];
+  if (b.dataset.dur) parts.push(`${(Number(b.dataset.dur) / 1000).toFixed(1)}s`);
+  if (chip) parts.push(`<span title="${esc(chip.title.replace('this conversation', 'this reply'))}">${esc(chip.text)}</span>`);
+  return parts.filter(Boolean).join(` ${GL.dot} `);
+}
+function lastBubble() { const l = lastItem(); return l && l.classList.contains('assistant') ? l : null; }
+// Loaded history: each reply's footer once its records are in.
 function flushTurnCost() {
-  const t = S.turnCost;
-  if (!t || !t.usd) { S.turnCost = null; return; }
-  closeAssistant();
-  const models = [...t.models].map(m => prettyModel(m)).join(', ');
-  setTurnMeta(`${esc(models)} ${GL.dot} ${money(t.usd)}`);
-  S.turnCost = null;
+  const t = S.turnCost; S.turnCost = null;
+  if (!t || !t.usd) return;
+  const b = lastBubble(); if (!b) return;
+  if (closeAssistant() === false) return;
+  setTurnMeta(turnFootHtml(b));
+}
+// A live turn's footer again once the per-reply costs (fetched after every turn) are in.
+function refreshTurnFoot() {
+  const bubbles = thread().querySelectorAll('.msg.assistant');
+  const b = bubbles[bubbles.length - 1];
+  const slot = b && b.querySelector(':scope > .bfoot .bmeta');
+  if (slot) slot.innerHTML = turnFootHtml(b);
+}
+// Text the CLI injects as a "user" message: a skill's instructions (and other meta text). Never
+// shown as something you sent: skill text goes inside the Skill step that loaded it.
+const SKILL_RE = /^\s*Base directory for this skill:/;
+const userTextOf = rec => { const c = rec.message?.content; return typeof c === 'string' ? c : Array.isArray(c) ? c.filter(b => b.type === 'text').map(b => b.text).join('\n') : ''; };
+const STOPPED_RE = /^\s*\[Request interrupted by user[^\]]*\]\s*$/;
+function isInjected(rec) {
+  if (rec.meta) return true;
+  if (STOPPED_RE.test(userTextOf(rec))) return true;
+  const c = rec.message?.content;
+  if (Array.isArray(c) && c.some(b => b.type === 'tool_result')) return false;
+  return SKILL_RE.test(userTextOf(rec));
+}
+function showInjected(rec) {
+  const text = userTextOf(rec);
+  if (!text.trim()) return;
+  // The CLI's marker for a reply you stopped: the same quiet line as a live stop.
+  if (STOPPED_RE.test(text)) { if (!seen('x:' + (rec.uuid || ''))) { closeAssistant(); thread().insertAdjacentHTML('beforeend', '<div class="sysnote"><span class="dot"></span><span class="st">Stopped</span></div>'); } return; }
+  if (!SKILL_RE.test(text)) { addNotice(text); return; }
+  // The Skill step this belongs to: by id, else the latest Skill step.
+  let el = rec.source && S.toolEls.get(rec.source);
+  if (!el) for (const t of [...S.toolEls.values()].reverse()) if (t.dataset.name === 'Skill') { el = t; break; }
+  if (!el || seen('k:' + (rec.uuid || text.length + text.slice(0, 40)))) return;
+  const body = el.querySelector('.body'); if (!body || body.querySelector(':scope > .skilltext')) return;
+  const box = document.createElement('details'); box.className = 'skilltext';
+  const dir = (text.match(/Base directory for this skill:\s*(.+)/) || [])[1];
+  box.innerHTML = `<summary>Skill instructions${dir ? ` <small>${esc(tilde(dir.trim()))}</small>` : ''}</summary>`;
+  box.appendChild(md(text.replace(/^\s*Base directory for this skill:[^\n]*\n+/, '')));
+  body.appendChild(box);
+}
+// A CLI notice (a background task finished): not a message from you, so it doesn't end the
+// reply. It goes in as a line inside the reply in progress, which carries on in the same bubble.
+function addNotice(text) {
+  const n = sysNotice(text); if (!n) return false;
+  const last = lastItem();
+  // The reply already finished (live: its result closed it): reopen it, the model continues.
+  if (last && last.classList.contains('assistant') && last.dataset.closed) { last.querySelector(':scope > .bfoot')?.remove(); delete last.dataset.closed; }
+  if (last && last.classList.contains('assistant') && !last.dataset.closed) { n.classList.add('inreply'); last.appendChild(n); }
+  else { const c = lastAssistant(); n.classList.add('inreply'); c.appendChild(n); }
+  return true;
 }
 function addMessage(rec) {
   const content = rec.message?.content;
@@ -724,21 +1288,25 @@ function addMessage(rec) {
     }
   }
   if (rec.type === 'divider') { closeAssistant(); thread().insertAdjacentHTML('beforeend', `<div class="divider">${esc(rec.text)}</div>`); return; }
+  if (rec.type === 'user' && isInjected(rec)) { showInjected(rec); return; }
   if (rec.type === 'user') {
-    if (typeof content === 'string') { if (!isNoise(content)) { flushTurnCost(); closeAssistant(); thread().appendChild(userBubble(content, rec)); } return; }
+    if (typeof content === 'string') { if (!isNoise(content)) { if (!addNotice(content)) { flushTurnCost(); closeAssistant(); thread().appendChild(userBubble(content, rec)); } } return; }
     let isText = false;
     for (const b of content || []) {
-      if (b.type === 'tool_result') { if (!seen('r:' + b.tool_use_id)) applyResult(b); }
-      else if (b.type === 'text' && !isNoise(b.text)) { isText = true; flushTurnCost(); closeAssistant(); thread().appendChild(userBubble(b.text, rec)); }
+      if (b.type === 'tool_result') { if (!seen('r:' + b.tool_use_id)) applyResult(b, rec); if (!S.replaying && S.runId) setWork('Thinking'); }
+      else if (b.type === 'text' && !isNoise(b.text)) { if (addNotice(b.text)) continue; isText = true; flushTurnCost(); closeAssistant(); thread().appendChild(userBubble(b.text, rec)); }
     }
     // Tool results belong to the reply in progress: its last uuid is where "Fork from here" cuts.
-    const la = thread().lastElementChild;
+    const la = lastItem();
     if (!isText && rec.uuid && la && la.classList.contains('assistant')) META.get(la)?.uuids.push(rec.uuid);
     return;
   }
   if (rec.type === 'assistant') {
     const mid = rec.message?.id || '';
-    const ma = META.get(lastAssistant());
+    // A message with nothing to show (empty text, signature-only thinking) starts no bubble.
+    const shows = (content || []).some(b => b.type === 'tool_use' || (b.type === 'text' && b.text.trim()) || (b.type === 'thinking' && b.thinking?.trim()));
+    const open = lastItem();
+    const ma = shows ? META.get(lastAssistant()) : open && open.classList.contains('assistant') && !open.dataset.closed ? META.get(open) : null;
     if (ma) {
       if (rec.uuid) ma.uuids.push(rec.uuid);
       if (mid && !ma.records.some(r => r.id === mid)) ma.records.push({ id: mid, model: rec.message?.model, usage: rec.message?.usage, stop: rec.message?.stop_reason, ts: rec.ts || null, requestId: rec.requestId || null });
@@ -747,25 +1315,47 @@ function addMessage(rec) {
     for (const b of content || []) {
       const key = b.type === 'tool_use' ? 'u:' + b.id : b.type === 'text' ? 't:' + mid + ':' + b.text.length + ':' + b.text.slice(0, 40) : 'h:' + mid + ':' + (b.thinking || '').length;
       if (seen(key)) continue;
+      if (b.type === 'text' && !b.text.trim()) { if (S.live?.textEl) { S.live.textEl.remove(); S.live.textEl = null; S.live.text = ''; } continue; }
+      if (b.type === 'thinking' && !b.thinking?.trim() && !S.live?.thinkEl) continue;
       const c = lastAssistant();
       if (b.type === 'text' && b.text.trim()) {
         settleSteps(c);
-        if (S.live?.textEl) { S.live.textEl.replaceWith(md(b.text)); S.live.textEl = null; S.live.text = ''; } else c.appendChild(md(b.text));
-      } else if (b.type === 'thinking' && b.thinking?.trim()) {
+        const m = md(b.text);
+        if (S.live?.textEl) { S.live.textEl.replaceWith(m); S.live.textEl = null; S.live.text = ''; } else c.appendChild(m);
+        if (mediaPaths(b.text).length) queueMedia(m, b.text);
+      } else if (b.type === 'thinking' && !b.thinking?.trim()) {
+        if (S.live?.thinkEl) { settleThinking(S.live.thinkEl); S.live.thinkEl = null; S.live.thinking = ''; }
+      } else if (b.type === 'thinking') {
         if (S.live?.thinkEl) { setThinking(S.live.thinkEl, b.thinking); settleThinking(S.live.thinkEl); S.live.thinkEl = null; S.live.thinking = ''; } else addThinking(c, b.thinking);
-      } else if (b.type === 'tool_use') { const el = makeTool(b); S.toolEls.set(b.id, el); addToolToTurn(c, el); }
+      } else if (b.type === 'tool_use') { const el = makeTool(b); S.toolEls.set(b.id, el); addToolToTurn(c, el); if (!S.replaying) setWork(workLabel(b)); }
     }
   }
 }
 let rafPending = false;
+// Output tokens of the running reply, shown next to the timer. Exact where the provider reports
+// them (kind 'usage', per model message); in between, estimated from what has streamed so far
+// (about four characters per token), so the number moves while the model writes.
+const TOK = { done: 0, cur: 0, chars: 0, exact: false };
+function resetTokens() { TOK.done = 0; TOK.cur = 0; TOK.chars = 0; TOK.exact = false; }
+const liveTokens = () => TOK.done + Math.max(TOK.cur, Math.round(TOK.chars / 4));
+function countTokens(ev) {
+  if (ev.kind === 'start') { TOK.done += Math.max(TOK.cur, Math.round(TOK.chars / 4)); TOK.cur = 0; TOK.chars = 0; }
+  else if (ev.kind === 'usage') { if (ev.output > 0) { TOK.cur = ev.output; TOK.exact = true; } }
+  else if (ev.kind === 'tick') TOK.chars += ev.chars || 0;
+  else TOK.chars += (ev.text || '').length;
+}
 function onDelta(ev) {
+  countTokens(ev);
+  if (ev.kind === 'usage' || ev.kind === 'tick') { if (!S.replaying) renderWork(); return; }
   if (S.replaying) return;
   if (ev.kind === 'start' || !S.live) S.live = { text: '', thinking: '', textEl: null, thinkEl: null };
-  if (ev.kind === 'start') return;
-  hideWorking();
+  if (ev.kind === 'start') { setWork('Thinking'); return; }
+  setWork(ev.kind === 'text' ? 'Writing' : 'Thinking');
+  if (ev.kind === 'text') S.live.text += ev.text; else if (ev.kind === 'thinking') S.live.thinking += ev.text || '';
+  if (!(ev.kind === 'text' ? S.live.textEl || S.live.text.trim() : S.live.thinkEl || S.live.thinking.trim())) return;
   const c = lastAssistant();
-  if (ev.kind === 'text') { S.live.text += ev.text; if (!S.live.textEl) { settleSteps(c); settleThinking(S.live.thinkEl); S.live.textEl = document.createElement('div'); S.live.textEl.className = 'md caret'; c.appendChild(S.live.textEl); } }
-  else if (ev.kind === 'thinking') { S.live.thinking += ev.text; if (!S.live.thinkEl) S.live.thinkEl = addThinking(c, '', true); }
+  if (ev.kind === 'text') { if (!S.live.textEl) { settleSteps(c); settleThinking(S.live.thinkEl); S.live.textEl = document.createElement('div'); S.live.textEl.className = 'md caret'; c.appendChild(S.live.textEl); } }
+  else if (ev.kind === 'thinking') { if (!S.live.thinkEl) S.live.thinkEl = addThinking(c, '', true); }
   if (!rafPending) { rafPending = true; requestAnimationFrame(flushLive); }
 }
 function flushLive() {
@@ -773,47 +1363,153 @@ function flushLive() {
   const stick = nearBottom();
   if (S.live.textEl) { S.live.textEl.innerHTML = md(S.live.text).innerHTML; MDSRC.set(S.live.textEl, S.live.text); }
   if (S.live.thinkEl) setThinking(S.live.thinkEl, S.live.thinking);
+  keepWorkingLast();
   if (stick) scrollDown(true);
 }
-function showWorking() { hideWorking(); const w = document.createElement('div'); w.className = 'working'; w.id = 'working'; w.innerHTML = `${icon('spark')}<span id="workText">Working...</span>`; thread().appendChild(w); scrollDown(); }
+// The status line under the reply while a turn runs, like the terminal's spinner line: what is
+// happening now (Thinking, Writing, Running <tool>) and for how long. It stays below the latest
+// output until the turn ends, so there is always a sign the agent is still working.
+function showWorking() { hideWorking(); S.work = S.work || 'Thinking'; const w = document.createElement('div'); w.className = 'working'; w.id = 'working'; w.innerHTML = `${icon('spark')}<span id="workText"></span>`; thread().appendChild(w); renderWork(); scrollDown(); }
+function workLabel(b) {
+  const i = toolInfo(b.name, b.input), arg = String(i.arg || '').split('\n')[0];
+  const ing = { Ran: 'Running', Read: 'Reading', Edited: 'Editing', Wrote: 'Writing', Searched: 'Searching', 'Found files': 'Finding files', Fetched: 'Fetching', 'Searched web': 'Searching the web', 'Updated todos': 'Updating todos', Agent: 'Running agent', Skill: 'Using skill' }[i.verb] || i.verb;
+  return `${ing}${arg ? ' ' + (arg.length > 60 ? arg.slice(0, 59) + GL.hdots : arg) : ''}`;
+}
+// The CLI's spinner words (one per turn, like the terminal), or the user's own from settings.json
+// "spinnerVerbs": { "mode": "append" | "replace", "verbs": [...] }.
+const SPINNER_VERBS = ['Accomplishing', 'Actioning', 'Actualizing', 'Architecting', 'Baking', 'Beaming', "Beboppin'", 'Befuddling', 'Billowing', 'Blanching', 'Bloviating', 'Boogieing', 'Boondoggling', 'Booping', 'Bootstrapping', 'Brewing', 'Bunning', 'Burrowing', 'Calculating', 'Caramelizing', 'Cascading', 'Catapulting', 'Cerebrating', 'Channeling', 'Choreographing', 'Churning', 'Clauding', 'Coalescing', 'Cogitating', 'Combobulating', 'Composing', 'Computing', 'Concocting', 'Considering', 'Contemplating', 'Cooking', 'Crafting', 'Creating', 'Crunching', 'Crystallizing', 'Cultivating', 'Deciphering', 'Deliberating', 'Determining', 'Dilly-dallying', 'Discombobulating', 'Doing', 'Doodling', 'Drizzling', 'Ebbing', 'Effecting', 'Elucidating', 'Embellishing', 'Enchanting', 'Envisioning', 'Fermenting', 'Fiddle-faddling', 'Finagling', 'Flibbertigibbeting', 'Flowing', 'Flummoxing', 'Fluttering', 'Forging', 'Forming', 'Frolicking', 'Frosting', 'Gallivanting', 'Galloping', 'Garnishing', 'Generating', 'Gesticulating', 'Germinating', 'Gitifying', 'Grooving', 'Gusting', 'Harmonizing', 'Hashing', 'Hatching', 'Herding', 'Honking', 'Hullaballooing', 'Hyperspacing', 'Ideating', 'Imagining', 'Improvising', 'Incubating', 'Inferring', 'Infusing', 'Ionizing', 'Jitterbugging', 'Julienning', 'Kerfuffling', 'Kneading', 'Leavening', 'Levitating', 'Lollygagging', 'Manifesting', 'Marinating', 'Meandering', 'Metamorphosing', 'Misting', 'Moonwalking', 'Moseying', 'Mulling', 'Mustering', 'Nebulizing', 'Nesting', 'Newspapering', 'Noodling', 'Nucleating', 'Onioning', 'Orbiting', 'Orchestrating', 'Osmosing', 'Perambulating', 'Percolating', 'Perusing', 'Philosophizing', 'Photosynthesizing', 'Polishing', 'Pollinating', 'Pondering', 'Pontificating', 'Pouncing', 'Precipitating', 'Prestidigitating', 'Processing', 'Proofing', 'Propagating', 'Puttering', 'Puzzling', 'Quantumizing', 'Razzle-dazzling', 'Razzmatazzing', 'Recombobulating', 'Reticulating', 'Roosting', 'Ruminating', 'Scampering', 'Schlepping', 'Scurrying', 'Seasoning', 'Shenaniganing', 'Shimmying', 'Simmering', 'Skedaddling', 'Sketching', 'Slithering', 'Smooshing', 'Sock-hopping', 'Spelunking', 'Spinning', 'Sprouting', 'Stewing', 'Sublimating', 'Swirling', 'Swooping', 'Symbioting', 'Synthesizing', 'Tempering', 'Thinking', 'Thundering', 'Tinkering', 'Tomfoolering', 'Topsy-turvying', 'Transfiguring', 'Transmogrifying', 'Transmuting', 'Twisting', 'Undulating', 'Unfurling', 'Unraveling', 'Vibing', 'Waddling', 'Wandering', 'Warping', 'Whatchamacalliting', 'Whirlpooling', 'Whirring', 'Whisking', 'Wibbling', 'Working', 'Wrangling', 'Zesting', 'Zigzagging'];
+function spinnerVerb() {
+  const sv = S.settings?.json?.spinnerVerbs;
+  const own = sv && Array.isArray(sv.verbs) ? sv.verbs.filter(v => typeof v === 'string' && v.trim()) : [];
+  const list = own.length && sv.mode === 'replace' ? own : [...SPINNER_VERBS, ...own];
+  return list[Math.floor(Math.random() * list.length)];
+}
+function setWork(label) { if (S.work === label) return; S.work = label; renderWork(); }
+function renderWork() {
+  const t = $('#workText'); if (!t) return;
+  const secs = S.startedAt ? Math.round((Date.now() - S.startedAt) / 1000) : 0;
+  const w = !S.work || S.work === 'Thinking' ? (S.verb || 'Thinking') : S.work;
+  const n = liveTokens();
+  const tok = n ? ` ${GL.dot} ${GL.down} ${TOK.exact && !TOK.chars ? '' : '~'}${n < 1000 ? n : (n / 1000).toFixed(n < 10000 ? 1 : 0) + 'k'} tokens` : '';
+  t.textContent = `${w}...` + (secs ? `  ${secs}s` : '') + tok;
+  t.title = n ? 'Output tokens of this reply so far' + (TOK.exact ? '' : ' (estimated until the provider reports them)') : '';
+}
+function keepWorkingLast() { const w = $('#working'); if (w && w !== thread().lastElementChild) thread().appendChild(w); }
 function hideWorking() { $('#working')?.remove(); }
 
 // ============================================================ open / new session
 async function openSession(id) {
+  saveDraft(); stashRunOpts();
   closeStream();
-  S.current = id; S.toolEls.clear(); S.seen.clear(); S.live = null; S.ctx = null; S.coldArmed = 0;
+  S.pendingProv = null; S.current = id; restoreDraft(); loadRunOpts(); syncProvider(); S.toolEls.clear(); S.commits = []; S.seen.clear(); S.live = null; S.ctx = null; S.coldArmed = 0;
   S.cost = null; S.costMap = null; renderCost(); // never show the previous session's figure while this one loads
   document.body.classList.remove('home');
   markSeen(id); CFG.lastSession = id; saveCfg();
   renderList();
   thread().innerHTML = '';
   let data;
-  try { data = await getJSON('/api/session/' + id); } catch { thread().innerHTML = '<div class="errbox">Session not found.</div>'; return; }
+  try { data = await getJSON('/api/session/' + id); } catch { if (S.current === id) thread().innerHTML = '<div class="errbox">Session not found.</div>'; return false; }
   if (S.current !== id) return;
-  S.cwd = data.meta.cwd; S.meta = data.meta;
+  S.cwd = data.meta.cwd; S.meta = data.meta; if (data.provider) S.meta.provider = data.provider;
+  if (!syncProvider()) sanitizeRunOpts();
   renderSetup(); // clears the new-session "choose a folder" highlight
   S.cost = data.cost || null; S.costMap = data.cost?.perReply || null; S.costSeen = new Set(); S.turnCost = null;
   document.title = `${data.meta.title} ${GL.dot} Prompter`;
-  for (const m of data.messages) addMessage(m);
-  flushTurnCost();
-  closeAssistant();
+  // Long chats open at once: the last few exchanges are drawn now, older history is built
+  // off-screen in short idle-time chunks and put above them (you start at the bottom anyway).
+  const msgs = data.messages, K = recentStart(msgs);
+  for (let i = K; i < msgs.length; i++) addMessage(msgs[i]);
+  // A reply still running is the last turn here: leave it open (no footer) so the live stream
+  // continues the same bubble instead of starting a second one.
+  const chatRunning = data.running && !String(data.running).startsWith('term:');
+  if (chatRunning) S.turnCost = null; else { flushTurnCost(); closeAssistant(); }
   renderCost();
   requestAnimationFrame(() => scrollDown(true));
+  if (K > 0) renderOlder(id, msgs.slice(0, K));
   if (data.running && !String(data.running).startsWith('term:')) attachRun(data.running, true); else setBusy(false);
+  S.queueItems = []; S.earlyQueue = []; loadQueue();
   syncPills(); updateCache();
   setCtx(data.meta.contextTokens ? { tokens: data.meta.contextTokens } : null);
   if (!data.running) loadContext(id);
   if (S.view === 'term' && !(S.term && !S.term.done && S.term.sessionId === id)) setView('chat');
   if (S.view === 'chat') $('#input').focus();
 }
+// ---------- run choices per chat ----------
+// Model, 1M context, effort, fast mode and permission mode belong to the chat they were picked
+// in: switching chats saves the current ones with the chat you leave and loads the other's. A
+// chat with nothing saved continues with the model it last used (settings defaults for the
+// rest). The new-session screen ("__new") keeps its own, the starting point for new chats.
+// provider: the one picked for a new session. optsFor: the provider the choices below were made under.
+const OPT_KEYS = ['model', 'customModel', 'ctx1m', 'effort', 'fast', 'perm'];
+const RUN_KEYS = ['provider', 'optsFor', ...OPT_KEYS];
+const runKey = () => S.current || '__new';
+function stashRunOpts() {
+  if (S.noStash) return;
+  CFG.runOpts = CFG.runOpts || {};
+  CFG.runOpts[runKey()] = Object.fromEntries(RUN_KEYS.map(k => [k, CFG[k]]));
+  // Keep the newest 400 chats' choices.
+  const keys = Object.keys(CFG.runOpts).filter(k => k !== '__new');
+  if (keys.length > 400) for (const k of keys.slice(0, keys.length - 400)) delete CFG.runOpts[k];
+  saveCfg();
+}
+function loadRunOpts() {
+  CFG.runOpts = CFG.runOpts || {};
+  let o = CFG.runOpts[runKey()];
+  if (!o && S.current) {
+    // Never set here: the model this chat last used, everything else from your defaults.
+    // Your new-session defaults carry over only when they are for the same provider.
+    const sess = (S.sessions || []).find(x => x.id === S.current);
+    const used = sess?.model || '';
+    const nb = CFG.runOpts.__new || {};
+    const base = sess?.provider && sess.provider !== (nb.provider || APP?.defaultProvider) ? {} : nb;
+    o = { ...Object.fromEntries(RUN_KEYS.map(k => [k, base[k] ?? DEFAULT_CFG[k]])), model: used ? String(used).replace(/\[1m\]$/, '') : (base.model ?? ''), customModel: '', ctx1m: /\[1m\]$/.test(String(used || '')), optsFor: sess?.provider || base.optsFor || '' };
+  }
+  if (!o) return;
+  for (const k of RUN_KEYS) CFG[k] = o[k] ?? DEFAULT_CFG[k];
+  saveCfg(); syncPills(); updateCache();
+}
+// Where the recent part of a chat starts: at a message of yours, so no turn is split.
+function recentStart(msgs, turns = 6, minRecords = 80) {
+  if (msgs.length < 250) return 0;
+  const isUserText = m => {
+    if (m.type !== 'user') return false;
+    const c = m.message?.content;
+    return typeof c === 'string' ? !isNoise(c) : Array.isArray(c) && c.some(b => b.type === 'text' && !isNoise(b.text));
+  };
+  let k = 0, n = 0;
+  for (let i = msgs.length - 1; i >= 0; i--) if (isUserText(msgs[i])) { n++; k = i; if (n >= turns && msgs.length - i >= minRecords) break; }
+  return k;
+}
+function renderOlder(id, older) {
+  const holder = document.createElement('div');
+  let i = 0;
+  const idle = cb => (window.requestIdleCallback ? requestIdleCallback(cb, { timeout: 200 }) : setTimeout(cb, 16));
+  const step = () => {
+    if (S.current !== id) return; // switched away: drop it
+    S.renderTarget = holder;
+    try {
+      const until = performance.now() + 10;
+      while (i < older.length && performance.now() < until) addMessage(older[i++]);
+      if (i >= older.length) { flushTurnCost(); closeAssistant(); }
+    } finally { S.renderTarget = null; }
+    if (i < older.length) { idle(step); return; }
+    const m = $('#msgs'), fromBottom = m.scrollHeight - m.scrollTop;
+    const frag = document.createDocumentFragment();
+    while (holder.firstChild) frag.appendChild(holder.firstChild);
+    $('#thread').prepend(frag);
+    if (!S.stick) m.scrollTop = m.scrollHeight - fromBottom; // keep what you're reading in place
+  };
+  idle(step);
+}
 function newSession(cwd) {
+  saveDraft(); stashRunOpts();
   closeStream();
-  S.current = null; S.cwd = null; S.meta = null; S.cost = null; S.costMap = null; S.toolEls.clear(); S.seen.clear(); S.live = null; S.ctx = null;
+  S.current = null; S.pendingProv = null; restoreDraft(); loadRunOpts(); S.cwd = null; S.meta = null; if (!syncProvider()) sanitizeRunOpts(); S.cost = null; S.costMap = null; S.toolEls.clear(); S.commits = []; S.seen.clear(); S.live = null; S.ctx = null;
   if (cwd) { CFG.newCwd = cwd; saveCfg(); }
   document.body.classList.add('home');
   document.title = 'Prompter';
   thread().innerHTML = '';
-  renderList(); setBusy(false); setCtx(null); renderCost(); syncPills(); updateCache();
+  renderList(); setBusy(false); setCtx(null); renderCost(); syncPills(); updateCache(); S.queueItems = []; S.earlyQueue = []; renderQueue();
   if (S.view === 'term') setView('chat');
   $('#input').focus();
   renderSetup();
@@ -824,14 +1520,15 @@ function renderSetup() {
   const el = $('#setup'); if (!el) return;
   const need = !S.current && !CFG.newCwd;
   $('#folderBtn').classList.toggle('need', need);
-  el.innerHTML = S.current ? '' : need ? 'Choose a folder (or <b>No folder</b>) and instructions below.' : 'Folder and instructions are set below; change them any time before your first message.';
+  const multi = APP && APP.providers.length > 1;
+  el.innerHTML = S.current ? '' : need ? `Choose a folder (or <b>No folder</b>)${multi ? ', provider' : ''} and instructions below.` : `Folder${multi ? ', provider' : ''} and instructions are set below; change them any time before your first message.`;
 }
 
 
 $('#newBtn').onclick = () => newSession();
 
 // ============================================================ menus (dropups)
-const MENUS = ['folderMenu', 'instrMenu', 'costMenu', 'ctxMenu', 'permMenu', 'modelMenu', 'limitsPop'];
+const MENUS = ['folderMenu', 'costMenu', 'ctxMenu', 'modelMenu', 'limitsPop'];
 const RENDER = { limitsPop: renderLimitsPop };
 function menuOpen(id) { return $('#' + id).classList.contains('on'); }
 function closeMenus(except) {
@@ -913,6 +1610,12 @@ function curInstr() { return S.current ? (CFG.instrSess[S.current] || '__recorde
 function instrOptions() {
   const caps = new Set((S.prompts || []).map(p => p.entrypoint));
   const out = [];
+  const pc = PROV().capabilities || {};
+  if (!pc.instructions) {
+    // Providers running Prompter's built-in agent take a custom system prompt; other CLIs none.
+    if (!pc.customInstructions) return [];
+    return [...(S.current ? [{ v: '__recorded', t: 'Session default', d: 'As this session is set up' }] : []), { v: '__default', t: 'Built-in', d: "Prompter's coding-agent prompt" }, { v: 'custom', t: 'Custom', d: 'Write your own' }];
+  }
   if (S.current) out.push({ v: '__recorded', t: 'Session default', d: `As this session started (${ORIGIN[S.meta?.entrypoint] || 'unknown'})`, view: 'session' });
   else out.push({ v: '__default', t: 'CLI default', d: 'Claude Code\'s normal prompt', view: caps.has('cli') ? 'cli' : null });
   if (caps.has('cli')) out.push({ v: 'cli', t: 'Claude Code CLI', d: 'Prompt captured from the interactive CLI', view: 'cli' });
@@ -929,31 +1632,38 @@ function instrBody() {
 }
 function syncInstr() {
   const v = curInstr(), o = instrOptions().find(x => x.v === v);
-  $('#instrLabel').textContent = 'Instructions: ' + (o ? o.t : v);
-  $('#instrBtn').classList.toggle('warn', !!S.current && v !== '__recorded');
+  S.instrName = o ? o.t : v;
+  $('#instrLabel').textContent = 'Instructions: ' + S.instrName;
 }
-RENDER.instrMenu = async () => {
-  await loadPrompts();
-  const m = $('#instrMenu'), v = curInstr();
-  let html = `<div class="mh">Instructions <span>${S.current ? 'this session' : 'new session'} ${GL.dot} chat and terminal</span></div>`;
+// The Instructions section of the model menu (the system prompt the session runs with).
+function instrSectionHtml(m) {
+  const v = curInstr();
+  if (!instrOptions().length) return '';
+  let html = `<div class="msep"></div><div class="mh">Instructions <span>${S.current ? 'this session' : 'new session'} ${GL.dot} chat and terminal</span></div>`;
   html += instrOptions().map(o => `<div class="mi ${v === o.v ? 'cur' : ''}" data-instr="${o.v}">${icon('check', 'i check')}<span class="mt"><b>${esc(o.t)}</b><small>${esc(o.d)}</small></span>${o.view ? `<button class="eye" data-view="${o.view}" title="View">${icon('eye')}</button>` : ''}</div>`).join('');
-  if (v === 'custom') html += `<div class="mrow"><textarea class="fi" id="customText" rows="6" placeholder="Your system prompt (replaces Claude Code's)">${esc(CFG.customText)}</textarea></div>`;
+  if (v === 'custom') html += `<div class="mrow"><textarea class="fi" id="customText" rows="6" placeholder="Your system prompt (replaces ${esc(PROV().displayName)}'s)">${esc(CFG.customText)}</textarea></div>`;
   const showAppend = CFG.append || m.dataset.append;
   html += showAppend ? `<div class="mrow"><div class="lbl"><span>Extra instructions (added at the end)</span></div><textarea class="fi" id="appendText" rows="3">${esc(CFG.append)}</textarea></div>`
     : `<button class="mi" data-addappend="1">${icon('plus')}<span class="mt"><b>Add extra instructions</b></span></button>`;
   if (S.current && v !== '__recorded') html += `<div class="mrow note warn">Used from your next reply. Switching re-writes the prompt cache once.</div>`;
-  m.innerHTML = html;
-};
-$('#instrMenu').addEventListener('click', e => {
-  const eye = e.target.closest('[data-view]'); if (eye) { closeMenus(); openViewer(eye.dataset.view); return; }
-  if (e.target.closest('[data-addappend]')) { $('#instrMenu').dataset.append = '1'; RENDER.instrMenu().then(() => $('#appendText')?.focus()); return; }
-  const o = e.target.closest('[data-instr]'); if (!o) return;
+  return html;
+}
+// Clicks in the Instructions section; true when handled.
+function instrClick(e) {
+  const m = $('#modelMenu');
+  const eye = e.target.closest('[data-view]'); if (eye) { closeMenus(); openViewer(eye.dataset.view); return true; }
+  if (e.target.closest('[data-addappend]')) { m.dataset.append = '1'; RENDER.modelMenu(true); $('#appendText')?.focus(); return true; }
+  const o = e.target.closest('[data-instr]'); if (!o) return false;
   if (S.current) { if (o.dataset.instr === '__recorded') delete CFG.instrSess[S.current]; else CFG.instrSess[S.current] = o.dataset.instr; } else CFG.instrNew = o.dataset.instr;
-  saveCfg(); syncInstr(); updateCache(); renderSetup();
-  if (o.dataset.instr === 'custom') RENDER.instrMenu().then(() => $('#customText')?.focus()); else closeMenus();
-});
-$('#instrMenu').addEventListener('input', e => {
+  saveCfg(); syncInstr(); syncPills(); updateCache(); renderSetup();
+  RENDER.modelMenu(true);
+  if (o.dataset.instr === 'custom') $('#customText')?.focus();
+  return true;
+}
+$('#modelMenu').addEventListener('input', e => {
+  if (e.target.id === 'modelSearch') { $('#modelMenu').dataset.q = e.target.value; RENDER.modelMenu(true); return; }
   if (e.target.id === 'customText') { CFG.customText = e.target.value; saveCfg(); }
+  if (e.target.id === 'customModelInput') { CFG.customModel = e.target.value.trim(); saveCfg(); syncPills(); }
   if (e.target.id === 'appendText') { CFG.append = e.target.value; saveCfg(); }
 });
 
@@ -968,21 +1678,38 @@ const PERMS = [
   ['bypassPermissions', 'Bypass', 'Runs everything without asking'],
 ];
 const PERM_SHORT = { default: 'Ask', acceptEdits: 'Accept edits', plan: 'Plan', auto: 'Auto', dontAsk: 'Don\'t ask', bypassPermissions: 'Bypass' };
+// Providers with their own modes list them (permissionModes); the others get Claude Code's.
+// Rows are [id, label, description, short label, danger].
+function permList() {
+  const pm = PROV().permissionModes;
+  return pm ? pm.map(m => [m.id, m.label, m.description || '', m.tiny || m.label, !!m.danger]) : PERMS.map(([v, t, d]) => [v, t, d, PERM_TINY[v], v === 'bypassPermissions']);
+}
+// The mode in effect: the pick, else the provider's default ('' = the CLI's own settings).
+const curPerm = () => CFG.perm || (PROV().permissionModes ? PROV().defaultPermissionMode || '' : '');
 function permLabel() {
+  if (PROV().permissionModes) return permList().find(x => x[0] === curPerm())?.[1] || 'Mode';
   if (CFG.perm) return PERM_SHORT[CFG.perm];
   const d = S.catalog?.permissionMode;
   return d ? `${PERM_SHORT[d] || d}` : 'Mode';
 }
-RENDER.permMenu = () => {
-  const d = S.catalog?.permissionMode;
-  $('#permMenu').innerHTML = `<div class="mh">Permission mode</div>` + PERMS.map(([v, t, s]) =>
-    `<button class="mi ${CFG.perm === v ? 'cur' : ''}" data-perm="${v}">${icon('check', 'i check')}<span class="mt"><b>${t}${!v && d ? ` <small>(${PERM_SHORT[d] || d})</small>` : ''}</b><small>${s}</small></span></button>`).join('');
-};
-$('#permMenu').addEventListener('click', async e => { const b = e.target.closest('[data-perm]'); if (!b) return; closeMenus(); await setPerm(b.dataset.perm); });
+// Modes the selected model can't use (from the CLI's model catalog): value -> reason.
+function permUnavailable(sel) {
+  const cat = sel?.catalog, out = {};
+  if (cat && cat.supportsAutoMode === false) out.auto = `${sel.label} doesn't support Auto mode`;
+  return out;
+}
+const PERM_TINY = { '': 'Default', default: 'Ask', acceptEdits: 'Edits', plan: 'Plan', auto: 'Auto', dontAsk: "Don't ask", bypassPermissions: 'Bypass' };
+function permSectionHtml(sel) {
+  const d = S.catalog?.permissionMode, off = permUnavailable(sel);
+  const own = !!PROV().permissionModes, list = permList(), cur = curPerm();
+  return `<div class="mrow"><div class="lbl"><span>Permission mode</span><span>${esc(list.find(p => p[0] === cur)?.[2] || '')}${!own && !CFG.perm && d ? ` (${esc(PERM_SHORT[d] || d)})` : ''}</span></div><div class="seg wrap perms">${list.map(([v, , desc, tiny, danger]) => `<button data-perm="${v}" class="${cur === v ? 'on' : ''} ${danger ? 'danger' : ''}" ${off[v] ? 'disabled' : ''} title="${esc(off[v] || desc)}">${esc(tiny)}</button>`).join('')}</div></div>`;
+}
 // Bypass runs every tool unasked: confirm once per session (and once for a new session).
 async function setPerm(v) {
-  if (v === 'bypassPermissions' && CFG.perm !== v && !(S.bypassOk || new Set()).has(S.current || '__new')) {
-    const ok = await confirmDialog({ title: 'Switch to Bypass?', body: 'Bypass runs every tool without asking, including shell commands and file deletion.', ok: 'Use Bypass', danger: true });
+  const row = permList().find(x => x[0] === v);
+  if (row && row[4] && curPerm() !== v && !(S.bypassOk || new Set()).has(S.current || '__new')) {
+    const name = row[1];
+    const ok = await confirmDialog({ title: `Switch to ${name}?`, body: `${name} runs every tool without asking, including shell commands and file deletion.`, ok: `Use ${name}`, danger: true });
     if (!ok) return false;
     (S.bypassOk = S.bypassOk || new Set()).add(S.current || '__new');
   }
@@ -1019,7 +1746,9 @@ function prettyModel(v) {
 function isUsable(v) {
   if (!S.models) return true; // not loaded yet: don't second-guess
   const m = findModel(v);
-  return !!m && !(m.status && m.status.ok === false);
+  // Only Claude Code's list says what the account offers; elsewhere an unlisted ID may well work.
+  if (!m) return !PROV().capabilities.modelProbe;
+  return !(m.status && m.status.ok === false);
 }
 function latestUsable(pref) {
   const ok = allModels().filter(m => !(m.status && m.status.ok === false));
@@ -1040,25 +1769,28 @@ function selModel() {
   const e = effectiveModel();
   if (!e.use) return ''; // let the CLI use settings.json
   const m = findModel(e.use);
-  return e.use + (CFG.ctx1m && m?.has1m ? '[1m]' : '');
+  return e.use + (CFG.ctx1m && m?.window1m ? '[1m]' : '');
 }
 const modelMeta = v => { const m = findModel(v || S.models?.settingsModel); return m?.catalog || null; };
 const price = p => p == null ? '' : '$' + (p < 1 ? String(p) : p % 1 ? p.toFixed(2) : p);
 function statusIcon(m) {
-  if (m.checking) return '<span class="spin" title="Checking access..."></span>';
+  if (m.checking) return spinHtml(' title="Checking access..."');
   if (!m.status) return '';
   return m.status.ok ? `<span class="mstat ok" title="Access checked: works">${GL.check}</span>` : `<span class="mstat bad" title="${esc(m.status.error || 'Not available')}">${GL.cross}</span>`;
 }
+const fmtWindow = n => n >= 1e6 ? `${+(n / 1e6).toFixed(n % 1e6 ? 1 : 0)}M` : `${Math.round(n / 1000)}K`;
 function modelRow(m, cur, isDefault) {
   const fav = CFG.favModels.includes(m.id);
-  const pr = m.pricing ? `${price(m.pricing.inputTokens)} / ${price(m.pricing.outputTokens)} per million tokens in / out` : '';
+  const pr = m.pricing ? `${price(m.pricing.inputTokens)} / ${price(m.pricing.outputTokens)} per M` : '';
+  const tip = [m.id, m.blurb, m.cutoff ? 'Knowledge cutoff ' + m.cutoff : '', m.pricing ? `${price(m.pricing.inputTokens)} in / ${price(m.pricing.outputTokens)} out per million tokens` : '', m.aliases.length ? 'Alias ' + m.aliases.join(', ') : ''].filter(Boolean).join('\n');
   const bad = m.status && !m.status.ok;
-  return `<div class="mi mrowm ${cur ? 'cur' : ''} ${bad ? 'bad' : ''}" data-model="${esc(m.id)}" title="${esc(m.id)}${m.aliases.length ? ` ${GL.dot} alias ` + esc(m.aliases.join(', ')) : ''}">${icon('check', 'i check')}<span class="mt"><b>${esc(m.label)}${m.has1m ? ' <em>1M</em>' : ''}${isDefault ? ' <em class="def" title="Your default model (settings.json, or the latest available if that isn\'t)">default</em>' : ''}${m.catalog && !m.catalog.description ? ' <em class="al" title="Your account offers this model in the CLI, but the desktop app does not list it">unlisted</em>' : ''}</b><small>${esc(m.blurb || '')}${m.blurb && pr ? ` ${GL.dot} ` : ''}${esc(pr)}</small></span>${statusIcon(m)}<button class="star ${fav ? 'on' : ''}" data-fav="${esc(m.id)}" title="${fav ? 'Remove from favourites' : 'Add to favourites'}">${fav ? GL.starOn : GL.starOff}</button></div>`;
+  return `<div class="mi mrowm ${cur ? 'cur' : ''} ${bad ? 'bad' : ''}" data-model="${esc(m.id)}" title="${esc(tip)}">${icon('check', 'i check')}<span class="mt"><b>${esc(m.label)}${isDefault ? ' <em class="def" title="Your default model (settings.json, or the latest available if that isn\'t)">default</em>' : ''}${m.catalog && !m.catalog.description ? ' <em class="al" title="Your account offers this model in the CLI, but the desktop app does not list it">unlisted</em>' : ''}</b><small>${esc([m.contextWindow ? fmtWindow(m.contextWindow) + ' context' + (m.window1m ? `, ${fmtWindow(m.window1m)} available` : '') : m.window1m ? fmtWindow(m.window1m) + ' context' : '', m.maxOutputTokens ? fmtWindow(m.maxOutputTokens) + ' out' : '', pr].filter(Boolean).join(` ${GL.dot} `))}</small></span>${statusIcon(m)}<button class="star ${fav ? 'on' : ''}" data-fav="${esc(m.id)}" title="${fav ? 'Remove from favourites' : 'Add to favourites'}">${fav ? GL.starOn : GL.starOff}</button></div>`;
 }
 let modelPoll = null;
 async function loadModels(opts = {}) {
   const q = opts.recheck ? '?recheck' : opts.probe ? '?probe' : '';
-  try { S.models = await getJSON('/api/models' + q); store.set('prompter.modelsCache', S.models); } catch { return; }
+  const pid = provId();
+  try { const got = await getJSON(pq('/api/models' + q)); if (provId() !== pid) return; S.models = got; store.set(provCache('modelsCache'), S.models); } catch { return; }
   migrateModelCfg(); syncPills();
   if (menuOpen('modelMenu')) RENDER.modelMenu(true);
   if ($('#advModal').classList.contains('on')) renderAdvanced();
@@ -1071,39 +1803,74 @@ RENDER.modelMenu = (fromPoll) => {
   const list = allModels(), cur = CFG.customModel.trim() ? '__custom' : CFG.model;
   const keepScroll = menu.querySelector('.mlist')?.scrollTop;
   const sm = S.models?.settingsModel;
-  let html = `<div class="mh">Model <span>${list.length ? `${list.length} on your ${esc(S.models?.account || 'account')}` : 'loading...'}</span></div><div class="mlist">`;
-  const favs = list.filter(m => CFG.favModels.includes(m.id));
-  const latest = list.filter(m => m.latest && !CFG.favModels.includes(m.id));
-  const other = list.filter(m => !m.latest && !CFG.favModels.includes(m.id));
+  const pv = PROV(), pcap = pv.capabilities || {}, provs = APP?.providers || [];
+  let html = '';
+  // More than one provider on: pick one for the new session; a session keeps the one it started with.
+  if (provs.length > 1 && !S.current) html += `<div class="mrow provrow"><div class="lbl"><span>Provider</span><span>${esc(pv.kind === 'api' ? "API key, Prompter's built-in agent" : `your own ${pv.cliName} CLI`)}</span></div><select class="fi" id="provPick" aria-label="Provider">${provs.map(p => `<option value="${esc(p.id)}" ${p.id === pv.id ? 'selected' : ''}>${esc(p.displayName)}${p.confirmed ? '' : ' (unconfirmed)'}</option>`).join('')}</select></div>`;
+  else if (provs.length > 1) html += `<div class="mh">Provider <span>${esc(pv.displayName)} ${GL.dot} set when the session started</span></div>`;
+  if (!pv.confirmed && provs.length) html += `<div class="mrow note">${esc(pv.displayName)} support is new and not confirmed working yet. Please report what breaks.</div>`;
+  html += `<div class="mh">Model <span>${list.length ? `${list.length} available` : S.models ? 'none listed' : 'loading...'}</span></div>`;
+  if (S.models && !list.length) html += `<div class="mrow note warn">${esc(S.models.error ? `Could not read ${pv.displayName}'s model list: ${S.models.error}.` : `${pv.displayName} lists no models.`)} Check it in Settings ${GL.dot} Providers, or type a model ID below.</div>`;
+  if (list.length > 6) html += `<div class="mrow msearch"><input class="fi" id="modelSearch" placeholder="Search models" value="${esc(menu.dataset.q || '')}" autocomplete="off" spellcheck="false"></div>`;
+  html += `<div class="mlist">`;
+  const q = (menu.dataset.q || '').trim().toLowerCase();
+  const hit = m => !q || `${m.label} ${m.id} ${m.aliases.join(' ')} ${m.blurb || ''}`.toLowerCase().includes(q);
+  const favs = list.filter(m => CFG.favModels.includes(m.id) && hit(m));
   // The model in use: the explicit pick, else the default (settings.json, or its fallback).
   const inUse = cur && cur !== '__custom' ? cur : (findModel(effectiveModel().use || sm || S.models?.defaultModel?.resolvedModel)?.id || '');
   const defId = findModel(sm && isUsable(sm) ? sm : (sm ? latestUsable(sm) : S.models?.defaultModel?.resolvedModel))?.id;
-  const sec = (title, arr) => arr.length ? `<div class="msec">${title}</div>` + arr.map(m => modelRow(m, inUse === m.id, defId === m.id)).join('') : '';
-  html += sec('Favourites', favs) + sec('Latest', latest) + sec('Other', other);
-  if (CFG.customModel.trim()) html += `<button class="mi mrowm cur" data-model="__custom">${icon('check', 'i check')}<span class="mt"><b>${esc(CFG.customModel)}</b><small>Custom ID (Advanced options)</small></span></button>`;
+  // Sections fold: a click on the heading. Folded state is kept; the in-use model's family and
+  // Favourites start open, others folded. Searching opens everything.
+  CFG.modelFold = CFG.modelFold || {};
+  const inUseFam = findModel(inUse)?.family;
+  const isOpen = key => q || (key in CFG.modelFold ? !CFG.modelFold[key] : key === 'fav' || key === inUseFam);
+  const sec = (title, arr, key = title.toLowerCase()) => {
+    if (!arr.length) return '';
+    const open = isOpen(key), curIn = arr.some(m => m.id === inUse);
+    return `<button class="msec ${open ? 'open' : ''}" data-fold="${esc(key)}" aria-expanded="${open}">${icon('chev', 'i chev')}<span>${title}</span><small>${arr.length}${!open && curIn ? ` ${GL.dot} in use` : ''}</small></button>` + (open ? arr.map(m => modelRow(m, inUse === m.id, defId === m.id)).join('') : '');
+  };
+  html += sec('Favourites', favs, 'fav');
+  // Then every model by family, newest first (the list comes sorted that way).
+  const fams = [];
+  for (const m of list) { if (CFG.favModels.includes(m.id) || !hit(m)) continue; const f = m.family || 'other'; let g = fams.find(x => x.f === f); if (!g) fams.push(g = { f, items: [] }); g.items.push(m); }
+  for (const g of fams) html += sec(g.f === 'other' ? 'Other' : g.f[0].toUpperCase() + g.f.slice(1), g.items, g.f);
+  if (q && !favs.length && !fams.length) html += `<div class="mrow note">No model matches "${esc(q)}". Advanced options take any model ID.</div>`;
+  if (CFG.customModel.trim()) html += `<button class="mi mrowm cur" data-model="__custom">${icon('check', 'i check')}<span class="mt"><b>${esc(CFG.customModel)}</b><small>Custom ID</small></span></button>`;
   html += `</div>`;
   // options for the selected model
   const sel = cur === '__custom' ? null : findModel(effectiveModel().use || cur || sm || S.models?.defaultModel?.resolvedModel);
   const cat = sel?.catalog;
-  const levels = cat?.supportedEffortLevels || S.catalog?.efforts || ['low', 'medium', 'high', 'xhigh', 'max'];
-  html += `<div class="mopts"><div class="mh">${esc(sel ? sel.label : cur === '__custom' ? CFG.customModel : 'Model')} options${sel && !cat ? ' <span>not in the CLI\'s menu; options may be ignored</span>' : ''}</div>`;
-  html += `<div class="mrow"><div class="lbl"><span>Effort</span></div><div class="seg" data-seg="effort">${[['', 'Auto'], ...levels.map(l => [l, l === 'medium' ? 'Med' : l === 'xhigh' ? 'XHigh' : l[0].toUpperCase() + l.slice(1)])].map(([v, t]) => `<button data-v="${v}" class="${CFG.effort === v ? 'on' : ''}" ${cat && cat.supportsEffort === false ? 'disabled' : ''}>${t}</button>`).join('')}</div></div>`;
+  const levels = cat?.supportedEffortLevels || pv.efforts || S.catalog?.efforts || ['low', 'medium', 'high', 'xhigh', 'max'];
+  html += `<div class="mopts"><div class="mh">${esc(sel ? sel.label : cur === '__custom' ? CFG.customModel : 'Model')} options${sel && !cat && pcap.modelProbe ? ' <span>not in the CLI\'s menu; options may be ignored</span>' : ''}</div>`;
+  if (pcap.effort) html += `<div class="mrow"><div class="lbl"><span>Effort</span></div><div class="seg" data-seg="effort">${[['', 'Auto'], ...levels.map(l => [l, l === 'medium' ? 'Med' : l === 'xhigh' ? 'XHigh' : l[0].toUpperCase() + l.slice(1)])].map(([v, t]) => `<button data-v="${v}" class="${CFG.effort === v ? 'on' : ''}" ${cat && cat.supportsEffort === false ? 'disabled' : ''}>${t}</button>`).join('')}</div></div>`;
   const fastOk = cat ? !!cat.supportsFastMode : !!sel?.pricing?.fast;
   if (fastOk) {
     const fp = sel?.pricing?.fast;
     html += `<div class="mrow"><div class="lbl"><span>Fast mode</span><span>${fp ? `${price(fp.inputTokens)} / ${price(fp.outputTokens)} per M` : ''}${S.catalog?.fastModeDisabledReason ? ` ${GL.dot} may be unavailable` : ''}</span></div><div class="seg" data-seg="fast">${[['', 'Auto'], ['on', 'On'], ['off', 'Off']].map(([v, t]) => `<button data-v="${v}" class="${CFG.fast === v ? 'on' : ''}">${t}</button>`).join('')}</div></div>`;
   }
-  if (sel?.has1m) html += `<div class="mrow"><div class="lbl"><span>Context window</span></div><div class="seg" data-seg="ctx1m">${[['', 'Standard'], ['1', '1M tokens']].map(([v, t]) => `<button data-v="${v}" class="${(CFG.ctx1m ? '1' : '') === v ? 'on' : ''}">${t}</button>`).join('')}</div></div>`;
+  if (sel?.window1m) html += `<div class="mrow"><div class="lbl"><span>Context window</span></div><div class="seg" data-seg="ctx1m">${[['', `Standard (${fmtWindow(sel.contextWindow || 200000)})`], ['1', `${fmtWindow(sel.window1m)} tokens`]].map(([v, t]) => `<button data-v="${v}" class="${(CFG.ctx1m ? '1' : '') === v ? 'on' : ''}">${t}</button>`).join('')}</div></div>`;
   const eff = effectiveModel();
   if (eff.fellBack) html += `<div class="mrow note warn">${esc(prettyModel(eff.pref))} isn't available right now${findModel(eff.pref)?.status?.error ? ` (${esc(findModel(eff.pref).status.error)})` : ''}. Replies use ${esc(prettyModel(eff.use))} instead.</div>`;
+  html += permSectionHtml(sel);
   html += `</div><div class="msep"></div>`;
-  html += `<button class="mi" data-adv="1">${icon('sliders')}<span class="mt"><b>Advanced options...</b><small>${esc(advSummary() || 'Fallbacks, agent, tools, folders, flags, env')}</small></span></button>`;
-  html += `<button class="mi" data-recheck="1">${icon('refresh')}<span class="mt"><b>Check model access</b><small>Optional: sends a tiny request to each model</small></span></button>`;
+  if (pcap.advancedFlags) html += `<button class="mi" data-adv="1">${icon('sliders')}<span class="mt"><b>Advanced options...</b><small>${esc(advSummary() || 'Fallbacks, agent, tools, folders, flags, env')}</small></span></button>`;
+  else html += `<div class="mrow"><div class="lbl"><span>Other model ID</span><span>for a model that isn't listed</span></div><input class="fi mono" id="customModelInput" value="${esc(CFG.customModel)}" placeholder="exact model ID" autocomplete="off" spellcheck="false"></div>`;
+  html += instrSectionHtml(menu);
+  if (!S.promptsLoaded) { S.promptsLoaded = true; loadPrompts().then(() => { if (menuOpen('modelMenu')) RENDER.modelMenu(true); }).catch(() => {}); }
+  const hadFocus = document.activeElement?.id === 'modelSearch', caret = hadFocus ? document.activeElement.selectionStart : 0;
   menu.innerHTML = html;
-  if (keepScroll != null) menu.querySelector('.mlist').scrollTop = keepScroll;
+  if (hadFocus) { const i = $('#modelSearch'); i.focus(); i.setSelectionRange(caret, caret); }
+  if (keepScroll != null && !hadFocus) menu.querySelector('.mlist').scrollTop = keepScroll;
   else menu.querySelector('.mlist .cur')?.scrollIntoView({ block: 'nearest' });
 };
+$('#modelMenu').addEventListener('change', e => { if (e.target.id === 'provPick') pickProvider(e.target.value); });
 $('#modelMenu').addEventListener('click', e => {
+  if (e.target.closest('#provPick, #customModelInput')) return;
+  if (instrClick(e)) return;
+  const pb = e.target.closest('[data-perm]');
+  if (pb) { if (!pb.disabled) setPerm(pb.dataset.perm).then(() => { syncPills(); if (menuOpen('modelMenu')) RENDER.modelMenu(true); }); return; }
+  const fold = e.target.closest('[data-fold]');
+  if (fold) { const k = fold.dataset.fold; CFG.modelFold = CFG.modelFold || {}; CFG.modelFold[k] = fold.classList.contains('open'); saveCfg(); RENDER.modelMenu(true); return; }
   const star = e.target.closest('[data-fav]');
   if (star) { const id = star.dataset.fav; CFG.favModels = CFG.favModels.includes(id) ? CFG.favModels.filter(x => x !== id) : [...CFG.favModels, id]; saveCfg(); RENDER.modelMenu(true); return; }
   const b = e.target.closest('[data-model]');
@@ -1114,7 +1881,9 @@ $('#modelMenu').addEventListener('click', e => {
     }
     const lv = modelMeta(CFG.model)?.supportedEffortLevels;
     if (CFG.effort && lv && !lv.includes(CFG.effort)) CFG.effort = '';
-    if (!findModel(CFG.model)?.has1m) CFG.ctx1m = false;
+    const offNow = permUnavailable(findModel(CFG.model));
+    if (CFG.perm && offNow[CFG.perm]) { toast(`${offNow[CFG.perm]}; permission mode reset to your default`); CFG.perm = ''; }
+    if (!findModel(CFG.model)?.window1m) CFG.ctx1m = false;
     saveCfg(); syncPills(); updateCache(); RENDER.modelMenu(true); return;
   }
   const sb = e.target.closest('[data-seg] button');
@@ -1134,31 +1903,38 @@ function advSummary() {
 }
 function syncPills() {
   const eff = effectiveModel();
-  const parts = [prettyModel(selModel())];
-  if (CFG.effort) parts.push(CFG.effort);
-  if (CFG.fast === 'on') parts.push('fast');
+  syncInstr();
+  const pv = PROV(), pcap = pv.capabilities || {};
+  const parts = [...(APP && APP.providers.length > 1 && pv.id !== APP.defaultProvider ? [pv.assistantName] : []), prettyModel(selModel()) + (CFG.fast === 'on' ? ' fast' : ''), ...(pcap.effort ? [CFG.effort || 'auto'] : []), ...(instrOptions().length ? [S.instrName || 'Default'] : []), permLabel()];
   const adv = advSummary();
-  $('#modelLabel').innerHTML = esc(parts.join(` ${GL.dot} `)) + (adv ? ` <small>+${adv.split(` ${GL.dot} `).length}</small>` : '');
-  $('#modelBtn').title = (eff.fellBack ? `${prettyModel(eff.pref)} isn't available; using ${prettyModel(eff.use)}. ` : '') + (adv ? 'Advanced: ' + adv : 'Model');
-  $('#modelBtn').classList.toggle('warn', eff.fellBack);
+  $('#modelLabel').innerHTML = esc(parts.join(' - ')) + (adv ? ` <small>+${adv.split(` ${GL.dot} `).length}</small>` : '');
+  const instrChanged = !!S.current && curInstr() !== '__recorded';
+  $('#modelBtn').title = (eff.fellBack ? `${prettyModel(eff.pref)} isn't available; using ${prettyModel(eff.use)}. ` : '') + `Model, effort and instructions${instrChanged ? ' (instructions changed for this session: used from the next reply)' : ''}` + (adv ? '. Advanced: ' + adv : '');
+  $('#modelBtn').classList.toggle('warn', eff.fellBack || instrChanged);
   $('#permLabel').textContent = permLabel();
-  $('#permBtn').classList.toggle('danger', (CFG.perm || S.catalog?.permissionMode) === 'bypassPermissions');
+  $('#modelBtn').classList.toggle('danger', (curPerm() || S.catalog?.permissionMode) === 'bypassPermissions');
   syncInstr(); syncFolder(); validateSend();
 }
 
 // ---------- settings sent with each turn / terminal ----------
 function settingsBody() {
   const b = {};
+  const pv = PROV(), pcap = pv.capabilities || {};
+  if (!S.current) b.provider = pv.id; // a session keeps the provider it started with
   const m = selModel(); if (m) b.model = m;
-  if (CFG.perm) b.permissionMode = CFG.perm;
-  if (CFG.effort) b.effort = CFG.effort;
+  if (curPerm()) b.permissionMode = curPerm();
+  if (CFG.effort && pcap.effort) b.effort = CFG.effort;
+  const insOk = pcap.instructions || pcap.customInstructions;
+  if (insOk) { const ins = instrBody(); if (ins) b.instructions = ins; }
+  if (insOk && CFG.append.trim() && (!S.current || curInstr() !== '__recorded')) b.appendSystemPrompt = CFG.append.trim();
+  if (!pcap.advancedFlags) return b; // the rest are Claude Code's own options
   if (CFG.fast) b.fast = CFG.fast === 'on';
   if (CFG.outputStyle) b.outputStyle = CFG.outputStyle;
+  b.thinkingSummaries = CFG.thinkingSummaries !== false;
+  b.subagentText = CFG.subagentText !== false;
   if (CFG.agent) b.agent = CFG.agent;
   if (CFG.fallback.length) b.fallbackModel = CFG.fallback.join(',');
   if (CFG.budget) b.maxBudgetUsd = Number(CFG.budget);
-  const ins = instrBody(); if (ins) b.instructions = ins;
-  if (CFG.append.trim() && (!S.current || curInstr() !== '__recorded')) b.appendSystemPrompt = CFG.append.trim();
   const env = {};
   for (const line of CFG.env.split('\n')) { const i = line.indexOf('='); if (i > 0) env[line.slice(0, i).trim()] = line.slice(i + 1); }
   if (Object.keys(env).length) b.env = env;
@@ -1219,7 +1995,7 @@ function previewArgs() {
 function openAdvanced() {
   $('#advModal').classList.add('on');
   renderAdvanced();
-  if (!S.flags) getJSON('/api/flags').then(f => { S.flags = f; renderAdvanced(); }).catch(() => {});
+  if (!S.flags) getJSON(pq('/api/flags')).then(f => { S.flags = f; renderAdvanced(); }).catch(() => {});
   loadPrompts().then(renderAdvanced);
   if (!S.models) loadModels();
 }
@@ -1335,29 +2111,41 @@ $('#advBody').addEventListener('dragend', () => { dragFrom = null; $$('#fbList .
 $('#advReset').onclick = () => { Object.assign(CFG, { customModel: '', outputStyle: '', agent: '', fallback: [], budget: '', env: '', flags: {} }); saveCfg(); syncPills(); renderAdvanced(); };
 $$('.modal').forEach(m => m.addEventListener('click', e => { if (e.target === m || e.target.closest('[data-close]')) m.classList.remove('on'); }));
 
-// ---------- Claude Code settings (~/.claude/settings.json) ----------
-async function openSettings() {
+// ---------- settings: providers, then Prompter's own ----------
+async function openSettings(openProvider) {
   $('#setModal').classList.add('on');
-  try { S.prefs = await getJSON('/api/prefs'); } catch {}
   $('#setBody').innerHTML = '<div class="note" style="padding-top:12px">Loading...</div>';
-  try { S.settings = await getJSON('/api/settings'); } catch (e) { $('#setBody').innerHTML = `<div class="errbox">${esc(e.message)}</div>`; return; }
-  if (!S.models) await loadModels();
+  try { S.prefs = await getJSON('/api/prefs'); } catch {}
+  await ProvidersUI.load();
+  if (typeof openProvider === 'string') { ProvidersUI.open(openProvider); if (openProvider === 'claude') loadClaudeSettings().then(() => { if ($('#provSection')) renderSettings(); }); }
   renderSettings();
 }
-function renderSettings() {
-  const st = S.settings, j = st.json || {}, cat = S.catalog || {};
-  const def = S.models?.defaultModel;
+// Claude Code's own settings (shown inside its provider card): its settings.json, model list and
+// catalog, whichever provider the message bar is on.
+async function loadClaudeSettings(force) {
+  if (S.claude && !force) return S.claude;
+  const get = p => getJSON(p).catch(() => null);
+  const [settings, models, catalog] = await Promise.all([get('/api/settings?provider=claude'), get('/api/models?provider=claude'), get('/api/catalog?provider=claude')]);
+  if (settings) S.settings = settings;
+  S.claude = { models, catalog };
+  return S.claude;
+}
+function claudeSettingsHtml() {
+  const st = S.settings, c = S.claude;
+  if (!st || !c) return '<div class="note">Loading Claude Code settings...</div>';
+  const j = st.json || {}, cat = c.catalog || {}, list = c.models?.models || [];
+  const def = c.models?.defaultModel;
   const sel = (key, val, opts) => `<select class="fi" data-set="${key}">${opts.map(([v, t]) => `<option value="${esc(v)}" ${String(val ?? '') === v ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
   const modelOpts = [['', `CLI default${def ? ` (${(def.description || '').split(` ${GL.dot} `)[0] || def.displayName})` : ''}`]];
-  for (const m of allModels()) { modelOpts.push([m.id, `${m.label} ${GL.dot} ${m.id}`]); if (m.has1m) modelOpts.push([m.id + '[1m]', `${m.label} 1M ${GL.dot} ${m.id}[1m]`]); }
+  for (const m of list) { modelOpts.push([m.id, `${m.label} ${GL.dot} ${m.id}`]); if (m.has1m) modelOpts.push([m.id + '[1m]', `${m.label} 1M ${GL.dot} ${m.id}[1m]`]); }
   for (const a of ['opus', 'sonnet', 'haiku', 'fable']) modelOpts.push([a, `${a} (always latest)`]);
   if (j.model && !modelOpts.some(o => o[0] === j.model)) modelOpts.push([j.model, j.model]);
   const modes = [['', 'Ask (CLI default)'], ['acceptEdits', 'Accept edits'], ['plan', 'Plan'], ['auto', 'Auto'], ['dontAsk', 'Don\'t ask'], ['bypassPermissions', 'Bypass permissions']];
-  const styles = [['', 'default'], ...(cat.outputStyles || []).filter(s => s !== 'default').map(s => [s, s])];
-  const a = S.auth?.json;
-  $('#setBody').innerHTML = `
-    <section><h4>Account</h4><div class="acctrow"><div><b>${esc(a?.email || 'Not signed in')}</b><div class="note">${esc([cat.subscriptionType, a?.authMethod, a?.loginExpiresAt ? 'login valid until ' + new Date(a.loginExpiresAt).toLocaleDateString() : ''].filter(Boolean).join(` ${GL.dot} `))}</div></div><span class="sp"></span><button class="pill" data-acct="login">${icon('login')}Sign in / switch</button><button class="pill" data-acct="logout">${icon('logout')}Sign out</button></div></section>
-    <section><h4>Claude Code defaults <span>saved to ${esc(tilde(st.path))}, used by the CLI, desktop app and Prompter</span></h4>
+  const styles = [['', 'default'], ...(cat.outputStyles || []).filter(x => x !== 'default').map(x => [x, x])];
+  const { plan, ws, at } = usageWindows();
+  const usage = ws.length ? `<div class="psub">Plan usage <span>${at ? 'updated ' + ago(at) + (ago(at) === 'now' ? '' : ' ago') : ''}</span></div><div class="pusage">${ws.map(w => limitRow(w, plan && w.usdPerPercent ? `${GL.approx}${money(w.usdPerPercent)} of API-priced use per 1%` : '')).join('')}</div>` : '';
+  return `${usage}
+    <div class="psub">Defaults <span>saved to ${esc(tilde(st.path))}, used by the CLI, desktop app and Prompter</span></div>
       <div class="sgrid">
         <label>Default model</label>${sel('model', j.model, modelOpts)}
         <label>Default permission mode</label>${sel('permissions.defaultMode', j.permissions?.defaultMode, modes)}
@@ -1365,25 +2153,43 @@ function renderSettings() {
         <label>Fast mode</label>${sel('fastMode', j.fastMode == null ? '' : String(j.fastMode), [['', 'Not set'], ['true', 'On'], ['false', 'Off']])}
         <label>Theme</label>${sel('theme', j.theme, [['', 'Not set'], ['auto', 'auto'], ['dark', 'dark'], ['light', 'light'], ...(j.theme && !['auto', 'dark', 'light'].includes(j.theme) ? [[j.theme, j.theme]] : [])])}
       </div>
-      ${j.model ? `<div class="note ${S.models?.settingsModelOffered === false ? 'warn' : ''}" style="margin-top:8px">Your settings pick <code>${esc(j.model)}</code> as the default model${S.models?.settingsModelOffered === false ? ', which your account doesn\'t offer. The CLI lists it only because of this setting' : ''}. Choose "CLI default" or a model your account has.</div>` : ''}
-    </section>
-    <section><h4>settings.json <span>full file; a backup of the previous version is kept next to it as settings.json.prompter-backup</span></h4><textarea class="fi mono" id="setText" data-ctx-field="settingsText" rows="16" spellcheck="false">${esc(st.text)}</textarea>
-      <div style="display:flex;gap:8px;margin-top:8px;align-items:center"><span class="note" id="setMsg"></span><span class="sp"></span><button class="linkbtn" id="setRevert">Revert</button><button class="pill" id="setSave">Save file</button></div></section>
+      ${j.model ? `<div class="note ${c.models?.settingsModelOffered === false ? 'warn' : ''}" style="margin-top:8px">Your settings pick <code>${esc(j.model)}</code> as the default model${c.models?.settingsModelOffered === false ? ', which your account doesn\'t offer. The CLI lists it only because of this setting' : ''}. Choose "CLI default" or a model your account has.</div>` : ''}
+    <div class="psub">settings.json <span>full file; a backup of the previous version is kept next to it as settings.json.prompter-backup</span></div><textarea class="fi mono" id="setText" data-ctx-field="settingsText" rows="14" spellcheck="false">${esc(st.text)}</textarea>
+      <div style="display:flex;gap:8px;margin-top:8px;align-items:center"><span class="note" id="setMsg"></span><span class="sp"></span><button class="linkbtn" id="setRevert">Revert</button><button class="pill" id="setSave">Save file</button></div>`;
+}
+// A provider was turned on or off, or its settings changed (providers.js): the providers that are
+// on, the default and their models may all differ now.
+window.providersChanged = async (id, o = {}) => {
+  const was = provId(); // before the default changes under it
+  try { APP = await getJSON('/api/app'); } catch {}
+  // "Use for new sessions": the new-session screen follows the default again.
+  if (o.newDefault) { CFG.provOpts = CFG.provOpts || {}; if (!S.current) CFG.provOpts[was] = Object.fromEntries(OPT_KEYS.map(k => [k, CFG[k]])); CFG.provider = ''; if (CFG.runOpts?.__new) CFG.runOpts.__new.provider = ''; saveCfg(); }
+  for (const k of Object.keys(CFG.provOpts || {})) if (!APP.providers.some(p => p.id === k)) delete CFG.provOpts[k];
+  if (!syncProvider()) { applyProvider(); loadModels(); loadCatalog(); loadAuth(); }
+  loadSessions(); syncPills(); renderSetup();
+};
+function renderSettings() {
+  $('#setBody').innerHTML = `
+    ${ProvidersUI.html()}
     <section><h4>Prompter</h4>
       <div class="sgrid" style="margin-bottom:10px"><label>Theme</label>${themePicker()}
         <label>Mode</label><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><div class="seg" id="modeSeg" style="width:240px">${[['system', 'System'], ['dark', 'Dark'], ['light', 'Light']].map(([v, t]) => `<button data-modepick="${v}">${t}</button>`).join('')}</div><span class="note" id="modeNote"></span></div>
         <label>Cache warning shows</label><select class="fi" id="cacheWarn" style="max-width:340px">${[['both', '% of plan limit with $ in brackets'], ['pct', '% of plan limit only'], ['usd', '$ (API prices) only'], ['off', 'Off (no warning)']].map(([v, t]) => `<option value="${v}" ${warnMode() === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
         <label>Conversation cost shows</label><select class="fi" id="costShow" style="max-width:340px">${[['both', '% of plan limit ($)'], ['pct', '% only'], ['usd', '$ only'], ['off', 'Hidden']].map(([v, t]) => `<option value="${v}" ${costMode() === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
+        <label>Thought process</label><select class="fi" id="thinkingOpen" style="max-width:340px"><option value="open" ${CFG.thinkingOpen !== false ? 'selected' : ''}>Expanded by default</option><option value="closed" ${CFG.thinkingOpen === false ? 'selected' : ''}>Collapsed by default</option></select>
+        <label>Thinking text</label><select class="fi" id="thinkingSummaries" style="max-width:340px"><option value="on" ${CFG.thinkingSummaries !== false ? 'selected' : ''}>Show the model's thinking (summaries)</option><option value="off" ${CFG.thinkingSummaries === false ? 'selected' : ''}>Don't request it</option></select>
+        <label>Subagents</label><select class="fi" id="subagentText" style="max-width:340px"><option value="on" ${CFG.subagentText !== false ? 'selected' : ''}>Show what subagents write and do</option><option value="off" ${CFG.subagentText === false ? 'selected' : ''}>Only their final result</option></select>
         <label>Ask before sending when over</label><div style="display:flex;gap:8px;align-items:center"><input class="fi" id="confirmTokens" type="number" min="0" step="10000" style="width:130px" value="${esc(confirmThreshold())}"><span class="note">uncached tokens (0 = never ask)</span></div></div>
       <div class="sgrid" style="margin-bottom:10px"><label>Terminal folder trust</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="autoTrust" ${S.prefs?.autoTrust !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Treat folders you open from Prompter as trusted, so the terminal doesn't ask again<br><span class="note">Same as answering "Yes, I trust this folder" in the CLI. Chat already runs there without asking.</span></span></label></div>
       <div class="sgrid" style="margin-bottom:10px"><label>Built-in tools</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="mcpServer" ${S.prefs?.mcpServer !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Give sessions Prompter's tools: browser pane, terminal pane and notifications<br><span class="note">Added to every chat turn and Terminal view as the MCP server "prompter", next to your own MCP servers. Applies to turns started after the change.</span></span></label></div>
+      <div class="sgrid" style="margin-bottom:10px"><label>Other providers' agents</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="agentDelegation" ${S.prefs?.agentDelegation !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Let sessions hand work to agents of the other providers that are on<br><span class="note">When you ask for it ("have Codex review this") or another model suits a task better, a session can start an agent of another provider (agent_run tool). It works in the same folder, never with full access, shows up as its own session, and uses that provider's quota or credit. Needs Built-in tools.</span></span></label></div>
       <div class="sgrid" style="margin-bottom:10px"><label>Window control</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="agentWindowControl" ${S.prefs?.agentWindowControl === true ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Let session agents control the Prompter window<br><span class="note">Lets sessions click, type, press keys, navigate and reload in this window (app_* tools), never inside a terminal. Off: only MCP clients you connect with the command below can. Every action shows a notice.</span></span></label></div>
       <div class="sgrid" style="margin-bottom:10px"><label>MCP command</label><div id="mcpInfo" class="note">Loading...</div></div>
-      <div class="sgrid" style="margin-bottom:10px"><label>Unpin sessions after</label><div style="display:flex;gap:8px;align-items:center"><input class="fi" id="unpinHours" type="number" min="0" step="1" style="width:110px" value="${esc(S.prefs?.unpinAfterHours ?? 24)}"><span class="note">hours without activity (0 = never)</span></div></div>
       ${window.Resize ? Resize.settingsRow() : ''}
-      <div class="acctrow"><div class="note">Prompter's own state (pins, archive, model checks, usage) is in ${esc(APP ? tilde(APP.paths.state) : 'state.json')}. Run options live in this window.</div><span class="sp"></span><button class="pill" id="setRecheck">${icon('refresh')}Check model access</button></div></section>
+      <div class="acctrow"><div class="note">Prompter's own state (pins, archive, model checks, usage) is in ${esc(APP ? tilde(APP.paths.state) : 'state.json')}. Run options live in this window.</div></div></section>
     ${BRIDGE?.updates ? '<section id="updSection"></section>' : ''}`;
   if (window.renderUpdatesSection) window.renderUpdatesSection();
+  ProvidersUI.afterRender();
   syncAppearanceUI();
   renderMcpInfo();
 }
@@ -1434,12 +2240,15 @@ async function saveSetting(key, raw) {
   let v = raw;
   if (key === 'fastMode') v = raw === '' ? null : raw === 'true';
   if (v === '') v = null;
-  try { const r = await postJSON('/api/settings', { set: { [key]: v } }); S.settings.text = r.text; S.settings.json = JSON.parse(r.text); toast('Saved to settings.json'); }
+  try { const r = await postJSON('/api/settings?provider=claude', { set: { [key]: v } }); S.settings.text = r.text; S.settings.json = JSON.parse(r.text); toast('Saved to settings.json'); }
   catch (e) { toast(e.message); }
+  await loadClaudeSettings(true);
   renderSettings();
-  loadCatalog(true); loadModels();
+  if (provId() === 'claude') { loadCatalog(true); loadModels(); }
 }
 $('#setModal').addEventListener('change', async e => {
+  if (e.target.id === 'thinkingOpen') { setThinkingDefault(e.target.value === 'open'); return; }
+  if (e.target.id === 'thinkingSummaries' || e.target.id === 'subagentText') { CFG[e.target.id] = e.target.value === 'on'; saveCfg(); toast('Applies from the next reply'); return; }
   if (e.target.id === 'cacheWarn' || e.target.id === 'confirmTokens' || e.target.id === 'costShow') {
     const body = e.target.id === 'cacheWarn' ? { cacheWarn: e.target.value } : e.target.id === 'costShow' ? { costShow: e.target.value } : { confirmAboveTokens: Number(e.target.value) };
     try { S.prefs = await postJSON('/api/prefs', body); toast('Saved'); updateCache(); renderCost(); } catch (err) { toast(err.message); }
@@ -1452,6 +2261,11 @@ $('#setModal').addEventListener('change', async e => {
   }
   if (e.target.id === 'mcpServer') {
     try { S.prefs = await postJSON('/api/prefs', { mcpServer: e.target.checked }); toast(S.prefs.mcpServer ? 'Sessions get Prompter\'s built-in tools' : 'Built-in tools are off for new turns'); renderMcpInfo(); }
+    catch (err) { toast(err.message); }
+    return;
+  }
+  if (e.target.id === 'agentDelegation') {
+    try { S.prefs = await postJSON('/api/prefs', { agentDelegation: e.target.checked }); toast(S.prefs.agentDelegation ? 'Sessions can hand work to other providers' : 'Sessions keep to their own provider'); }
     catch (err) { toast(err.message); }
     return;
   }
@@ -1472,12 +2286,10 @@ $('#setModal').addEventListener('click', async e => {
   if (pick) { saveAppearance({ theme: pick.dataset.pick }); return; }
   const mode = e.target.closest('#modeSeg [data-modepick]');
   if (mode && !mode.disabled) { saveAppearance({ mode: mode.dataset.modepick }); return; }
-  const acct = e.target.closest('[data-acct]');
-  if (acct) { $('#setModal').classList.remove('on'); if (acct.dataset.acct === 'login') openTerminal({ kind: 'login', label: 'claude auth login' }); else confirmDialog(CMSignOutConfirm()).then(ok => { if (ok) openTerminal({ kind: 'logout', label: `${PROV().cliName} auth logout` }); }); return; }
   if (e.target.closest('#setRevert')) { $('#setText').value = S.settings.text; $('#setMsg').textContent = 'Reverted'; return; }
   if (e.target.closest('#setRecheck')) { loadModels({ recheck: true }); toast('Checking models in the background'); return; }
   if (e.target.closest('#setSave')) {
-    try { const r = await postJSON('/api/settings', { text: $('#setText').value }); S.settings.text = r.text; S.settings.json = JSON.parse(r.text); toast('settings.json saved'); renderSettings(); loadCatalog(true); loadModels(); }
+    try { const r = await postJSON('/api/settings?provider=claude', { text: $('#setText').value }); S.settings.text = r.text; S.settings.json = JSON.parse(r.text); toast('settings.json saved'); await loadClaudeSettings(true); renderSettings(); if (provId() === 'claude') { loadCatalog(true); loadModels(); } }
     catch (err) { $('#setMsg').textContent = err.message; $('#setMsg').className = 'note warn'; }
   }
 });
@@ -1509,17 +2321,34 @@ async function showPrompt(id) {
 // ---------- context usage ----------
 // Context categories use the theme's chart tokens (app.css --cat-*), so they follow light/dark.
 const CAT_COLORS = Object.fromEntries(['system_prompt', 'system_tools', 'system_tools_deferred', 'custom_agents', 'memory_files', 'skills', 'messages', 'mcp_tools', 'autocompact_buffer'].map(k => [k, `var(--cat-${k.replace(/_/g, '-')})`]));
+// The context window of the session's model: the model list knows it (from the CLI), "[1m]"
+// variants are 1M. Used for the context % until the CLI's own /context figure arrives.
+function sessionWindow() {
+  const id = S.runModel || S.meta?.model || '';
+  const m = findModel(id);
+  if (/\[1m\]$/i.test(id)) return m?.window1m || 1000000;
+  return m?.contextWindow || null;
+}
+// One control for both: a pie filling with the context used, the context %, and this
+// conversation's cost (plan % with $). Its menu shows the context breakdown and the cost table.
 function setCtx(c) {
+  if (c !== undefined) S.ctxShown = c;
+  c = S.ctxShown;
   const b = $('#ctxBtn');
-  if (!c || !S.current) { b.style.display = 'none'; return; }
+  const cost = S.current && S.cost && S.cost.total > 0 ? PLogic.costChip({ mode: costMode(), usd: S.cost.total, share: convShare(S.cost), billing: S.plan?.billing }) : null;
+  if (!S.current || (!c && !cost)) { b.style.display = 'none'; return; }
   b.style.display = '';
-  const pct = c.percentage ?? null;
-  b.innerHTML = `<span class="ring" style="--p:${pct ?? 0}"></span><span>${pct != null ? pct + '%' : fmtK(c.tokens)}</span>`;
-  b.title = pct != null ? `Context ${pct}% ${GL.dot} ${fmtK(c.tokens)} of ${fmtK(c.max)} tokens` : `${fmtK(c.tokens)} tokens in context`;
+  const max = c?.max || sessionWindow();
+  const pct = c ? (c.percentage ?? (max && c.tokens ? Math.min(100, Math.round(c.tokens / max * 100)) : null)) : null;
+  const parts = [];
+  if (c) parts.push(`<span class="ring" style="--p:${pct ?? 0}"></span><span>${pct != null ? pct + '%' : fmtK(c.tokens)}</span>`);
+  if (cost) parts.push(`<span class="cc">${esc(cost.text)}</span>`);
+  b.innerHTML = parts.join(c && cost ? '<span class="dot"></span>' : '');
+  b.title = [c ? (pct != null ? `Context ${pct}% ${GL.dot} ${fmtK(c.tokens)} of ${fmtK(max)} tokens${c.percentage == null ? ' (estimated until the CLI reports it)' : ''}` : `${fmtK(c.tokens)} tokens in context`) : '', cost ? cost.title : ''].filter(Boolean).join('\n');
   b.classList.toggle('hot', (pct || 0) >= 80);
 }
 async function loadContext(id, refresh) {
-  if (!id) return;
+  if (!id || !PROV().capabilities.contextUsage) return;
   try {
     const d = await getJSON(`/api/session/${id}/usage${refresh ? '?refresh' : ''}`);
     if (S.current !== id) return;
@@ -1531,18 +2360,19 @@ async function loadContext(id, refresh) {
 }
 RENDER.ctxMenu = () => {
   const m = $('#ctxMenu'), d = S.ctx;
-  if (!d?.context) { m.innerHTML = '<div class="note">Loading context details...</div>'; loadContext(S.current); return; }
+  const costPart = () => { if (!S.cost) return; const box = document.createElement('div'); box.className = 'ctxcost'; m.appendChild(box); RENDER.costMenu(box); };
+  if (!d?.context) {
+    const c = S.ctxShown, max = sessionWindow(), det = !!PROV().capabilities.contextUsage;
+    m.innerHTML = c ? `<div class="ph">Context <b>${max ? Math.round(c.tokens / max * 100) + '%' : fmtK(c.tokens)}</b><span>${fmtK(c.tokens)}${max ? ' of ' + fmtK(max) : ''} tokens${det ? ` ${GL.dot} details load when no reply is running` : ''}</span></div>` : `<div class="note">${det ? 'Loading context details...' : 'Context use appears after a reply.'}</div>`;
+    if (!S.runId && det) loadContext(S.current);
+    costPart(); return;
+  }
   const c = d.context, max = c.maxTokens || 1, cats = c.categories.filter(x => x.tokens > 0);
   let html = `<div class="ph">Context <b>${c.percentage}%</b><span>${fmtK(c.totalTokens)} of ${fmtK(c.maxTokens)} tokens</span></div><div class="stack">${cats.filter(x => x.kind !== 'free' && x.kind !== 'deferred').map(x => `<span style="width:${x.tokens / max * 100}%;background:${CAT_COLORS[x.id] || 'var(--muted)'}"></span>`).join('')}</div><table class="ctab">`;
   html += cats.map(x => `<tr class="${x.kind}"><td><i style="background:${CAT_COLORS[x.id] || 'transparent'}"></i>${esc(x.name)}</td><td>${fmtK(x.tokens)}</td><td>${(x.tokens / max * 100).toFixed(1)}%</td></tr>`).join('') + '</table>';
-  const s = d.usage?.session;
-  if (s) {
-    html += `<div class="ph" style="margin-top:12px">This session<span>${money(s.total_cost_usd)} API-equivalent</span></div><table class="ctab">`;
-    for (const [model, u] of Object.entries(s.model_usage || {})) html += `<tr><td><code>${esc(model)}</code></td><td>${fmtK((u.inputTokens || 0) + (u.cacheReadInputTokens || 0) + (u.cacheCreationInputTokens || 0))} in ${GL.dot} ${fmtK(u.outputTokens)} out</td><td>${money(u.costUSD)}</td></tr>`;
-    html += '</table>';
-  }
   html += `<div style="display:flex;margin-top:10px"><button class="linkbtn" id="ctxRefresh">Refresh</button><span class="sp"></span><span class="note">from the CLI's /context</span></div>`;
   m.innerHTML = html;
+  costPart();
   $('#ctxRefresh').onclick = () => { m.innerHTML = '<div class="note">Refreshing...</div>'; loadContext(S.current, true); };
 };
 
@@ -1557,16 +2387,12 @@ function convShare(c) {
   return PLogic.planShare(p.limits, costUsdByModel(c));
 }
 function renderCost() {
-  const b = $('#costBtn'), c = S.cost;
-  const chip = S.current && c && c.total > 0 ? PLogic.costChip({ mode: costMode(), usd: c.total, share: convShare(c), billing: S.plan?.billing }) : null;
-  if (!chip) { b.style.display = 'none'; b.innerHTML = ''; if (menuOpen('costMenu')) closeMenus(); return; }
-  b.style.display = '';
-  b.innerHTML = `<span>${esc(chip.text)}</span>`;
-  b.title = chip.title;
-  if (menuOpen('costMenu')) RENDER.costMenu();
+  $('#costBtn').style.display = 'none';
+  setCtx();
+  if (menuOpen('ctxMenu')) RENDER.ctxMenu();
 }
-RENDER.costMenu = () => {
-  const c = S.cost, m = $('#costMenu');
+RENDER.costMenu = (target) => {
+  const c = S.cost, m = target || $('#costMenu');
   if (!c) { m.innerHTML = '<div class="note">No cost data.</div>'; return; }
   const share = convShare(c), lim = share?.limit;
   const rowPct = (model, usd) => {
@@ -1594,6 +2420,7 @@ RENDER.costMenu = () => {
 // Price ratios vs a cache read: 1h write = 2x base input = 20x a read; 5m write = 1.25x = 12.5x.
 function cacheState() {
   const m = S.meta;
+  if (!PROV().capabilities.costs) return null; // prompt-cache pricing is only known for Claude Code
   if (!S.current || !m?.lastApiAt || !m.contextTokens) return null;
   const ttl = m.cacheTtlMs || 300e3, age = Date.now() - m.lastApiAt;
   const sel = selModel(), mm = sel ? modelMeta(sel) : null;
@@ -1716,9 +2543,9 @@ function routeToTerminal(text) {
 function setBusy(b) {
   document.body.classList.toggle('busy', b);
   clearInterval(S.timer);
-  if (b) { S.startedAt = Date.now(); S.timer = setInterval(() => { const w = $('#workText'); if (w) w.textContent = `Working... ${Math.round((Date.now() - S.startedAt) / 1000)}s`; }, 1000); }
+  if (b) { resetTokens(); S.startedAt = Date.now(); S.verb = spinnerVerb(); S.work = 'Thinking'; S.timer = setInterval(renderWork, 1000); }
   else hideWorking();
-  updateCache();
+  updateCache(); validateSend(); renderQueue();
 }
 function closeStream() { if (S.es) { S.es.close(); S.es = null; } S.runId = null; }
 function attachRun(runId, fromHistory) {
@@ -1732,25 +2559,34 @@ function attachRun(runId, fromHistory) {
       case 'replayed': S.replaying = false; return;
       case 'init':
         S.runModel = ev.model;
-        if (!S.current && ev.sessionId) { S.current = ev.sessionId; S.cwd = ev.cwd; CFG.lastSession = ev.sessionId; saveCfg(); loadSessions(); syncPills(); }
+        if (!S.current && ev.sessionId) { S.pendingProv = provId(); S.current = ev.sessionId; S.cwd = ev.cwd; CFG.lastSession = ev.sessionId; stashRunOpts(); saveCfg(); loadSessions(); syncPills(); flushEarlyQueue(); }
         return;
       case 'delta': onDelta(ev); return;
+      case 'sub': addSubagentMessage(ev); return;
       case 'ratelimit': S.limits = ev.info; renderLimits(); return;
       case 'assistant': case 'user': { const w = $('#working'); addMessage(ev); if (w && !S.replaying) thread().appendChild(w); scrollDown(); return; }
       case 'result': {
-        closeAssistant(); hideWorking();
+        const empty = closeAssistant() === false; hideWorking();
         if (S.replaying) return;
-        if (ev.isError) { thread().insertAdjacentHTML('beforeend', `<div class="errbox">${esc(ev.result || ev.subtype || 'Error')}</div>`); checkModelError(ev.result); }
-        setTurnMeta(`${esc(prettyModel(S.runModel || ''))}${ev.durationMs ? ` ${GL.dot} ${(ev.durationMs / 1000).toFixed(1)}s` : ''}${ev.cost != null ? ` ${GL.dot} ${money(ev.cost)}` : ''}`);
+        if (ev.isError && (ev.interrupted || S.stopIntent)) {
+          // Stopped on purpose (Stop, Ctrl+C, Send now): a quiet line, not an error.
+          const why = S.stopIntent === 'sendnow' ? 'Stopped to send your queued message' : 'Stopped';
+          thread().insertAdjacentHTML('beforeend', `<div class="sysnote"><span class="dot"></span><span class="st">${why}</span></div>`);
+        } else if (ev.isError) { thread().insertAdjacentHTML('beforeend', `<div class="errbox">${esc(ev.result || ev.subtype || 'Error')}</div>`); checkModelError(ev.result); }
+        if (!empty) { const b = lastBubble(); if (b && ev.durationMs) b.dataset.dur = ev.durationMs; setTurnMeta(b ? turnFootHtml(b) : esc(exactModel(S.runModel))); }
         scrollDown(); return;
       }
-      case 'error': thread().insertAdjacentHTML('beforeend', `<div class="errbox">${esc(ev.text)}</div>`); scrollDown(); checkModelError(ev.text); return;
+      case 'error': if (S.stopIntent) return; thread().insertAdjacentHTML('beforeend', `<div class="errbox">${esc(ev.text)}</div>`); scrollDown(); checkModelError(ev.text); return;
       case 'end':
         es.close(); S.es = null; S.runId = null; S.replaying = false; S.live = null;
+        S.stopIntent = null;
         $$('#thread .pending').forEach(p => p.remove()); $$('#thread .caret').forEach(c => c.classList.remove('caret'));
         setBusy(false); closeAssistant();
         if (ev.sessionId) S.current = ev.sessionId;
         afterTurn();
+        // The back end started this session's next queued message: follow it here.
+        if (ev.next && ev.sessionId && S.current === ev.sessionId) followRun(ev.next);
+        else loadQueue();
         if (document.hidden) { try { if (Notification.permission === 'granted') new Notification('Prompter', { body: 'Reply finished: ' + (S.meta?.title || 'session'), icon: '/icon.svg' }); } catch {} }
         return;
     }
@@ -1761,28 +2597,44 @@ async function afterTurn() {
   await loadSessions();
   const m = S.sessions.find(x => x.id === S.current);
   if (m) { S.meta = m; S.cwd = m.cwd; document.title = `${m.title} ${GL.dot} Prompter`; }
+  if (m && m.contextTokens && !S.ctx?.context) setCtx({ tokens: m.contextTokens });
   markSeen(S.current);
   loadPrintCmds(); loadLimits(); updateCache(); syncPills();
   setTimeout(() => loadContext(S.current, true), 300);
   const id = S.current; // a late answer must not land on a session opened meanwhile
-  if (id) getJSON(`/api/session/${id}/cost`).then(c => { if (S.current !== id) return; S.cost = c; renderCost(); }).catch(() => {});
+  if (id) getJSON(`/api/session/${id}/cost`).then(c => { if (S.current !== id) return; S.cost = c; S.costMap = c?.perReply || S.costMap; renderCost(); refreshTurnFoot(); }).catch(() => {});
 }
 // If a reply fails because the model isn't available, remember it so the next reply falls back.
 async function checkModelError(text) {
   const t = String(text || '');
   if (!S.lastRequested || !/model/i.test(t) || !/not (available|found|supported|allowed)|unavailable|does not exist|no access|access to|invalid model|not enabled/i.test(t)) return;
-  try { await postJSON('/api/models/mark', { id: S.lastRequested, error: t.slice(0, 200) }); } catch { return; }
+  try { await postJSON(pq('/api/models/mark'), { id: S.lastRequested, error: t.slice(0, 200) }); } catch { return; }
   await loadModels();
   const e = effectiveModel();
   if (e.fellBack) toast(`${prettyModel(e.pref)} isn't available; next reply uses ${prettyModel(e.use)}`);
 }
-function validateSend() { $('#sendBtn').disabled = !$('#input').value.trim() || (!S.current && !CFG.newCwd); }
+function validateSend() {
+  $('#sendBtn').disabled = !$('#input').value.trim() || (!S.current && !CFG.newCwd) || ATT.list.some(a => !a.path);
+  $('#sendBtn').title = S.runId ? 'Queue: sends when the current reply finishes (Enter). Ctrl+X sends now' : 'Send (Enter)';
+}
 async function send() {
-  const text = $('#input').value;
-  if (!text.trim() || S.runId) return;
+  if (ATT.list.some(a => !a.path)) { toast('Still adding attachments...'); return; }
+  const text = withAttachments($('#input').value);
+  if (!text.trim()) return;
   if (!S.current && !CFG.newCwd) { toggleMenu('folderMenu', true); return; }
+  // While a reply is running, the message waits in the queue and goes out when the turn ends.
+  if (S.runId) {
+    remember(text); S.hist = null; S.cleared = null; S.lastTyped = { text: '', att: [] };
+    $('#input').value = ''; clearAttachments(); autosize(); validateSend(); dropDraft();
+    enqueue(text);
+    return;
+  }
   if (S.current && !confirmSend()) return;
-  if (routeToTerminal(text)) { $('#input').value = ''; autosize(); validateSend(); return; }
+  if (routeToTerminal(text)) { $('#input').value = ''; clearAttachments(); autosize(); validateSend(); return; }
+  if (await dispatch(text)) { remember(text); S.hist = null; S.cleared = null; S.lastTyped = { text: '', att: [] }; $('#input').value = ''; clearAttachments(); autosize(); validateSend(); dropDraft(); }
+}
+// Start a turn with this text; false if the back end refused it (the text stays where it was).
+async function dispatch(text) {
   const body = { text, ...settingsBody() };
   if (S.current) { body.sessionId = S.current; body.cwd = S.cwd; } else body.cwd = CFG.newCwd;
   try { if (Notification.permission === 'default') Notification.requestPermission(); } catch {}
@@ -1791,18 +2643,475 @@ async function send() {
   S.lastArgs = data.args;
   S.lastRequested = body.model || S.models?.settingsModel || null;
   if (S.current) { CFG.instrApplied[S.current] = curInstr(); saveCfg(); }
-  $('#input').value = ''; autosize(); validateSend();
   if (!S.current) { document.body.classList.remove('home'); thread().innerHTML = ''; }
   closeAssistant(); thread().appendChild(userBubble(text)); scrollDown(true);
   attachRun(data.runId, false);
+  return true;
 }
+// ---------- queued messages: typed while a reply runs, sent one per turn in order ----------
+// The queue lives in the back end (src/server/queue.js), so it keeps going when another chat is
+// open. A message typed before a new session has its id waits here until the id arrives.
+S.queueItems = []; S.earlyQueue = [];
+async function enqueue(text, now = false) {
+  const body = { text, ...settingsBody(), cwd: S.cwd };
+  if (!S.current) { S.earlyQueue.push(body); renderQueue(); return; }
+  const sid = S.current;
+  try {
+    let r = await postJSON(`/api/queue/${sid}`, body);
+    // Send now: it goes to the front and the current reply stops; the queue then carries on.
+    if (now && !r.started && r.queued) { if (S.runId) S.stopIntent = 'sendnow'; r = await postJSON(`/api/queue/${sid}/now`, { id: r.queued }); }
+    if (S.current !== sid) return;
+    S.queueItems = r.items;
+    if (r.started) followRun(r.started); else renderQueue();
+  } catch (e) { toast(e.message); $('#input').value ||= text; autosize(); validateSend(); }
+}
+// Send right away, even while a reply runs (Ctrl+X with nothing selected): what's typed, or with
+// an empty box the next queued message. The current reply stops; the rest of the queue follows.
+function sendNow() {
+  if (!$('#input').value.trim() && !ATT.list.length) {
+    const q = (S.queueItems || [])[0];
+    if (q && S.current && S.runId) S.stopIntent = 'sendnow';
+    if (q && S.current) postJSON(`/api/queue/${S.current}/now`, { id: q.id }).then(r => { S.queueItems = r.items; if (r.started) followRun(r.started); else renderQueue(); }).catch(err => toast(err.message));
+    return;
+  }
+  if (!S.runId) { send(); return; }
+  if (ATT.list.some(a => !a.path)) { toast('Still adding attachments...'); return; }
+  const text = withAttachments($('#input').value);
+  if (!text.trim()) return;
+  remember(text); S.hist = null; S.cleared = null; S.lastTyped = { text: '', att: [] };
+  $('#input').value = ''; clearAttachments(); autosize(); validateSend(); dropDraft();
+  enqueue(text, true);
+}
+function flushEarlyQueue() {
+  const early = S.earlyQueue; S.earlyQueue = [];
+  for (const b of early) enqueue(b.text);
+}
+async function loadQueue() {
+  const sid = S.current;
+  if (!sid) { S.queueItems = []; renderQueue(); return; }
+  try { const r = await getJSON(`/api/queue/${sid}`); if (S.current === sid) { S.queueItems = r.items; renderQueue(); } } catch {}
+}
+// A turn the back end started for this session (queued message): show it and stream it.
+function followRun(started) {
+  closeAssistant(); thread().appendChild(userBubble(started.text)); scrollDown(true);
+  attachRun(started.runId, false);
+  loadQueue();
+}
+function renderQueue() {
+  const row = $('#queueRow');
+  const base = `Message ${PROV().assistantName}...  ( / for commands )`;
+  $('#input').placeholder = S.queueItems.length ? `${GL.up} takes back the last queued message  ${GL.dot}  ` + base : `${GL.up} prompt history  ${GL.dot}  ` + base;
+  const mine = [...S.queueItems.map(q => ({ id: q.id, text: q.text })), ...S.earlyQueue.map((b, i) => ({ id: 'e' + i, text: b.text, early: true }))];
+  row.classList.toggle('on', mine.length > 0);
+  row.innerHTML = mine.map(q => {
+    const { body, files } = splitAttachments(q.text);
+    const acts = q.early ? '' : `<button class="qb qnow" data-qa="now" title="Send now${S.runId ? ': stops the current reply and sends this next (Ctrl+X)' : ''}">Send now</button><button class="qb" data-qa="edit" title="Take back to edit (Up in an empty box)">${icon('edit')}</button><button class="qb" data-qa="del" title="Remove from queue">${icon('x')}</button>`;
+    return `<div class="qitem" data-q="${q.id}"><div class="qbubble" title="Queued: sends when the current reply finishes">${esc(body.trim())}${files.length ? `<div class="qf">${files.map(f => `<span>${icon(attIcon(f.kind))}${esc(f.label)}</span>`).join('')}</div>` : ''}</div><div class="qacts"><span class="qn">Queued</span>${acts}</div></div>`;
+  }).join('');
+}
+$('#queueRow').addEventListener('click', async e => {
+  const b = e.target.closest('[data-qa]'); if (!b || !S.current) return;
+  const id = Number(b.closest('[data-q]').dataset.q), sid = S.current;
+  try {
+    if (b.dataset.qa === 'edit') { unqueue(id); return; }
+    if (b.dataset.qa === 'del') {
+      const r = await postJSON(`/api/queue/${sid}/remove`, { id });
+      if (S.current !== sid) return;
+      S.queueItems = r.items; renderQueue();
+      return;
+    }
+    if (b.dataset.qa === 'now') {
+      if (S.runId) S.stopIntent = 'sendnow';
+      const r = await postJSON(`/api/queue/${sid}/now`, { id });
+      if (S.current !== sid) return;
+      S.queueItems = r.items;
+      if (r.started) followRun(r.started); else { renderQueue(); if (r.stopping) toast('Sending now'); }
+    }
+  } catch (err) { toast(err.message); }
+});
+// Put a message (with its <attachments> block) back into the composer as text plus chips.
+function loadComposer(text) {
+  clearAttachments();
+  const { body, files } = splitAttachments(text || '');
+  ATT.list = files.map(f => ({ kind: f.kind, label: f.label, name: f.name, path: f.path, url: null }));
+  const inp = $('#input'); inp.value = body; renderAttachments(); autosize(); validateSend();
+  inp.setSelectionRange(inp.value.length, inp.value.length);
+}
+
+// ---------- drafts: what's typed (and attached) in each session, kept across switches and restarts
+const DRAFT_KEY = 'prompter.drafts';
+const draftKey = () => S.current || '__new';
+let draftTimer = null;
+function saveDraftSoon() { clearTimeout(draftTimer); draftTimer = setTimeout(saveDraft, 250); }
+function saveDraft() {
+  clearTimeout(draftTimer);
+  const all = store.get(DRAFT_KEY, {}), k = draftKey(), text = $('#input').value;
+  const att = ATT.list.filter(a => a.path).map(a => ({ kind: a.kind, label: a.label, name: a.name, path: a.path }));
+  if (!text.trim() && !att.length) delete all[k]; else all[k] = { text, att, at: Date.now() };
+  // Old drafts go after 30 days.
+  for (const [key, d] of Object.entries(all)) if (!d || Date.now() - (d.at || 0) > 30 * 864e5) delete all[key];
+  store.set(DRAFT_KEY, all);
+}
+function restoreDraft() {
+  clearTimeout(draftTimer);
+  const d = store.get(DRAFT_KEY, {})[draftKey()];
+  clearAttachments();
+  $('#input').value = d ? d.text || '' : '';
+  if (d && Array.isArray(d.att)) ATT.list = d.att.map(a => ({ ...a, url: null }));
+  renderAttachments(); autosize(); validateSend();
+}
+function dropDraft() { const all = store.get(DRAFT_KEY, {}); delete all[draftKey()]; store.set(DRAFT_KEY, all); }
+window.addEventListener('beforeunload', () => saveDraft());
+
+// ---------- taking a queued message back ----------
+// Up in an empty message box (or the Edit button) takes a queued message out of the queue and
+// puts it back in the box as an ordinary unsent message; nothing is sent until Enter.
+async function unqueue(id) {
+  const sid = S.current; if (!sid) return;
+  try {
+    const r = await postJSON(`/api/queue/${sid}/remove`, { id });
+    if (S.current !== sid) return;
+    S.queueItems = r.items; renderQueue();
+    if (!r.item) { toast('That message was already sent'); return; }
+    const inp = $('#input'), had = inp.value.trim() ? inp.value : '';
+    const keep = ATT.list.slice();
+    loadComposer(r.item.text);
+    if (had) { inp.value = had + '\n\n' + inp.value; ATT.list = [...keep, ...ATT.list]; renderAttachments(); autosize(); validateSend(); }
+    saveDraft(); inp.focus();
+  } catch (err) { toast(err.message); }
+}
+// ---------- prompt history (Up/Down) and restoring a cleared message ----------
+// Your last 100 sent prompts, across chats, newest last (localStorage). Up in an empty box (when
+// nothing is queued; queued messages come back first) shows the newest, Up again older ones;
+// Down goes newer and, past the newest, back to the empty box. Typing in a recalled prompt
+// makes it an ordinary message. Down in an empty box brings back what you last cleared.
+const HIST_KEY = 'prompter.history', HIST_MAX = 100;
+function remember(text) {
+  const t = String(text || ''); if (!t.trim()) return;
+  const h = store.get(HIST_KEY, []).filter(x => x !== t);
+  h.push(t); store.set(HIST_KEY, h.slice(-HIST_MAX));
+}
+function historyList() {
+  const h = store.get(HIST_KEY, []);
+  if (h.length) return h;
+  // Nothing recorded yet: this chat's own messages.
+  return $$('#thread > .msg.user').map(u => META.get(u)?.text).filter(Boolean).slice(-HIST_MAX);
+}
+function showHistory(i) {
+  const h = S.hist.list, inp = $('#input');
+  S.hist.i = i; S.hist.applying = true;
+  loadComposer(h[i]);
+  S.hist.applying = false; S.hist.shown = inp.value; S.lastTyped = { text: inp.value, att: ATT.list.slice() };
+  inp.setSelectionRange(0, 0); // so Up keeps walking back
+}
+function queueKey(e) {
+  const inp = $('#input'), items = S.queueItems || [];
+  const plain = !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey;
+  if (!plain || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return false;
+  const browsing = !!(S.hist && S.hist.shown === inp.value);
+  if (e.key === 'ArrowUp') {
+    if (!inp.value && items.length) { e.preventDefault(); unqueue(items[items.length - 1].id); return true; }
+    if (browsing ? inp.selectionStart !== 0 || inp.selectionEnd !== 0 : !!inp.value) return false;
+    const list = browsing ? S.hist.list : historyList();
+    const i = browsing ? S.hist.i - 1 : list.length - 1;
+    if (i < 0) { e.preventDefault(); return true; }
+    if (!browsing) S.hist = { list, i: list.length };
+    e.preventDefault(); showHistory(i); return true;
+  }
+  // ArrowDown
+  if (browsing) {
+    if (inp.selectionStart !== inp.value.length && inp.selectionStart !== 0) return false;
+    e.preventDefault();
+    if (S.hist.i + 1 < S.hist.list.length) showHistory(S.hist.i + 1);
+    else { S.hist = null; clearAttachments(); inp.value = ''; autosize(); validateSend(); }
+    return true;
+  }
+  if (!inp.value && S.cleared) {
+    e.preventDefault();
+    const c = S.cleared; S.cleared = null;
+    inp.value = c.text; ATT.list = c.att.slice(); renderAttachments(); autosize(); validateSend(); saveDraft();
+    S.lastTyped = { text: inp.value, att: ATT.list.slice() };
+    inp.setSelectionRange(inp.value.length, inp.value.length);
+    return true;
+  }
+  return false;
+}
+// What was in the box just before you emptied it (deleted it all, or Clear draft).
+S.lastTyped = { text: '', att: [] };
+function noteCleared() {
+  const v = $('#input').value;
+  if (!v && S.lastTyped.text.trim()) S.cleared = { text: S.lastTyped.text, att: S.lastTyped.att };
+  if (S.hist && S.hist.shown !== v) S.hist = null; // edited a recalled prompt: it's a new message now
+  S.lastTyped = { text: v, att: ATT.list.slice() };
+}
+// ---------- lists in the message box ----------
+// On a line that starts a list ("1. ", "2) ", "a. ", "- ", "* ", or a bullet), Enter continues it with
+// the next marker instead of sending; Enter on an empty item ends the list (the next Enter
+// sends). Tab / Shift+Tab indent and outdent the item. Ctrl+Enter always sends.
+const LIST_RE = new RegExp(`^(\\s*)(?:(\\d{1,4})([.)])|([a-zA-Z])([.)])|([-*${GL.bullet}]))(\\s+)`);
+function nextMarker(m) {
+  if (m[2]) return `${Number(m[2]) + 1}${m[3]}`;
+  if (m[4]) return `${String.fromCharCode(m[4].charCodeAt(0) + 1)}${m[5]}`;
+  return m[6];
+}
+function setInput(inp, value, caret) {
+  inp.value = value; inp.setSelectionRange(caret, caret);
+  inp.dispatchEvent(new Event('input')); // drafts, attachments, autosize, send button
+}
+function listKey(e) {
+  const inp = e.currentTarget, v = inp.value, a = inp.selectionStart, b = inp.selectionEnd;
+  if (e.isComposing || e.altKey || e.metaKey) return false;
+  if (e.key === 'Enter' && e.ctrlKey) { e.preventDefault(); send(); return true; }
+  if (e.ctrlKey) return false;
+  const ls = v.lastIndexOf('\n', a - 1) + 1, le = v.indexOf('\n', a), lineEnd = le < 0 ? v.length : le;
+  const line = v.slice(ls, lineEnd), m = line.match(LIST_RE);
+  if (!m) return false;
+  if (e.key === 'Tab') {
+    e.preventDefault();
+    const ind = '  ';
+    if (e.shiftKey) { if (!line.startsWith(ind) && !line.startsWith('\t')) return true; const cut = line.startsWith('\t') ? 1 : 2; setInput(inp, v.slice(0, ls) + line.slice(cut) + v.slice(lineEnd), Math.max(ls, a - cut)); }
+    else setInput(inp, v.slice(0, ls) + ind + line + v.slice(lineEnd), a + ind.length);
+    return true;
+  }
+  if (e.key !== 'Enter' || e.shiftKey || a !== b) return false;
+  e.preventDefault();
+  if (!line.slice(m[0].length).trim() && a >= ls + m[0].length) {
+    // Empty item: end the list (leave the line empty).
+    setInput(inp, v.slice(0, ls) + v.slice(lineEnd), ls);
+    return true;
+  }
+  const marker = `\n${m[1]}${nextMarker(m)}${m[7]}`;
+  setInput(inp, v.slice(0, a) + marker + v.slice(a), a + marker.length);
+  return true;
+}
+// ---------- "@" file and folder mentions ----------
+// Typing @ (at the start or after a space) opens a list of files and folders in the session
+// folder, filtered as you type: Up/Down to move, Tab, Enter or a click to fill it in, Esc to
+// close. A folder fills "@folder/" and keeps the list open to go deeper. "@/", "@~/" and
+// "@../" browse the filesystem. Paths with spaces are quoted: @"my file.txt".
+S.at = { items: [], sel: 0, token: null, seq: 0 };
+const atCwd = () => (S.current ? S.cwd : CFG.newCwd && CFG.newCwd !== NOFOLDER ? CFG.newCwd : null);
+function atToken() {
+  const inp = $('#input'), a = inp.selectionStart;
+  if (a !== inp.selectionEnd) return null;
+  const before = inp.value.slice(0, a);
+  const m = before.match(/(^|\s)@("?)([^\s"]*)$/);
+  return m ? { start: a - m[3].length - m[2].length - 1, end: a, q: m[3] } : null;
+}
+function closeAt() { $('#atMenu').classList.remove('on'); S.at.token = null; }
+let atTimer = null;
+function updateAt() {
+  const t = atToken();
+  if (!t) { closeAt(); return; }
+  S.at.token = t;
+  clearTimeout(atTimer);
+  atTimer = setTimeout(async () => {
+    const seq = ++S.at.seq, q = t.q;
+    let r; try { r = await getJSON(`/api/files/search?cwd=${encodeURIComponent(atCwd() || '')}&q=${encodeURIComponent(q)}`); } catch { return; }
+    if (seq !== S.at.seq || !S.at.token || S.at.token.q !== q) return;
+    S.at.items = r.items || []; S.at.sel = 0; renderAt();
+  }, 60);
+}
+// A long folder path keeps its start (where same-named results differ: plugins/osrs/... against
+// plugins/archive/...) and its last folder; the middle is what gets cut.
+function midPath(dir, max = 58) {
+  if (dir.length <= max) return dir;
+  const seg = dir.replace(/\/$/, '').split('/'), last = seg.pop();
+  let head = '';
+  for (const x of seg) { if ((head + x).length + last.length + 4 > max) break; head += x + '/'; }
+  return `${head}${GL.hdots}/${last}/`;
+}
+function renderAt() {
+  const el = $('#atMenu'), items = S.at.items;
+  if (!items.length) { el.innerHTML = `<div class="note">No matching files${atCwd() ? '' : ' (no session folder: try @~/ or @/)'}</div>`; el.classList.add('on'); return; }
+  el.innerHTML = items.map((it, i) => {
+    const slash = it.path.lastIndexOf('/', it.path.length - 2), dir = slash >= 0 ? it.path.slice(0, slash + 1) : '', name = it.path.slice(slash + 1);
+    return `<div class="mi ${i === S.at.sel ? 'sel' : ''} ${it.kind ? 'side' : ''}" data-i="${i}" role="option" aria-selected="${i === S.at.sel}">${icon(it.dir ? 'folder' : 'file')}<b>${esc(name)}${it.dir ? '/' : ''}</b><small title="${esc(it.path)}">${esc(midPath(dir, it.kind ? 50 : 58))}</small>${it.kind ? `<em class="atkind ${it.kind}">${it.kind === 'test' ? 'test' : 'resources'}</em>` : ''}</div>`;
+  }).join('');
+  el.classList.add('on');
+  el.querySelector('.sel')?.scrollIntoView({ block: 'nearest' });
+}
+function pickAt(i) {
+  const it = S.at.items[i], t = S.at.token; if (!it || !t) return;
+  const inp = $('#input'), v = inp.value;
+  const p = it.path + (it.dir ? '/' : '');
+  const ref = /\s/.test(p) ? `@"${p}${it.dir ? '' : '"'}` : '@' + p;
+  const ins = ref + (it.dir ? '' : ' ');
+  inp.value = v.slice(0, t.start) + ins + v.slice(t.end);
+  const c = t.start + ins.length; inp.setSelectionRange(c, c); inp.focus();
+  autosize(); validateSend(); saveDraftSoon();
+  if (it.dir) updateAt(); else closeAt();
+}
+function atKey(e) {
+  if (!$('#atMenu').classList.contains('on') || !S.at.token) return false;
+  const n = S.at.items.length;
+  if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && n) { e.preventDefault(); S.at.sel = (S.at.sel + (e.key === 'ArrowDown' ? 1 : -1) + n) % n; renderAt(); return true; }
+  if ((e.key === 'Tab' || e.key === 'Enter') && !e.shiftKey && n) { e.preventDefault(); pickAt(S.at.sel); return true; }
+  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeAt(); return true; }
+  return false;
+}
+$('#atMenu').addEventListener('mousedown', e => e.preventDefault()); // keep the caret in the box
+$('#atMenu').addEventListener('click', e => { const o = e.target.closest('[data-i]'); if (o) pickAt(+o.dataset.i); });
+// ---------- agent split: fold either side, drag the divider (remembered) ----------
+function applyAgentSplit() {
+  const f = CFG.agentFold || {};
+  for (const el of document.querySelectorAll('.agentsplit')) {
+    el.classList.toggle('fold-brief', !!f.brief); el.classList.toggle('fold-act', !!f.act);
+    el.style.setProperty('--split', (Number(CFG.agentSplit) || 42) + '%');
+  }
+}
+$('#thread').addEventListener('click', e => {
+  const b = e.target.closest('[data-commit]'); if (!b) return;
+  const c = S.commits.find(x => x.sha === b.dataset.commit);
+  if (c && typeof GIT !== 'undefined') GIT.openCommit(c.sha, c.dirs);
+});
+$('#thread').addEventListener('click', e => {
+  const h = e.target.closest('.agentsplit [data-as]'); if (!h) return;
+  e.stopPropagation();
+  const k = h.dataset.as, f = CFG.agentFold = { ...(CFG.agentFold || {}) };
+  f[k] = !f[k];
+  if (f.brief && f.act) f[k === 'brief' ? 'act' : 'brief'] = false; // never both folded
+  saveCfg(); applyAgentSplit();
+});
+$('#thread').addEventListener('dblclick', e => { if (!e.target.closest('.as-div')) return; CFG.agentSplit = 42; saveCfg(); applyAgentSplit(); });
+$('#thread').addEventListener('pointerdown', e => {
+  const d = e.target.closest('.as-div'); if (!d) return;
+  const box = d.parentElement; if (box.classList.contains('fold-brief') || box.classList.contains('fold-act')) return;
+  e.preventDefault(); d.setPointerCapture(e.pointerId); box.classList.add('dragging');
+  const r = box.getBoundingClientRect();
+  const move = ev => { CFG.agentSplit = Math.round(Math.min(80, Math.max(15, (ev.clientX - r.left) / r.width * 100))); applyAgentSplit(); };
+  const up = () => { d.removeEventListener('pointermove', move); box.classList.remove('dragging'); saveCfg(); };
+  d.addEventListener('pointermove', move); d.addEventListener('pointerup', up, { once: true }); d.addEventListener('pointercancel', up, { once: true });
+});
 $('#sendBtn').onclick = send;
 $('#stopBtn').onclick = stop;
-function stop() { if (S.runId) { postJSON('/api/stop/' + S.runId).catch(() => {}); toast('Stopping...'); } }
+function stop() { if (S.runId) { S.stopIntent = S.stopIntent || 'stop'; postJSON('/api/stop/' + S.runId).catch(() => {}); toast(S.queueItems.length ? 'Stopping... queued messages wait until you send one' : 'Stopping...'); } }
 function autosize() { const t = $('#input'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, innerHeight * 0.4) + 'px'; }
-$('#input').addEventListener('input', () => { autosize(); validateSend(); updateSlash(true); });
+$('#input').addEventListener('input', () => { noteCleared(); syncAttachments(); autosize(); validateSend(); updateSlash(true); updateAt(); saveDraftSoon(); });
+$('#input').addEventListener('click', () => updateAt());
+$('#input').addEventListener('blur', () => setTimeout(() => { if (!$('#atMenu').matches(':hover')) closeAt(); }, 150));
+
+// ---------- composer attachments: paste or drop images, videos, any file ----------
+// Each file is copied into Prompter's attachments folder (src/server/attachments.js) and gets a
+// token like [image-1] at the caret. Deleting the token drops the attachment and vice versa. On
+// send, the tokens' paths are appended in an <attachments> block the agent can open with Read.
+const ATT = { list: [] };
+const ATT_RE = /\n*<attachments>\n[^\n]*\n((?:\[[a-z]+-\d+\]: .+\n?)+)<\/attachments>\s*$/;
+const attKind = (type, name) => /^image\//.test(type) || /\.(png|jpe?g|gif|webp|bmp|svg|heic)$/i.test(name) ? 'image' : /^video\//.test(type) || /\.(mp4|mov|webm|mkv|avi|m4v)$/i.test(name) ? 'video'
+  : /^audio\//.test(type) ? 'audio' : type === 'application/pdf' || /\.pdf$/i.test(name) ? 'pdf' : 'file';
+const attIcon = k => k === 'image' ? 'image' : k === 'video' ? 'video' : 'file';
+function splitAttachments(text) {
+  const m = String(text || '').match(ATT_RE);
+  if (!m) return { body: String(text || ''), files: [] };
+  const files = m[1].trim().split('\n').map(l => { const x = l.match(/^\[([a-z]+)-(\d+)\]: (.+)$/); return x && { kind: x[1], label: `${x[1]}-${x[2]}`, path: x[3], name: base(x[3]).replace(/^[0-9a-f]{8}-/, '') }; }).filter(Boolean);
+  return { body: text.slice(0, m.index), files };
+}
+function withAttachments(text) {
+  const used = ATT.list.filter(a => a.path && text.includes(`[${a.label}]`));
+  if (!used.length) return text;
+  return `${text}\n\n<attachments>\nFiles attached to this message (open them with the Read tool when you need to see them):\n${used.map(a => `[${a.label}]: ${a.path}`).join('\n')}\n</attachments>`;
+}
+function attChipHtml(a) {
+  return `<span class="attchip ${a.path ? '' : 'busy'}" data-label="${esc(a.label)}"${a.path ? ` data-path="${esc(a.path)}"` : ''} title="${esc(a.name)}${a.path ? '\n' + esc(a.path) : ''}">${a.url ? `<img src="${esc(a.url)}" alt="">` : `<span class="aic">${icon(attIcon(a.kind))}</span>`}<span class="al">[${esc(a.label)}]</span><span class="an">${esc(a.name)}</span>${a.removable ? `<button class="ax" data-attx="${esc(a.label)}" title="Remove">${icon('x')}</button>` : ''}</span>`;
+}
+// Thread chips: image thumbnails load from the attachments folder; a click opens the file.
+function hydrateAttChips(root) {
+  for (const c of root.querySelectorAll('.attchip[data-path]')) {
+    c.onclick = async () => { if (await inspectFile(c.dataset.path, c.querySelector('.an')?.textContent)) return; Promise.resolve(window.prompter?.shell.openPath(c.dataset.path)).catch(err => toast(err.message)); };
+    if (c.querySelector('.aic') && window.prompter?.attachments && /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(c.dataset.path)) {
+      window.prompter.attachments.preview(c.dataset.path).then(r => {
+        if (!r) return;
+        const img = document.createElement('img'); img.alt = '';
+        img.src = URL.createObjectURL(new Blob([r.bytes], { type: r.type }));
+        c.querySelector('.aic').replaceWith(img);
+      }).catch(() => {});
+    }
+  }
+}
+function renderAttachments() {
+  const row = $('#attachRow');
+  // Restored attachments (draft, queued message) have a path but no in-memory preview yet.
+  for (const a of ATT.list) {
+    if (a.kind !== 'image' || a.url || !a.path || a.loadingPreview || !window.prompter?.attachments) continue;
+    a.loadingPreview = true;
+    window.prompter.attachments.preview(a.path).then(r => { if (r && ATT.list.includes(a)) { a.url = URL.createObjectURL(new Blob([r.bytes], { type: r.type })); renderAttachments(); } }).catch(() => {});
+  }
+  row.innerHTML = ATT.list.map(a => attChipHtml({ ...a, removable: true })).join('');
+  row.classList.toggle('on', ATT.list.length > 0);
+}
+function removeAttachment(label) {
+  const a = ATT.list.find(x => x.label === label); if (!a) return;
+  ATT.list = ATT.list.filter(x => x !== a);
+  if (a.url) URL.revokeObjectURL(a.url);
+  const inp = $('#input'), tok = `[${label}]`;
+  if (inp.value.includes(tok)) inp.value = inp.value.split(tok).join('').replace(/ {2,}/g, ' ');
+  renderAttachments(); autosize(); validateSend(); saveDraft();
+}
+function clearAttachments() { for (const a of ATT.list) if (a.url) URL.revokeObjectURL(a.url); ATT.list = []; renderAttachments(); }
+// The user deleted a token from the text: drop its attachment too.
+function syncAttachments() {
+  const v = $('#input').value, gone = ATT.list.filter(a => !v.includes(`[${a.label}]`));
+  if (!gone.length) return;
+  for (const a of gone) if (a.url) URL.revokeObjectURL(a.url);
+  ATT.list = ATT.list.filter(a => !gone.includes(a)); renderAttachments();
+}
+function insertToken(tok) {
+  const inp = $('#input'), v = inp.value, a = inp.selectionStart ?? v.length, b = inp.selectionEnd ?? a;
+  const pad = a > 0 && !/\s$/.test(v.slice(0, a)) ? ' ' : '';
+  inp.value = v.slice(0, a) + pad + tok + ' ' + v.slice(b);
+  const c = a + pad.length + tok.length + 1; inp.setSelectionRange(c, c);
+}
+async function addAttachments(files) {
+  if (!window.prompter?.attachments) { toast('Attachments need the desktop app'); return; }
+  for (const f of files) {
+    const kind = attKind(f.type || '', f.name || '');
+    const n = 1 + Math.max(0, ...ATT.list.filter(a => a.kind === kind).map(a => +a.label.split('-')[1]));
+    const a = { kind, label: `${kind}-${n}`, name: f.name || (kind === 'image' ? 'pasted image' : 'pasted file'), path: null, url: kind === 'image' ? URL.createObjectURL(f) : null };
+    ATT.list.push(a); insertToken(`[${a.label}]`);
+    renderAttachments(); autosize(); validateSend();
+    window.prompter.attachments.save(f).then(r => {
+      if (!ATT.list.includes(a)) return;
+      a.path = r.path; a.name = r.name; renderAttachments(); validateSend(); saveDraft();
+    }).catch(err => { toast(`Couldn't attach ${a.name}: ${err.message}`); removeAttachment(a.label); });
+  }
+  $('#input').focus();
+}
+$('#attachRow').addEventListener('click', e => {
+  const x = e.target.closest('[data-attx]'); if (x) { e.preventDefault(); removeAttachment(x.dataset.attx); $('#input').focus(); return; }
+  const chip = e.target.closest('.attchip'); if (!chip) return;
+  const a = ATT.list.find(z => z.label === chip.dataset.label);
+  if (a && a.kind === 'image' && a.url) openLightbox({ kind: 'image', src: a.url, path: a.path, name: a.name });
+});
+$('#input').addEventListener('paste', e => {
+  const dt = e.clipboardData; if (!dt) return;
+  const files = [...dt.files];
+  if (!files.length) return;
+  // Rich text from an editor can carry an image rendering of itself; text wins there. A copied
+  // file (file manager) or a bare image (screenshot, "Copy image") becomes an attachment.
+  const t = dt.getData('text/plain');
+  if (t.trim() && !/^(file:\/\/|\/|[A-Za-z]:\\)/.test(t.trim())) return;
+  e.preventDefault(); addAttachments(files);
+});
+{
+  const box = $('#composer .box');
+  const hasFiles = e => [...(e.dataTransfer?.types || [])].includes('Files');
+  box.addEventListener('dragover', e => { if (!hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; box.classList.add('dropping'); });
+  box.addEventListener('dragleave', e => { if (!box.contains(e.relatedTarget)) box.classList.remove('dropping'); });
+  box.addEventListener('drop', e => { box.classList.remove('dropping'); if (!hasFiles(e)) return; e.preventDefault(); addAttachments([...e.dataTransfer.files]); });
+}
 $('#input').addEventListener('keydown', e => {
+  if (atKey(e)) return;
+  // With nothing selected (so copy and cut still work normally): Ctrl+C stops the reply,
+  // Ctrl+X sends now (what's typed, else the next queued message).
+  const inp = e.currentTarget, noSel = inp.selectionStart === inp.selectionEnd;
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && noSel) {
+    const k = e.key.toLowerCase();
+    if (k === 'c' && S.runId) { e.preventDefault(); stop(); return; }
+    if (k === 'x') { e.preventDefault(); sendNow(); return; }
+  }
+  if (queueKey(e)) return;
   if (slashKey(e)) return;
+  if (listKey(e)) return;
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
 });
 
@@ -1862,7 +3171,10 @@ function ensureXterm() {
   S.xterm = t; S.fit = fit;
   return t;
 }
-async function openTerminal({ kind = 'claude', label, then } = {}) {
+async function openTerminal({ kind = 'claude', label, then, provider } = {}) {
+  // kind 'claude' is the agent CLI itself (of whichever provider); others are its sign-in commands.
+  const tp = provider ? { id: provider } : PROV();
+  if (kind === 'claude' && PROV().capabilities.terminal === false) { toast(`${PROV().displayName} has no terminal view: it runs through Prompter's built-in agent`); return; }
   const sessionId = kind === 'claude' ? S.current : null;
   const cwd = S.current ? S.cwd : CFG.newCwd;
   if (kind === 'claude' && !sessionId && !cwd) { toast('Choose a folder first'); toggleMenu('folderMenu', true); return; }
@@ -1874,12 +3186,12 @@ async function openTerminal({ kind = 'claude', label, then } = {}) {
   t.reset();
   const extra = kind === 'claude' ? settingsBody() : {};
   let data;
-  try { data = await postJSON('/api/term', { ...extra, kind, sessionId, cwd, cols: t.cols, rows: t.rows }); }
+  try { data = await postJSON('/api/term', { ...extra, kind, sessionId, cwd, cols: t.cols, rows: t.rows, ...(kind === 'claude' ? {} : { provider: tp.id }) }); }
   catch (e) { t.write(`\r\n\x1b[31m${e.message}\x1b[0m\r\n`); return; }
   const term = { id: data.termId, kind, sessionId, cwd: data.cwd || cwd, done: false, gotOutput: false, queued: then || null };
   S.term = term;
   if (sessionId) { CFG.instrApplied[sessionId] = curInstr(); saveCfg(); }
-  const full = ['claude', ...(data.args || [])].join(' ');
+  const full = [PROV().cliName || 'agent', ...(data.args || [])].join(' ');
   $('#termLabel').textContent = label || full.replace(/<\d+ chars>/g, '...') + (term.cwd ? `  ${GL.dot}  ${tilde(term.cwd)}` : '');
   $('#termLabel').title = full;
   const es = openStream(`/api/term/${term.id}/stream`); term.es = es;
@@ -1913,7 +3225,8 @@ $('#termKill').onclick = async () => { const c = window.CMEndConfirm && CMEndCon
 function applyProvider() {
   const p = PROV();
   $('#input').placeholder = `Message ${p.assistantName}...  ( / for commands )`;
-  const sub = $('#heroSub'); if (sub) sub.innerHTML = `New session ${GL.dot} runs your own <code>${esc(p.cliName)}</code> CLI (${esc(p.displayName)})`;
+  const sub = $('#heroSub'); if (sub) sub.innerHTML = p.kind === 'api' ? `New session ${GL.dot} ${esc(p.displayName)} with your API key, through Prompter's built-in agent` : `New session ${GL.dot} runs your own <code>${esc(p.cliName)}</code> CLI (${esc(p.displayName)})`;
+  const tb = $('#viewSeg [data-v="term"]'); if (tb) tb.disabled = p.capabilities.terminal === false;
 }
 
 // ============================================================ keyboard + init
@@ -1926,6 +3239,7 @@ document.addEventListener('keydown', e => {
     if (S.runId) stop();
   }
   const mod = e.ctrlKey || e.metaKey;
+  if (mod && !inTerm && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'c' && S.runId && !String(window.getSelection()) && (e.target === document.body || e.target === $('#msgs'))) { e.preventDefault(); stop(); return; }
   if (mod && !inTerm && e.key.toLowerCase() === 'k') { e.preventDefault(); newSession(); }
   if (mod && !inTerm && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b') { e.preventDefault(); setCollapsed(!document.body.classList.contains('collapsed')); }
   if (mod && e.key === '`') { e.preventDefault(); if (S.view === 'term') setView('chat'); else if (S.term && !S.term.done) setView('term'); else openTerminal(); }
@@ -1946,15 +3260,23 @@ for (const type of ['dragover', 'drop']) {
 
 (async function init() {
   try { APP = await getJSON('/api/app'); } catch {}
+  lastProv = provId();
   applyProvider();
   // Draw with the last known model list and catalog so labels don't change once they load.
-  S.models = store.get('prompter.modelsCache', null);
-  S.catalog = store.get('prompter.catalogCache', null);
+  S.models = store.get(provCache('modelsCache'), null);
+  S.catalog = store.get(provCache('catalogCache'), null);
   S.plan = store.get('prompter.planCache', null);
   syncPills(); renderLimits(); renderAccount();
-  await loadSessions();
-  const id = CFG.lastSession && S.sessions.some(s => s.id === CFG.lastSession) ? CFG.lastSession : null;
-  if (id) openSession(id); else newSession();
+  getJSON('/api/settings?provider=claude').then(st => { if (!S.settings) S.settings = st; }).catch(() => {}); // spinnerVerbs
+  // Ask for the last chat before the session list, so its 200ms+ scan isn't in front of it.
+  // At startup the choices in memory are the last chat's: file them there, not under "__new".
+  CFG.runOpts = CFG.runOpts || {};
+  if (CFG.lastSession && !CFG.runOpts[CFG.lastSession]) CFG.runOpts[CFG.lastSession] = Object.fromEntries(RUN_KEYS.map(k => [k, CFG[k]]));
+  S.noStash = true;
+  if (CFG.lastSession) openSession(CFG.lastSession).then(ok => { if (ok === false && S.current === CFG.lastSession) newSession(); });
+  S.noStash = false;
+  const listed = loadSessions();
+  if (!CFG.lastSession) { await listed; newSession(); }
   loadPrefs(); loadCatalog(); loadModels(); loadPrompts().then(() => { syncInstr(); renderSetup(); }); loadPrintCmds(); loadLimits(); loadAuth();
   setInterval(loadSessions, 5000);
   setInterval(() => { updateCache(); renderLimits(); }, 20000);

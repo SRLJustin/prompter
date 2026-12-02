@@ -1,0 +1,117 @@
+'use strict';
+// Gemini CLI provider: drives the user's own installed `gemini` CLI (github.com/google-gemini/gemini-cli).
+// Implements the Provider interface documented in ../index.js and docs/PROVIDERS.md.
+//
+// Written from the CLI's source and docs at v0.71 (November 2026), without a CLI to run against:
+// the comments in each file say what was read where and what is unverified. Chat turns run
+// `gemini --output-format stream-json` with the prompt on stdin; sessions are read from the
+// CLI's own files; signing in happens inside the interactive CLI (`/auth`, or GEMINI_API_KEY in
+// the environment), so there is no account view and no login / logout terminal: the CLI has no
+// such commands. Its credential files are never read.
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { createCli, cleanEnv, shortArgs } = require('../cli');
+const { exportMarkdown } = require('../claude/fork');
+const paths = require('./paths');
+const { createSessions, ID_RE } = require('./sessions');
+const { settingArgs, turnArgs, mcpDefaults, removeTempFiles, PERMISSION_MODES } = require('./args');
+const { createTurnParser } = require('./stream');
+const models = require('./models');
+
+const DEFAULT_MODE = 'acceptEdits';
+
+/** @type {import('../index').ProviderModule} */
+module.exports = {
+  id: 'gemini',
+  displayName: 'Gemini CLI',
+
+  /** @returns {import('../index').Provider} */
+  create(ctx) {
+    const config = () => { try { const c = ctx.config && ctx.config(); return c && typeof c === 'object' ? c : {}; } catch { return {}; } };
+    const cli = createCli({
+      name: 'gemini', label: 'Gemini CLI', envVar: 'GEMINI_BIN', installHint: 'Install it with `npm i -g @google/gemini-cli`.',
+      configured: () => { const b = config().bin; return typeof b === 'string' ? b : ''; },
+    });
+    const sessions = createSessions({ store: ctx.store, knownFolders: ctx.knownFolders, trashRoot: path.join(ctx.dataDir, 'trash') });
+    let catalog = null;
+
+    return {
+      id: 'gemini',
+      displayName: 'Gemini CLI',
+      assistantName: 'Gemini',
+      cliName: 'gemini',
+      kind: 'cli',
+      confirmed: false,
+      vendor: 'Google',
+      description: 'Runs your own gemini CLI, signed in with your Google account or a Gemini API key.',
+      capabilities: {
+        terminal: true, models: true, auth: false, permissionModes: true, trash: true, restore: true, export: true,
+        // Per run, through GEMINI_CLI_SYSTEM_DEFAULTS_PATH: see mcpDefaults in args.js for how and its limits.
+        mcp: true,
+      },
+      permissionModes: PERMISSION_MODES,
+      defaultPermissionMode: DEFAULT_MODE,
+      settingsFields: [
+        { key: 'bin', label: 'CLI path', type: 'text', placeholder: 'gemini (found on PATH)' },
+        { key: 'defaultModel', label: 'Default model', type: 'model' },
+        { key: 'models', label: 'Extra model IDs', type: 'list', placeholder: 'one per line' },
+      ],
+
+      detect: () => cli.detect(),
+      paths() { return { configDir: paths.configDir(), settingsFile: paths.settingsFile() }; },
+
+      // ---- sessions
+      isValidSessionId: id => typeof id === 'string' && ID_RE.test(id),
+      listSessions: limit => sessions.listSessions(limit),
+      findSession: id => sessions.findSession(id),
+      sessionMeta: h => sessions.sessionMeta(h),
+      transcript: h => sessions.transcript(h),
+      trashSession: h => sessions.trashSession(h),
+      restoreSession: (id, from, to) => sessions.restoreSession(id, from, to),
+      sessionFile: h => h,
+      exportSession(h, format) {
+        // "jsonl" means the raw session file: JSON Lines in current CLI versions, one JSON document in old ones.
+        if (format === 'jsonl') { const old = /\.json$/i.test(h); return { text: fs.readFileSync(h, 'utf8'), type: old ? 'application/json' : 'application/x-ndjson', ext: old ? 'json' : 'jsonl' }; }
+        const t = sessions.transcript(h);
+        return { text: exportMarkdown(t.messages, t.meta), type: 'text/markdown', ext: 'md' };
+      },
+
+      // ---- chat turns
+      async buildTurn(opts, extras) {
+        const built = turnArgs(opts, extras, config());
+        let command;
+        try { command = cli.commandFor(built.args); } catch (e) { removeTempFiles(built.tempFiles); throw e; }
+        const cwd = (opts && typeof opts.cwd === 'string' && opts.cwd) || os.homedir();
+        sessions.rememberFolder(cwd);
+        return { command, env: cleanEnv(built.env), cwd, input: built.input, displayArgs: shortArgs(built.args), cleanup: () => removeTempFiles(built.tempFiles) };
+      },
+      createTurnParser,
+
+      // ---- interactive terminal
+      async buildTerminal({ kind, sessionId, cwd, opts, mcpServers } = {}) {
+        // 'claude' and 'agent' are what the UI still calls "the agent itself" (docs/PROVIDERS.md).
+        if (kind && kind !== 'agent' && kind !== 'claude' && kind !== 'gemini') throw new Error('unknown terminal kind');
+        const args = settingArgs({ ...(opts && typeof opts === 'object' ? opts : {}), sessionId }, config());
+        const tempFiles = [];
+        const extraEnv = mcpServers ? mcpDefaults(mcpServers, tempFiles) : {};
+        let command;
+        try { command = cli.commandFor(args); } catch (e) { removeTempFiles(tempFiles); throw e; }
+        if (cwd) sessions.rememberFolder(cwd);
+        return { command, env: cleanEnv({ ...extraEnv, TERM: 'xterm-256color', COLORTERM: 'truecolor' }), displayArgs: shortArgs(args), authChange: false, cleanup: () => removeTempFiles(tempFiles) };
+      },
+
+      // ---- catalog, models
+      async catalog(force) {
+        if (catalog && !force) return catalog;
+        const d = await cli.detect();
+        const c = { models: [], permissionModes: PERMISSION_MODES.map(m => m.id), permissionMode: DEFAULT_MODE, efforts: [], commands: [], version: d.version || null };
+        if (d.installed) catalog = c; // not cached while the CLI is missing, so installing it is noticed
+        return c;
+      },
+      listModels: () => models.listModels(config()),
+      isValidModel: id => models.isValidModel(id),
+    };
+  },
+};

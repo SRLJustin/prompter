@@ -9,6 +9,7 @@
 
 const GIT = (() => {
   Object.assign(IC, {
+    back: '<path d="M19 12H5M11 6l-6 6 6 6"/>',
     branch: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="7" r="2"/><path d="M6 7v10M18 9c0 5-6 4-12 8"/>',
     repo: '<path d="M5 4a2 2 0 012-2h12v16H7a2 2 0 00-2 2zM5 20a2 2 0 002 2h12v-4"/>',
     star: '<path d="M12 3l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 16.8 6.6 19.7l1.1-6.1L3.2 9.4l6.1-.8z"/>',
@@ -137,9 +138,10 @@ const GIT = (() => {
   $('#center').insertBefore(main, $('#main'));
 
   const openBtn = document.createElement('button');
-  openBtn.className = 'iconbtn'; openBtn.id = 'gitOpenBtn'; openBtn.hidden = true;
-  openBtn.title = 'Open in Git view (Ctrl+Shift+G)'; openBtn.innerHTML = icon('branch');
-  $('#paneToggles')?.prepend(openBtn);
+  openBtn.className = 'pill ghost'; openBtn.id = 'gitOpenBtn'; openBtn.hidden = true;
+  openBtn.title = 'Open this session\'s repository in the Git view (Ctrl+Shift+G)'; openBtn.innerHTML = `${icon('branch')}<span class="lbl">Git</span><span class="gcn"></span>`;
+  // In the message box's bottom row, right of the session folder.
+  $('#folderBtn')?.closest('.anchor')?.after(openBtn);
 
   const pop = document.createElement('div');
   pop.className = 'menu gpop'; pop.id = 'gitPop';
@@ -192,7 +194,11 @@ const GIT = (() => {
   }
   seg.addEventListener('click', e => { const b = e.target.closest('button[data-m]'); if (b) setMode(b.dataset.m); });
   document.addEventListener('keydown', e => {
-    if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'g') { e.preventDefault(); setMode(G.mode === 'git' ? 'prompt' : 'git'); }
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'g') {
+      e.preventDefault();
+      // From a session: straight to that session's repository. Back again: the session is still open.
+      if (G.mode !== 'git' && S.current && repoForCwd(S.cwd)) openSessionRepo(); else setMode(G.mode === 'git' ? 'prompt' : 'git');
+    }
     if (e.key === 'Escape' && pop.classList.contains('on')) { e.stopPropagation(); closePop(); }
   }, true);
 
@@ -238,7 +244,7 @@ const GIT = (() => {
     if (!G.loaded) { el.innerHTML = '<div class="gempty-side">Looking for repositories...</div>'; return; }
     const gs = groups();
     if (!gs.length) {
-      el.innerHTML = `<div class="gempty-side">${G.query ? 'No repositories match.' : `No repositories found in ${G.roots.map(r => esc(tilde(r))).join(', ') || 'the scanned folders'}.`}<br><button class="chip" data-gact="add">Add existing repository...</button> <button class="chip" data-gact="clone">Clone...</button></div>`;
+      el.innerHTML = `<div class="gempty-side">${G.query ? 'No repositories match.' : `No repositories found in ${G.roots.map(r => esc(tilde(r))).join(', ') || 'the scanned folders'}.`}<br><button class="chip" data-gact="add">Add existing repository...</button> <button class="chip" data-gact="scan">Scan a folder...</button> <button class="chip" data-gact="clone">Clone...</button></div>`;
       return;
     }
     el.innerHTML = gs.map(g => `<div class="group${G.closed.has(g.key) && !G.query ? ' closed' : ''}" data-key="${esc(g.key)}">
@@ -250,7 +256,7 @@ const GIT = (() => {
     const t = e.target.closest('[data-gtoggle]');
     if (t) { const k = t.dataset.gtoggle; if (G.closed.has(k)) G.closed.delete(k); else G.closed.add(k); store.set('prompter.git.closed', [...G.closed]); renderSide(); return; }
     const a = e.target.closest('[data-gact]');
-    if (a) { if (a.dataset.gact === 'add') addExisting(); else cloneDialog(); return; }
+    if (a) { if (a.dataset.gact === 'add') addExisting(); else if (a.dataset.gact === 'scan') scanForRepos(); else cloneDialog(); return; }
     const it = e.target.closest('.grepo');
     if (!it) return;
     if (e.target.closest('[data-gmore]')) { e.stopPropagation(); return typeof CM !== 'undefined' && CM.openFor(it, e.target.closest('[data-gmore]')); }
@@ -266,6 +272,7 @@ const GIT = (() => {
     $('#gitRepoList').addEventListener('mouseleave', () => { over = null; clearTimeout(t); }); }
   $('#gitAddBtn').addEventListener('click', e => menuAt(e.currentTarget, [
     { id: 'add', label: 'Add existing repository...', icon: 'folder', run: addExisting },
+    { id: 'scan', label: 'Scan a folder for repositories...', icon: 'search', run: scanForRepos },
     { id: 'clone', label: 'Clone repository...', icon: 'down', run: cloneDialog },
     CM.sep(),
     { id: 'roots', label: 'Repository folders...', icon: 'sliders', run: rootsDialog },
@@ -285,6 +292,23 @@ const GIT = (() => {
       if (!v) return; p = v.path.trim();
     }
     try { const r = await post('repo-add', { path: p }); toast(`Added ${r.name}`); await loadRepos({ refresh: true }); selectRepo(r.path); } catch (e) { fail(e); }
+  }
+  // Pick a folder; every repository anywhere under it is found and added (src/server/git/service.js scanFolder).
+  async function scanForRepos() {
+    let p = null;
+    if (BRIDGE?.dialog?.openFolder) { const r = await BRIDGE.dialog.openFolder({ defaultPath: G.roots[0] }); p = r && r[0]; if (!p) return; }
+    else {
+      const v = await dialog({ title: 'Scan for repositories', ok: 'Scan', html: `<p class="note">Every git repository in this folder and its subfolders is added.</p><label class="gfield"><span>Folder</span><input name="path" placeholder="${esc(G.roots[0] || '/path/to/projects')}" spellcheck="false"></label>`, validate: v => (v.path.trim() ? '' : 'Enter a folder path') });
+      if (!v) return; p = v.path.trim();
+    }
+    toast(`Scanning ${tilde(p)} for repositories...`);
+    try {
+      const r = await post('repo-scan', { path: p });
+      const secs = (r.ms / 1000).toFixed(1);
+      const more = r.stopped ? ` (stopped early: ${r.stopped === 'time' ? 'took too long' : 'too many folders'}; scan a smaller folder for the rest)` : '';
+      toast(r.found ? `Found ${r.found} repositor${r.found === 1 ? 'y' : 'ies'} (${r.added} new) in ${r.dirs.toLocaleString()} folders, ${secs}s${more}` : `No repositories in ${tilde(p)} (${r.dirs.toLocaleString()} folders, ${secs}s)${more}`);
+      await loadRepos({ refresh: true });
+    } catch (e) { fail(e); }
   }
   async function rootsDialog() {
     const v = await dialog({
@@ -441,8 +465,8 @@ const GIT = (() => {
     if (!G.repo || !cur()) {
       main.innerHTML = `<div class="gnorepo"><div class="gnorepo-card">${icon('repo', 'i big')}<h2>No repository selected</h2>
         <p class="note">Pick one on the left, or bring one in.</p>
-        <div class="gnorepo-acts"><button class="pill" data-gact="add">${icon('folder')}Add existing repository...</button><button class="pill" data-gact="clone">${icon('down')}Clone a repository...</button></div></div></div>`;
-      main.querySelectorAll('[data-gact]').forEach(b => { b.onclick = () => (b.dataset.gact === 'add' ? addExisting() : cloneDialog()); });
+        <div class="gnorepo-acts"><button class="pill" data-gact="add">${icon('folder')}Add existing repository...</button><button class="pill" data-gact="scan">${icon('search')}Scan a folder for repositories...</button><button class="pill" data-gact="clone">${icon('down')}Clone a repository...</button></div></div></div>`;
+      main.querySelectorAll('[data-gact]').forEach(b => { b.onclick = () => (b.dataset.gact === 'add' ? addExisting() : b.dataset.gact === 'scan' ? scanForRepos() : cloneDialog()); });
       return;
     }
     main.innerHTML = `<div class="gtoolbar" id="gToolbar"></div>
@@ -493,6 +517,7 @@ const GIT = (() => {
       <div class="gtb-grp gtb-split"><button class="gtb${G.busy ? ' busy' : ''}" id="gSyncBtn"${G.busy ? ' disabled' : ''}>${icon(sync.ic)}<span class="gtbt"><small>${esc(sync.title)}</small><b>${esc(sync.sub)}</b></span>${behind ? `<span class="gab">${icon('down')}${behind}</span>` : ''}${ahead ? `<span class="gab">${icon('up')}${ahead}</span>` : ''}</button>
 <button class="gtb-more" id="gSyncMore" title="Fetch, pull or push" aria-haspopup="menu"${G.busy ? ' disabled' : ''}>${icon('chev', 'i chev')}</button></div>
       <span class="sp"></span>
+      ${S.current ? `<button class="chip" id="gBack" title="Back to the session: ${esc(S.meta?.title || '')} (Ctrl+Shift+G)">${icon('back')}<span class="lbl">Back to session</span></button>` : ''}
       <button class="chip" id="gSession" title="Start a Prompter session in this repository">${icon('spark')}<span class="lbl">Start session here</span></button>`;
     $('#gRepoBtn').onclick = e => menuAt(e.currentTarget, repoItems(r, { switcher: true }));
     $('#gBranchBtn').onclick = e => branchPopover(e.currentTarget);
@@ -504,6 +529,7 @@ const GIT = (() => {
       { id: 'push', label: hasUp ? `Push${ahead ? ` (${ahead})` : ''}` : 'Publish branch', icon: 'up', run: () => remoteOp('push') },
     ]);
     $('#gSession').onclick = () => startSession(r.path);
+    if ($('#gBack')) $('#gBack').onclick = () => setMode('prompt');
     const cc = $('#gChangesCount'); if (cc) { if (G.status) cc.textContent = String(G.status.files.length || ''); else cc.innerHTML = '<span class="gspin sm" aria-hidden="true"></span>'; }
   }
   async function remoteOp(op) {
@@ -966,7 +992,7 @@ const GIT = (() => {
       if (G.repo !== repo || G.hist !== h) return;
       h.commits = more ? [...h.commits, ...d.commits] : d.commits;
       h.more = d.commits.length >= (more ? 100 : Math.max(100, h.commits.length)); h.stale = false;
-      if (h.sel && !h.commits.some(c => c.sha === h.sel)) { h.sel = null; h.info = null; h.file = null; h.diff = null; }
+      if (h.sel && h.sel !== h.pinned && !h.commits.some(c => c.sha === h.sel)) { h.sel = null; h.info = null; h.file = null; h.diff = null; }
       if (!h.sel && h.commits.length) selectCommit(h.commits[0].sha, true);
       h.error = null;
     } catch (e) { h.error = e.message; if (G.repo === repo) fail(e); }
@@ -1012,9 +1038,10 @@ const GIT = (() => {
   }
   function renderCommitPane() {
     const right = $('#gRight'); if (!right || G.tab !== 'history') return;
-    const c = G.hist.commits.find(x => x.sha === G.hist.sel);
-    if (!c) { right.innerHTML = '<div class="gnodiff note">Select a commit.</div>'; return; }
     const info = G.hist.info;
+    // A commit opened from a session may be older than the loaded part of the history.
+    const c = G.hist.commits.find(x => x.sha === G.hist.sel) || (info?.commit?.sha === G.hist.sel ? info.commit : null);
+    if (!c) { right.innerHTML = G.hist.sel && !info ? spinner('Loading commit...') : '<div class="gnodiff note">Select a commit.</div>'; return; }
     const d = G.hist.diff;
     right.innerHTML = `<div class="gch"><h3>${esc(c.summary)}</h3>${c.body ? `<pre class="gbody-text">${esc(c.body)}</pre>` : ''}
         <div class="gmeta">${icon('user')}<span>${esc(c.author.name)}</span><span class="gdim">${esc(relTime(c.author.at))}</span>${icon('commit')}<button class="linkbtn gsha" data-gsha title="Copy full SHA">${esc(c.short)}</button>${info?.files ? `<span class="gdim">${info.files.length} changed file${info.files.length === 1 ? '' : 's'}</span>` : ''}</div></div>
@@ -1195,12 +1222,55 @@ const GIT = (() => {
     const c = String(cwd).replace(/\\/g, '/');
     return G.repos.filter(r => c === r.path.replace(/\\/g, '/') || c.startsWith(r.path.replace(/\\/g, '/') + '/')).sort((a, b) => b.path.length - a.path.length)[0] || null;
   }
-  function syncOpenBtn() { openBtn.hidden = G.mode === 'git' || !S.current || !repoForCwd(S.cwd); }
-  openBtn.onclick = async () => {
-    try { const r = await post('repo-open-path', { path: S.cwd }); if (!G.repos.some(x => x.path === r.path)) await loadRepos({ refresh: true }); G.tab = 'changes'; selectRepo(r.path); } catch (e) { fail(e); }
+  const sessionCommits = () => (S.current && S.commits) || [];
+  const wantOpenBtn = () => G.mode !== 'git' && !!S.current && (!!repoForCwd(S.cwd) || sessionCommits().length > 0);
+  let lastCommits = -1;
+  function syncOpenBtn() {
+    openBtn.hidden = !wantOpenBtn();
+    const n = lastCommits = sessionCommits().length;
+    openBtn.querySelector('.gcn').textContent = n ? `${n} commit${n === 1 ? '' : 's'}` : '';
+    openBtn.title = n ? 'This session\'s commits, and its repository in the Git view (Ctrl+Shift+G)' : 'Open this session\'s repository in the Git view (Ctrl+Shift+G)';
+  }
+  /** The Git view on the open session's repository (tab: 'changes' | 'history'; default: as it was). */
+  async function openSessionRepo(tab) {
+    try { const r = await post('repo-open-path', { path: S.cwd }); if (!G.repos.some(x => x.path === r.path)) await loadRepos({ refresh: true }); if (tab) G.tab = tab; await selectRepo(r.path); if (tab && G.tab !== tab) setTab(tab); } catch (e) { fail(e); }
+  }
+  /**
+   * A commit's diff in the Git view (History). `dirs`: folders the commit may have been made in,
+   * likeliest first (a session can commit in a nested repository); repositories under the
+   * session folder are tried after them.
+   */
+  async function openCommit(id, dirs = []) {
+    const cwd = S.cwd ? String(S.cwd).replace(/\\/g, '/') : null;
+    const cands = [...dirs, ...(cwd ? G.repos.filter(r => r.path.replace(/\\/g, '/').startsWith(cwd + '/')).map(r => r.path) : [])];
+    const tried = new Set(); let hit = null;
+    for (const d of cands) {
+      try {
+        const r = await post('repo-open-path', { path: d });
+        if (tried.has(r.path)) continue; tried.add(r.path);
+        const info = await api('commit', { repo: r.path, sha: id });
+        hit = { repo: r.path, sha: info.commit.sha }; break;
+      } catch {}
+    }
+    if (!hit) return fail(new Error(`Commit ${String(id).slice(0, 7)} was not found in this session's repositories (it may have been rewritten)`));
+    if (!G.repos.some(x => x.path === hit.repo)) await loadRepos({ refresh: true });
+    await selectRepo(hit.repo);
+    G.hist.pinned = hit.sha;
+    if (G.tab !== 'history') setTab('history');
+    selectCommit(hit.sha);
+  }
+  openBtn.onclick = () => {
+    const cs = sessionCommits();
+    if (!cs.length) return openSessionRepo('changes');
+    menuAt(openBtn, [
+      { id: 'changes', label: 'Open repository in Git view', icon: 'branch', accel: 'Mod+Shift+G', run: () => openSessionRepo('changes') },
+      { id: 'history', label: 'Repository history', icon: 'clock', run: () => openSessionRepo('history') },
+      CM.sep(), { type: 'header', label: 'Committed by this session', sub: `${cs.length}` },
+      ...cs.slice(-30).reverse().map(c => ({ id: 'c:' + c.sha, label: (c.summary || '(no message)').slice(0, 70), sub: c.sha.slice(0, 7), icon: 'commit', run: () => openCommit(c.sha, c.dirs) })),
+    ]);
   };
   setInterval(() => {
-    if (S.cwd !== lastCwd || openBtn.hidden !== (G.mode === 'git' || !S.current || !repoForCwd(S.cwd))) { lastCwd = S.cwd; syncOpenBtn(); }
+    if (S.cwd !== lastCwd || openBtn.hidden !== !wantOpenBtn() || lastCommits !== sessionCommits().length) { lastCwd = S.cwd; syncOpenBtn(); }
   }, 800);
 
   // ================================================================ refresh
@@ -1263,5 +1333,5 @@ const GIT = (() => {
   $$('#modeSeg button').forEach(b => b.classList.toggle('on', b.dataset.m === G.mode));
   if (G.mode === 'git') setTimeout(() => setMode('git'), 0); else loadRepos({ fast: true });
 
-  return { setMode, selectRepo, state: G, refresh: refreshRepo };
+  return { setMode, selectRepo, openCommit, openSessionRepo, state: G, refresh: refreshRepo };
 })();
