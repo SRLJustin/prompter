@@ -405,7 +405,7 @@ const GIT = (() => {
       if (!s) s = await api('status', { repo, since: G.status?.sig });
       if (G.repo !== repo) return;
       if (!warm) statusMs = performance.now() - t0;
-      if (G.fetchedAt !== s.fetchedAt) { G.fetchedAt = s.fetchedAt; renderToolbar(); }
+      if (G.fetchedAt !== s.fetchedAt) { if (G.fetchedAt != null) G.hist.stale = true; G.fetchedAt = s.fetchedAt; renderToolbar(); }
       if (s.unchanged || (s.sig && s.sig === G.status?.sig)) { if (diff && G.tab === 'changes' && G.sel) loadDiff(true); }
       else applyStatus(s);
     } catch (e) {
@@ -419,6 +419,11 @@ const GIT = (() => {
     if (G.tab === 'actions' && (!G.runs.list || G.runs.stale)) loadRuns();
   }
   function applyStatus(s) {
+    // The branch tip, the checked-out branch or the distance to the upstream moved: a commit,
+    // checkout, pull or push the watcher did not report (made while the window was hidden or the
+    // Prompting view was open, when nothing is watched). The loaded history is out of date.
+    const was = G.status && G.status.branch, b = s.branch;
+    if (was && (was.oid !== b.oid || was.head !== b.head || was.ahead !== b.ahead || was.behind !== b.behind || was.upstream !== b.upstream)) { G.hist.stale = true; G.branches = null; G.prs = null; }
     G.status = s;
     const now = new Set(s.files.map(f => f.path));
     for (const p of [...G.excluded]) if (!now.has(p)) G.excluded.delete(p);
@@ -985,8 +990,8 @@ const GIT = (() => {
   // ---------------------------------------------------------------- history
   async function loadHistory(more) {
     const repo = G.repo, h = G.hist;
-    if (h.loading) return;
-    h.loading = true;
+    if (h.loading) { if (!more) h.again = true; return; } // asked again mid-load: reload when it ends
+    h.loading = true; h.again = false;
     try {
       const d = await api('log', { repo, skip: more ? h.commits.length : 0, limit: more ? 100 : Math.max(100, h.commits.length) });
       if (G.repo !== repo || G.hist !== h) return;
@@ -999,13 +1004,14 @@ const GIT = (() => {
     finally { h.loading = false; }
     if (G.repo !== repo || G.hist !== h) return;
     renderHistory();
+    if (h.again) loadHistory();
   }
   function renderHistory() {
     const left = $('#gLeft'); if (!left || G.tab !== 'history') return;
     const cs = G.hist.commits;
     if (!cs.length) { left.innerHTML = G.hist.error ? `<div class="errbox">${esc(G.hist.error)}</div>` : G.hist.loading || G.hist.more ? spinner('Loading history...') : '<div class="note gpad">No commits yet.</div>'; return; }
     left.innerHTML = `<div class="gcommits" role="listbox" aria-label="Commits">${cs.map(c => `<div class="gcommit-item${c.sha === G.hist.sel ? ' sel' : ''}" role="option" aria-selected="${c.sha === G.hist.sel}" data-sha="${c.sha}">
-        <span class="t"><b>${esc(c.summary)}</b><small>${esc(c.author.name)} ${GL.dot} ${esc(relTime(c.author.at))}</small></span>${c.refs.filter(r => !r.startsWith('HEAD')).slice(0, 2).map(r => `<span class="gtag" title="${esc(r)}">${esc(r.replace(/^tag: /, ''))}</span>`).join('')}${c.unpushed ? `<span class="gab" title="Not pushed yet">${icon('up')}</span>` : ''}</div>`).join('')}
+        <span class="t"><b>${esc(c.summary)}</b><small>${esc(c.author.name)} ${GL.dot} ${esc(relTime(c.author.at))}</small></span>${c.refs.filter(r => !r.startsWith('HEAD')).slice(0, 2).map(r => `<span class="gtag" title="${esc(r)}">${esc(r.replace(/^tag: /, ''))}</span>`).join('')}${c.unpushed ? `<span class="gab unpushed" title="Not pushed yet">${icon('up')}</span>` : ''}</div>`).join('')}
       ${G.hist.more ? '<button class="linkbtn gmore" id="gMoreHist">Load more...</button>' : ''}</div>`;
     left.onclick = e => {
       if (G.tab !== 'history') return;

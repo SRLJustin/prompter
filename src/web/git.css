@@ -19,8 +19,11 @@ body.gitmode #main, body.gitmode #list, body.gitmode #side .sidetop, body.gitmod
 #gitRepoList { overflow-y: auto; flex: 1; padding: 0 8px 12px; }
 .grepo .gstar, .ghead .gstar { width: 12px; height: 12px; color: var(--gold); fill: currentColor; }
 .ghead .gstar { margin-right: 4px; vertical-align: -1px; }
-.gab { display: inline-flex; align-items: center; gap: 1px; font-size: 11px; color: var(--text2); flex: none; }
-.gab svg { width: 11px; height: 11px; }
+.gab { display: inline-flex; align-items: center; gap: 2px; font-size: 11px; line-height: 1; font-variant-numeric: tabular-nums; color: var(--text2); flex: none; }
+.gab svg { width: 11px; height: 11px; display: block; }
+/* A commit that is not on the remote yet: an accent pill, so it stands out in the history list. */
+.gab.unpushed { padding: 3px; border-radius: var(--pr-radius-pill); color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.gab.unpushed svg { width: 12px; height: 12px; stroke-width: 2.4; }
 .gempty-side { padding: 16px 10px; font-size: 12.5px; color: var(--muted); line-height: 1.6; }
 .gempty-side .chip { margin-top: 8px; }
 
@@ -48,7 +51,7 @@ body.gitmode #main, body.gitmode #list, body.gitmode #side .sidetop, body.gitmod
 .gtbt small { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .gtbt b { font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .gtb .chev { width: 12px; height: 12px; transform: rotate(90deg); opacity: .6; }
-.gtb .gab { padding: 1px 5px; border-radius: var(--pr-radius-pill); background: var(--active); }
+.gtb .gab { padding: 3px 6px 3px 5px; color: var(--text); border-radius: var(--pr-radius-pill); background: var(--active); }
 .gtb-more { align-self: center; margin: 0 4px 0 -2px; }
 .gtb-more .chev { width: 12px; height: 12px; transform: rotate(90deg); }
 .gtoolbar > .chip { align-self: center; margin-right: 6px; white-space: nowrap; flex: none; }

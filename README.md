@@ -6,6 +6,12 @@
 [![Platforms: Windows, macOS, Linux](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-555)](#download)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
+[![Electron](https://img.shields.io/badge/Electron-2B2E3A?logo=electron&logoColor=9FEAF9)](https://www.electronjs.org/)
+[![Node.js](https://img.shields.io/badge/Node.js-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org/)
+[![JavaScript](https://img.shields.io/badge/JavaScript-F7DF1E?logo=javascript&logoColor=black)](https://developer.mozilla.org/docs/Web/JavaScript)
+[![xterm.js](https://img.shields.io/badge/xterm.js-000000?logo=gnometerminal&logoColor=white)](https://xtermjs.org/)
+[![Model Context Protocol](https://img.shields.io/badge/MCP-000000?logo=modelcontextprotocol&logoColor=white)](https://modelcontextprotocol.io/)
+
 **Claude Code and Git in one desktop app, with instructions you control.**
 Pick the system prompt each session runs with: Claude Code's default, one
 captured from another Claude app, or your own. Chat with the agent or drop into

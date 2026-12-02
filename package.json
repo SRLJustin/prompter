@@ -1,9 +1,9 @@
 {
   "name": "prompter",
   "productName": "Prompter",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
-  "description": "Desktop app for the Claude Code CLI: chat and terminal views, per-conversation cost and plan-limit %, model picker, sessions sidebar and a built-in MCP server. Runs your own claude CLI. Not affiliated with Anthropic.",
+  "description": "Desktop app for Claude Code and other coding agents (Codex CLI, Gemini CLI, API and local models): your own system prompt per session, chat and terminal views, cost and plan-limit tracking, a live Git view and a built-in MCP server. Not affiliated with Anthropic.",
   "keywords": [
     "claude-code",
     "claude",
@@ -65,6 +65,9 @@
     "build:linux:x64": "electron-builder --linux AppImage deb rpm --x64 --publish never",
     "build:linux:arm64": "electron-builder --linux AppImage deb rpm --arm64 --publish never",
     "verify:package": "node scripts/verify-package.js",
+    "use:local": "node scripts/use-build.js local",
+    "use:live": "node scripts/use-build.js live",
+    "use:status": "node scripts/use-build.js status",
     "prepare": "node scripts/setup-hooks.js"
   },
   "dependencies": {

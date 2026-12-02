@@ -4,6 +4,17 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.2]
+
+### Changed
+
+- Git view: a commit that is not pushed yet has an accent-coloured marker in History instead of a small grey arrow, and the numbers in the push and pull badges line up with their arrows.
+- README: badges for what Prompter is built with.
+
+### Fixed
+
+- Git view: History showed an old list after a commit, checkout, pull or push made while the window was hidden or the Prompting view was open. The toolbar counted the new commit but History did not list it until the repository was reopened. History now reloads whenever the branch tip, the branch or the distance to the remote changes, and after a fetch.
+
 ## [0.1.1]
 
 ### Added
@@ -82,6 +93,7 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/roe69/prompter/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/roe69/prompter/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/roe69/prompter/releases/tag/v0.1.0
