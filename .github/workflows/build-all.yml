@@ -835,8 +835,19 @@ jobs:
           echo "Draft asset set verified ($(wc -l < "$RUNNER_TEMP/local-assets.txt") assets)."
           echo "synced=true" >> "$GITHUB_OUTPUT"
 
+      # A build-only run publishes nothing, so its bundle stays on the LAN store for a day (the
+      # address is in the run summary) rather than going up to GitHub as a gigabyte of artifact.
+      # If the store does not take it, the upload below happens as before.
+      - name: Keep the bundle on the LAN store
+        id: lanbundle
+        if: ${{ needs.preflight.outputs.channel == 'none' && vars.LAN_ARTIFACT_URL != '' && vars.PROMPTER_SELFHOSTED_LINUX == '1' }}
+        env:
+          LAN_ARTIFACT_URL: ${{ vars.LAN_ARTIFACT_URL }}
+          LAN_ARTIFACT_TOKEN: ${{ secrets.LAN_ARTIFACT_TOKEN }}
+        run: bash scripts/ci/lan-artifact.sh bundle bundle
+
       - name: Upload bundle for download
-        if: ${{ needs.preflight.outputs.channel == 'none' }}
+        if: ${{ needs.preflight.outputs.channel == 'none' && steps.lanbundle.outputs.handed != 'true' }}
         uses: actions/upload-artifact@v7
         with:
           name: PrompterInstallers

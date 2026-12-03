@@ -12,7 +12,9 @@
 #                                               handed=false and the caller uploads to GitHub as before.
 #   lan-artifact.sh get <dir>                   for every <dir>/*/lan-manifest.sha256, fetch and
 #                                               verify the files it lists. Fails hard on any error.
-#   lan-artifact.sh clean                       delete this run's directory in the store (best effort).
+#   lan-artifact.sh bundle <dir>                keep a build-only run's finished bundle on the store
+#                                               for a day instead of uploading it to GitHub.
+#   lan-artifact.sh clean                     delete this run's directory in the store (best effort).
 #
 # Needs LAN_ARTIFACT_URL and LAN_ARTIFACT_TOKEN in the environment.
 set -uo pipefail
@@ -80,11 +82,36 @@ get)
 		rm -f "$manifest"
 	done
 	;;
+bundle)
+	# The finished bundle of a build-only run. Nothing publishes it, so it used to go to GitHub
+	# as one more artifact (over a gigabyte up the same uplink, the slowest step of the run).
+	# It is kept on the LAN store instead, outside this run's own directory so the cleanup job
+	# leaves it alone; the store deletes it after a day. Same contract as `put`: never fails.
+	dir="$2"
+	dest="${LAN_ARTIFACT_URL%/}/bundle-${GITHUB_REPOSITORY##*/}-${GITHUB_RUN_ID}"
+	handed=true
+	count=0
+	for f in "$dir"/*; do
+		if [ ! -f "$f" ] || ! curl --fail --silent --show-error --connect-timeout 5 --retry 2 -u "$auth" \
+			-T "$f" "$dest/$(basename "$f")" >/dev/null; then
+			echo "::warning::LAN artifact store did not take $f - uploading the bundle to GitHub instead."
+			handed=false
+			break
+		fi
+		count=$((count + 1))
+	done
+	[ "$count" -gt 0 ] || handed=false
+	if [ "$handed" = true ]; then
+		echo "Bundle of $count file(s): $dest/ (house LAN only, user ci, deleted after a day)" | tee -a "$GITHUB_STEP_SUMMARY"
+	fi
+	echo "handed=$handed" >>"$GITHUB_OUTPUT"
+	exit 0
+	;;
 clean)
 	curl --silent --connect-timeout 5 -u "$auth" -X DELETE "$root" >/dev/null || true
 	;;
 *)
-	echo "usage: lan-artifact.sh put <name> <dir> | get <dir> | clean" >&2
+	echo "usage: lan-artifact.sh put <name> <dir> | get <dir> | bundle <dir> | clean" >&2
 	exit 2
 	;;
 esac
