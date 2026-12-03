@@ -17,7 +17,7 @@ const { flipForgeFuses } = require('./scripts/packaging/fuses');
 
 const NAME = 'Prompter';
 const APP_ID = 'com.roe69.prompter';
-const COPYRIGHT = `Copyright (c) ${new Date().getFullYear()} roe69. Not affiliated with Anthropic.`;
+const COPYRIGHT = `Copyright (c) ${new Date().getFullYear()} roe69. Not affiliated with any AI provider.`;
 
 // EV Authenticode signing (Cloud KMS HSM key) - only the CI Windows job sets PROMPTER_CODESIGN=1;
 // local builds stay unsigned. See scripts/codesign/sign-windows.js.

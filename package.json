@@ -3,7 +3,7 @@
   "productName": "Prompter",
   "version": "0.1.6",
   "private": true,
-  "description": "Desktop app for Claude Code and other coding agents (Codex CLI, Gemini CLI, API and local models): your own system prompt per session, chat and terminal views, cost and plan-limit tracking, a live Git view and a built-in MCP server. Not affiliated with Anthropic.",
+  "description": "Desktop app for AI coding agents (Claude Code, Codex CLI, Gemini CLI, API and local models): your own system prompt per session, chat and terminal views, cost and plan-limit tracking, a live Git view and a built-in MCP server. Not affiliated with any AI provider.",
   "keywords": [
     "claude-code",
     "claude",
@@ -100,7 +100,7 @@
     "appId": "com.roe69.prompter",
     "productName": "Prompter",
     "executableName": "prompter",
-    "copyright": "Copyright (c) 2026 roe69. Not affiliated with Anthropic.",
+    "copyright": "Copyright (c) 2026 roe69. Not affiliated with any AI provider.",
     "asar": true,
     "asarUnpack": [
       "**/node_modules/node-pty/**"
@@ -135,7 +135,7 @@
       "icon": "build/icons/png",
       "category": "Development",
       "maintainer": "roe69",
-      "description": "Desktop front end for coding agents: Claude Code, plus Codex CLI, Gemini CLI and API or local models. Not affiliated with Anthropic.",
+      "description": "Desktop front end for coding agents: Claude Code, Codex CLI, Gemini CLI and API or local models. Not affiliated with any AI provider.",
       "synopsis": "Desktop front end for coding-agent CLIs"
     },
     "appImage": {
