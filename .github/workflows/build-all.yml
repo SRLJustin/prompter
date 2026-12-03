@@ -31,7 +31,8 @@ name: Build All Installers
 # only starts from the owner's pushes, tags and dispatches, and the self-hosted job also checks
 # the actor. PROMPTER_HOSTED_RUNNERS=1 moves Windows x64 to windows-latest too (sign there via
 # WIF, or set PROMPTER_CODESIGN=0); PROMPTER_SELFHOSTED_LINUX=1 moves the Linux jobs back to
-# [self-hosted, linux-build].
+# [self-hosted, linux-build]; PROMPTER_SELFHOSTED_WIN_ARM=1 moves Windows arm64 to our
+# Windows 11 arm64 VM ([self-hosted, win-build-arm]).
 #
 # Serialize rather than cancel: a half-finished draft sync is exactly the state that must not be
 # abandoned.
@@ -195,12 +196,14 @@ jobs:
             runner: ${{ vars.PROMPTER_HOSTED_RUNNERS == '1' && '"windows-latest"' || '["self-hosted","win-build"]' }}
             artifact_name: PrompterInstaller.exe
             selfhosted: ${{ vars.PROMPTER_HOSTED_RUNNERS != '1' }}
-          # Pinned to the VS2026 arm64 image, like installer-src. node-pty uses its N-API
-          # prebuilds on Windows, so no C++ toolchain is needed here either.
+          # GitHub's VS2026 arm64 image by default (pinned, like installer-src did). With
+          # PROMPTER_SELFHOSTED_WIN_ARM=1 it builds on our own Windows 11 arm64 VM (label
+          # win-build-arm). node-pty uses its N-API prebuilds on Windows, so no C++ toolchain
+          # is needed either way.
           - arch: arm64
-            runner: '"windows-11-vs2026-arm"'
+            runner: ${{ vars.PROMPTER_SELFHOSTED_WIN_ARM == '1' && vars.PROMPTER_HOSTED_RUNNERS != '1' && '["self-hosted","win-build-arm"]' || '"windows-11-vs2026-arm"' }}
             artifact_name: PrompterInstaller-arm64.exe
-            selfhosted: false
+            selfhosted: ${{ vars.PROMPTER_SELFHOSTED_WIN_ARM == '1' && vars.PROMPTER_HOSTED_RUNNERS != '1' }}
     env:
       # Signed by default, as in installer-src. PROMPTER_CODESIGN=0 (repository variable) builds
       # unsigned until the Google Cloud side accepts this repository.

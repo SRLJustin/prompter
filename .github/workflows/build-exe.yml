@@ -22,7 +22,7 @@ jobs:
             runner: ${{ vars.PROMPTER_HOSTED_RUNNERS == '1' && '"windows-latest"' || '["self-hosted","win-build"]' }}
             artifact_name: PrompterInstaller.exe
           - arch: arm64
-            runner: '"windows-11-arm"'
+            runner: ${{ vars.PROMPTER_SELFHOSTED_WIN_ARM == '1' && vars.PROMPTER_HOSTED_RUNNERS != '1' && '["self-hosted","win-build-arm"]' || '"windows-11-arm"' }}
             artifact_name: PrompterInstaller-arm64.exe
     steps:
       - name: Checkout code
