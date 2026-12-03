@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Git client for Claude Code: review, commit and push what the agent changed</title>
+<meta name="description" content="Prompter has a Git view next to the Claude Code chat: changed files, diffs, staging per file and per hunk, history, branches, pull requests and GitHub Actions. It updates live while the agent works.">
+<link rel="canonical" href="https://roe69.github.io/prompter/claude-code-git/">
+<link rel="icon" type="image/png" href="../icon.png">
+<link rel="stylesheet" href="../style.css?v=1">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Prompter">
+<meta property="og:title" content="Git client for Claude Code: review, commit and push what the agent changed">
+<meta property="og:description" content="Changed files, diffs, staging, history, branches, pull requests and Actions, live while the agent works.">
+<meta property="og:url" content="https://roe69.github.io/prompter/claude-code-git/">
+<meta property="og:image" content="https://roe69.github.io/prompter/screenshot-git.png">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "How do I review what Claude Code changed?",
+      "acceptedAnswer": { "@type": "Answer", "text": "In Prompter, press Ctrl+Shift+G in a session whose folder is a repository. The Git view opens that repository with the changed files and their diffs, and updates within a fraction of a second while the agent edits, stages or commits." }
+    },
+    {
+      "@type": "Question",
+      "name": "Does Prompter read my GitHub token?",
+      "acceptedAnswer": { "@type": "Answer", "text": "No. Prompter only runs git and gh; it never reads your tokens. GitHub accounts are the ones gh is signed in to." }
+    }
+  ]
+}
+</script>
+</head>
+<body>
+<header class="site">
+	<div class="wrap">
+		<a class="brand" href="../"><img src="../icon.png" alt="" width="30" height="30">Prompter</a>
+		<nav>
+			<a href="../claude-code-gui/">Claude Code GUI</a>
+			<a href="../claude-code-system-prompt/">System prompt</a>
+			<a href="../claude-code-cost/">Cost</a>
+			<a href="./" aria-current="page">Git</a>
+			<a href="https://github.com/roe69/prompter">GitHub</a>
+		</nav>
+	</div>
+</header>
+
+<main class="wrap">
+	<h1>Review, commit and push what Claude Code changed</h1>
+	<p class="lead">An agent can change a lot of files quickly. Prompter has a full Git view next
+	to the chat, so you can read every change, stage what you want and push, without switching to
+	another tool.</p>
+
+	<img class="shot" src="../screenshot-git.png" width="1320" height="823" alt="Prompter's Git view: repository list with favourites, four changed files, a diff and the commit box">
+
+	<h2>How it works</h2>
+	<ol>
+		<li>In a session, press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>G</kbd>. The Git view opens the session's repository.</li>
+		<li>Read the changes. Stage per file or per hunk, discard what you do not want.</li>
+		<li>Write a summary and press <kbd>Ctrl</kbd>+<kbd>Enter</kbd> to commit, then push.</li>
+		<li>The same shortcut takes you back to the session.</li>
+	</ol>
+
+	<h2>What is in the Git view</h2>
+	<div class="cards">
+		<div class="card"><h3>Changes</h3><p>Staging per file and per hunk, discard, ignore and commit. Lists with thousands of files stay fast.</p></div>
+		<div class="card"><h3>History and branches</h3><p>Commit history with unpushed commits marked. Create, switch, merge and delete branches.</p></div>
+		<div class="card"><h3>Pull requests</h3><p>Check out a pull request. Fetch, Pull and Push share one button.</p></div>
+		<div class="card"><h3>Actions</h3><p>GitHub Actions runs with their jobs and logs. Re-run or cancel.</p></div>
+		<div class="card"><h3>Live updates</h3><p>Edits, commits and branch switches show up within a fraction of a second, also ones made by the agent.</p></div>
+		<div class="card"><h3>Accounts and identity</h3><p>Switch GitHub accounts and set the commit name and email per repository in a click.</p></div>
+	</div>
+
+	<h2>Tied to the session</h2>
+	<p>When a session commits, its reply shows a Committed line with a View diff link that opens
+	the commit in History. The Git button in the message box lists the session's commits. Prompter's
+	own git reads never take git's lock, so they do not get in the way of the agent's git
+	commands.</p>
+
+	<div class="downloads" data-download>
+		<a class="btn primary" href="https://github.com/roe69/prompter/releases/latest/download/PrompterInstaller.exe">Download for Windows<small>Windows 10 and 11</small></a>
+		<a class="btn" href="https://github.com/roe69/prompter/releases/latest/download/PrompterInstaller-arm64.dmg">Download for Mac<small>Apple silicon .dmg</small></a>
+		<a class="btn" href="https://github.com/roe69/prompter/releases/latest/download/PrompterInstaller.AppImage">Download for Linux<small>x64 AppImage</small></a>
+	</div>
+	<p class="note">Free and open source. <a href="https://github.com/roe69/prompter#download">See all downloads</a>.</p>
+
+	<h2>Questions</h2>
+	<h3>Does it read my GitHub token?</h3>
+	<p>No. Prompter only runs <code>git</code> and <code>gh</code>. Accounts are the ones
+	<code>gh</code> is signed in to.</p>
+	<h3>Do I need the agent to use the Git view?</h3>
+	<p>No. It works on any repository you add, with or without a session.</p>
+
+	<p><a href="../">Back to Prompter</a></p>
+</main>
+
+<footer class="site">
+	<div class="wrap">Prompter is free and open source (MIT).
+	<a href="https://github.com/roe69/prompter">Source on GitHub</a> |
+	<a href="https://github.com/roe69/prompter/blob/main/docs/GUIDE.md#git-view">Guide</a> |
+	<a href="https://github.com/roe69/prompter/releases/latest">Latest release</a>
+	<br>Prompter is an independent project, not affiliated with Anthropic. "Claude" and "Claude Code" are trademarks of Anthropic.</div>
+</footer>
+<script src="../download.js?v=1" defer></script>
+</body>
+</html>

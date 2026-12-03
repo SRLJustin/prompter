@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How to change Claude Code's system prompt (per session, with a picker)</title>
+<meta name="description" content="Change the system prompt Claude Code runs with: keep the default, pick a ready-made set, reuse a prompt captured from another Claude app or write your own. Prompter does it with a picker, per session.">
+<link rel="canonical" href="https://roe69.github.io/prompter/claude-code-system-prompt/">
+<link rel="icon" type="image/png" href="../icon.png">
+<link rel="stylesheet" href="../style.css?v=1">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Prompter">
+<meta property="og:title" content="How to change Claude Code's system prompt">
+<meta property="og:description" content="Keep the default, pick a ready-made set, reuse a captured prompt or write your own. Per session, in chat and terminal.">
+<meta property="og:url" content="https://roe69.github.io/prompter/claude-code-system-prompt/">
+<meta property="og:image" content="https://roe69.github.io/prompter/screenshot-instructions.png">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "Can I change Claude Code's system prompt?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Yes. In Prompter, the Instructions button under the message box picks the system prompt a session runs with: Claude Code's default, one of the sets that come with Prompter, a prompt captured from another Claude app, or your own text. You can also add extra instructions on top of any of them." }
+    },
+    {
+      "@type": "Question",
+      "name": "Can I see the system prompt Claude Code uses?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Prompter shows the exact system prompt the CLI recorded in your most recent session, with its blocks and the tools it offered the model. Click the eye icon next to a captured prompt." }
+    },
+    {
+      "@type": "Question",
+      "name": "Can I change the instructions in the middle of a session?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Yes. The new instructions apply from your next reply. Switching means the whole conversation is read again once instead of coming from the prompt cache, and Prompter warns you before you send." }
+    }
+  ]
+}
+</script>
+</head>
+<body>
+<header class="site">
+	<div class="wrap">
+		<a class="brand" href="../"><img src="../icon.png" alt="" width="30" height="30">Prompter</a>
+		<nav>
+			<a href="../claude-code-gui/">Claude Code GUI</a>
+			<a href="./" aria-current="page">System prompt</a>
+			<a href="../claude-code-cost/">Cost</a>
+			<a href="../claude-code-git/">Git</a>
+			<a href="https://github.com/roe69/prompter">GitHub</a>
+		</nav>
+	</div>
+</header>
+
+<main class="wrap">
+	<h1>How to change Claude Code's system prompt</h1>
+	<p class="lead">The system prompt decides how the agent works: how much it asks, how far it
+	goes on its own, how it reports. Prompter lets you pick it per session from a menu, and read the
+	one you are running with.</p>
+
+	<img class="shot" src="../screenshot-instructions.png" width="1320" height="823" alt="Prompter's Instructions menu open under the message box: the CLI default, captured prompts, Custom and extra instructions">
+
+	<h2>With Prompter: pick it from a menu</h2>
+	<ol>
+		<li>Open a session and click <strong>Instructions</strong> under the message box.</li>
+		<li>Pick what the session should run with (see the list below).</li>
+		<li>Send your message. The choice is remembered for new sessions.</li>
+	</ol>
+	<div class="scroll">
+	<table>
+		<tr><th>Choice</th><th>What it is</th></tr>
+		<tr><td>Claude Code default</td><td>The CLI's own prompt, unchanged</td></tr>
+		<tr><td>Prompter's sets</td><td>Nine ready-made prompts: everyday coding, autonomous, collaborative, plan first, code review, debugging, explain as you go, minimal and general assistant</td></tr>
+		<tr><td>Captured prompts</td><td>The exact prompt the CLI recorded in your latest session from the Claude Code CLI or the Claude desktop app</td></tr>
+		<tr><td>Custom</td><td>Your own system prompt. Copy one of the sets to start from</td></tr>
+		<tr><td>Extra instructions</td><td>Text added at the end of whichever prompt you picked</td></tr>
+	</table>
+	</div>
+	<p>It applies to the chat and the terminal view. Click the eye icon next to a prompt to read it
+	in full.</p>
+
+	<div class="downloads" data-download>
+		<a class="btn primary" href="https://github.com/roe69/prompter/releases/latest/download/PrompterInstaller.exe">Download for Windows<small>Windows 10 and 11</small></a>
+		<a class="btn" href="https://github.com/roe69/prompter/releases/latest/download/PrompterInstaller-arm64.dmg">Download for Mac<small>Apple silicon .dmg</small></a>
+		<a class="btn" href="https://github.com/roe69/prompter/releases/latest/download/PrompterInstaller.AppImage">Download for Linux<small>x64 AppImage</small></a>
+	</div>
+	<p class="note">Free and open source. <a href="https://github.com/roe69/prompter#download">See all downloads</a>.</p>
+
+	<h2>In a terminal: command line flags</h2>
+	<p>The CLI itself takes the prompt as flags when it starts:</p>
+	<ul>
+		<li><code>claude --append-system-prompt "..."</code> adds your text to the default prompt.</li>
+		<li><code>claude --system-prompt "..."</code> replaces the default prompt with yours.</li>
+	</ul>
+	<p>Run <code>claude --help</code> for the flags your version has. For rules that belong to a
+	project rather than to a session, a <code>CLAUDE.md</code> file in the repository is the usual
+	place; it is added to the conversation, not to the system prompt.</p>
+
+	<h2>Questions</h2>
+	<h3>Can I change it in the middle of a session?</h3>
+	<p>Yes. The new instructions apply from your next reply. The whole conversation is read again
+	once instead of coming from the prompt cache, and Prompter warns you before you send.</p>
+	<h3>Can I see the prompt Claude Code really uses?</h3>
+	<p>Yes. The captured prompts are what the CLI recorded in your own sessions, shown with their
+	blocks and the tools offered to the model.</p>
+	<h3>Does it work with other providers?</h3>
+	<p>The sets are provider-neutral. Claude Code, Gemini CLI and the built-in agent use them as
+	the system prompt; Codex CLI keeps its own base prompt and takes them as developer instructions
+	on top.</p>
+
+	<p><a href="../">Back to Prompter</a></p>
+</main>
+
+<footer class="site">
+	<div class="wrap">Prompter is free and open source (MIT).
+	<a href="https://github.com/roe69/prompter">Source on GitHub</a> |
+	<a href="https://github.com/roe69/prompter/blob/main/docs/GUIDE.md#instructions">Guide</a> |
+	<a href="https://github.com/roe69/prompter/releases/latest">Latest release</a>
+	<br>Prompter is an independent project, not affiliated with Anthropic. "Claude" and "Claude Code" are trademarks of Anthropic.</div>
+</footer>
+<script src="../download.js?v=1" defer></script>
+</body>
+</html>

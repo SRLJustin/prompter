@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Claude Code cost per conversation and plan usage limits, always on screen</title>
+<meta name="description" content="See what each Claude Code conversation cost, broken down by model and tokens, and how much of your 5-hour and weekly plan limits you have used. Prompter shows both all the time. Free and open source.">
+<link rel="canonical" href="https://roe69.github.io/prompter/claude-code-cost/">
+<link rel="icon" type="image/png" href="../icon.png">
+<link rel="stylesheet" href="../style.css?v=1">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Prompter">
+<meta property="og:title" content="Claude Code cost per conversation and plan usage limits">
+<meta property="og:description" content="What each conversation cost, by model and tokens, and how much of your plan limits you have used.">
+<meta property="og:url" content="https://roe69.github.io/prompter/claude-code-cost/">
+<meta property="og:image" content="https://roe69.github.io/prompter/social-preview.png">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "How do I see Claude Code cost per conversation?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Open the conversation in Prompter and look at the cost next to the model picker. Click it for a breakdown by model with input, cache and output tokens. The numbers are API-equivalent prices from the CLI's own price data." }
+    },
+    {
+      "@type": "Question",
+      "name": "How do I see my Claude Code plan usage limit percentage?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Prompter's sidebar footer shows your 5-hour session and weekly limits as bars with percentages, taken from the CLI. On a subscription plan Prompter also estimates how much of your limit each conversation used." }
+    },
+    {
+      "@type": "Question",
+      "name": "Am I billed the cost Prompter shows?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Only if you pay per token. Costs are estimates: token usage from your transcripts priced at API rates. On a subscription plan you are not billed these amounts." }
+    }
+  ]
+}
+</script>
+</head>
+<body>
+<header class="site">
+	<div class="wrap">
+		<a class="brand" href="../"><img src="../icon.png" alt="" width="30" height="30">Prompter</a>
+		<nav>
+			<a href="../claude-code-gui/">Claude Code GUI</a>
+			<a href="../claude-code-system-prompt/">System prompt</a>
+			<a href="./" aria-current="page">Cost</a>
+			<a href="../claude-code-git/">Git</a>
+			<a href="https://github.com/roe69/prompter">GitHub</a>
+		</nav>
+	</div>
+</header>
+
+<main class="wrap">
+	<h1>See what each Claude Code conversation costs</h1>
+	<p class="lead">Prompter shows the cost of the conversation you are in and how much of your
+	plan limits you have used, all the time, without typing a command.</p>
+
+	<img class="shot" src="../screenshot.png" width="1320" height="823" alt="Prompter with the conversation's cost under the message box and the plan limit bars with percentages in the sidebar footer">
+
+	<h2>Cost per conversation</h2>
+	<p>The cost sits next to the model picker under the message box. Click it for a breakdown by
+	model with input, cache and output tokens. The prices are API-equivalent, from the CLI's own
+	price data.</p>
+
+	<h2>Plan usage limits</h2>
+	<p>The sidebar footer shows your 5-hour session limit and your weekly limit as bars with
+	percentages, taken from the CLI. On a subscription plan Prompter also estimates how much of your
+	limit each conversation used, so you can see which chats are the expensive ones.</p>
+
+	<h2>Prompt cache status</h2>
+	<p>A line above the message box says how long the conversation stays cached. A reply sent while
+	the cache is warm is much cheaper than one that reads the whole conversation again, so you can
+	decide whether to answer now or start fresh.</p>
+
+	<div class="downloads" data-download>
+		<a class="btn primary" href="https://github.com/roe69/prompter/releases/latest/download/PrompterInstaller.exe">Download for Windows<small>Windows 10 and 11</small></a>
+		<a class="btn" href="https://github.com/roe69/prompter/releases/latest/download/PrompterInstaller-arm64.dmg">Download for Mac<small>Apple silicon .dmg</small></a>
+		<a class="btn" href="https://github.com/roe69/prompter/releases/latest/download/PrompterInstaller.AppImage">Download for Linux<small>x64 AppImage</small></a>
+	</div>
+	<p class="note">Free and open source. <a href="https://github.com/roe69/prompter#download">See all downloads</a>.</p>
+
+	<h2>Questions</h2>
+	<h3>Am I billed these amounts?</h3>
+	<p>Only if you pay per token. Costs are estimates: token usage from your transcripts priced at
+	API rates. On a subscription plan you are not billed them.</p>
+	<h3>Does it work with an API key, Bedrock or Vertex?</h3>
+	<p>Yes, whatever the CLI is set up to use. Plan limits only show for Claude plan logins; costs
+	show for every setup.</p>
+	<h3>Where do the numbers come from?</h3>
+	<p>From the session transcripts the CLI writes on your computer and the CLI's own price cache.
+	Prompter does not send them anywhere.</p>
+
+	<p><a href="../">Back to Prompter</a></p>
+</main>
+
+<footer class="site">
+	<div class="wrap">Prompter is free and open source (MIT).
+	<a href="https://github.com/roe69/prompter">Source on GitHub</a> |
+	<a href="https://github.com/roe69/prompter/blob/main/docs/FAQ.md">FAQ</a> |
+	<a href="https://github.com/roe69/prompter/releases/latest">Latest release</a>
+	<br>Prompter is an independent project, not affiliated with Anthropic. "Claude" and "Claude Code" are trademarks of Anthropic.</div>
+</footer>
+<script src="../download.js?v=1" defer></script>
+</body>
+</html>

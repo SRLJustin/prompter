@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Claude Code GUI for Windows, Linux and Mac: Prompter, a free desktop app</title>
+<meta name="description" content="Looking for a Claude Code GUI? Prompter is a free, open source desktop app that drives the official Claude Code CLI: a chat window, a session sidebar, diffs, costs and a Git view. Windows, Linux and macOS.">
+<link rel="canonical" href="https://roe69.github.io/prompter/claude-code-gui/">
+<link rel="icon" type="image/png" href="../icon.png">
+<link rel="stylesheet" href="../style.css?v=1">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Prompter">
+<meta property="og:title" content="Claude Code GUI for Windows, Linux and Mac">
+<meta property="og:description" content="A free desktop app that drives the official Claude Code CLI: chat window, session sidebar, diffs, costs and a Git view.">
+<meta property="og:url" content="https://roe69.github.io/prompter/claude-code-gui/">
+<meta property="og:image" content="https://roe69.github.io/prompter/social-preview.png">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "Is there a Claude Code GUI?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Yes. Prompter is a free desktop app that drives the official Claude Code CLI. You get a chat window, a session list, diffs and cost tracking while keeping everything the CLI does: your settings, CLAUDE.md, MCP servers, plugins and hooks." }
+    },
+    {
+      "@type": "Question",
+      "name": "Is there a Claude Code desktop app for Linux?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Prompter runs on Linux, x64 and ARM, as an AppImage, a .deb, an .rpm or a tar.gz for a home-folder install. It also runs on Windows and macOS." }
+    },
+    {
+      "@type": "Question",
+      "name": "Do I still need the Claude Code CLI?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Yes. Prompter runs your own, unmodified claude binary and uses it for everything. If it is not installed, Prompter has an Install button for it. You can keep using claude in a terminal; both see the same sessions." }
+    }
+  ]
+}
+</script>
+</head>
+<body>
+<header class="site">
+	<div class="wrap">
+		<a class="brand" href="../"><img src="../icon.png" alt="" width="30" height="30">Prompter</a>
+		<nav>
+			<a href="./" aria-current="page">Claude Code GUI</a>
+			<a href="../claude-code-system-prompt/">System prompt</a>
+			<a href="../claude-code-cost/">Cost</a>
+			<a href="../claude-code-git/">Git</a>
+			<a href="https://github.com/roe69/prompter">GitHub</a>
+		</nav>
+	</div>
+</header>
+
+<main class="wrap">
+	<h1>A GUI for Claude Code on Windows, Linux and Mac</h1>
+	<p class="lead">Claude Code runs in a terminal. Prompter puts a desktop app around it: a chat
+	window, every session in a sidebar, edits shown as diffs and a Git view, while the official CLI
+	still does all the work.</p>
+
+	<div class="downloads" data-download>
+		<a class="btn primary" href="https://github.com/roe69/prompter/releases/latest/download/PrompterInstaller.exe">Download for Windows<small>Windows 10 and 11</small></a>
+		<a class="btn" href="https://github.com/roe69/prompter/releases/latest/download/PrompterInstaller-arm64.dmg">Download for Mac<small>Apple silicon .dmg</small></a>
+		<a class="btn" href="https://github.com/roe69/prompter/releases/latest/download/PrompterInstaller.AppImage">Download for Linux<small>x64 AppImage</small></a>
+	</div>
+	<p class="note">Free and open source. <a href="https://github.com/roe69/prompter#download">See all downloads</a>.</p>
+
+	<img class="shot" src="../screenshot.png" width="1320" height="823" alt="Prompter, a Claude Code GUI: sessions sidebar on the left, a chat with a file edit shown as a diff, cost and plan usage at the bottom">
+
+	<h2>What the app adds to the CLI</h2>
+	<div class="scroll">
+	<table>
+		<tr><th></th><th>Claude Code in a terminal</th><th>With Prompter</th></tr>
+		<tr><td>Talking to the agent</td><td>Terminal text</td><td>A chat window, or the same terminal view (Ctrl+` switches)</td></tr>
+		<tr><td>Sessions</td><td>One per terminal, resumed by command</td><td>All in one sidebar, grouped by folder, with pin and search</td></tr>
+		<tr><td>Edits</td><td>Printed in the terminal</td><td>A diff for every change the agent makes</td></tr>
+		<tr><td>Cost and limits</td><td>On request</td><td>Always shown: cost per conversation and plan limit bars</td></tr>
+		<tr><td>System prompt</td><td>Command line flags</td><td>A picker under the message box, per session</td></tr>
+		<tr><td>Git</td><td>A separate tool</td><td>A built-in Git view that updates live</td></tr>
+	</table>
+	</div>
+
+	<h2>It is still the official CLI</h2>
+	<p>Prompter does not bundle, patch or replace Claude Code. It runs your own
+	<code>claude</code>, with your login, on your computer. Your settings, <code>CLAUDE.md</code>
+	files, MCP servers, plugins and hooks keep working, and sessions you start in a terminal show up
+	in Prompter and the other way round.</p>
+	<p>Prompter never reads your Claude credentials or tokens. Signing in and out runs the CLI's
+	own commands.</p>
+
+	<h2>Linux, Windows and Mac</h2>
+	<ul>
+		<li><strong>Linux:</strong> x64 and ARM, as an AppImage, a .deb, an .rpm or a .tar.gz you unpack in your home folder.</li>
+		<li><strong>Windows:</strong> Windows 10 and 11, x64 and ARM. The installer needs no admin rights.</li>
+		<li><strong>Mac:</strong> Apple silicon and Intel. The app is not notarized, so the first time right-click Prompter and choose Open, or use the Terminal command from the download button.</li>
+	</ul>
+
+	<h2>Questions</h2>
+	<h3>Do I still need the CLI?</h3>
+	<p>Yes. If it is not installed, Prompter says so above the message box and has an Install
+	button there.</p>
+	<h3>Does it work with other models?</h3>
+	<p>Codex CLI, Gemini CLI, API providers and local models (Ollama, LM Studio) can be turned on
+	in Settings, Providers. Only Claude Code is confirmed working; the others are marked
+	unconfirmed.</p>
+	<h3>Can the agent use the app?</h3>
+	<p>Yes. Prompter has a browser pane and a terminal pane next to the chat and a built-in MCP
+	server, so the agent can open pages on your dev server and run commands you can watch.</p>
+
+	<p><a href="../">Back to Prompter</a></p>
+</main>
+
+<footer class="site">
+	<div class="wrap">Prompter is free and open source (MIT).
+	<a href="https://github.com/roe69/prompter">Source on GitHub</a> |
+	<a href="https://github.com/roe69/prompter/blob/main/docs/GUIDE.md">Guide</a> |
+	<a href="https://github.com/roe69/prompter/releases/latest">Latest release</a>
+	<br>Prompter is an independent project, not affiliated with Anthropic. "Claude" and "Claude Code" are trademarks of Anthropic.</div>
+</footer>
+<script src="../download.js?v=1" defer></script>
+</body>
+</html>

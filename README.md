@@ -19,6 +19,8 @@ its terminal, see what every conversation costs, then press Ctrl+Shift+G to
 review, commit and push in a Git view that updates live as the agent works.
 Free and open source, for Windows, Linux and macOS.
 
+Website: [roe69.github.io/prompter](https://roe69.github.io/prompter/)
+
 ![Prompter's chat view: sessions sidebar, a chat with an edit diff, cost and plan usage bars](docs/screenshot.png)
 
 ## Download
