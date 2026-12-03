@@ -642,7 +642,12 @@ function runSmoke() {
   const errors = [];
   // The CSP probes below are refused on purpose; those console errors are expected.
   const probe = /(inline script|example\.com).*Content Security Policy/i;
-  wc.on('console-message', details => { if (details.level === 'error' && !probe.test(details.message)) errors.push(details.message); });
+  // Each step is named on stderr as it starts, so a run that hangs shows where (a timeout prints no report).
+  const step = s => console.error('[smoke] step: ' + s);
+  wc.on('console-message', details => {
+    if (/^SMOKE: /.test(details.message)) { step(details.message.slice(7)); return; }
+    if (details.level === 'error' && !probe.test(details.message)) errors.push(details.message);
+  });
   wc.on('did-fail-load', (_e, code, desc, url) => errors.push(`load failed ${code} ${desc} ${url}`));
   const { PARTITION } = require('./browserPane');
   const { net } = require('electron');
@@ -651,11 +656,14 @@ function runSmoke() {
   paneSes.protocol.handle('http', req => (new URL(req.url).host === 'smoke.test'
     ? new Response('<title>smoke page</title>ok', { headers: { 'Content-Type': 'text/html' } })
     : net.fetch(req, { bypassCustomProtocolHandlers: true })));
+  step('waiting for the page to load');
   wc.once('did-finish-load', () => setTimeout(async () => {
     let ui = null;
+    step('page script');
     try {
       ui = await wc.executeJavaScript(`(async () => {
         const sleep = ms => new Promise(r => setTimeout(r, ms));
+        console.log('SMOKE: page: api, csp, fetch');
         const out = {
           title: document.title, url: location.href, bridge: !!window.prompter, desktop: document.body.classList.contains('desktop'),
           libs: { marked: typeof marked, DOMPurify: typeof DOMPurify, hljs: typeof hljs, Terminal: typeof Terminal, FitAddon: typeof FitAddon },
@@ -665,34 +673,41 @@ function runSmoke() {
           csp: await new Promise(r => { document.addEventListener('securitypolicyviolation', () => r(true), { once: true }); const s = document.createElement('script'); s.textContent = 'window.__inline = 1'; document.head.appendChild(s); setTimeout(() => r(!window.__inline), 500); }),
           fetch: typeof fetch === 'function' ? await fetch('https://example.com/').then(() => 'allowed', () => 'blocked') : 'none',
         };
+        console.log('SMOKE: page: terminal tab');
         window.prompter.terminal.newTab();
         // Hosted CI runners can take several seconds to print the first prompt: poll, do not guess.
         const termText = () => [...document.querySelectorAll('#dockHost .xterm-rows')].map(e => e.textContent).join('').trim().length > 0;
         for (let i = 0; i < 40 && !termText(); i++) await sleep(250);
         out.terminal = { open: document.body.classList.contains('dockopen'), tabs: document.querySelectorAll('#dockTabs .ptab').length, text: termText() };
+        console.log('SMOKE: page: browser pane');
         await window.prompter.browser.open(${JSON.stringify(pageUrl)});
         await sleep(1500);
+        console.log('SMOKE: page: browser list');
         const st = await window.prompter.browser.list();
         out.browser = { open: document.body.classList.contains('browseropen'), tabs: st.tabs.map(t => t.title) };
         return out;
       })()`);
     } catch (e) { errors.push(String(e)); }
-    try { ui && (ui.mcp = await smokeMcp({ socket: core.mcpSocket, token: core.appToken, pageUrl, cwd: app.getPath('userData') })); }
+    step('mcp over the socket');
+    try { ui && (ui.mcp = await smokeMcp({ socket: core.mcpSocket, token: core.appToken, pageUrl, cwd: app.getPath('userData'), step })); }
     catch (e) { errors.push('mcp: ' + ((e && e.message) || e)); }
+    step('mcp stdio bridge');
     try { ui && (ui.mcpStdio = await smokeStdio()); }
     catch (e) { errors.push('mcp --mcp: ' + ((e && e.message) || e)); }
     if (process.env.PROMPTER_SMOKE_SHOT) {
       try { fs.writeFileSync(process.env.PROMPTER_SMOKE_SHOT, (await wc.capturePage()).toPNG()); } catch (e) { errors.push('screenshot: ' + e.message); }
     }
+    step('report');
     console.log('PROMPTER_SMOKE ' + JSON.stringify({ origin: APP_ORIGIN, ui, errors }));
     app.quit();
   }, 1500));
 }
 
 /** The built-in MCP server over its socket, exactly as the stdio bridge uses it. */
-async function smokeMcp({ socket, token, pageUrl, cwd }) {
+async function smokeMcp({ socket, token, pageUrl, cwd, step = () => {} }) {
   const { mcpClient } = require('../src/server/mcp/client');
-  const c = await mcpClient({ socket, token });
+  const c0 = await mcpClient({ socket, token });
+  const c = { rpc: (m, p) => { step('mcp ' + m); return c0.rpc(m, p); }, call: (n, a) => { step('mcp tool ' + n); return c0.call(n, a); }, close: () => c0.close() };
   try {
     const init = await c.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'smoke', version: '1' } });
     const tools = (await c.rpc('tools/list')).result.tools.length;
