@@ -70,7 +70,8 @@ module.exports = {
     // machine's keychain. Users open the app with right-click > Open (or allow it in
     // System Settings > Privacy & Security) the first time.
     osxSign: { identity: '-', identityValidation: false, optionsForFile: () => ({ hardenedRuntime: false, timestamp: 'none' }) },
-    windowsSign,
+    // Windows signing is NOT done by the packager (its hook starts one signer per file): the
+    // postPackage hook below signs the finished app directory in a single call.
     // Electron fuses (no RunAsNode/NODE_OPTIONS/--inspect, asar only), flipped before signing.
     afterCopy: [flipForgeFuses],
     afterPrune: [afterPrune],
@@ -134,6 +135,16 @@ module.exports = {
       for (const d of dirs) {
         const helper = path.join(d, 'spawn-helper');
         if (fs.existsSync(helper)) fs.chmodSync(helper, 0o755);
+      }
+    },
+    // Sign every signable file of the packaged app with one signer process (see sign-windows.js).
+    postPackage: async (_forgeConfig, { platform, outputPaths }) => {
+      if (platform !== 'win32' || !windowsSign) return;
+      const sign = require(SIGN_HOOK);
+      for (const dir of outputPaths) {
+        const files = sign.filesToSign(dir);
+        console.log(`[codesign] signing ${files.length} file(s) in ${dir}`);
+        await sign(files);
       }
     },
     postMake: async (forgeConfig, makeResults) => {

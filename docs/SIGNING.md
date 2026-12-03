@@ -12,9 +12,11 @@ These files are the same as installer-src's. Only the `ROELITE_*` environment na
 `PROMPTER_*`.
 
 - `forge.config.js` sets `windowsSign = { hookModulePath: scripts/codesign/sign-windows.js }` only when
-  `PROMPTER_CODESIGN=1`. Local builds are therefore always unsigned. The packager uses the hook for every
-  PE in the app: `.exe`, `.dll`, and `.node`, including node-pty's `pty.node`, `conpty.node` and the ConPTY
-  binaries in `app.asar.unpacked`. The Squirrel maker uses it for `Update.exe`, the stub and `Setup.exe`.
+  `PROMPTER_CODESIGN=1`. Local builds are therefore always unsigned. The `postPackage` hook signs every
+  PE in the packaged app in ONE signer call: `.exe`, `.dll`, and `.node`, including node-pty's `pty.node`,
+  `conpty.node` and the ConPTY binaries in `app.asar.unpacked`. (The packager's own per-file hook is not
+  used: each signer start re-initialises kmsp11, 5 to 18 s per file.) The Squirrel maker uses the hook for
+  `Update.exe`, the stub and `Setup.exe`.
 - `postMake` patches the finished `PrompterInstaller*.exe` (`scripts/patch-squirrel-setup-log.js`) so that
   its "Open Setup Log" button opens the right folder. The patch breaks the signature, so the hook signs the
   file again. jsign's `--replace` makes the new signature replace the old one instead of nesting under it.

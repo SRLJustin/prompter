@@ -1,10 +1,11 @@
 'use strict';
 // Ported from RoeLite's installer-src (scripts/codesign/sign-windows.js); keep the two in step.
 //
-// Authenticode (EV) signing hook for @electron/windows-sign, used by both the packager (every PE
-// in the app tree, node-pty's .node files and conpty binaries included) and the Squirrel maker
-// (Update.exe, the stub, Setup.exe). forge.config.js only wires it in when PROMPTER_CODESIGN=1,
-// and also calls it once more on the finished installer after patching it (postMake).
+// Authenticode (EV) signing. forge.config.js only wires it in when PROMPTER_CODESIGN=1: its
+// postPackage hook signs the whole packaged app in one call (every PE in the app tree, node-pty's
+// .node files and conpty binaries included), the Squirrel maker uses it as its
+// @electron/windows-sign hook (Update.exe, the stub, Setup.exe), and postMake calls it once more
+// on the finished installer after patching it.
 //
 // The private key is Cloud KMS HSM key RoeLite-27 (it never leaves the HSM); Prompter is signed
 // with the same certificate as RoeLite. It is RSA_SIGN_RAW_PKCS1_4096, which jsign's own
@@ -22,7 +23,14 @@ const path = require('path');
 const CHAIN = path.join(__dirname, 'roelite-27-chain.pem');
 const TSA = 'http://timestamp.globalsign.com/tsa/r6advanced1';
 
-module.exports = async function signWindows(file) {
+// One jsign process signs every file it is given. That matters: each start loads kmsp11, which
+// lists the key ring and builds certificates before it can sign (about 5 s on the x64 runner and
+// 18 s under x64 emulation on the arm64 one), so a process per file made signing most of the
+// Windows build. signWindows() therefore takes one path or an array of paths.
+module.exports = async function signWindows(files) {
+  const list = Array.isArray(files) ? files : [files];
+  if (!list.length) return;
+  const file = list.join(', ');
   const { JSIGN_JAR, PROMPTER_PKCS11_CFG, JAVA_HOME } = process.env;
   if (!JSIGN_JAR || !PROMPTER_PKCS11_CFG) {
     throw new Error('[codesign] JSIGN_JAR and PROMPTER_PKCS11_CFG must be set to sign ' + file);
@@ -45,8 +53,22 @@ module.exports = async function signWindows(file) {
       '--tsmode', 'RFC3161',
       '--tsretries', '5',
       '--tsretrywait', '10',
-      file,
+      ...list,
     ],
     { stdio: 'inherit' },
   );
+};
+
+// Everything @electron/windows-sign would sign in an app directory (same extensions as its
+// getFilesToSign), as one list for a single signWindows() call.
+const SIGNABLE = /\.(exe|dll|sys|efi|scr|node|msi|appx|appxbundle|msix|msixbundle|cat|cab|xap|vbs|wsf|ps1)$/i;
+module.exports.filesToSign = function filesToSign(dir) {
+  const fs = require('fs');
+  const out = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...filesToSign(full));
+    else if (SIGNABLE.test(entry.name)) out.push(full);
+  }
+  return out;
 };
