@@ -4,6 +4,22 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.5]
+
+### Added
+
+- **Shell commands that change files show a diff.** Most edits an agent makes go through a shell command (`sed`, a script), and those showed only the command and its output. Claude Code reports which files such a command changed, and the step now lists them as a diff under its output, with the added and removed line counts in its header.
+- **Subagents show their work in full.** Each tool call inside an Agent step is a step of its own with what it returned, and an edit shows its diff, where there was one line naming the tool. Saved sessions show the same, read from the subagent's own transcript; before, a past agent kept only its result.
+- Codex CLI: an `apply_patch` step shows the patch as a diff per file (new, changed, moved and deleted files) in saved sessions. A live turn still only names the files, as Codex's stream has no patch text.
+- A hook that failed shows as a line in the reply with what it printed, a request the CLI is retrying shows in the status line, and a compaction shows as a divider while the turn runs, not only when the session is opened again.
+- An Agent step's header shows the model it ran on, its tool uses, tokens and time. A step notes when its command was interrupted, runs in the background, or when you changed an edit before accepting it.
+- Web search and code execution that the API runs itself show as steps with their results.
+
+### Changed
+
+- **Edits stay visible in the reply.** A step that changes a file (an edit, a written file, a patch) is no longer folded into a collapsed "N steps" group with the tool calls around it: it stands in the reply on its own with its diff open, like in the terminal.
+- Diffs of Claude Code's edits use the patch the CLI reports: they have the file's line numbers and the lines around the change, and a file that was written over shows only what changed, where every line counted as added before.
+
 ## [0.1.4]
 
 ### Changed
@@ -129,6 +145,7 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
 [Unreleased]: https://github.com/roe69/prompter/compare/v0.1.4...HEAD
+[0.1.5]: https://github.com/roe69/prompter/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/roe69/prompter/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/roe69/prompter/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/roe69/prompter/compare/v0.1.1...v0.1.2

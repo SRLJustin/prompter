@@ -870,6 +870,32 @@ function diffHtml(rows, ctx = 3) {
   if (skipped) html += `<div class="gap">${GL.hdots} ${skipped} unchanged</div>`;
   return html;
 }
+// A diff from patch hunks (what the CLI reports for an edit, with line numbers; the files a shell
+// command changed; a Codex patch). files: [{ path, hunks, kind?, moveTo? }]. With `headers`, every
+// file gets a line naming it.
+const DIFF_MAX = 1500;
+const DIFF_KIND = { add: 'new file', create: 'new file', delete: 'deleted' };
+function rowsHtml(rows) {
+  const numbered = rows.some(r => r.no != null);
+  let html = '';
+  for (const r of rows.slice(0, DIFF_MAX)) {
+    if (r.gap) { html += `<div class="gap">${r.label ? esc(r.label) : GL.hdots}</div>`; continue; }
+    html += `<div class="ln ${r.t === 'a' ? 'a' : r.t === 'd' ? 'd' : ''}">${numbered ? `<span class="no">${r.no ?? ''}</span>` : ''}<span class="g">${r.t === 'a' ? '+' : r.t === 'd' ? GL.minus : ''}</span><span class="c">${esc(r.text)}</span></div>`;
+  }
+  if (rows.length > DIFF_MAX) html += `<div class="gap">${GL.hdots} ${rows.length - DIFF_MAX} more lines</div>`;
+  return html;
+}
+const diffStat = (add, del) => `<span class="add">+${add}</span><span class="del">${GL.minus}${del}</span>`;
+function filesDiff(files, headers = files.length > 1) {
+  let add = 0, del = 0, html = '';
+  for (const f of files) {
+    const r = PDiff.hunkRows(f.hunks);
+    add += r.add; del += r.del;
+    if (headers) html += `<div class="dfile"><span class="dpath" title="${esc(f.path)}">${esc(rel(f.path))}${f.moveTo ? ` ${GL.right} ${esc(rel(f.moveTo))}` : ''}</span>${DIFF_KIND[f.kind] ? `<span class="dkind">${DIFF_KIND[f.kind]}</span>` : ''}${diffStat(r.add, r.del)}</div>`;
+    html += rowsHtml(r.rows);
+  }
+  return { html, stat: diffStat(add, del) };
+}
 // An Agent step: what it was asked (the brief) beside what it is doing (its live messages and
 // tool steps, then its result). Either side folds; the divider drags; both are remembered for
 // every agent (CFG.agentSplit / CFG.agentFold).
@@ -889,11 +915,17 @@ function toolBody(name, inp) {
     const edits = name === 'Edit' ? [inp] : (inp.edits || []);
     let add = 0, del = 0, html = '';
     for (const e of edits) { const rows = lineDiff(e.old_string || '', e.new_string || ''); rows.forEach(([t]) => { if (t === 'a') add++; else if (t === 'd') del++; }); html += diffHtml(rows); }
-    return { html: `<div class="diff">${html}</div>`, stat: `<span class="add">+${add}</span><span class="del">${GL.minus}${del}</span>`, open: true };
+    return { html: `<div class="diff">${html}</div>`, stat: diffStat(add, del), open: true, shows: true };
   }
-  if (name === 'Write') {
-    const lines = String(inp.content || '').split('\n');
-    return { html: `<div class="diff">${lines.slice(0, 300).map(l => `<div class="ln a"><span class="g">+</span><span class="c">${esc(l)}</span></div>`).join('')}${lines.length > 300 ? `<div class="gap">${GL.hdots} ${lines.length - 300} more lines</div>` : ''}</div>`, stat: `<span class="add">+${lines.length}</span>` };
+  if (name === 'Write' || name === 'NotebookEdit') {
+    const lines = String((name === 'Write' ? inp.content : inp.new_source) || '').split('\n');
+    const cell = name === 'NotebookEdit' ? [inp.edit_mode, inp.cell_type, inp.cell_id && 'cell ' + inp.cell_id].filter(Boolean).join(` ${GL.dot} `) : '';
+    return { html: `<div class="diff">${cell ? `<div class="gap">${esc(cell)}</div>` : ''}${lines.slice(0, 300).map(l => `<div class="ln a"><span class="g">+</span><span class="c">${esc(l)}</span></div>`).join('')}${lines.length > 300 ? `<div class="gap">${GL.hdots} ${lines.length - 300} more lines</div>` : ''}</div>`, stat: `<span class="add">+${lines.length}</span>`, open: true, shows: true };
+  }
+  if (name === 'apply_patch' && typeof inp.patch === 'string') {
+    // Codex: the patch text (a saved session has all of it; a live turn only names the files).
+    const files = PDiff.parseApplyPatch(inp.patch);
+    if (files.length) { const d = filesDiff(files, true); return { html: `<div class="diff">${d.html}</div>`, stat: files.some(f => f.hunks.length) ? d.stat : '', open: true, shows: true }; }
   }
   if (name === 'TodoWrite') {
     const todos = inp.todos || [];
@@ -908,32 +940,52 @@ function toolBody(name, inp) {
   if (name === 'Task' || name === 'Agent') return { html: agentSplitHtml(inp) };
   return { html: `<pre class="term">${esc(JSON.stringify(inp, null, 2))}</pre>` };
 }
-const resultText = c => typeof c === 'string' ? c : Array.isArray(c) ? c.map(b => b.type === 'text' ? b.text : b.type === 'image' ? '[image]' : '').join('\n') : JSON.stringify(c);
+const resultText = c => typeof c === 'string' ? c : Array.isArray(c) ? c.map(b => b.type === 'text' ? b.text : b.type === 'image' ? '[image]' : b.title && b.url ? `${b.title}\n${b.url}` : '').join('\n') : JSON.stringify(c);
 function makeTool(b) {
   const info = toolInfo(b.name, b.input), body = toolBody(b.name, b.input);
   const el = document.createElement('div');
-  el.className = 'tool' + (body.open ? ' open' : '');
+  el.className = 'tool' + (body.open ? ' open' : '') + (body.shows ? ' shows' : '');
   el.dataset.name = b.name;
   TOOL.set(el, { id: b.id, name: b.name, input: b.input || {}, output: null, isError: false });
-  el.innerHTML = `<div class="head" tabindex="0">${icon(info.ic, 'i ico')}<span class="verb">${esc(info.verb)}</span><span class="arg">${esc(String(info.arg || '').split('\n')[0])}</span><span class="stat">${body.stat || ''}<span class="pending">${spinHtml()}</span></span>${icon('chev', 'i chev')}</div><div class="body">${body.html}</div>`;
+  el.innerHTML = `<div class="head" tabindex="0">${icon(info.ic, 'i ico')}<span class="verb">${esc(info.verb)}</span><span class="arg">${esc(String(info.arg || '').split('\n')[0])}</span><span class="stat"><span class="sv">${body.stat || ''}</span><span class="pending">${spinHtml()}</span></span>${icon('chev', 'i chev')}</div><div class="body">${body.html}</div>`;
   el.querySelector('.head').onclick = () => el.classList.toggle('open');
-  if (!S.runId || S.replaying) { el.querySelector('.pending').remove(); const w = el.querySelector('.as-empty'); if (w) w.textContent = 'Past agents keep only their result.'; }
+  if (!S.runId || S.replaying) { el.querySelector('.pending').remove(); const w = el.querySelector('.as-empty'); if (w) w.textContent = 'Nothing was recorded for this agent.'; }
   return el;
 }
-// Consecutive tool calls collapse into one "steps" block, like Claude's apps.
+// Consecutive tool calls collapse into one "steps" block, like Claude's apps. A step that shows
+// a change to a file (class "shows": an edit and its diff) is not folded away with them: it
+// stands in the reply on its own, open, like in the terminal.
+function makeSteps(live) {
+  const g = document.createElement('div');
+  g.className = 'steps' + (live ? ' open live' : '');
+  g.innerHTML = `<div class="shead">${icon('chev', 'i chev')}<span class="stitle"></span><span class="sp"></span><span class="spend"></span></div><div class="sbody"></div>`;
+  g.querySelector('.shead').onclick = () => g.classList.toggle('open');
+  return g;
+}
 function addToolToTurn(c, el) {
   const last = c.lastElementChild;
+  if (el.classList.contains('shows')) { c.appendChild(el); return; }
   if (last && last.classList.contains('steps')) { last.querySelector('.sbody').appendChild(el); updateSteps(last); return; }
-  if (last && last.classList.contains('tool')) {
-    const g = document.createElement('div');
-    g.className = 'steps' + (S.runId && !S.replaying ? ' open live' : '');
-    g.innerHTML = `<div class="shead">${icon('chev', 'i chev')}<span class="stitle"></span><span class="sp"></span><span class="spend"></span></div><div class="sbody"></div>`;
-    g.querySelector('.shead').onclick = () => g.classList.toggle('open');
+  if (last && last.classList.contains('tool') && !last.classList.contains('shows')) {
+    const g = makeSteps(S.runId && !S.replaying);
     last.replaceWith(g);
     g.querySelector('.sbody').append(last, el);
     updateSteps(g); return;
   }
   c.appendChild(el);
+}
+// Takes a step out of its group once it turns out to have changed files (a shell command): it
+// goes after the group, and the steps that came after it get a group of their own.
+function surface(el) {
+  const sb = el.parentElement, g = sb?.parentElement;
+  if (!sb?.classList.contains('sbody') || !g.classList.contains('steps')) return;
+  const after = []; for (let n = el.nextElementSibling; n; n = n.nextElementSibling) after.push(n);
+  let at = g; while (at.nextElementSibling?.matches('.mediastrip, .commitnote')) at = at.nextElementSibling;
+  at.after(el);
+  if (after.length === 1) el.after(after[0]);
+  else if (after.length) { const g2 = makeSteps(g.classList.contains('live')); g2.querySelector('.sbody').append(...after); el.after(g2); updateSteps(g2); }
+  const left = [...sb.children];
+  if (!left.length) g.remove(); else if (left.length === 1) g.replaceWith(left[0]); else updateSteps(g);
 }
 function updateSteps(g) {
   const tools = [...g.querySelectorAll('.sbody > .tool')];
@@ -1092,24 +1144,26 @@ async function inspectFile(p, name) {
 }
 function closeLightbox() { $('#lightbox')?.classList.remove('on'); }
 // A subagent's own messages (--forward-subagent-text), inside its Agent step: what it writes and
-// thinks, and the tools it runs, as they happen. The status line names what it is doing.
+// thinks, and the tools it runs with what they returned (a step each, like the reply's own: an
+// edit shows its diff), as they happen. The status line names what it is doing. A saved session
+// has the same records (from the subagent's own transcript).
 function addSubagentMessage(ev) {
   const el = S.toolEls.get(ev.parent); if (!el) return;
   const body = el.querySelector('.as-act .as-body') || el.querySelector('.body'); if (!body) return;
   body.querySelector(':scope > .as-empty')?.remove();
   let log = body.querySelector(':scope > .sublog');
   if (!log) { log = document.createElement('div'); log.className = 'sublog'; body.prepend(log); }
-  const key = 's:' + (ev.message?.id || '') + ':';
-  for (const b of ev.message?.content || []) {
+  const key = 's:' + (ev.message?.id || '') + ':', mine = ev.message?.role !== 'user';
+  for (const b of Array.isArray(ev.message?.content) ? ev.message.content : []) {
+    if (b.type === 'tool_result') { if (!seen('r:' + b.tool_use_id)) applyResult(b, ev); continue; }
+    if (!mine || !['text', 'thinking', 'tool_use'].includes(b.type)) continue;
     const k = key + (b.type === 'tool_use' ? b.id : b.type === 'text' ? b.text.length + b.text.slice(0, 30) : 'h' + (b.thinking || '').length);
     if (seen(k)) continue;
     if (b.type === 'text' && b.text.trim()) log.appendChild(md(b.text));
     else if (b.type === 'thinking' && b.thinking?.trim()) { const t = document.createElement('div'); t.className = 'subthink'; t.textContent = b.thinking.trim(); log.appendChild(t); }
     else if (b.type === 'tool_use') {
-      const i = toolInfo(b.name, b.input), d = document.createElement('div'); d.className = 'substep';
-      d.innerHTML = `${icon(i.ic)}<b>${esc(i.verb)}</b> <span>${esc(String(i.arg || '').split('\n')[0])}</span>`;
-      log.appendChild(d);
-      const n = log.querySelectorAll('.substep').length, cnt = el.querySelector('.as-count');
+      const t = makeTool(b); S.toolEls.set(b.id, t); log.appendChild(t);
+      const n = log.querySelectorAll(':scope > .tool').length, cnt = el.querySelector('.as-count');
       if (cnt) cnt.textContent = `${n} step${n > 1 ? 's' : ''}`;
       if (!S.replaying) setWork('Agent: ' + workLabel(b));
     }
@@ -1163,14 +1217,33 @@ async function flushCommits() {
   }
   S.commits.sort((a, b) => a.at - b.at);
 }
+// What the CLI reports about a tool result beyond its text (the event's `detail`, see the Claude
+// provider's stream.js): the patch an edit really made replaces the diff worked out from the
+// tool's input (it has the file's line numbers, and for a rewritten file only what changed); the
+// files a shell command changed show as a diff under its output, and the step leaves its group.
+function showDetail(el, d) {
+  const body = el.querySelector('.body'), sv = el.querySelector('.head .sv'); if (!body) return;
+  if (d.files?.length) {
+    const own = body.querySelector(':scope > .diff'), f = filesDiff(d.files, !own || d.files.length > 1);
+    const more = d.moreFiles ? `<div class="gap">${GL.hdots} ${d.moreFiles} more file${d.moreFiles > 1 ? 's' : ''} changed</div>` : '';
+    if (own) own.innerHTML = f.html + more; else body.insertAdjacentHTML('beforeend', `<div class="diff">${f.html}${more}</div>`);
+    if (sv) sv.innerHTML = f.stat;
+    if (!own) { el.classList.add('shows', 'open'); surface(el); }
+  }
+  const notes = [d.userModified && 'You changed this edit before accepting it', d.interrupted && 'Interrupted', d.exitNote, d.backgroundTaskId && `Runs in the background (${d.backgroundTaskId})`].filter(Boolean);
+  if (notes.length) body.insertAdjacentHTML('beforeend', `<div class="tnote">${notes.map(esc).join(` ${GL.dot} `)}</div>`);
+  const a = d.agent;
+  if (a && sv) sv.textContent = [a.model && exactModel(a.model), a.tools != null && `${a.tools} tool use${a.tools === 1 ? '' : 's'}`, a.tokens != null && `${fmtK(a.tokens)} tokens`, a.durationMs != null && `${Math.round(a.durationMs / 1000)}s`].filter(Boolean).join(` ${GL.dot} `);
+}
 function applyResult(b, rec) {
   const el = S.toolEls.get(b.tool_use_id); if (!el) return;
   el.querySelector('.pending')?.remove();
   if (b.is_error) el.classList.add('err');
   const name = el.dataset.name;
+  if (rec?.detail && !b.is_error) showDetail(el, rec.detail);
   if (!b.is_error) showToolMedia(el, b.content);
   if (name === 'Write' && !b.is_error) { const fp = TOOL.get(el)?.input?.file_path; if (fp && new RegExp(`\\.(${MEDIA_EXT})$`, 'i').test(fp)) showLocalMedia(el.closest('.steps') || el, fp); }
-  if (['Edit', 'MultiEdit', 'Write', 'TodoWrite'].includes(name) && !b.is_error) { const td = TOOL.get(el); if (td) td.output = resultText(b.content); return; }
+  if (['Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'TodoWrite'].includes(name) && !b.is_error) { const td = TOOL.get(el); if (td) td.output = resultText(b.content); return; }
   let txt = resultText(b.content);
   const td = TOOL.get(el); if (td) { td.output = txt; td.isError = !!b.is_error; }
   if (!b.is_error) noteCommits(el, td, txt, rec);
@@ -1568,6 +1641,7 @@ function addMessage(rec) {
       S.turnCost.usd += S.costMap[mid]; if (rec.message.model) S.turnCost.models.add(rec.message.model);
     }
   }
+  if (rec.type === 'sub') { addSubagentMessage(rec); return; }
   if (rec.type === 'divider') { closeAssistant(); thread().insertAdjacentHTML('beforeend', `<div class="divider">${esc(rec.text)}</div>`); return; }
   if (rec.type === 'user' && isInjected(rec)) { showInjected(rec); return; }
   if (rec.type === 'user') {
@@ -1593,7 +1667,11 @@ function addMessage(rec) {
       if (mid && !ma.records.some(r => r.id === mid)) ma.records.push({ id: mid, model: rec.message?.model, usage: rec.message?.usage, stop: rec.message?.stop_reason, ts: rec.ts || null, requestId: rec.requestId || null });
       else if (mid) { const r = ma.records.find(x => x.id === mid); if (rec.message?.usage) r.usage = rec.message.usage; if (rec.message?.stop_reason) r.stop = rec.message.stop_reason; }
     }
-    for (const b of content || []) {
+    for (let b of content || []) {
+      // Tools the API runs itself (web search, code execution) have block types of their own.
+      if (b.type === 'server_tool_use' || b.type === 'mcp_tool_use') b = { ...b, type: 'tool_use' };
+      else if (b.tool_use_id && /_tool_result$/.test(b.type || '')) { if (!seen('r:' + b.tool_use_id)) applyResult({ tool_use_id: b.tool_use_id, content: b.content, is_error: b.is_error === true || /_error$/.test(b.content?.type || '') }, rec); continue; }
+      else if (!['text', 'thinking', 'tool_use'].includes(b.type)) continue;
       const key = b.type === 'tool_use' ? 'u:' + b.id : b.type === 'text' ? 't:' + mid + ':' + b.text.length + ':' + b.text.slice(0, 40) : 'h:' + mid + ':' + (b.thinking || '').length;
       if (seen(key)) continue;
       if (b.type === 'text' && !b.text.trim()) { if (S.live?.textEl) { S.live.textEl.remove(); S.live.textEl = null; S.live.text = ''; } continue; }
@@ -1611,6 +1689,15 @@ function addMessage(rec) {
       } else if (b.type === 'tool_use') { const el = makeTool(b); S.toolEls.set(b.id, el); addToolToTurn(c, el); if (!S.replaying) setWork(workLabel(b)); }
     }
   }
+}
+// Something the CLI reports during a turn that is not a message: a hook that failed (a line in
+// the reply, with what it printed) or a request being retried (the status line says so).
+function addNote(ev) {
+  if (ev.kind === 'retry') { setWork(`Retrying${ev.attempt ? ` (${ev.attempt}${ev.max ? '/' + ev.max : ''})` : ''}`); return; }
+  const n = document.createElement('div'); n.className = 'sysnote inreply';
+  n.innerHTML = `<span class="dot ${ev.bad ? 'bad' : ''}"></span><span class="st">${esc(ev.title || '')}</span><span class="sm" title="${esc(ev.text || '')}">${esc(String(ev.text || '').replace(/\s+/g, ' ').slice(0, 200))}</span>`;
+  const w = $('#working'); lastAssistant().appendChild(n); if (w) thread().appendChild(w);
+  scrollDown();
 }
 let rafPending = false;
 // Output tokens of the running reply, shown next to the timer. Exact where the provider reports
@@ -2912,6 +2999,8 @@ function attachRun(runId, fromHistory) {
         return;
       case 'delta': endWaiting(); onDelta(ev); return;
       case 'sub': addSubagentMessage(ev); return;
+      case 'divider': if (!S.replaying) addMessage(ev); return;
+      case 'note': if (!S.replaying) addNote(ev); return;
       case 'ratelimit': S.limits = ev.info; renderLimits(); return;
       case 'permission': { const w = $('#working'); addPermission(ev, runId); if (w && !S.replaying) thread().appendChild(w); return; }
       case 'permission_result': settlePermission(ev); return;

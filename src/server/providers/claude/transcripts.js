@@ -4,6 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const { PROJECTS_DIR } = require('./paths');
+const { toolDetail } = require('./stream');
 
 const ID_RE = /^[0-9a-f-]{36}$/;
 
@@ -113,8 +114,42 @@ function listSessions(limit) {
   out.sort((a, b) => b.mtime - a.mtime);
   return out.slice(0, limit);
 }
+const toolUseIds = r => (Array.isArray(r.message?.content) ? r.message.content.filter(b => b && b.type === 'tool_use' && b.id).map(b => b.id) : []);
+/**
+ * The transcripts of a session's subagents (<session>/subagents/agent-<id>.jsonl), by the id of
+ * the Agent tool call that started each one (its .meta.json names it).
+ */
+function subagentFiles(file) {
+  const dir = path.join(file.replace(/\.jsonl$/, ''), 'subagents'), out = new Map();
+  let names; try { names = fs.readdirSync(dir); } catch { return out; }
+  for (const n of names) {
+    if (!n.endsWith('.meta.json')) continue;
+    try { const id = JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8')).toolUseId; if (typeof id === 'string') out.set(id, path.join(dir, n.replace(/\.meta\.json$/, '.jsonl'))); } catch {}
+  }
+  return out;
+}
 function loadTranscript(file, recs) {
   const out = [];
+  let subs = null;
+  // What a subagent wrote and did, as `sub` records right after the message that started it
+  // (the same events a live turn sends). Its prompt is left out: the Agent step shows it.
+  function addSubagents(r, depth) {
+    const ids = toolUseIds(r); if (!ids.length || depth > 4) return;
+    subs = subs || subagentFiles(file);
+    for (const id of ids) {
+      const f = subs.get(id); if (!f) continue;
+      subs.delete(id);
+      let rs; try { rs = readRecords(f); } catch { continue; }
+      for (const s of rs) {
+        if (s.isMeta || !s.message) continue;
+        const results = s.type === 'user' && Array.isArray(s.message.content) && s.message.content.some(b => b && b.type === 'tool_result');
+        if (s.type !== 'assistant' && !results) continue;
+        const detail = results ? toolDetail(s.toolUseResult) : null;
+        out.push({ type: 'sub', parent: id, message: s.message, ...(detail ? { detail } : {}) });
+        if (s.type === 'assistant') addSubagents(s, depth + 1);
+      }
+    }
+  }
   for (const r of recs || readRecords(file)) {
     if (r.isSidechain) continue;
     if (r.type === 'user' || r.type === 'assistant') {
@@ -122,8 +157,10 @@ function loadTranscript(file, recs) {
       // the Skill step that loaded them); other meta records (reminders, caveats) are dropped.
       if (r.isMeta) { if (r.sourceToolUseID && r.type === 'user') out.push({ type: 'user', meta: true, source: r.sourceToolUseID, message: r.message, uuid: r.uuid || null }); continue; }
       if (r.type === 'user' && typeof r.message?.content === 'string' && isNoise(r.message.content)) continue;
+      const detail = r.type === 'user' ? toolDetail(r.toolUseResult) : null;
       // uuid / parentUuid let the UI fork, retry and copy message ids; requestId is shown in reply details.
-      out.push({ type: r.type, message: r.message, ts: r.timestamp, uuid: r.uuid || null, parentUuid: r.parentUuid || null, requestId: r.requestId || null });
+      out.push({ type: r.type, message: r.message, ts: r.timestamp, uuid: r.uuid || null, parentUuid: r.parentUuid || null, requestId: r.requestId || null, ...(detail ? { detail } : {}) });
+      if (r.type === 'assistant') addSubagents(r, 0);
     } else if (r.type === 'system' && r.subtype === 'compact_boundary') {
       out.push({ type: 'divider', text: 'Conversation compacted', uuid: r.uuid || null });
     }

@@ -1,5 +1,5 @@
-// Pure helpers shared by the UI (app.js) and the unit tests: sidebar ordering and the
-// conversation-cost chip's plan-limit share. No DOM access here.
+// Pure helpers shared by the UI (app.js) and the unit tests: sidebar ordering, the
+// conversation-cost chip's plan-limit share and the rows of a diff. No DOM access here.
 'use strict';
 
 // UI glyphs, built from their code points. Source files stay plain ASCII (the commit hooks in
@@ -93,4 +93,53 @@ var PLogic = (() => {
 
   return { mergeOrder, moveTo, nextSaved, countsAgainst, planShare, fmtPct3, usd2, costChip };
 })();
-if (typeof module !== 'undefined') module.exports = PLogic;
+
+// ---------------------------------------------------------------- diffs
+var PDiff = (() => {
+  /**
+   * Patch hunks ({ oldStart, newStart, lines: [' same', '-gone', '+new'], header? }) -> the rows
+   * of a diff: { t: ' ' | 'a' | 'd', text, no }. `no` is the line's number in the new file (in the
+   * old one for a removed line); a hunk without start lines gives rows without it. A { gap: true }
+   * row parts two hunks and carries a hunk's header, if it has one.
+   */
+  function hunkRows(hunks) {
+    const rows = []; let add = 0, del = 0;
+    (hunks || []).forEach((h, k) => {
+      if (k || h.header) rows.push({ gap: true, ...(h.header ? { label: h.header } : {}) });
+      const numbered = Number.isFinite(h.oldStart) && Number.isFinite(h.newStart);
+      let o = h.oldStart, n = h.newStart;
+      for (const raw of h.lines || []) {
+        const line = String(raw), c = line[0], text = line.slice(1);
+        if (c === '\\') continue; // "\ No newline at end of file"
+        if (c === '+') { rows.push({ t: 'a', text, ...(numbered ? { no: n } : {}) }); n++; add++; }
+        else if (c === '-') { rows.push({ t: 'd', text, ...(numbered ? { no: o } : {}) }); o++; del++; }
+        else { rows.push({ t: ' ', text, ...(numbered ? { no: n } : {}) }); o++; n++; }
+      }
+    });
+    return { rows, add, del };
+  }
+  /**
+   * Codex's apply_patch text ("*** Begin Patch", "*** Add | Update | Delete File: <path>",
+   * "*** Move to: <path>", "@@ <context>", then lines starting with a space, + or -) -> files
+   * { path, kind: 'add' | 'update' | 'delete', moveTo?, hunks }. The format has no line numbers.
+   */
+  function parseApplyPatch(text) {
+    const files = []; let file = null, hunk = null;
+    for (const line of String(text || '').split('\n')) {
+      const m = /^\*\*\* (Add|Update|Delete) File: (.+)$/.exec(line);
+      if (m) { file = { path: m[2].trim(), kind: m[1].toLowerCase(), hunks: [] }; files.push(file); hunk = null; continue; }
+      if (/^\*\*\* End Patch\s*$/.test(line)) { file = null; continue; }
+      if (!file || /^\*\*\* (Begin Patch|End of File)\s*$/.test(line)) continue;
+      const mv = /^\*\*\* Move to: (.+)$/.exec(line);
+      if (mv) { file.moveTo = mv[1].trim(); continue; }
+      if (line.startsWith('@@')) { const header = line.replace(/^@@\s?/, '').trim(); hunk = { ...(header ? { header } : {}), lines: [] }; file.hunks.push(hunk); continue; }
+      if (!hunk) { hunk = { lines: [] }; file.hunks.push(hunk); }
+      hunk.lines.push(line);
+    }
+    // The text ends with a line break: not a line of the last file.
+    for (const f of files) for (const h of f.hunks) while (h.lines.length && h.lines[h.lines.length - 1] === '') h.lines.pop();
+    return files;
+  }
+  return { hunkRows, parseApplyPatch };
+})();
+if (typeof module !== 'undefined') module.exports = Object.assign(PLogic, PDiff);

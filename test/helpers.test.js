@@ -65,3 +65,26 @@ test('costChip: % first with $ in brackets by default, falls back to $ while cal
   assert.match(cal.title, /calibrating/);
   assert.doesNotMatch(H.costChip({ usd: 1.5, share: null, billing: 'api' }).title, /calibrating/);
 });
+
+test('hunkRows: numbers lines from the hunk starts and counts changes', () => {
+  const r = H.hunkRows([{ oldStart: 9, newStart: 9, lines: [' a', '-b', '+c', '+d', ' e', '\\ No newline at end of file'] }, { oldStart: 40, newStart: 41, lines: ['-x'] }]);
+  assert.deepStrictEqual(r.rows, [
+    { t: ' ', text: 'a', no: 9 }, { t: 'd', text: 'b', no: 10 }, { t: 'a', text: 'c', no: 10 }, { t: 'a', text: 'd', no: 11 }, { t: ' ', text: 'e', no: 12 },
+    { gap: true }, { t: 'd', text: 'x', no: 40 },
+  ]);
+  assert.deepStrictEqual([r.add, r.del], [2, 2]);
+  // no start lines (a Codex patch): rows without numbers
+  assert.deepStrictEqual(H.hunkRows([{ header: 'def f():', lines: [' a', '+b', ''] }]).rows, [{ gap: true, label: 'def f():' }, { t: ' ', text: 'a' }, { t: 'a', text: 'b' }, { t: ' ', text: '' }]);
+});
+
+test('parseApplyPatch: files, kinds, moves and hunks of a Codex patch', () => {
+  const files = H.parseApplyPatch('*** Begin Patch\n*** Add File: a.txt\n+one\n+two\n*** Update File: src/b.js\n*** Move to: src/c.js\n@@ function f() {\n ctx\n-old\n+new\n@@\n-gone\n*** Delete File: d.txt\n*** End Patch\n');
+  assert.deepStrictEqual(files, [
+    { path: 'a.txt', kind: 'add', hunks: [{ lines: ['+one', '+two'] }] },
+    { path: 'src/b.js', kind: 'update', moveTo: 'src/c.js', hunks: [{ header: 'function f() {', lines: [' ctx', '-old', '+new'] }, { lines: ['-gone'] }] },
+    { path: 'd.txt', kind: 'delete', hunks: [] },
+  ]);
+  // a live turn only names the files
+  assert.deepStrictEqual(H.parseApplyPatch('*** Update File: x.js'), [{ path: 'x.js', kind: 'update', hunks: [] }]);
+  assert.deepStrictEqual(H.parseApplyPatch('not a patch'), []);
+});

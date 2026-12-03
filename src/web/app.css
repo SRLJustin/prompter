@@ -161,6 +161,16 @@ body.collapsed .floatbtn { display: inline-grid; }
 .diff .ln.a { background: var(--addBg); color: var(--addFg); } .diff .ln.a .g { color: var(--addFg); }
 .diff .ln.d { background: var(--delBg); color: var(--delFg); } .diff .ln.d .g { color: var(--delFg); }
 .diff .gap { padding: 2px 12px; color: var(--muted); font-size: 11px; background: var(--surface); }
+.diff .ln .no { width: 5ch; flex: none; padding-left: 8px; text-align: right; color: var(--muted); user-select: none; font-variant-numeric: tabular-nums; }
+.diff .dfile { display: flex; align-items: center; gap: 8px; padding: 5px 12px; background: var(--surface); color: var(--text); border-top: 1px solid var(--border); position: sticky; top: 0; }
+.diff .dfile:first-child { border-top: 0; }
+.diff .dfile .dpath { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.diff .dfile .dkind { color: var(--muted); font: 11.5px var(--sans); flex: none; }
+.diff .dfile .add { color: var(--addFg); flex: none; } .diff .dfile .del { color: var(--delFg); flex: none; }
+.tool .stat .sv { display: inline-flex; gap: 6px; align-items: center; }
+.tool .body > .term + .diff { border-top: 1px solid var(--border); }
+.tool.shows > .body > .term { max-height: 170px; }
+.tool .tnote { padding: 5px 12px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--border); }
 .todos { padding: 8px 12px; }
 .todo { display: flex; gap: 8px; align-items: flex-start; padding: 3px 0; }
 .todo .box { width: 15px; height: 15px; border-radius: 50%; border: 1.6px solid var(--border2); flex: none; margin-top: 2px; display: grid; place-items: center; }
@@ -939,9 +949,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { box-shadow: 
 .tool .body > .sublog { display: flex; flex-direction: column; gap: 6px; margin: 2px 0 8px; padding-left: 10px; border-left: 2px solid var(--border); font-size: 13px; }
 .sublog .md { font-size: 13.5px; }
 .sublog .subthink { color: var(--muted); white-space: pre-wrap; font-size: 12.5px; }
-.sublog .substep { display: flex; align-items: center; gap: 6px; color: var(--text2); font-size: 12.5px; min-width: 0; }
-.sublog .substep .i { width: 13px; height: 13px; flex: none; color: var(--muted); }
-.sublog .substep span { font-family: var(--mono); font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.sublog > .tool { margin: 0; }
 
 /* Model button: model - effort - instructions; shrinks with an ellipsis before anything wraps. */
 #modelBtn { max-width: 100%; min-width: 0; }

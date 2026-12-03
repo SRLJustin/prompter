@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { createTurnParser } = require('../src/server/providers/claude/stream');
+const { createTurnParser, toolDetail } = require('../src/server/providers/claude/stream');
 const { parseHelp } = require('../src/server/providers/claude/flags');
 const { escapeCmdArg } = require('../src/server/providers/claude/bin');
 const { createProviders } = require('../src/server/providers');
@@ -22,6 +22,54 @@ test('stream parser maps CLI events to UI events', () => {
   const rl = parse(JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { utilization: 0.31, unifiedWindows: { seven_day: { utilization: 0.31, resetsAt: 1796583600 } } } }));
   assert.strictEqual(rl.rateLimit.windows[0].percent, 31); // fraction -> percent on ingest
   assert.strictEqual(rl.rateLimit.windows[0].resetsAt, 1796583600e3);
+});
+
+test('stream parser passes on what an edit changed, subagent tool results and failed hooks', () => {
+  const parse = createTurnParser();
+  const result = (id, extra) => JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] }, ...extra });
+  const hunk = { oldStart: 3, oldLines: 1, newStart: 3, newLines: 1, lines: ['-a', '+b'] };
+  // An edit: the patch with its line numbers, without the file's whole text.
+  const edit = parse(result('t1', { tool_use_result: { filePath: '/p/a.js', oldString: 'a', newString: 'b', originalFile: 'x'.repeat(5000), structuredPatch: [hunk], userModified: false } })).events[0];
+  assert.deepStrictEqual(edit.detail, { files: [{ path: '/p/a.js', hunks: [{ oldStart: 3, newStart: 3, lines: ['-a', '+b'] }] }] });
+  // A shell command that changed files.
+  const bash = parse(result('t2', { tool_use_result: { stdout: '', stderr: '', interrupted: false, bashEditDiff: { files: [{ filePath: '/p/b.js', hunks: [hunk] }], moreFiles: 2 } } })).events[0];
+  assert.strictEqual(bash.detail.files[0].path, '/p/b.js');
+  assert.strictEqual(bash.detail.moreFiles, 2);
+  // A new file has no patch; a plain result has nothing to add.
+  assert.deepStrictEqual(parse(result('t3', { tool_use_result: { type: 'create', filePath: '/p/c.js', content: 'hi', structuredPatch: [], originalFile: null } })).events[0].detail, { kind: 'create' });
+  assert.strictEqual('detail' in parse(result('t4', { tool_use_result: { stdout: 'x', stderr: '', interrupted: false } })).events[0], false);
+  assert.strictEqual(toolDetail('Error: nope'), null);
+  // A subagent: its messages and its tool results, not its prompt.
+  assert.strictEqual(parse(result('t5', { parent_tool_use_id: 'agent1' })).events[0].type, 'sub');
+  assert.deepStrictEqual(parse(JSON.stringify({ type: 'user', parent_tool_use_id: 'agent1', message: { role: 'user', content: [{ type: 'text', text: 'the brief' }] } })).events, []);
+  // Hooks: only one that failed is reported.
+  assert.deepStrictEqual(parse(JSON.stringify({ type: 'system', subtype: 'hook_response', hook_name: 'Stop', outcome: 'success', stdout: 'OK' })).events, []);
+  const hook = parse(JSON.stringify({ type: 'system', subtype: 'hook_response', hook_name: 'PreToolUse:Bash', outcome: 'error', stderr: 'boom\n', exit_code: 2 })).events[0];
+  assert.deepStrictEqual(hook, { type: 'note', kind: 'hook', bad: true, title: 'Hook error: PreToolUse:Bash', text: 'boom' });
+});
+
+test('a saved session carries edit patches and its subagents\' activity', () => {
+  const fs = require('fs'), os = require('os'), path = require('path');
+  const { loadTranscript } = require('../src/server/providers/claude/transcripts');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-tr-'));
+  try {
+    const file = path.join(dir, 's.jsonl'), sub = path.join(dir, 's', 'subagents');
+    const line = o => JSON.stringify(o) + '\n';
+    const use = (id, name) => ({ role: 'assistant', id: 'm' + id, content: [{ type: 'tool_use', id, name, input: {} }] });
+    const res = id => ({ role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] });
+    const patch = { filePath: '/p/a.js', structuredPatch: [{ oldStart: 1, newStart: 1, lines: ['-a', '+b'] }] };
+    fs.writeFileSync(file, line({ type: 'assistant', message: use('e1', 'Edit') }) + line({ type: 'user', message: res('e1'), toolUseResult: patch })
+      + line({ type: 'assistant', message: use('a1', 'Agent') }) + line({ type: 'user', message: res('a1') }));
+    fs.mkdirSync(sub, { recursive: true });
+    fs.writeFileSync(path.join(sub, 'agent-x.meta.json'), JSON.stringify({ toolUseId: 'a1' }));
+    fs.writeFileSync(path.join(sub, 'agent-x.jsonl'), line({ type: 'user', isSidechain: true, message: { role: 'user', content: 'the brief' } })
+      + line({ type: 'assistant', isSidechain: true, message: use('s1', 'Edit') }) + line({ type: 'user', isSidechain: true, message: res('s1'), toolUseResult: patch }));
+    const out = loadTranscript(file);
+    assert.deepStrictEqual(out.map(r => r.type), ['assistant', 'user', 'assistant', 'sub', 'sub', 'user']);
+    assert.strictEqual(out[1].detail.files[0].path, '/p/a.js');
+    assert.deepStrictEqual([out[3].parent, out[4].parent], ['a1', 'a1']);
+    assert.strictEqual(out[4].detail.files[0].hunks[0].lines[1], '+b');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('help parser finds flags and marks managed ones', () => {
