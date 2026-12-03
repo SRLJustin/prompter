@@ -5,7 +5,7 @@
 'use strict';
 
 (() => {
-  const U = BRIDGE && BRIDGE.updates;
+  const U = !window.SPLIT && BRIDGE && BRIDGE.updates; // not in a split view's second chat
   if (!U) { window.renderUpdatesSection = () => {}; return; }
   let st = null;
 

@@ -145,7 +145,7 @@ if (typeof document !== 'undefined') (() => {
   // The toggle hides everything in the right sidebar (the browser pane too); showing it again
   // brings back the details panel.
   function toggleRight() {
-    if (narrow()) return;
+    if (narrow() || window.SPLIT) return;
     if (rightShown()) {
       if (body.classList.contains('browseropen') && window.Panes) Panes.browser.hide();
       setRightOpen(false);

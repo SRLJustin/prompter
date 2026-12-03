@@ -43,11 +43,11 @@ window.PrompterAgent = (() => {
     const toPrompt = () => { if (g && g.state.mode === 'git') g.setMode('prompt'); };
     switch (to) {
       case 'chat': toPrompt(); setView('chat'); break;
-      case 'new-session': toPrompt(); setView('chat'); newSession(); break;
+      case 'new-session': toPrompt(); setView('chat'); newChat(); break;
       case 'session':
         if (!S.sessions.some(s => s.id === sessionId)) await loadSessions();
         if (!S.sessions.some(s => s.id === sessionId)) throw new Error('no session with id ' + sessionId);
-        toPrompt(); setView('chat'); await openSession(sessionId); break;
+        toPrompt(); setView('chat'); await openChat(sessionId); break;
       case 'terminal': toPrompt(); if (S.term && !S.term.done) setView('term'); else await openTerminal(); break;
       case 'git':
         if (!g) throw new Error('the Git view is not loaded');

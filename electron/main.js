@@ -353,6 +353,9 @@ function createWindow(state) {
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
+      // The split view's second chat is this same page in a frame (src/web/split.js); it needs
+      // the bridge too. Frames can only hold app://prompter/ (CSP frame-src, and fromApp below).
+      nodeIntegrationInSubFrames: true,
       webviewTag: false,
       spellcheck: true,
     },
@@ -366,6 +369,7 @@ function createWindow(state) {
   const wc = win.webContents;
   wc.setWindowOpenHandler(({ url, disposition }) => { routeLink(url, disposition); return { action: 'deny' }; });
   wc.on('will-navigate', (e, url) => { if (!isAppUrl(url)) { e.preventDefault(); routeLink(url, 'foreground-tab'); } });
+  wc.on('will-frame-navigate', e => { if (!e.isMainFrame && !isAppUrl(e.url)) e.preventDefault(); });
   wc.on('will-attach-webview', e => e.preventDefault());
   wc.on('render-process-gone', (_e, d) => { closeStreams(wc); if (d.reason !== 'clean-exit' && !quitting) setTimeout(() => { if (win && !win.isDestroyed()) wc.loadURL(APP_URL); }, 500); });
   // A reload starts a fresh page, which announces a new nonce (prompter:stream-page) and so closes
@@ -381,17 +385,24 @@ function createWindow(state) {
 }
 
 // ---------------------------------------------------------------- API over IPC
-// The window's streams (chat runs, terminals, MCP UI events), per web contents: id -> close().
-// Each page load announces a nonce (preload.js); only streams of the current page are kept.
+// The window's streams (chat runs, terminals, MCP UI events), per web contents: id -> { close, frame }.
+// Each page load announces a nonce (preload.js); only streams of the current page are kept. The
+// split view's frame is a page of its own: nonces and streams are told apart by frame.
 const openStreams = new WeakMap();
-const streamPage = new WeakMap(); // web contents -> current page nonce
+const streamPage = new WeakMap(); // web contents -> Map(frame id -> current page nonce)
 const MAX_STREAMS = 200;
 const STREAM_ID = /^([0-9a-f]{16})-\d{1,12}$/;
-function closeStreams(wc) {
+const frameId = event => event.senderFrame.frameTreeNodeId;
+/** Close the streams of one frame of a web contents, or of all its frames. */
+function closeStreams(wc, frame) {
   const m = openStreams.get(wc);
   if (!m) return;
-  openStreams.delete(wc);
-  for (const close of m.values()) { try { close(); } catch {} }
+  for (const [id, s] of m) {
+    if (frame !== undefined && s.frame !== frame) continue;
+    m.delete(id);
+    try { s.close(); } catch {}
+  }
+  if (frame === undefined) { openStreams.delete(wc); streamPage.delete(wc); }
 }
 
 /** IPC for the back end's API: one call per request, and the former SSE streams. */
@@ -407,32 +418,42 @@ function registerApiIpc() {
   });
   ipcMain.on('prompter:stream-page', (event, page) => {
     if (!fromApp(event) || typeof page !== 'string' || !/^[0-9a-f]{16}$/.test(page)) return;
-    // A new page: whatever streams the previous one had are gone with it.
-    closeStreams(event.sender);
-    streamPage.set(event.sender, page);
+    // A new page: whatever streams the previous one in this frame had are gone with it.
+    const wc = event.sender, frame = frameId(event);
+    closeStreams(wc, frame);
+    let pages = streamPage.get(wc);
+    if (!pages) { pages = new Map(); streamPage.set(wc, pages); }
+    pages.set(frame, page);
   });
   ipcMain.on('prompter:stream-open', (event, id, p) => {
     const m0 = typeof id === 'string' && STREAM_ID.exec(id);
     if (!fromApp(event)) return;
-    const wc = event.sender;
+    const wc = event.sender, target = event.senderFrame, frame = frameId(event);
+    let m = openStreams.get(wc);
+    // Answers go to the frame that asked. One that is gone (the split view was closed) takes
+    // its stream with it.
+    const send = msg => {
+      try { if (!wc.isDestroyed() && !target.isDestroyed()) { target.send('prompter:stream', msg); return; } } catch {}
+      const s = m && m.get(id);
+      if (s) { m.delete(id); try { s.close(); } catch {} }
+    };
     // Opens from a page that has since been replaced are refused, and told so (the page may
     // still be listening, e.g. while its replacement loads).
-    if (!m0 || streamPage.get(wc) !== m0[1]) {
-      if (typeof id === 'string' && id.length <= 64 && !wc.isDestroyed()) wc.send('prompter:stream', { id, end: true, error: { status: 403, error: 'stream refused: not from the current page' } });
+    const pages = streamPage.get(wc);
+    if (!m0 || !pages || pages.get(frame) !== m0[1]) {
+      if (typeof id === 'string' && id.length <= 64) send({ id, end: true, error: { status: 403, error: 'stream refused: not from the current page' } });
       return;
     }
-    let m = openStreams.get(wc);
     if (!m) { m = new Map(); openStreams.set(wc, m); }
-    const send = msg => { if (!wc.isDestroyed()) wc.send('prompter:stream', msg); };
     if (m.has(id) || m.size >= MAX_STREAMS) { send({ id, end: true, error: { status: 429, error: 'too many streams' } }); return; }
     const close = core.stream(String(p), data => send({ id, data }), err => { m.delete(id); send({ id, end: true, error: err }); });
-    m.set(id, close);
+    m.set(id, { close, frame });
   });
   ipcMain.on('prompter:stream-close', (event, id) => {
     if (!fromApp(event)) return;
     const m = openStreams.get(event.sender);
-    const close = m && m.get(id);
-    if (close) { m.delete(id); close(); }
+    const s = m && m.get(id);
+    if (s) { m.delete(id); s.close(); }
   });
 }
 

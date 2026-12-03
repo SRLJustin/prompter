@@ -10,6 +10,8 @@
 (() => {
   const bridge = window.prompter || null;
   if (bridge) document.body.classList.add('desktop');
+  // The second chat of a split view (split.js) has no panes of its own: it uses the window's.
+  if (window.SPLIT) { window.Panes = parent.Panes; return; }
 
   // ---------------------------------------------------------- drag-to-resize
   function dragResize(handle, axis, { onMove, onStart, onEnd }) {
@@ -260,7 +262,7 @@
       // a toast says so, plus a system notification when this window isn't focused.
       if (typeof loadSessions === 'function') loadSessions();
       const away = document.hidden || !document.hasFocus();
-      if (!m.pending || (S.runId === m.runId && !away)) return;
+      if (!m.pending || ((S.runId === m.runId || (window.Split && Split.session() === m.sessionId)) && !away)) return;
       const s = (S.sessions || []).find(x => x.id === m.sessionId || x.running === m.runId);
       const text = m.kind === 'question' ? `${s ? s.title : 'A session'} has a question for you` : `${s ? s.title : 'A session'} asks permission: ${String(m.tool || 'a tool').slice(0, 80)}`;
       toast(text, { ms: 6000 });
@@ -268,6 +270,7 @@
     } else if (m.type === 'wake') {
       // A session's agent set a wake-up, or one fired or was cancelled (src/server/wakes.js).
       if (typeof window.onWakeEvent === 'function') window.onWakeEvent(m);
+      if (window.Split) Split.wake(m);
     } else if (m.type === 'agent-input') {
       // An app_* input tool acted on this window (src/server/mcp/appTools.js): always say so.
       toast(String(m.text || 'An agent used the Prompter window').slice(0, 200), { ms: 4000 });

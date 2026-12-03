@@ -4,6 +4,10 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Added
+
+- **Split view**: two chats side by side. Drag a chat from the sidebar onto the right half of the chat, or right-click it and choose **Open to the side**. Each half has its own thread, message box, model and running reply; drag the divider to resize. The pair becomes a group in the sidebar, below Active, named **Side by side** until you rename it, and you can have several: click a row to show that pair, any other chat to show it alone. Drop a chat on a row (or on a half of the pair on screen) to put it in that half, drop one row on the other or use the group's swap button to swap sides, drag a row out to anywhere else in the list to take that chat out of the group, and use the group's close button to ungroup. Groups come back after a restart.
+
 ## [0.1.6]
 
 ### Fixed

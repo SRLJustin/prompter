@@ -330,7 +330,9 @@ const CM = (() => {
     return it;
   }
   async function popupNative(items, ctx, x, y) {
-    const chosen = await window.prompter.menu.popup(await serialize(items, ctx), { x, y });
+    // The native menu is placed in the window: add where this page sits when it is the frame of a split view.
+    const fr = window.frameElement ? window.frameElement.getBoundingClientRect() : { left: 0, top: 0 };
+    const chosen = await window.prompter.menu.popup(await serialize(items, ctx), { x: x + fr.left, y: y + fr.top });
     if (chosen == null) return;
     const it = byPath(items, chosen);
     if (it && it.enabled !== false && !it.submenu) runItem(it, ctx);

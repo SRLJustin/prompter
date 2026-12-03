@@ -154,7 +154,34 @@ const DEFAULT_CFG = {
   closedGroups: [], lastSeen: {}, unread: [], inactive: {}, activeOrder: [], newCwd: '', collapsed: false, lastSession: null,
 };
 const CFG = Object.assign(JSON.parse(JSON.stringify(DEFAULT_CFG)), store.get('prompter.v4', {}));
-const saveCfg = () => store.set('prompter.v4', CFG);
+// Split view (split.js): the second chat is this same page in a frame (?split). Both pages keep
+// their settings in the one 'prompter.v4' entry and take over each other's changes, except for
+// what belongs to the chat a page shows (PANE_KEYS). Those are saved by the main page only: the
+// frame leaves them in storage as they are, and gets its own from runOpts and split.js.
+window.SPLIT = window.parent !== window && new URLSearchParams(location.search).has('split');
+if (SPLIT) document.body.classList.add('split');
+const PANE_KEYS = ['provider', 'optsFor', 'model', 'customModel', 'ctx1m', 'effort', 'fast', 'perm', 'newCwd', 'lastSession'];
+const saveCfg = () => {
+  if (!SPLIT) { store.set('prompter.v4', CFG); return; }
+  const main = store.get('prompter.v4', {});
+  store.set('prompter.v4', { ...CFG, ...Object.fromEntries(PANE_KEYS.map(k => [k, main[k] ?? DEFAULT_CFG[k]])) });
+};
+window.addEventListener('storage', e => {
+  if (e.key !== 'prompter.v4' || !e.newValue) return;
+  let v; try { v = JSON.parse(e.newValue); } catch { return; }
+  for (const k of Object.keys(v)) if (!PANE_KEYS.includes(k)) CFG[k] = v[k];
+  if (!SPLIT && !S.drag && !S.renaming && !(window.CM && CM.isOpen())) renderList(); // read marks
+});
+// The chat open in the other half of a split view, seen from the main page.
+const splitId = () => (!SPLIT && window.Split ? Split.session() : null);
+// The chat of the half that has the focus (the sidebar's highlighted row).
+const focusedId = () => (!SPLIT && window.Split && Split.active() === 'side' ? Split.session() : S.current);
+// Opening a chat, or starting one, from outside a split view's pair shows it alone: the pair
+// steps aside and stays in its "Side by side" group.
+function openChat(id) { if (!SPLIT && window.Split) Split.leave(); return openSession(id); }
+function newChat(cwd) { if (!SPLIT && window.Split) Split.leave(); newSession(cwd); }
+// The frame tells the main page which chat it shows.
+function splitNotify() { if (SPLIT) { try { parent.Split.shows(S.current); } catch {} } }
 // Once, for settings from before Prompter had its own instruction sets: new sessions start with
 // the default set instead of the provider's own prompt. A later choice of the user's is kept.
 if (!CFG.instrSets) { if (CFG.instrNew === '__default') CFG.instrNew = 'set:prompter'; CFG.instrSets = 1; saveCfg(); }
@@ -169,7 +196,7 @@ const S = {
 };
 
 // ============================================================ data loading
-async function loadSessions() { try { S.sessions = await getJSON('/api/sessions'); } catch { return; } if (!S.renaming && !S.drag && !(window.CM && CM.isOpen())) renderList(); if (!S.current && !$('#setup')?.matches(':hover')) renderSetup(); }
+async function loadSessions() { if (SPLIT) { try { await parent.loadSessions(); S.sessions = parent.Split.sessions(); } catch {} return; } try { S.sessions = await getJSON('/api/sessions'); } catch { return; } if (!S.renaming && !S.drag && !(window.CM && CM.isOpen())) renderList(); if (!S.current && !$('#setup')?.matches(':hover')) renderSetup(); }
 async function loadCatalog(refresh) { const id = provId(); try { const c = await getJSON(pq('/api/catalog' + (refresh ? '?refresh' : ''))); if (provId() !== id) return; S.catalog = c; store.set(provCache('catalogCache'), { ...S.catalog, commands: [] }); } catch {} syncPills(); renderAccount(); }
 async function loadPrompts() { if (!PROV().capabilities.capturedPrompts) { S.prompts = []; return S.prompts; } if (!S.prompts) { const id = provId(); let p; try { p = await getJSON(pq('/api/prompts')); } catch { p = []; } if (provId() === id) S.prompts = p; } return S.prompts || []; }
 // Prompter's own instruction sets (src/server/instructions): the same list for every provider.
@@ -233,7 +260,7 @@ function pickProvider(id) {
 
 // ============================================================ sidebar
 function isUnread(s) {
-  if (s.id === S.current) return false;
+  if (s.id === S.current || s.id === splitId()) return false;
   if (CFG.unread.includes(s.id)) return true;
   const seen = CFG.lastSeen[s.id];
   return !!seen && s.mtime > seen + 3000;
@@ -251,20 +278,47 @@ function provTag(s) {
   const p = APP.providers.find(x => x.id === s.provider);
   return p ? `<span class="ptag" title="${esc(p.displayName)}">${esc(p.assistantName)}</span>` : '';
 }
-function itemHtml(s) {
-  const unread = isUnread(s);
+function itemHtml(s, side) {
+  const unread = isUnread(s), cur = s.id === focusedId();
   const title = S.renaming === s.id ? `<input value="${esc(s.title)}" data-rename="${s.id}">` : esc(s.title);
   // Rows are a roving-tabindex list: only the current session is in the tab order (see sidebar provider).
   const drag = S.canDrag && S.renaming !== s.id, inActive = groupKeyOf(s) === '__active';
-  return `<div class="item ${s.id === S.current ? 'active' : ''} ${unread ? 'unread' : ''} ${S.bulk?.has(s.id) ? 'sel' : ''}" data-id="${s.id}"${drag ? ' draggable="true"' : ''} tabindex="${s.id === S.current ? 0 : -1}" role="option" aria-selected="${s.id === S.current}" title="${esc(s.title)}${s.cwd ? '\n' + esc(tilde(s.cwd)) : ''}">
-    ${s.asking ? '<span class="udot" title="Waiting for your answer to a permission prompt"></span>' : s.running ? spinHtml() : unread ? '<span class="udot"></span>' : ''}${s.top && !s.pinned && !s.archived ? `<span class="toppin" title="Pinned">${icon('pin')}</span>` : ''}<span class="t">${title}</span>${provTag(s)}${s.waiting ? `<span class="wbadge" title="Waiting to wake up: ${s.waiting} thing${s.waiting > 1 ? 's' : ''} the agent set">${icon('clock')}</span>` : ''}${s.queued ? `<span class="qbadge" title="${s.queued} queued message${s.queued > 1 ? 's' : ''}">+${s.queued}</span>` : ''}${s.archived || s.pinned || !isWarm(s) || s.running ? `<span class="ago">${ago(s.mtime)}</span>` : `<span class="ago warm" title="Prompt cache warm for ${Math.ceil(cacheLeft(s) / 60000)} more min">${Math.ceil(cacheLeft(s) / 60000)}m</span>`}${s.archived ? '' : `${s.pinned ? '' : inActive ? (s.running ? '' : `<button class="rowbtn idle" data-idle="${s.id}" title="Mark inactive: move back to its folder" aria-label="Mark inactive" tabindex="-1">${icon('sleep')}</button>`) : `<button class="rowbtn pin ${s.top ? 'on' : ''}" data-top="${s.id}" title="${s.top ? 'Unpin' : 'Pin to the top of this folder'}" aria-label="${s.top ? 'Unpin' : 'Pin'}" tabindex="-1">${icon(s.top ? 'unpin' : 'pin')}</button>`}<button class="rowbtn star ${s.pinned ? 'on' : ''}" data-fav="${s.id}" title="${s.pinned ? 'Remove from favourites' : 'Add to favourites'}" aria-label="${s.pinned ? 'Remove from favourites' : 'Add to favourites'}" tabindex="-1">${icon('star')}</button>`}<button class="more" data-more="${s.id}" title="More actions" aria-haspopup="menu" aria-expanded="false" tabindex="-1">${icon('more')}</button></div>`;
+  return `<div class="item ${cur ? 'active' : ''} ${unread ? 'unread' : ''} ${S.bulk?.has(s.id) ? 'sel' : ''}" data-id="${s.id}"${side ? ` data-side="${side}"` : ''}${drag ? ' draggable="true"' : ''} tabindex="${cur ? 0 : -1}" role="option" aria-selected="${cur}" title=""${esc(s.title)}${s.cwd ? '\n' + esc(tilde(s.cwd)) : ''}">
+    ${side ? sideTag(side) : ''}${s.asking ? '<span class="udot" title="Waiting for your answer to a permission prompt"></span>' : s.running ? spinHtml() : unread ? '<span class="udot"></span>' : ''}${s.top && !s.pinned && !s.archived ? `<span class="toppin" title="Pinned">${icon('pin')}</span>` : ''}<span class="t">${title}</span>${provTag(s)}${s.waiting ? `<span class="wbadge" title="Waiting to wake up: ${s.waiting} thing${s.waiting > 1 ? 's' : ''} the agent set">${icon('clock')}</span>` : ''}${s.queued ? `<span class="qbadge" title="${s.queued} queued message${s.queued > 1 ? 's' : ''}">+${s.queued}</span>` : ''}${s.archived || s.pinned || !isWarm(s) || s.running ? `<span class="ago">${ago(s.mtime)}</span>` : `<span class="ago warm" title="Prompt cache warm for ${Math.ceil(cacheLeft(s) / 60000)} more min">${Math.ceil(cacheLeft(s) / 60000)}m</span>`}${s.archived ? '' : `${s.pinned ? '' : inActive ? (s.running ? '' : `<button class="rowbtn idle" data-idle="${s.id}" title="Mark inactive: move back to its folder" aria-label="Mark inactive" tabindex="-1">${icon('sleep')}</button>`) : `<button class="rowbtn pin ${s.top ? 'on' : ''}" data-top="${s.id}" title="${s.top ? 'Unpin' : 'Pin to the top of this folder'}" aria-label="${s.top ? 'Unpin' : 'Pin'}" tabindex="-1">${icon(s.top ? 'unpin' : 'pin')}</button>`}<button class="rowbtn star ${s.pinned ? 'on' : ''}" data-fav="${s.id}" title="${s.pinned ? 'Remove from favourites' : 'Add to favourites'}" aria-label="${s.pinned ? 'Remove from favourites' : 'Add to favourites'}" tabindex="-1">${icon('star')}</button>`}<button class="more" data-more="${s.id}" title="More actions" aria-haspopup="menu" aria-expanded="false" tabindex="-1">${icon('more')}</button></div>`;
+}
+// ---------- split view: each pair of chats is a group of its own, below Active ----------
+// A pair (split.js) is named "Side by side" until renamed. Each row is a half (data-side: main
+// is the left one, side the right). Drop a chat on a row to put it there instead; the other
+// row of the same pair swaps the two. A click on a row shows the pair. A row dragged out,
+// to anywhere else in the list, leaves the pair and is back in its own group.
+const sideTag = side => `<span class="sidetag" title="${side === 'main' ? 'Left' : 'Right'} half">${side === 'main' ? 'L' : 'R'}</span>`;
+const PAIR_RENAME = '__pair:'; // S.renaming while a pair's name is edited
+function splitGroupHtml(g) {
+  const gkey = '__split:' + g.key, closed = CFG.closedGroups.includes(gkey), renaming = S.renaming === PAIR_RENAME + g.key;
+  const row = (side, id) => {
+    const s = id && S.sessions.find(x => x.id === id);
+    if (s) return itemHtml(s, side);
+    const cur = g.shown && Split.active() === side;
+    return `<div class="item ph ${cur ? 'active' : ''}" data-side="${side}" tabindex="${cur ? 0 : -1}" role="option" aria-selected="${cur}">${sideTag(side)}<span class="t">New session</span></div>`;
+  };
+  const btn = (act, title, path) => `<button class="gnew" data-splitact="${act}" title="${title}" aria-label="${title}" tabindex="-1"><svg class="i" viewBox="0 0 24 24"><path d="${path}"/></svg></button>`;
+  return `<div class="group splitgroup ${closed ? 'closed' : ''} ${g.shown ? 'shown' : ''}" data-key="${esc(gkey)}" data-pair="${esc(g.key)}"><div class="ghead" tabindex="0" role="button" aria-expanded="${!closed}" title="${esc(g.name)}\nTwo chats shown side by side">${icon('chev', 'i chev')}<svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M12 4v16"/></svg>`
+    + (renaming ? `<input class="pairname" value="${esc(g.name)}" data-pairrename="${esc(g.key)}" maxlength="60">` : `<span class="name">${esc(g.name)}</span>`
+      + btn('rename', 'Rename', 'M4 20h4L19 9l-4-4L4 16zM13 7l4 4') + btn('swap', 'Swap sides', 'M7 8h12l-3-3M17 16H5l3 3') + btn('remove', 'Ungroup: the chats go back to their folders', 'M18 6L6 18M6 6l12 12'))
+    + `</div><div class="gitems">${row('main', g.left)}${row('side', g.right)}</div></div>`;
+}
+function finishPairRename(key, value) {
+  if (S.renaming !== PAIR_RENAME + key) return;
+  S.renaming = null;
+  Split.rename(key, value);
+  renderList();
 }
 function groupHtml(key, name, items, opts = {}) {
   const q = $('#search').value.trim();
   const closed = !q && (opts.defaultClosed ? !CFG.closedGroups.includes('open:' + key) : CFG.closedGroups.includes(key));
   const limit = S.showAllGroups.has(key) || q ? 1000 : (opts.limit || 8);
   let html = `<div class="group ${closed ? 'closed' : ''} ${opts.cls || ''}" data-key="${esc(key)}" data-defclosed="${opts.defaultClosed ? 1 : ''}"><div class="ghead" tabindex="0" role="button" aria-expanded="${!closed}"${S.canDrag && !opts.cls ? ' draggable="true"' : ''} title="${esc(opts.title || name)}${S.canDrag && !opts.cls ? '\nDrag (or Alt+Up/Down) to reorder' : ''}">${icon('chev', 'i chev')}${opts.icon ? icon(opts.icon, 'i') : ''}<span class="name">${esc(name)}</span>${opts.newIn ? `<button class="gnew" data-gnew="${esc(opts.newIn)}" title="New session in ${esc(opts.newIn === NOFOLDER ? 'a new scratch folder' : tilde(opts.newIn))}" aria-label="New session in ${esc(name)}" tabindex="-1">${icon('plus')}</button>` : ''}<span class="count">${items.length}</span></div><div class="gitems">`;
-  html += items.slice(0, limit).map(itemHtml).join('');
+  html += items.slice(0, limit).map(s => itemHtml(s)).join('');
   if (items.length > limit) html += `<div class="showmore" data-showall="${esc(key)}">Show ${items.length - limit} more</div>`;
   return html + '</div></div>';
 }
@@ -329,7 +383,9 @@ function renderList() {
   const q = $('#search').value.trim().toLowerCase();
   const match = s => !q || (s.title + ' ' + (s.cwd || '')).toLowerCase().includes(q);
   S.canDrag = !q; // filtered lists hide sessions, so their order can't be edited
-  const { groups, order } = sidebarGroups(S.sessions.filter(match));
+  const pairs = !SPLIT && window.Split ? Split.groups() : [], paired = new Set(pairs.flatMap(g => [g.left, g.right]));
+  const pairsHtml = pairs.map(splitGroupHtml).join('');
+  const { groups, order } = sidebarGroups(S.sessions.filter(s => match(s) && !paired.has(s.id)));
   let html = '';
   for (const key of order) {
     const items = groups.get(key);
@@ -337,12 +393,15 @@ function renderList() {
     else if (key === '__active') html += groupHtml(key, 'Active', items, { icon: 'bolt', limit: 50, title: 'Chats whose prompt cache is still warm: replying now is cheaper' });
     else if (key === '__archived') html += groupHtml(key, 'Archived', items, { icon: 'archive', defaultClosed: true, limit: 30 });
     else html += groupHtml(key, groupName(key), items, { title: key.startsWith('__') ? groupName(key) : tilde(key), newIn: key === NOFOLDER || !key.startsWith('__') ? key : null });
+    // The split view's pairs come right after Active (first when nothing is active).
+    if (key === '__active') html += pairsHtml;
   }
+  if (!groups.has('__active')) html = pairsHtml + html;
   // While a chat is dragged and nothing is pinned yet, an empty Pinned group is the drop target.
   if (html && S.canDrag && !groups.has('__pinned')) html = `<div class="group pinzone" data-key="__pinned"><div class="ghead">${icon('star', 'i')}<span class="name">Drop here to add to favourites</span></div><div class="gitems"></div></div>` + html;
   $('#list').innerHTML = html || '<div class="showmore">No sessions</div>';
   if (!$('#list .item[tabindex="0"]')) $('#list .item')?.setAttribute('tabindex', '0');
-  const inp = $('#list input[data-rename]');
+  const inp = $('#list input[data-rename], #list input[data-pairrename]');
   if (inp) { inp.focus(); inp.select(); }
 }
 
@@ -366,7 +425,15 @@ function orderFirst(key, id) {
   if (Array.isArray(cur) && cur.includes(id)) saveSessionOrder(key, [id, ...cur.filter(x => x !== id)]);
 }
 const groupIds = key => (sidebarGroups(S.sessions).groups.get(key) || []).map(s => s.id);
-const visibleGroupKeys = () => $$('#list .group:not(.pinzone)').map(g => g.dataset.key);
+const visibleGroupKeys = () => $$('#list .group:not(.pinzone):not(.splitgroup)').map(g => g.dataset.key);
+// The half of the split view a dragged chat is over (its row in the "Side by side" group).
+// Anywhere in the group counts: between the rows or on the header it is the nearest row.
+function splitRowAt(e) {
+  if (!S.drag || S.drag.kind !== 'item') return null;
+  const g = e.target.closest('#list .splitgroup'); if (!g) return null;
+  const mid = r => { const b = r.getBoundingClientRect(); return b.top + b.height / 2; };
+  return e.target.closest('.item[data-side]') || [...g.querySelectorAll('.item[data-side]')].sort((a, b) => Math.abs(mid(a) - e.clientY) - Math.abs(mid(b) - e.clientY))[0] || null;
+}
 /** Move session `id` to position `to` of group `key` (pinning or unpinning when it changes group). */
 async function moveSession(id, key, to) {
   const s = S.sessions.find(x => x.id === id); if (!s) return;
@@ -396,6 +463,7 @@ function clearDropMarks() { $$('#list .dropbefore, #list .dropafter, #list .drop
 function dropTarget(e) {
   const d = S.drag; if (!d) return null;
   const g = e.target.closest('#list .group'); if (!g) return null;
+  if (g.classList.contains('splitgroup')) return null;
   if (d.kind === 'group') {
     if (g.classList.contains('pinzone')) return null;
     const r = g.getBoundingClientRect();
@@ -410,17 +478,29 @@ function dropTarget(e) {
 $('#list').addEventListener('dragstart', e => {
   if (!S.canDrag || e.target.closest('input')) return;
   const it = e.target.closest('.item[draggable]'), gh = e.target.closest('.ghead[draggable]');
-  if (it) S.drag = { kind: 'item', id: it.dataset.id };
+  // A row of a split view's pair remembers its place: dropped elsewhere in the list, it leaves the pair.
+  if (it) { const pg = it.dataset.side ? it.closest('.splitgroup') : null; S.drag = { kind: 'item', id: it.dataset.id, pair: pg ? pg.dataset.pair : null, side: pg ? it.dataset.side : null }; }
   else if (gh) S.drag = { kind: 'group', key: gh.parentElement.dataset.key };
   else return;
+  if (it && window.Split) Split.dragStart();
   e.dataTransfer.effectAllowed = 'move';
   try { e.dataTransfer.setData('text/plain', S.drag.id || S.drag.key); } catch {}
-  (it || gh.parentElement).classList.add('dragging');
-  $('#list').classList.add('dragging', S.drag.kind === 'item' ? 'dragitem' : 'draggroup');
+  // After dragstart has returned: the marks change the list's layout (the "Drop here to add to
+  // favourites" zone appears above the rows), and a row that moves during dragstart makes
+  // Chromium end the drag at once.
+  const el = it || gh.parentElement, d = S.drag;
+  setTimeout(() => {
+    if (S.drag !== d) return;
+    el.classList.add('dragging');
+    $('#list').classList.add('dragging', d.kind === 'item' ? 'dragitem' : 'draggroup');
+  }, 0);
 });
 $('#list').addEventListener('dragover', e => {
   if (!S.drag) return;
   clearDropMarks();
+  const half = splitRowAt(e);
+  if (half) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; half.classList.add('dropin'); return; }
+  if (S.drag.pair) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; e.target.closest('#list .group:not(.splitgroup)')?.classList.add('dropin'); return; }
   const t = dropTarget(e);
   if (!t) { e.dataTransfer.dropEffect = 'none'; return; }
   if (S.drag.kind === 'item' && !dropAllowed(S.drag, t.key)) { t.group.classList.add('dropdeny'); e.dataTransfer.dropEffect = 'none'; return; }
@@ -429,6 +509,9 @@ $('#list').addEventListener('dragover', e => {
 });
 $('#list').addEventListener('dragleave', e => { if (!e.relatedTarget || !$('#list').contains(e.relatedTarget)) clearDropMarks(); });
 $('#list').addEventListener('drop', e => {
+  const half = splitRowAt(e);
+  if (half) { const id = S.drag.id, side = half.dataset.side, pair = half.closest('.splitgroup').dataset.pair; e.preventDefault(); endDrag(); Split.put(pair, side, id); return; }
+  if (S.drag && S.drag.pair) { const { pair, side } = S.drag; e.preventDefault(); endDrag(); Split.take(pair, side); return; }
   const d = S.drag, t = d && dropTarget(e);
   if (!t) return;
   e.preventDefault();
@@ -448,6 +531,7 @@ $('#list').addEventListener('drop', e => {
 });
 function endDrag() {
   S.drag = null; clearDropMarks();
+  if (window.Split) Split.dragEnd();
   $$('#list .dragging').forEach(x => x.classList.remove('dragging'));
   $('#list').classList.remove('dragging', 'dragitem', 'draggroup');
 }
@@ -478,6 +562,13 @@ $('#list').addEventListener('click', e => {
   if (e.target.closest('input')) return;
   const more = e.target.closest('[data-more]');
   if (more) { e.stopPropagation(); CM.openFor(more.closest('.item'), more); return; }
+  const sa = e.target.closest('[data-splitact]');
+  if (sa) {
+    e.stopPropagation();
+    const pair = sa.closest('.splitgroup').dataset.pair, act = sa.dataset.splitact;
+    if (act === 'rename') { S.renaming = PAIR_RENAME + pair; renderList(); } else if (act === 'swap') Split.swap(pair); else Split.remove(pair);
+    return;
+  }
   // Row buttons: pin = top of its folder, star = favourites; in Active the pin is "mark inactive".
   const idle = e.target.closest('[data-idle]');
   if (idle) { e.stopPropagation(); const id = idle.dataset.idle; setInactive(id, true); toast('Marked inactive', { undo: () => setInactive(id, false) }); return; }
@@ -496,10 +587,11 @@ $('#list').addEventListener('click', e => {
     return;
   }
   const gnew = e.target.closest('[data-gnew]');
-  if (gnew) { e.stopPropagation(); clearBulk(); newSession(gnew.dataset.gnew); syncFolder(); validateSend(); document.body.classList.remove('sideopen'); return; }
+  if (gnew) { e.stopPropagation(); clearBulk(); newChat(gnew.dataset.gnew); syncFolder(); validateSend(); document.body.classList.remove('sideopen'); return; }
   const it = e.target.closest('.item');
   if (it && (e.ctrlKey || e.metaKey || e.shiftKey)) { toggleBulk(it.dataset.id, e.shiftKey); return; }
-  if (it) { clearBulk(); openSession(it.dataset.id); document.body.classList.remove('sideopen'); return; }
+  if (it && it.dataset.side) { clearBulk(); Split.show(it.closest('.splitgroup').dataset.pair, it.dataset.side); return; }
+  if (it) { clearBulk(); openChat(it.dataset.id); document.body.classList.remove('sideopen'); return; }
   const sm = e.target.closest('[data-showall]');
   if (sm) { S.showAllGroups.add(sm.dataset.showall); renderList(); return; }
   const gh = e.target.closest('.ghead');
@@ -522,10 +614,18 @@ function toggleBulk(id, range) {
 }
 function clearBulk() { if (S.bulk && S.bulk.size) { S.bulk.clear(); renderList(); } }
 $('#list').addEventListener('keydown', e => {
+  const pn = e.target.closest('input[data-pairrename]');
+  if (pn) {
+    e.stopPropagation(); // the header is a button: Space and Enter are the field's here
+    if (e.key === 'Enter') { e.preventDefault(); finishPairRename(pn.dataset.pairrename, pn.value); }
+    if (e.key === 'Escape') { S.renaming = null; renderList(); }
+    return;
+  }
   const inp = e.target.closest('input[data-rename]'); if (!inp) return;
   if (e.key === 'Enter') { e.preventDefault(); finishRename(inp.dataset.rename, inp.value); }
   if (e.key === 'Escape') { S.renaming = null; renderList(); }
 });
+$('#list').addEventListener('focusout', e => { const pn = e.target.closest('input[data-pairrename]'); if (pn) finishPairRename(pn.dataset.pairrename, pn.value); });
 $('#list').addEventListener('focusout', e => { const inp = e.target.closest('input[data-rename]'); if (inp && S.renaming) finishRename(inp.dataset.rename, inp.value); });
 $('#search').oninput = renderList;
 
@@ -1810,13 +1910,15 @@ function hideWorking() { $('#working')?.remove(); }
 
 // ============================================================ open / new session
 async function openSession(id) {
+  // A chat of the split view's pair: go to the pair instead of showing it twice.
+  if (!SPLIT && window.Split && Split.intercept(id)) return;
   saveDraft(); stashRunOpts();
   closeStream();
   S.pendingProv = null; S.current = id; restoreDraft(); loadRunOpts(); syncProvider(); S.toolEls.clear(); S.commits = []; S.seen.clear(); S.live = null; S.ctx = null; S.coldArmed = 0;
   S.cost = null; S.costMap = null; renderCost(); // never show the previous session's figure while this one loads
   document.body.classList.remove('home');
   markSeen(id); CFG.lastSession = id; saveCfg();
-  renderList();
+  renderList(); splitNotify();
   thread().innerHTML = '';
   let data;
   try { data = await getJSON('/api/session/' + id); } catch { if (S.current === id) thread().innerHTML = '<div class="errbox">Session not found.</div>'; return false; }
@@ -1920,7 +2022,7 @@ function newSession(cwd) {
   document.body.classList.add('home');
   document.title = 'Prompter';
   thread().innerHTML = '';
-  renderList(); setBusy(false); setCtx(null); renderCost(); syncPills(); updateCache(); S.queueItems = []; S.earlyQueue = []; renderQueue();
+  renderList(); splitNotify(); setBusy(false); setCtx(null); renderCost(); syncPills(); updateCache(); S.queueItems = []; S.earlyQueue = []; renderQueue();
   if (S.view === 'term') setView('chat');
   $('#input').focus();
   renderSetup();
@@ -1936,7 +2038,7 @@ function renderSetup() {
 }
 
 
-$('#newBtn').onclick = () => newSession();
+$('#newBtn').onclick = () => newChat();
 
 // ============================================================ menus (dropups)
 const MENUS = ['folderMenu', 'costMenu', 'ctxMenu', 'modelMenu', 'limitsPop'];
@@ -2537,6 +2639,7 @@ $$('.modal').forEach(m => m.addEventListener('click', e => { if (e.target === m 
 
 // ---------- settings: providers, then Prompter's own ----------
 async function openSettings(openProvider) {
+  if (SPLIT) return parent.openSettings(openProvider);
   $('#setModal').classList.add('on');
   $('#setBody').innerHTML = '<div class="note" style="padding-top:12px">Loading...</div>';
   try { S.prefs = await getJSON('/api/prefs'); } catch {}
@@ -2995,7 +3098,7 @@ function attachRun(runId, fromHistory) {
       case 'replayed': S.replaying = false; if (S.waiting) showWaiting(); return;
       case 'init':
         S.runModel = ev.model;
-        if (!S.current && ev.sessionId) { S.pendingProv = provId(); S.current = ev.sessionId; S.cwd = ev.cwd; CFG.lastSession = ev.sessionId; stashRunOpts(); saveCfg(); loadSessions(); syncPills(); flushEarlyQueue(); }
+        if (!S.current && ev.sessionId) { S.pendingProv = provId(); S.current = ev.sessionId; S.cwd = ev.cwd; CFG.lastSession = ev.sessionId; stashRunOpts(); saveCfg(); splitNotify(); loadSessions(); syncPills(); flushEarlyQueue(); }
         return;
       case 'delta': endWaiting(); onDelta(ev); return;
       case 'sub': addSubagentMessage(ev); return;
@@ -3221,7 +3324,7 @@ function loadComposer(text) {
 
 // ---------- drafts: what's typed (and attached) in each session, kept across switches and restarts
 const DRAFT_KEY = 'prompter.drafts';
-const draftKey = () => S.current || '__new';
+const draftKey = () => S.current || (SPLIT ? '__new:split' : '__new');
 let draftTimer = null;
 function saveDraftSoon() { clearTimeout(draftTimer); draftTimer = setTimeout(saveDraft, 250); }
 function saveDraft() {
@@ -3726,7 +3829,7 @@ document.addEventListener('keydown', e => {
   }
   const mod = e.ctrlKey || e.metaKey;
   if (mod && !inTerm && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'c' && S.runId && !String(window.getSelection()) && (e.target === document.body || e.target === $('#msgs'))) { e.preventDefault(); stop(); return; }
-  if (mod && !inTerm && e.key.toLowerCase() === 'k') { e.preventDefault(); newSession(); }
+  if (mod && !inTerm && e.key.toLowerCase() === 'k') { e.preventDefault(); newChat(); }
   if (mod && !inTerm && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b') { e.preventDefault(); setCollapsed(!document.body.classList.contains('collapsed')); }
   if (mod && e.key === '`') { e.preventDefault(); if (S.view === 'term') setView('chat'); else if (S.term && !S.term.done) setView('term'); else openTerminal(); }
 });
@@ -3757,16 +3860,22 @@ for (const type of ['dragover', 'drop']) {
   // Ask for the last chat before the session list, so its 200ms+ scan isn't in front of it.
   // At startup the choices in memory are the last chat's: file them there, not under "__new".
   CFG.runOpts = CFG.runOpts || {};
-  if (CFG.lastSession && !CFG.runOpts[CFG.lastSession]) CFG.runOpts[CFG.lastSession] = Object.fromEntries(RUN_KEYS.map(k => [k, CFG[k]]));
+  // In a split view's frame the chat to show comes from the main page (split.js), and the
+  // choices in memory are that page's: never file them.
+  const first = SPLIT ? parent.Split.first() : CFG.lastSession;
+  if (!SPLIT && first && !CFG.runOpts[first]) CFG.runOpts[first] = Object.fromEntries(RUN_KEYS.map(k => [k, CFG[k]]));
+  if (SPLIT) S.sessions = parent.Split.sessions();
   S.noStash = true;
-  if (CFG.lastSession) openSession(CFG.lastSession).then(ok => { if (ok === false && S.current === CFG.lastSession) newSession(); });
+  if (first) openSession(first).then(ok => { if (ok === false && S.current === first) newSession(); });
+  else if (SPLIT) newSession();
   S.noStash = false;
-  const listed = loadSessions();
-  if (!CFG.lastSession) { await listed; newSession(); }
+  const listed = SPLIT ? null : loadSessions();
+  if (!SPLIT && !first) { await listed; newSession(); }
   loadPrefs(); loadCatalog(); loadModels(); Promise.all([loadPrompts(), loadInstrSets()]).then(() => { syncInstr(); syncPills(); renderSetup(); }); loadPrintCmds(); loadLimits(); loadAuth();
-  setInterval(loadSessions, 5000);
+  // The frame of a split view reads the main page's list instead of scanning again.
+  setInterval(SPLIT ? () => { try { S.sessions = parent.Split.sessions(); } catch {} } : loadSessions, 5000);
   setInterval(() => { updateCache(); renderLimits(); }, 20000);
 })();
 
 // Desktop shell commands (tray / app menu): New Session.
-if (window.prompter && window.prompter.onCommand) window.prompter.onCommand(name => { if (name === 'new-session') newSession(); });
+if (window.prompter && window.prompter.onCommand) window.prompter.onCommand(name => { if (name === 'new-session') newChat(); });
