@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>One desktop app for Claude Code, Codex CLI, Gemini CLI and local models</title>
+<meta name="description" content="Prompter is a free desktop GUI for AI coding agents. Run Claude Code, Codex CLI, Gemini CLI, API providers like OpenAI, DeepSeek and OpenRouter, or local models with Ollama and LM Studio, side by side in one app.">
+<link rel="canonical" href="https://roe69.github.io/prompter/ai-coding-agents/">
+<link rel="icon" type="image/png" href="../icon.png">
+<link rel="stylesheet" href="../style.css?v=1">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Prompter">
+<meta property="og:title" content="One desktop app for Claude Code, Codex CLI, Gemini CLI and local models">
+<meta property="og:description" content="A free desktop GUI for AI coding agents: CLI agents, API providers and local models side by side, with one Git view.">
+<meta property="og:url" content="https://roe69.github.io/prompter/ai-coding-agents/">
+<meta property="og:image" content="https://roe69.github.io/prompter/social-preview.png">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "Is there a GUI for Codex CLI or Gemini CLI?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Prompter is a desktop app that runs OpenAI's Codex CLI and Google's Gemini CLI next to Claude Code, each in a chat window with a session sidebar. A ChatGPT or Gemini subscription works through that vendor's own CLI." }
+    },
+    {
+      "@type": "Question",
+      "name": "Can I use a local model as a coding agent?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Yes. Prompter's built-in agent runs models from Ollama and LM Studio on your own computer. It can read, search and edit files in the session folder and, in Full access mode, run shell commands." }
+    },
+    {
+      "@type": "Question",
+      "name": "Where are my API keys kept?",
+      "acceptedAnswer": { "@type": "Answer", "text": "In Prompter's data folder, readable only by your user and encrypted with your system keychain when there is one. A key is sent only to that provider's address. You can instead name an environment variable and store nothing." }
+    }
+  ]
+}
+</script>
+</head>
+<body>
+<header class="site">
+	<div class="wrap">
+		<a class="brand" href="../"><img src="../icon.png" alt="" width="30" height="30">Prompter</a>
+		<nav>
+			<a href="./" aria-current="page">Providers</a>
+			<a href="../claude-code-gui/">Claude Code GUI</a>
+			<a href="../claude-code-system-prompt/">System prompt</a>
+			<a href="../claude-code-cost/">Cost</a>
+			<a href="../claude-code-git/">Git</a>
+			<a href="https://github.com/roe69/prompter">GitHub</a>
+		</nav>
+	</div>
+</header>
+
+<main class="wrap">
+	<h1>One desktop app for every coding agent</h1>
+	<p class="lead">Claude Code, Codex CLI, Gemini CLI, an API key or a model on your own computer:
+	Prompter runs them in the same window, with the same sidebar, the same instructions and the same
+	Git view.</p>
+
+	<div class="downloads" data-download>
+		<a class="btn primary" href="https://github.com/roe69/prompter/releases/latest/download/PrompterInstaller.exe">Download for Windows<small>Windows 10 and 11</small></a>
+		<a class="btn" href="https://github.com/roe69/prompter/releases/latest/download/PrompterInstaller-arm64.dmg">Download for Mac<small>Apple silicon .dmg</small></a>
+		<a class="btn" href="https://github.com/roe69/prompter/releases/latest/download/PrompterInstaller.AppImage">Download for Linux<small>x64 AppImage</small></a>
+	</div>
+	<p class="note">Free and open source. <a href="https://github.com/roe69/prompter#download">See all downloads</a>.</p>
+
+	<h2>Providers</h2>
+	<div class="scroll">
+	<table>
+		<tr><th>Provider</th><th>How it runs</th><th>What you need</th></tr>
+		<tr><td>Claude Code</td><td>Anthropic's official CLI. The default</td><td>A Claude plan or an API key</td></tr>
+		<tr><td>Codex CLI</td><td>OpenAI's own <code>codex</code> CLI</td><td>A ChatGPT plan or an OpenAI API key</td></tr>
+		<tr><td>Gemini CLI</td><td>Google's own CLI</td><td>A Google account</td></tr>
+		<tr><td>API providers</td><td>Prompter's built-in agent</td><td>A key for OpenAI, DeepSeek, OpenRouter, Google AI Studio, xAI, Mistral or Groq, or any OpenAI-compatible endpoint</td></tr>
+		<tr><td>Local models</td><td>Prompter's built-in agent</td><td>Ollama or LM Studio on your computer</td></tr>
+	</table>
+	</div>
+	<p>Turn them on in Settings, Providers. Prompter can install the CLI tools for you.</p>
+
+	<h2>What is the same for all of them</h2>
+	<div class="cards">
+		<div class="card"><h3>One sidebar</h3><p>Sessions of every provider, grouped by folder. Pin, search and reorder.</p></div>
+		<div class="card"><h3>One set of instructions</h3><p>Prompter's instruction sets work the same under every provider. Pick one per session.</p></div>
+		<div class="card"><h3>Agents hand work over</h3><p>Ask one agent to give a task to another, for example "have Codex review this".</p></div>
+		<div class="card"><h3>One Git view</h3><p>Review, commit and push whatever any agent changed.</p></div>
+	</div>
+
+	<h2>Questions</h2>
+	<h3>Does a ChatGPT or Gemini subscription work?</h3>
+	<p>Yes, through that vendor's own CLI, signed in the way that CLI signs in. An API key is billed
+	per token by the provider.</p>
+	<h3>What can the built-in agent do?</h3>
+	<p>It can read, search and edit files in the session folder and, in Full access mode, run
+	shell commands.</p>
+	<h3>Where are my API keys kept?</h3>
+	<p>In Prompter's data folder, readable only by your user and encrypted with your system
+	keychain when there is one. A key is sent only to that provider's address. You can name an
+	environment variable such as <code>OPENAI_API_KEY</code> instead and store nothing. Sign-ins of
+	the CLI providers stay inside those CLIs.</p>
+
+	<p><a href="../">Back to Prompter</a></p>
+</main>
+
+<footer class="site">
+	<div class="wrap">Prompter is free and open source (MIT).
+	<a href="https://github.com/roe69/prompter">Source on GitHub</a> |
+	<a href="https://github.com/roe69/prompter/blob/main/docs/GUIDE.md#providers">Guide</a> |
+	<a href="https://github.com/roe69/prompter/releases/latest">Latest release</a>
+	<br>Prompter is an independent project, not affiliated with Anthropic, OpenAI or Google. Product names are trademarks of their owners.</div>
+</footer>
+<script src="../download.js?v=1" defer></script>
+</body>
+</html>
