@@ -2098,7 +2098,7 @@ function addMessage(rec) {
     if (typeof content === 'string') { if (!isNoise(content)) { if (!addNotice(content)) { flushTurnCost(); closeAssistant(); thread().appendChild(userBubble(content, rec)); } } return; }
     let isText = false;
     for (const b of content || []) {
-      if (b.type === 'tool_result') { if (!seen('r:' + b.tool_use_id)) applyResult(b, rec); if (S.runId) setWork('Thinking'); }
+      if (b.type === 'tool_result') { if (!seen('r:' + b.tool_use_id)) applyResult(b, rec); if (S.runId) { S.sleeps.delete(b.tool_use_id); setWork('Thinking'); } }
       else if (b.type === 'text' && !isNoise(b.text)) { if (addNotice(b.text)) continue; isText = true; flushTurnCost(); closeAssistant(); thread().appendChild(userBubble(b.text, rec)); }
     }
     // Tool results belong to the reply in progress: its last uuid is where "Fork from here" cuts.
@@ -2123,6 +2123,9 @@ function addMessage(rec) {
       else if (b.tool_use_id && /_tool_result$/.test(b.type || '')) { if (!seen('r:' + b.tool_use_id)) applyResult({ tool_use_id: b.tool_use_id, content: b.content, is_error: b.is_error === true || /_error$/.test(b.content?.type || '') }, rec); continue; }
       else if (!['text', 'thinking', 'tool_use'].includes(b.type)) continue;
       const key = b.type === 'tool_use' ? 'u:' + b.id : b.type === 'text' ? 't:' + mid + ':' + b.text.length + ':' + b.text.slice(0, 40) : 'h:' + mid + ':' + (b.thinking || '').length;
+      // Also for a call the transcript already showed (a chat opened while it runs): the status
+      // line is about the run, not about what was drawn.
+      if (b.type === 'tool_use' && S.runId) { setWork(workLabel(b)); noteSleep(b, rec); }
       if (seen(key)) continue;
       if (b.type === 'text' && !b.text.trim()) { if (S.live?.textEl) { S.live.textEl.remove(); S.live.textEl = null; S.live.text = ''; } continue; }
       if (b.type === 'thinking' && !b.thinking?.trim() && !S.live?.thinkEl) continue;
@@ -2136,7 +2139,7 @@ function addMessage(rec) {
         if (S.live?.thinkEl) { settleThinking(S.live.thinkEl); S.live.thinkEl = null; S.live.thinking = ''; }
       } else if (b.type === 'thinking') {
         if (S.live?.thinkEl) { setThinking(S.live.thinkEl, b.thinking); settleThinking(S.live.thinkEl); S.live.thinkEl = null; S.live.thinking = ''; } else addThinking(c, b.thinking);
-      } else if (b.type === 'tool_use') { const el = makeTool(b); S.toolEls.set(b.id, el); addToolToTurn(c, el); if (S.runId) setWork(workLabel(b)); }
+      } else if (b.type === 'tool_use') { const el = makeTool(b); S.toolEls.set(b.id, el); addToolToTurn(c, el); }
     }
   }
 }
@@ -2166,7 +2169,7 @@ function onDelta(ev) {
   // S.mainDone: the session's own agent ended its message with nothing more to do (its agents
   // may still run, and the turn's result only comes when the CLI reports it).
   if (ev.kind === 'stop') { S.mainDone = ev.reason === 'end_turn'; if (!S.replaying) renderWork(); return; }
-  if (ev.kind === 'start') S.mainDone = false;
+  if (ev.kind === 'start') { S.mainDone = false; S.sleeps.clear(); } // a new model message: every tool call before it is over
   countTokens(ev);
   if (ev.kind === 'usage' || ev.kind === 'tick') { if (!S.replaying) renderWork(); return; }
   if (S.replaying) { S.work = ev.kind === 'text' ? 'Writing' : 'Thinking'; return; }
@@ -2224,6 +2227,19 @@ function spinnerVerb(runId) {
 // While a run's earlier events are replayed (a session opened again) the label is only kept:
 // the line shows where the replay ended up.
 function setWork(label) { if (S.work === label) return; S.work = label; if (!S.replaying) renderWork(); }
+// A command that sleeps first ("sleep 580; ssh ...") is the agent waiting, and the command says
+// for how long: the status line counts that down. S.sleeps: tool call id -> when its sleep is over.
+S.sleeps = new Map();
+function noteSleep(b, rec) {
+  const inp = b.input || {};
+  const secs = typeof inp.command === 'string' && inp.run_in_background !== true ? PWait.sleepSeconds(inp.command) : 0;
+  if (secs >= 3 && !S.sleeps.has(b.id)) S.sleeps.set(b.id, (rec.at || (rec.ts && Date.parse(rec.ts)) || Date.now()) + secs * 1000);
+}
+// Seconds until the last of the running sleeps is over; 0 when none is (left).
+function sleepLeft() {
+  if (!S.sleeps.size) return 0;
+  return Math.max(0, Math.ceil((Math.max(...S.sleeps.values()) - Date.now()) / 1000));
+}
 // ---------- waiting on background work ----------
 // A reply can end while the agent's process stays alive: it started something in the background
 // (a command with run_in_background, a background agent) and is woken when that finishes. The
@@ -2235,7 +2251,7 @@ function trackBackground(ev) {
   if (ev.type === 'assistant' && Array.isArray(c)) {
     for (const b of c) if (b.type === 'tool_use' && b.input && b.input.run_in_background === true) {
       const label = String(b.input.description || toolInfo(b.name, b.input).arg || b.name || 'background task').split('\n')[0].slice(0, 120);
-      S.bg.set(b.id, { label, at: ev.ts ? Date.parse(ev.ts) || Date.now() : Date.now() });
+      S.bg.set(b.id, { label, at: ev.ts ? Date.parse(ev.ts) || Date.now() : Date.now(), secs: typeof b.input.command === 'string' ? PWait.sleepSeconds(b.input.command) : 0 });
     }
   } else if (ev.type === 'user') {
     const text = typeof c === 'string' ? c : Array.isArray(c) ? c.map(b => (b.type === 'text' ? b.text : '')).join('\n') : '';
@@ -2246,10 +2262,11 @@ function trackBackground(ev) {
 }
 function waitingText() {
   const list = [...S.bg.values()], since = list.length ? Math.min(...list.map(x => x.at)) : S.waiting;
-  const secs = Math.max(0, Math.round((Date.now() - since) / 1000));
-  const dur = secs < 60 ? `${secs}s` : secs < 3600 ? `${Math.floor(secs / 60)}m ${secs % 60}s` : `${Math.floor(secs / 3600)}h ${Math.floor((secs % 3600) / 60)}m`;
+  const dur = PWait.duration((Date.now() - since) / 1000);
   if (!list.length) return `Still running in the background ${GL.dot} ${dur}`;
-  return `Waiting for ${list.length === 1 ? 'a background task' : list.length + ' background tasks'}: ${list.map(x => x.label).join(', ')} ${GL.dot} ${dur}`;
+  // A task that sleeps first says how long it takes at least: count that down.
+  const left = Math.ceil(Math.max(...list.map(x => (x.secs ? x.at + x.secs * 1000 - Date.now() : 0))) / 1000);
+  return `Waiting for ${list.length === 1 ? 'a background task' : list.length + ' background tasks'}: ${list.map(x => x.label).join(', ')} ${GL.dot} ${dur}${left > 0 ? ` ${GL.dot} ${PWait.duration(left)} left` : ''}`;
 }
 // The reply's text is done but the run goes on: show what it waits for.
 function showWaiting() {
@@ -2437,11 +2454,11 @@ function renderWork() {
   $('#working').hidden = workIsAgents();
   if (S.waiting && $('#working')?.classList.contains('waiting')) { t.textContent = waitingText(); t.title = [...S.bg.values()].map(x => x.label).join('\n'); return; }
   const secs = S.startedAt ? Math.round((Date.now() - S.startedAt) / 1000) : 0;
-  const w = !S.work || S.work === 'Thinking' ? (S.verb || 'Thinking') : S.work;
+  const left = sleepLeft();
+  const w = left ? `Waiting (${PWait.duration(left)} left)` : !S.work || S.work === 'Thinking' ? (S.verb || 'Thinking') : S.work;
   const n = liveTokens();
   const tok = n ? ` ${GL.dot} ${GL.down} ${TOK.exact && !TOK.chars ? '' : '~'}${n < 1000 ? n : (n / 1000).toFixed(n < 10000 ? 1 : 0) + 'k'} tokens` : '';
-  const time = secs < 60 ? `${secs}s` : secs < 3600 ? `${Math.floor(secs / 60)}m ${secs % 60}s` : `${Math.floor(secs / 3600)}h ${Math.floor((secs % 3600) / 60)}m`;
-  t.textContent = `${w}...` + (secs ? `  ${time}` : '') + tok;
+  t.textContent = `${w}...` + (secs ? `  ${PWait.duration(secs)}` : '') + tok;
   t.title = n ? 'Output tokens of this reply so far' + (TOK.exact ? '' : ' (estimated until the provider reports them)') : '';
 }
 function keepWorkingLast() { const w = $('#working'); if (w && w !== thread().lastElementChild) thread().appendChild(w); }
@@ -3718,7 +3735,7 @@ function closeStream() { if (S.es) { S.es.close(); S.es = null; } S.runId = null
 function attachRun(runId, fromHistory) {
   closeStream();
   S.runId = runId; S.replaying = !!fromHistory; S.live = null; S.perms = new Map();
-  S.bg = new Map(); S.waiting = null; S.afterResult = false; clearTimeout(S.waitTimer);
+  S.bg = new Map(); S.sleeps = new Map(); S.waiting = null; S.afterResult = false; clearTimeout(S.waitTimer);
   setBusy(true); S.verb = spinnerVerb(runId); S.phased = false; S.lastAt = 0; S.mainDone = false; S.pushing = []; showWorking();
   const es = openStream('/api/run/' + runId); S.es = es;
   es.onmessage = e => {
@@ -3771,7 +3788,7 @@ function attachRun(runId, fromHistory) {
       case 'error': if (S.stopIntent) return; thread().insertAdjacentHTML('beforeend', `<div class="errbox">${esc(ev.text)}</div>`); scrollDown(); checkModelError(ev.text); return;
       case 'end':
         es.close(); S.es = null; S.runId = null; S.replaying = false; S.live = null;
-        S.stopIntent = null; S.waiting = null; S.afterResult = false; clearTimeout(S.waitTimer); S.bg = new Map(); S.tasks.clear(); renderTasks(); S.pushing = []; renderQueue();
+        S.stopIntent = null; S.waiting = null; S.afterResult = false; clearTimeout(S.waitTimer); S.bg = new Map(); S.sleeps = new Map(); S.tasks.clear(); renderTasks(); S.pushing = []; renderQueue();
         $$('#thread .pending').forEach(p => p.remove()); $$('#thread .caret').forEach(c => c.classList.remove('caret'));
         setBusy(false); closeAssistant();
         if (ev.sessionId) { if (S.current !== ev.sessionId) browserScope(ev.sessionId, S.current || ''); S.current = ev.sessionId; }
@@ -3812,7 +3829,6 @@ function validateSend() {
 async function send() {
   if (ATT.list.some(a => !a.path)) { toast('Still adding attachments...'); return; }
   // A queued message looked at with Up is still in the queue: Enter must not queue it twice.
-  if (recalledQueued() != null) { S.hist = null; $('#input').value = ''; clearAttachments(); autosize(); validateSend(); dropDraft(); markRecalled(); toast('That message is already queued'); return; }
   const text = withAttachments($('#input').value);
   if (!text.trim()) return;
   if (!S.current && !CFG.newCwd) { toggleMenu('folderMenu', true); return; }
@@ -3949,7 +3965,7 @@ function followRun(started) {
 function renderQueue() {
   const row = $('#queueRow');
   const base = `Message ${PROV().assistantName}...  ( / for commands )`;
-  $('#input').placeholder = S.queueItems.length ? `${GL.up} queued messages, then prompt history  ${GL.dot}  ` + base : `${GL.up} prompt history  ${GL.dot}  ` + base;
+  $('#input').placeholder = S.queueItems.length ? `${GL.up} edit the queued message  ${GL.dot}  ` + base : `${GL.up} prompt history  ${GL.dot}  ` + base;
   const mine = [...S.pushing.map((p, i) => ({ id: 'p' + i, text: p.text, pushing: p.now ? 'now' : 'faster' })), ...S.queueItems.map(q => ({ id: q.id, text: q.text })), ...S.earlyQueue.map((b, i) => ({ id: 'e' + i, text: b.text, early: true }))];
   // A message for an agent shows in that agent's row while the agent has one; here it says who it is for.
   row.innerHTML = mine.map(q => {
@@ -3960,7 +3976,6 @@ function renderQueue() {
     return queueItemHtml(q, esc(body.trim()), files.length ? `<div class="qf">${files.map(f => `<span>${icon(attIcon(f.kind))}${esc(f.label)}</span>`).join('')}</div>` : '');
   }).join('');
   row.classList.toggle('on', !!row.firstElementChild);
-  markRecalled();
   if (S.tasks.size) renderTasks();
 }
 $('#queueRow').addEventListener('click', e => queueAct(e));
@@ -4038,8 +4053,8 @@ function dropDraft() { const all = store.get(DRAFT_KEY, {}); delete all[draftKey
 window.addEventListener('beforeunload', () => saveDraft());
 
 // ---------- taking a queued message back ----------
-// The Edit button takes a queued message out of the queue and
-// puts it back in the box as an ordinary unsent message; nothing is sent until Enter.
+// The Edit button, or Up in an empty box (the newest one), takes a queued message out of the queue
+// and puts it back in the box as an ordinary unsent message; nothing is sent until Enter.
 async function unqueue(id) {
   const sid = S.current; if (!sid) return;
   try {
@@ -4054,24 +4069,12 @@ async function unqueue(id) {
     saveDraft(); inp.focus();
   } catch (err) { toast(err.message); }
 }
-// Typing in a queued message that Up put in the box takes it out of the queue: what is in the box
-// is that message now, not a second one beside it.
-async function pullQueued(id) {
-  const sid = S.current; if (!sid) return;
-  try {
-    const r = await postJSON(`/api/queue/${sid}/remove`, { id });
-    if (S.current !== sid) return;
-    S.queueItems = r.items; renderQueue();
-    if (!r.item) toast('That message was already sent: this is a new one');
-  } catch (err) { toast(err.message); }
-}
 // A message removed from the queue was never sent, so nothing else holds its text: Up finds it
 // again in this chat, and with an empty box Down brings it straight back.
 S.dropped = {};
 function dropped(id, text) {
   (S.dropped[S.current] = S.dropped[S.current] || []).push(text);
-  const inp = $('#input'), e = S.hist && S.hist.shown === inp.value ? S.hist.list[S.hist.i] : null;
-  if (e && e.q === id) { S.hist = null; saveDraft(); return; } // it is in the box: an ordinary message now
+  const inp = $('#input');
   if (inp.value || ATT.list.length) { toast('Removed from the queue. Up finds it again'); return; }
   const { body, files } = splitAttachments(text || '');
   S.cleared = { text: body, att: files.map(f => ({ kind: f.kind, label: f.label, name: f.name, path: f.path, url: null })) };
@@ -4079,13 +4082,12 @@ function dropped(id, text) {
 }
 // ---------- prompt history (Up/Down) and restoring a cleared message ----------
 // In a chat, the prompts sent in that chat; in a new session, your last 100 sent prompts across
-// all chats, in the order they were sent (localStorage). Messages waiting in the queue count as
-// sent: they come last, as the newest. Up in an empty box shows the newest, Up again older ones
-// (the queued messages first, then the history); Down goes newer and, past the newest, back to
-// the empty box. Looking at a queued message leaves it in the queue (its row is marked); the
-// Edit button on its row takes it out, and so does typing in it (pullQueued). Typing in a
-// recalled prompt makes it an ordinary message. A message removed from the queue stays in this
-// list. Down in an empty box brings back what you last cleared or removed from the queue.
+// all chats, in the order they were sent (localStorage). Up in an empty box shows the newest, Up
+// again older ones; Down goes newer and, past the newest, back to the empty box. While a message
+// waits in the queue, Up in an empty box is its Edit button instead (the newest one; unqueue).
+// Typing in a recalled prompt makes it an ordinary message. A message removed from the queue
+// stays in this list. Down in an empty box brings back what you last cleared or removed from the
+// queue.
 const HIST_KEY = 'prompter.history', HIST_MAX = 100;
 function remember(text) {
   const t = String(text || ''); if (!t.trim()) return;
@@ -4094,25 +4096,16 @@ function remember(text) {
 }
 function historyList() {
   // In a chat: only what was sent in this chat, oldest first. In a new session: every chat's.
-  const queued = S.current ? (S.queueItems || []).map(q => ({ text: q.text, q: q.id })) : [];
-  const waiting = new Set(queued.map(x => x.text));
   const sent = S.current ? $$('#thread > .msg.user').map(u => META.get(u)?.text).filter(Boolean) : store.get(HIST_KEY, []);
   const gone = S.current ? (S.dropped[S.current] || []).filter(t => !sent.includes(t)) : [];
-  return [...[...sent, ...new Set(gone)].filter(t => !waiting.has(t)).slice(-HIST_MAX).map(text => ({ text })), ...queued];
+  return [...sent, ...new Set(gone)].slice(-HIST_MAX).map(text => ({ text }));
 }
-/** The queued message the box shows now (walked to with Up), when it still waits; else null. */
-function recalledQueued() {
-  const e = S.hist && S.hist.shown === $('#input').value ? S.hist.list[S.hist.i] : null;
-  return e && e.q != null && (S.queueItems || []).some(q => q.id === e.q) ? e.q : null;
-}
-function markRecalled() { const id = recalledQueued(); for (const el of $$('#queueRow [data-q]')) el.classList.toggle('recalled', id != null && Number(el.dataset.q) === id); }
 function showHistory(i) {
   const h = S.hist.list, inp = $('#input');
   S.hist.i = i; S.hist.applying = true;
   loadComposer(h[i].text);
   S.hist.applying = false; S.hist.shown = inp.value; S.lastTyped = { text: inp.value, att: ATT.list.slice() };
   inp.setSelectionRange(0, 0); // so Up keeps walking back
-  markRecalled();
 }
 function queueKey(e) {
   const inp = $('#input'), items = S.queueItems || [];
@@ -4121,6 +4114,10 @@ function queueKey(e) {
   const browsing = !!(S.hist && S.hist.shown === inp.value);
   if (e.key === 'ArrowUp') {
     if (browsing ? inp.selectionStart !== 0 || inp.selectionEnd !== 0 : !!inp.value) return false;
+    // A message waits in the queue: Up takes the newest back to edit, like its Edit button. One
+    // for an agent stays in that agent's row.
+    const q = browsing ? null : items.filter(x => !agentMsg(x.text)).pop();
+    if (q) { e.preventDefault(); unqueue(q.id); return true; }
     const list = browsing ? S.hist.list : historyList();
     const i = browsing ? S.hist.i - 1 : list.length - 1;
     if (i < 0) { e.preventDefault(); return true; }
@@ -4132,7 +4129,7 @@ function queueKey(e) {
     if (inp.selectionStart !== inp.value.length && inp.selectionStart !== 0) return false;
     e.preventDefault();
     if (S.hist.i + 1 < S.hist.list.length) showHistory(S.hist.i + 1);
-    else { S.hist = null; clearAttachments(); inp.value = ''; autosize(); validateSend(); markRecalled(); }
+    else { S.hist = null; clearAttachments(); inp.value = ''; autosize(); validateSend(); }
     return true;
   }
   if (!inp.value && S.cleared) {
@@ -4150,10 +4147,7 @@ S.lastTyped = { text: '', att: [] };
 function noteCleared() {
   const v = $('#input').value;
   if (!v && S.lastTyped.text.trim()) S.cleared = { text: S.lastTyped.text, att: S.lastTyped.att };
-  if (S.hist && S.hist.shown !== v) { // edited a recalled prompt: it's a new message now
-    const e = S.hist.list[S.hist.i]; S.hist = null;
-    if (e && e.q != null && (S.queueItems || []).some(q => q.id === e.q)) pullQueued(e.q); else markRecalled();
-  }
+  if (S.hist && S.hist.shown !== v) S.hist = null; // edited a recalled prompt: it's a new message now
   S.lastTyped = { text: v, att: ATT.list.slice() };
 }
 // ---------- lists in the message box ----------

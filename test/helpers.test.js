@@ -88,3 +88,28 @@ test('parseApplyPatch: files, kinds, moves and hunks of a Codex patch', () => {
   assert.deepStrictEqual(H.parseApplyPatch('*** Update File: x.js'), [{ path: 'x.js', kind: 'update', hunks: [] }]);
   assert.deepStrictEqual(H.parseApplyPatch('not a patch'), []);
 });
+
+test('sleepSeconds: the time a command spends waiting, when the text says it', () => {
+  assert.strictEqual(H.sleepSeconds("sleep 580; timeout 60 ssh -o BatchMode=yes mac-arm 'date'"), 580);
+  assert.strictEqual(H.sleepSeconds('sleep 30 && gh run view 1'), 30);
+  assert.strictEqual(H.sleepSeconds('cd /x && sleep 2m; ls\nsleep 1.5'), 122);
+  assert.strictEqual(H.sleepSeconds('sleep 1m 30s'), 90);
+  assert.strictEqual(H.sleepSeconds("ssh host 'sleep 20; uptime'"), 20);
+  assert.strictEqual(H.sleepSeconds('Start-Sleep -Seconds 45; Get-Date'), 45);
+  assert.strictEqual(H.sleepSeconds('Start-Sleep -Milliseconds 3000'), 3);
+  // not known from the text, or not a wait
+  assert.strictEqual(H.sleepSeconds('while ! test -f done; do sleep 5; done'), 0);
+  assert.strictEqual(H.sleepSeconds('for i in 1 2 3; do sleep 10; done'), 0);
+  assert.strictEqual(H.sleepSeconds('sleep 300 & echo started'), 0);
+  assert.strictEqual(H.sleepSeconds('sleep $DELAY; ls'), 0);
+  assert.strictEqual(H.sleepSeconds('echo sleep 10'), 0);
+  assert.strictEqual(H.sleepSeconds('timeout 60 make'), 0);
+  assert.strictEqual(H.sleepSeconds(undefined), 0);
+});
+
+test('duration: seconds as the status line writes them', () => {
+  assert.strictEqual(H.duration(45), '45s');
+  assert.strictEqual(H.duration(552), '9m 12s');
+  assert.strictEqual(H.duration(7500), '2h 5m');
+  assert.strictEqual(H.duration(-3), '0s');
+});

@@ -4,6 +4,14 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Added
+
+- While an agent waits in a `sleep`, the status line counts down how long is left.
+
+### Changed
+
+- Up in an empty message box takes the newest queued message back to edit, like the Edit button on its row, instead of showing it and leaving it queued.
+
 ## [0.1.8]
 
 ### Fixed

@@ -142,4 +142,32 @@ var PDiff = (() => {
   }
   return { hunkRows, parseApplyPatch };
 })();
-if (typeof module !== 'undefined') module.exports = Object.assign(PLogic, PDiff);
+// A shell command that waits: how long, so the status line can count down instead of only saying
+// that the command runs.
+const PWait = (() => {
+  const UNIT = { s: 1, m: 60, h: 3600, d: 86400 };
+  /**
+   * Seconds a command spends in `sleep` (or PowerShell's Start-Sleep) before anything after it
+   * runs: every sleep that is a command of its own, added up. 0 when that is not known: a sleep
+   * in a loop (how often is not in the text), one sent to the background, one with a variable.
+   */
+  function sleepSeconds(command) {
+    const cmd = String(command || '');
+    if (/(^|[;&|\n({]\s*)(while|until|for)\b/.test(cmd) || /\b(foreach|ForEach-Object)\b/i.test(cmd)) return 0;
+    let total = 0;
+    for (const m of cmd.matchAll(/(?:^|[;&|\n({'"`])\s*sleep((?:[ \t]+\d+(?:\.\d+)?[smhd]?)+)[ \t]*(?=$|[;&|\n)}'"`])(?!&(?!&))/g)) {
+      for (const a of m[1].trim().split(/[ \t]+/)) total += parseFloat(a) * (UNIT[a.slice(-1)] || 1);
+    }
+    for (const m of cmd.matchAll(/(?:^|[;&|\n({'"`])\s*Start-Sleep[ \t]+(?:-(Seconds|s|Milliseconds|ms)[ \t]+)?(\d+(?:\.\d+)?)/gi)) {
+      total += parseFloat(m[2]) / (/^m/i.test(m[1] || '') ? 1000 : 1);
+    }
+    return Math.round(total);
+  }
+  /** "45s", "9m 12s", "2h 5m": the status line's way of writing a number of seconds. */
+  function duration(secs) {
+    secs = Math.max(0, Math.round(secs));
+    return secs < 60 ? `${secs}s` : secs < 3600 ? `${Math.floor(secs / 60)}m ${secs % 60}s` : `${Math.floor(secs / 3600)}h ${Math.floor((secs % 3600) / 60)}m`;
+  }
+  return { sleepSeconds, duration };
+})();
+if (typeof module !== 'undefined') module.exports = Object.assign(PLogic, PDiff, PWait);

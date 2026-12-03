@@ -996,7 +996,6 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { box-shadow: 
 .qbubble { background: var(--userBg); border: 1px dashed var(--userBorder, var(--border2)); border-radius: var(--pr-radius-lg) var(--pr-radius-lg) 6px var(--pr-radius-lg); padding: 8px 14px; font-size: 14px; line-height: 1.5; color: var(--text); opacity: .55; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 7.5em; overflow: hidden; transition: opacity .12s; }
 .qitem:hover .qbubble { opacity: .8; }
 .qitem.pushing .qbubble { opacity: .75; }
-.qitem.recalled .qbubble { box-shadow: 0 0 0 1px var(--text2); } /* the one shown in the message box (Up) */
 .qbubble .qf { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; font-size: 11.5px; color: var(--muted); }
 .qbubble .qf span { display: inline-flex; align-items: center; gap: 3px; }
 .qbubble .qf .i { width: 12px; height: 12px; }
