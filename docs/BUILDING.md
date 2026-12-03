@@ -58,10 +58,13 @@ the Windows x64 build, which EV-signs on our self-hosted signer:
 | lint, preflight, package, cleanup, prune | `ubuntu-24.04` (`[self-hosted, linux-build]` with `PROMPTER_SELFHOSTED_LINUX=1`) |
 | Windows x64 | `[self-hosted, win-build]` (`windows-latest` with `PROMPTER_HOSTED_RUNNERS=1`) |
 | Windows arm64 | `windows-11-vs2026-arm` (`windows-11-arm` in `build-exe.yml`, as in installer-src) |
-| macOS x64 | `macos-15-intel` by default. Set `PROMPTER_MAC_X64_SELFHOSTED=1` to use `["self-hosted", "macOS", "X64"]` (`macOS` in `build-dmg.yml`). |
-| macOS arm64 | `macos-15` |
+| macOS x64 | `macos-15-intel` (`[self-hosted, mac-arm-build]` with `PROMPTER_SELFHOSTED_ARM=1`) |
+| macOS arm64 | `macos-15` (`[self-hosted, mac-arm-build]` with `PROMPTER_SELFHOSTED_ARM=1`) |
 | Linux x64 | `ubuntu-24.04` (`[self-hosted, linux-build]` with `PROMPTER_SELFHOSTED_LINUX=1`) |
-| Linux arm64 | `ubuntu-24.04-arm` |
+| Linux arm64 | `ubuntu-24.04-arm` (`[self-hosted, linux-build-arm]` with `PROMPTER_SELFHOSTED_ARM=1`) |
+
+`PROMPTER_HOSTED_RUNNERS=1` overrides `PROMPTER_SELFHOSTED_ARM` and puts those three back on
+GitHub's images.
 
 **Self-hosted runners and a public repository.** No workflow has a `pull_request` or
 `pull_request_target` trigger, so a fork's pull request runs nothing here. `build-all.yml` starts
@@ -71,9 +74,12 @@ be `roe69`. The build therefore runs only the owner's own code on the signer, so
 build and signing is acceptable. If outside collaborators ever get write access, split the
 build onto a sandboxed runner as roesnip does (`house/windows/runner/setup-runner-sandboxed.ps1`).
 
-**Runners registered to roe69/prompter:** `win-prompter` (`[self-hosted, win-build]`), and
+**Runners registered to roe69/prompter:** `win-prompter` (`[self-hosted, win-build]`),
 `portainer-prompter` (`[self-hosted, linux-build]`), now only used with
-`PROMPTER_SELFHOSTED_LINUX=1`. Our runners are registered without GitHub's default labels, so a
+`PROMPTER_SELFHOSTED_LINUX=1`, and on our Apple silicon Mac mini `macarm-prompter-1` and `-2`
+(`[self-hosted, mac-arm-build]`, a macOS VM that builds x64 under Rosetta 2 and arm64 natively)
+and `linuxarm-prompter` (`[self-hosted, linux-build-arm]`, a container in a Linux VM), used with
+`PROMPTER_SELFHOSTED_ARM=1`. Both VMs reach the internet only, not our network. Our runners are registered without GitHub's default labels, so a
 job asking for `["self-hosted", "Linux", "X64"]` would never start here. Without a matching
 runner, a job stays queued and never fails.
 
@@ -90,7 +96,7 @@ Set these under **Settings > Secrets and variables > Actions**. Names only. Neve
 | --- | --- | --- | --- |
 | Variable | `PROMPTER_HOSTED_RUNNERS` | unset | `1` builds Windows x64 on `windows-latest` instead of the self-hosted signer (see above). |
 | Variable | `PROMPTER_SELFHOSTED_LINUX` | unset | `1` runs the Linux jobs on `[self-hosted, linux-build]` instead of `ubuntu-24.04`. |
-| Variable | `PROMPTER_MAC_X64_SELFHOSTED` | unset | `1` builds macOS x64 on `["self-hosted", "macOS", "X64"]` instead of `macos-15-intel`. Set it only when such a runner is registered to this repository. |
+| Variable | `PROMPTER_SELFHOSTED_ARM` | unset | `1` builds macOS x64 and arm64 on `[self-hosted, mac-arm-build]` and Linux arm64 on `[self-hosted, linux-build-arm]` instead of GitHub's images. Set it only when such runners are registered to this repository. |
 | Variable | `PROMPTER_CODESIGN` | signing on | `0` builds Windows unsigned in `build-all.yml`, until Google Cloud accepts this repository ([SIGNING.md](SIGNING.md)). |
 | Variable | `GCP_WORKLOAD_IDENTITY_PROVIDER` | Prompter's own provider (`prompter`) | Overrides the workload identity provider used for signing ([SIGNING.md](SIGNING.md)). |
 | Variable | `PROMPTER_SMOKE_OPTIONAL` | unset | `1` keeps a failing packaged-app smoke test from failing the build. |
