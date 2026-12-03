@@ -38,6 +38,10 @@ if [ "$need_check" -eq 0 ]; then
 	exit 0
 fi
 
+# git exports GIT_DIR (and in a linked worktree GIT_INDEX_FILE) to hooks. The tests run git in
+# temp folders; with those set, their git init / git config land in THIS repository.
+unset $(git rev-parse --local-env-vars)
+
 echo "pre-push: running npm run check && npm test before push..."
 if npm run --silent check && npm test --silent; then
 	echo "pre-push: checks OK - pushing."
