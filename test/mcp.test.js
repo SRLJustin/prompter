@@ -138,7 +138,13 @@ test('the socket is created owner-only, and the endpoint file is 0600', { skip: 
 test('socket paths stay short enough and never name a TCP address', () => {
   const p = socketPathFor(path.join(os.tmpdir(), 'x'.repeat(200)));
   if (process.platform === 'win32') assert.match(p, /^\\\\\.\\pipe\\prompter-[0-9a-f]{16}-[0-9a-f]{16}-mcp$/);
-  else { assert.ok(Buffer.byteLength(p) <= 104, p); assert.match(p, /prompter-[0-9a-f]{16}\.sock$/); }
+  else {
+    // A long data dir falls back to $XDG_RUNTIME_DIR when that is private (prompter-<id>.sock),
+    // and otherwise to a fresh mkdtemp folder in the temp dir (/tmp/prompter-XXXXXX/mcp.sock) -
+    // the last case is what a container with no XDG runtime dir gets.
+    assert.ok(Buffer.byteLength(p) <= 104, p);
+    assert.match(p, /(prompter-[0-9a-f]{16}\.sock|prompter-[\w]{6}\/mcp\.sock)$/, p);
+  }
   assert.notStrictEqual(socketPathFor('/a'), socketPathFor('/b'), 'one socket per data dir');
 });
 
