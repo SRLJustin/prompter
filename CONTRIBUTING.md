@@ -22,7 +22,7 @@ These apply to every change, and to providers in particular:
 - Prompter **never** reads, copies, stores, proxies or transmits a CLI's credentials or tokens. Sign-in and sign-out use the CLI's own commands, run in a terminal.
 - API providers use a key the user typed into Prompter for that service. It is stored only in `secrets.json` in the data dir (0600, keychain-encrypted when possible), sent only to that provider's base URL, and never returned to the window, logged, or put on a command line.
 - Everything runs **locally, for the one user of the machine**. Prompter has no network listener: the window talks to the back end over IPC, and the built-in MCP server only listens on a 0600 local socket (a named pipe on Windows) with a token. Don't add a port or weaken that.
-- Prompter isn't affiliated with Anthropic or any other agent vendor. Don't use their logos or branding in the UI.
+- Prompter isn't affiliated with any AI provider or agent vendor. Don't use their logos or branding in the UI.
 
 ## Build from source
 

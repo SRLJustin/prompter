@@ -152,8 +152,7 @@ under the message box names the choice only when it is not the plain one.
 
 - **Prompter's instruction sets**: system prompts that come with Prompter and
   work the same under every provider. **Prompter** is a provider-neutral set
-  of working rules in the spirit of Claude
-  Code's own (read before changing, stay in scope, check the work, ask before
+  of working rules (read before changing, stay in scope, check the work, ask before
   anything hard to undo, report plainly). The others are that set plus a
   working mode, or stand alone:
 

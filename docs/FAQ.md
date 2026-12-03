@@ -1,17 +1,18 @@
 # Prompter FAQ, privacy and security
 
 Prompter is an independent project. It is not affiliated with, endorsed by or
-sponsored by Anthropic. "Claude" and "Claude Code" are trademarks of Anthropic,
-used here only to name the CLI that Prompter works with.
+sponsored by any AI provider. Product names are trademarks of their owners,
+used here only to name the tools that Prompter works with.
 
 ## Privacy and security
 
-- **It only runs your own, unmodified `claude` binary.** Prompter does not
-  bundle, patch or replace the CLI. Every model request comes from the CLI
-  itself; Prompter never calls a model API.
-- **It never reads your Claude credentials or tokens.** Sign in and sign out
-  run the CLI's own `claude auth login` / `claude auth logout`. Prompter never
-  reads, copies, stores or sends `~/.claude/.credentials.json`, the keychain or
+- **It only runs your own, unmodified agent CLIs** (`claude`, `codex`,
+  `gemini`). Prompter does not bundle, patch or replace them. With a CLI
+  provider every model request comes from the CLI itself. Prompter calls a
+  model API only for the API and local providers you turn on, with your key.
+- **It never reads a CLI's credentials or tokens.** Sign in and sign out
+  run the CLI's own commands (for example `claude auth login`). Prompter never
+  reads, copies, stores or sends a CLI's credential files, the keychain or
   any OAuth token.
 - **It is local only, with no network listener at all.** Prompter is one
   self-contained app: its window talks to the rest of the app internally, not
@@ -42,40 +43,40 @@ Found a security problem? See [SECURITY.md](../SECURITY.md).
 
 ## Questions
 
-### Is there a Claude Code GUI?
-Yes, Prompter is one. It is a desktop app that drives the official Claude Code
-CLI, so you get a chat window, a session list and cost tracking while keeping
-everything the CLI does: your settings, `CLAUDE.md`, MCP servers, plugins and
-hooks.
+### Is there a GUI for Claude Code, Codex CLI or Gemini CLI?
+Yes, Prompter is one. It is a desktop app that drives the vendor's own CLI,
+so you get a chat window, a session list and cost tracking while keeping
+everything the CLI does: your settings, instruction files, MCP servers,
+plugins and hooks.
 
-### Is there a Claude Code desktop app for Linux?
+### Is there a desktop app for coding agents on Linux?
 Prompter runs on Linux (x64 and ARM) as an AppImage, a .deb, an .rpm or a
 tar.gz for a home-folder install, as well as on Windows and macOS.
 
-### How do I see Claude Code cost per conversation?
+### How do I see what a conversation cost?
 Open the conversation in Prompter and look at the cost next to the model
 picker. Click it for a breakdown by model with input, cache and output tokens.
 The numbers are API-equivalent prices from the CLI's own price data.
 
-### How do I see my Claude Code plan usage limit percentage?
-The sidebar footer shows your 5-hour session and weekly limits as bars with
-percentages, taken from the CLI. On a subscription plan Prompter also estimates
+### How do I see my plan usage limit percentage?
+Where the CLI reports plan limits (Claude plans do), the sidebar footer shows
+the 5-hour session and weekly limits as bars with percentages. On a subscription plan Prompter also estimates
 how much of your limit each conversation used.
 
 ### Is this allowed?
-Prompter uses the official Claude Code CLI exactly as you would in a terminal:
+Prompter uses each vendor's official CLI exactly as you would in a terminal:
 your own installation, your own login, on your own computer. It does not touch
-your credentials, does not call the model API itself and does not share your
-account with anyone. Your use of Claude Code is still subject to Anthropic's
-terms for your account, so check them if you are unsure.
+your credentials and does not share your account with anyone. Your use of an
+agent is still subject to its provider's terms for your account, so check
+them if you are unsure.
 
-### Does it work with an API key, Bedrock or Vertex?
-Yes, whatever the CLI is set up to use. Plan limits only show for Claude plan
+### Does it work with an API key or a cloud provider such as Bedrock or Vertex?
+Yes, whatever the CLI is set up to use. Plan limits only show for plan
 logins; costs show for every setup.
 
 ### Does it replace the CLI?
 No. For Claude Code, Codex and Gemini, Prompter needs the CLI and uses it for everything. You can keep using
-`claude` in your terminal; both see the same sessions.
+the CLI in your terminal; both see the same sessions.
 
 ### Does it support ChatGPT, Gemini, DeepSeek, Ollama or other models?
 Yes, as providers you turn on in **Settings, Providers**:

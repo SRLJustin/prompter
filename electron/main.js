@@ -583,7 +583,7 @@ function main() {
   app.setAboutPanelOptions({
     applicationName: 'Prompter',
     applicationVersion: app.getVersion(),
-    copyright: 'Not affiliated with Anthropic. Runs your own agent CLI.',
+    copyright: 'Not affiliated with any AI provider. Runs your own agent CLI.',
     website: 'https://github.com/roe69/prompter',
   });
   registerShutdown();
