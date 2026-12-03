@@ -83,16 +83,14 @@ Yes, as providers you turn on in **Settings, Providers**:
 - **Codex CLI** uses your ChatGPT plan (or an OpenAI API key) through OpenAI's
   own `codex` CLI, signed in the way that CLI signs in. **Gemini CLI** does the
   same for a Google account.
-- **API providers** (OpenAI, DeepSeek, OpenRouter, Google AI Studio, xAI,
+- **API providers** (OpenAI, DeepSeek, OpenRouter, Venice, Google AI Studio, xAI,
   Mistral, Groq) use an API key you paste in, and **Ollama** and **LM Studio**
   use models running on your own computer. You can add any other
   OpenAI-compatible endpoint. These run through Prompter's built-in agent,
   which can read, search and edit files in the session folder and, in Full
   access mode, run shell commands.
 
-Only Claude Code is confirmed working. The others are marked *unconfirmed*:
-they were written against each provider's documentation and need people who
-use them to test and fix them. A ChatGPT or Gemini *subscription* only works
+A ChatGPT or Gemini *subscription* only works
 through that vendor's own CLI; an API key is billed per token by the provider.
 
 ### Where are my API keys kept?

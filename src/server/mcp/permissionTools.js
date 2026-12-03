@@ -103,6 +103,7 @@ function createPermissionTools({ permissions, ui }) {
         tool_name: { type: 'string', description: 'The tool that wants to run.' },
         input: { type: 'object', description: 'Its input.' },
         tool_use_id: { type: 'string' },
+        scope: { type: 'string', description: '"session": the caller keeps an "Always allow" answer for its session itself (the built-in agent), instead of the CLI writing a rule to the folder\'s settings.' },
       },
       required: ['tool_name', 'input'],
     },
@@ -120,7 +121,7 @@ function createPermissionTools({ permissions, ui }) {
       const questions = questionsOf(tool, input);
       const rule = questions ? null : ruleFor(tool, input);
       const note = pending => ui.emit({ type: 'permission', runId: grant.runId, sessionId: grant.sessionId || null, tool: tool.slice(0, 80), pending, ...(questions ? { kind: 'question' } : {}) });
-      const asked = runs.ask(grant.runId, { tool, input: clip(input), rule: rule ? ruleText(rule) : null, kind: questions ? 'question' : null }, ctx.signal);
+      const asked = runs.ask(grant.runId, { tool, input: clip(input), rule: rule ? ruleText(rule) : null, kind: questions ? 'question' : null, scope: args.scope === 'session' ? 'session' : null }, ctx.signal);
       note(true);
       const d = await asked;
       note(false);

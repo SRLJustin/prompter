@@ -190,6 +190,9 @@ async function settingArgs(o, extras = {}) {
 
 async function turnArgs(o, extras) {
   const base = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', ...EXTRA_ARGS];
+  // Live input (index.js liveInput): messages go in as JSON lines, also while the turn runs, and
+  // the CLI says on its output when it takes each one up.
+  if (extras && extras.liveInput) base.push('--input-format', 'stream-json', '--replay-user-messages');
   // Thinking text: by default the CLI streams thinking blocks with no text (signature only);
   // --thinking-display summarized asks for summaries (the showThinkingSummaries setting is
   // ignored in print mode). Only when this CLI has the option.

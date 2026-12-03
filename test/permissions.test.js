@@ -14,6 +14,8 @@ const { ruleFor, ruleText } = require('../src/server/mcp/permissionTools');
 const { createRuns } = require('../src/server/runs');
 const { createRouter } = require('../src/server/routes');
 const { turnArgs, removeTempFiles } = require('../src/server/providers/claude/args');
+// A run stamps each event with when it happened (`at`); the shapes below are without it.
+const noAt = ({ at, ...e }) => e;
 
 const TOKEN = 'app-token-for-tests-0123456789abcdef';
 
@@ -104,7 +106,8 @@ test('approve asks in the turn and answers the CLI in its contract: allow once, 
     assert.strictEqual(r.result.isError, undefined);
     assert.strictEqual(r.result.content.length, 1);
     assert.deepStrictEqual(answerOf(r), { behavior: 'allow', updatedInput: input });
-    assert.deepStrictEqual(events.find(e => e.type === 'permission_result'), { type: 'permission_result', id: ask.id, behavior: 'allow' });
+    assert.deepStrictEqual(noAt(events.find(e => e.type === 'permission_result')), { type: 'permission_result', id: ask.id, behavior: 'allow' });
+    assert.ok(events.find(e => e.type === 'permission_result').at > 0); // every event says when it happened
     assert.strictEqual(s.runs.asking(runId), 0);
     assert.strictEqual(s.uiEvents.at(-1).pending, false);
     // Answered once: a second answer finds nothing waiting.
@@ -133,7 +136,7 @@ test('approve asks in the turn and answers the CLI in its contract: allow once, 
     ask = await until(() => events.filter(e => e.type === 'permission')[3], 'the fourth prompt');
     s.runs.answer(runId, ask.id, { allow: false, always: true, message: 'The user denied this action and said: not on prod' });
     assert.deepStrictEqual(answerOf(await call), { behavior: 'deny', message: 'The user denied this action and said: not on prod' });
-    assert.deepStrictEqual(events.filter(e => e.type === 'permission_result')[3], { type: 'permission_result', id: ask.id, behavior: 'deny', message: 'The user denied this action and said: not on prod' });
+    assert.deepStrictEqual(noAt(events.filter(e => e.type === 'permission_result')[3]), { type: 'permission_result', id: ask.id, behavior: 'deny', message: 'The user denied this action and said: not on prod' });
   } finally { await s.close(); }
 });
 
@@ -183,6 +186,36 @@ test('approve only works through the grant of the turn it asks in', async () => 
     const bad = await approve(c, { tool_name: '', input: {} });
     assert.strictEqual(bad.result.isError, true);
     assert.strictEqual(s.runs.asking(runId), 0);
+  } finally { await s.close(); }
+});
+
+test('Bypass permissions: by default nothing is asked, the call is allowed at once', async () => {
+  const s = await setup({ mode: 'bypassPermissions', autoAllowMs: 0 });
+  try {
+    const t = await s.turn();
+    const events = s.watch(t.runId);
+    await until(() => events.find(e => e.type === 'init'), 'the init event');
+    const a = answerOf(await approve(t.c, { tool_name: 'Bash', input: { command: 'ls' } }));
+    assert.strictEqual(a.behavior, 'allow');
+    assert.strictEqual(events.find(e => e.type === 'permission').autoAt, undefined);
+    assert.strictEqual(events.find(e => e.type === 'permission_result').auto, true);
+    assert.strictEqual(s.runs.asking(t.runId), 0);
+  } finally { await s.close(); }
+});
+
+test('switching to Bypass permissions while a turn runs allows what is waiting and what comes', async () => {
+  const s = await setup({ mode: 'acceptEdits', autoAllowMs: 0 });
+  try {
+    const t = await s.turn();
+    const events = s.watch(t.runId);
+    await until(() => events.find(e => e.type === 'init'), 'the init event');
+    const call = approve(t.c, { tool_name: 'Bash', input: { command: 'ls' } });
+    await until(() => events.find(e => e.type === 'permission'), 'the prompt');
+    assert.strictEqual(s.runs.asking(t.runId), 1);
+    assert.ok(s.runs.setMode(t.runId, 'bypassPermissions'));
+    assert.strictEqual(answerOf(await call).behavior, 'allow');
+    assert.strictEqual(answerOf(await approve(t.c, { tool_name: 'Bash', input: { command: 'pwd' } })).behavior, 'allow');
+    assert.strictEqual(s.runs.asking(t.runId), 0);
   } finally { await s.close(); }
 });
 
@@ -344,7 +377,7 @@ test('the answer route takes only a waiting prompt of that run, and never a rule
   } finally { await s.close(); }
 });
 
-test('Claude turns name the approve tool only with the built-in server, and delegated agents never', async () => {
+test('Claude turns name the approve tool only with the built-in server; delegated agents get it and nothing else', async () => {
   const servers = { prompter: { type: 'stdio', command: process.execPath, args: ['--mcp'], env: { PROMPTER_MCP_SOCKET: '/s', PROMPTER_MCP_TOKEN: 't' } } };
   const quiet = { thinkingSummaries: false, subagentText: false, permissionMode: 'default' };
   let built = await turnArgs(quiet, { mcpServers: servers, permissionPromptTool: 'mcp__prompter__approve' });
@@ -360,7 +393,7 @@ test('Claude turns name the approve tool only with the built-in server, and dele
 
   // routes.js: the tool's name and the run binding go to providers with the capability, for
   // turns that got a grant; agent_run's delegates start without one.
-  const seen = [], bound = [];
+  const seen = [], bound = [], granted = [];
   const mk = caps => ({
     id: 'p', displayName: 'P', capabilities: caps, isValidSessionId: () => true, findSession: () => null, defaultPermissionMode: 'acceptEdits',
     buildTurn: async (body, extras) => { seen.push(extras); return { command: {}, displayArgs: [], cleanup: () => {} }; },
@@ -371,7 +404,7 @@ test('Claude turns name the approve tool only with the built-in server, and dele
     store: { state: { pins: [], archived: [], prefs: {} }, save() {} },
     runs: { start: () => 'run-1', wait: async () => ({ events: [], sessionId: null }) }, terms: {}, activeBySession: new Map(), dataDir: os.tmpdir(), platformHooks: {},
     app: { name: 'Prompter', version: 'test' },
-    mcp: { grant: () => ({ servers, revoke() {}, approveTool: 'mcp__prompter__approve', bind: id => bound.push(id) }) },
+    mcp: { grant: c => { granted.push(c.only || null); return { servers, revoke() {}, approveTool: 'mcp__prompter__approve', bind: id => bound.push(id) }; } },
   });
   const send = async body => {
     const req = { method: 'POST', headers: {}, on(ev, fn) { if (ev === 'data') fn(JSON.stringify(body)); if (ev === 'end') fn(); return this; } };
@@ -381,13 +414,18 @@ test('Claude turns name the approve tool only with the built-in server, and dele
   assert.strictEqual(seen[0].permissionPromptTool, 'mcp__prompter__approve');
   assert.deepStrictEqual(bound, ['run-1']);
   await route.agents.run({ provider: 'p', prompt: 'review', cwd: os.tmpdir() });
-  assert.deepStrictEqual(seen[1], {});
-  assert.deepStrictEqual(bound, ['run-1']);
+  // A delegated agent can ask too, with a grant for the approve tool only; and it has no shell.
+  assert.deepStrictEqual([seen[1].permissionPromptTool, seen[1].noShell, Object.keys(seen[1].mcpServers)], ['mcp__prompter__approve', true, ['prompter']]);
+  assert.deepStrictEqual(granted, [null, ['approve']]);
+  assert.deepStrictEqual(bound, ['run-1', 'run-1']);
   provider = mk({ mcp: true });
   await send({ text: 'hi' });
   assert.strictEqual(seen[2].permissionPromptTool, undefined);
   assert.deepStrictEqual(Object.keys(seen[2].mcpServers), ['prompter']);
-  assert.deepStrictEqual(bound, ['run-1']);
+  // One whose CLI cannot hand its prompts to a tool gets no built-in tools at all as a delegate.
+  await route.agents.run({ provider: 'p', prompt: 'review', cwd: os.tmpdir() });
+  assert.deepStrictEqual(seen[3], { noShell: true });
+  assert.deepStrictEqual(bound, ['run-1', 'run-1']);
 });
 
 test('a question from the agent is asked as a question, and the answers go back in its input', async () => {
@@ -420,7 +458,7 @@ test('a question from the agent is asked as a question, and the answers go back 
     const answers = { 'Which refresh rate?': '240 Hz', 'Which screens?': 'Left' };
     s.runs.answer(runId, ask.id, { allow: true, always: true, answers });
     assert.deepStrictEqual(answerOf(await call), { behavior: 'allow', updatedInput: { ...input, answers } });
-    assert.deepStrictEqual(events.find(e => e.type === 'permission_result'), { type: 'permission_result', id: ask.id, behavior: 'allow', answers });
+    assert.deepStrictEqual(noAt(events.find(e => e.type === 'permission_result')), { type: 'permission_result', id: ask.id, behavior: 'allow', answers });
 
     // Skipped: the agent is told to carry on, not that an action was denied.
     events.length = 0;

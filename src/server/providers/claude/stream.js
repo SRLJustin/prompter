@@ -1,16 +1,39 @@
 'use strict';
 // Translates the CLI's `--output-format stream-json` lines into Prompter's UI events.
 //
-// UI events: init, delta {kind: start|text|thinking|usage|tick}, assistant, user (with `detail`:
+// UI events: init, delta {kind: start|text|thinking|usage|tick|stop}, assistant, user (with `detail`:
 // what the CLI knows about a tool result beyond its text), sub (a subagent's message or its tool
 // results, with the Agent tool_use id it belongs to), divider, note (a hook that failed, an API
-// retry), result, ratelimit.
+// retry), task (a subagent or other background task started, got on, or ended), bgtasks (how many
+// background tasks run now), result, ratelimit. A user event with `pushed` is a message that was
+// sent into the running turn, at the moment the CLI took it up.
 // The parser also reports the session id, the slash command list and rate-limit info so the
 // server can track them without knowing the CLI's format.
 
 const { fromRateLimitEvent, snapshot } = require('./limits');
 
 const hunksOf = h => (Array.isArray(h) ? h.filter(x => x && Array.isArray(x.lines)).map(x => ({ oldStart: x.oldStart, newStart: x.newStart, lines: x.lines })) : []);
+// ---- compaction: the CLI replaces the conversation so far by a summary and carries on in the
+// same session. It marks the place with a compact_boundary record and hands the summary to the
+// model as a user message. Neither is something the user wrote: the first is shown as a divider
+// (with how much was dropped), the second folded under it.
+const tokensK = n => (n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1000 ? Math.round(n / 1000) + 'k' : String(n));
+/** The divider for a compact_boundary; `meta` is its compactMetadata (compact_metadata in the stream). */
+function compactDivider(meta) {
+  const m = meta && typeof meta === 'object' ? meta : {};
+  const pre = Number(m.preTokens != null ? m.preTokens : m.pre_tokens) || 0, post = Number(m.postTokens != null ? m.postTokens : m.post_tokens) || 0;
+  const size = pre ? ` ${String.fromCharCode(183)} ${tokensK(pre)}${post ? ` to ${tokensK(post)}` : ''} tokens` : '';
+  return { type: 'divider', text: `Conversation compacted${m.trigger === 'auto' ? ' (the context was full)' : ''}${size}` };
+}
+const SUMMARY_START = 'This session is being continued from a previous conversation';
+/** The summary text of a user message that is a compaction summary, else null. */
+function compactSummary(rec) {
+  const c = rec && rec.message && rec.message.content;
+  const text = typeof c === 'string' ? c : Array.isArray(c) ? c.map(b => (b && b.type === 'text' && typeof b.text === 'string' ? b.text : '')).join('') : '';
+  if (!text || !(rec.isCompactSummary || text.startsWith(SUMMARY_START))) return null;
+  return text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>\s*/g, '').trim();
+}
+
 /**
  * The part of a tool result the model does not get as text (`tool_use_result` in the stream,
  * `toolUseResult` in a transcript) that the UI shows: the patch an edit made, with its line
@@ -42,6 +65,7 @@ function toolDetail(r) {
 const hasToolResult = m => Array.isArray(m && m.content) && m.content.some(b => b && b.type === 'tool_result');
 
 function createTurnParser() {
+  let replays = 0; // user messages the CLI echoed (live input): the first is the turn's own prompt
   return function parseLine(line) {
     const out = { events: [] };
     let ev; try { ev = JSON.parse(line); } catch { return out; }
@@ -60,18 +84,39 @@ function createTurnParser() {
         else if (se.delta.type === 'input_json_delta' && se.delta.partial_json) out.events.push({ type: 'delta', kind: 'tick', chars: se.delta.partial_json.length });
       }
       // The API's own count of this message's output tokens so far (exact).
-      else if (se.type === 'message_delta' && se.usage && se.usage.output_tokens > 0) out.events.push({ type: 'delta', kind: 'usage', output: se.usage.output_tokens });
+      else if (se.type === 'message_delta') {
+        if (se.usage && se.usage.output_tokens > 0) out.events.push({ type: 'delta', kind: 'usage', output: se.usage.output_tokens });
+        // Why the message ended: 'end_turn' means the agent has nothing more to do for now.
+        if (se.delta && typeof se.delta.stop_reason === 'string') out.events.push({ type: 'delta', kind: 'stop', reason: se.delta.stop_reason });
+      }
     } else if (ev.type === 'rate_limit_event' && ev.rate_limit_info) {
       // Normalized here: this event's utilization is a 0..1 fraction, get_usage's is 0..100.
       out.rateLimit = snapshot(fromRateLimitEvent(ev.rate_limit_info), 'rate_limit_event');
     } else if (ev.type === 'assistant' || ev.type === 'user') {
       // A subagent's messages, and the results of its tool calls (its prompt is the Agent step's brief).
       if (ev.parent_tool_use_id) { if (ev.type === 'assistant' || hasToolResult(ev.message)) out.events.push({ type: 'sub', parent: ev.parent_tool_use_id, message: ev.message }); return out; }
+      // Live input: the CLI repeats a message when it takes it up. The turn's prompt is already
+      // shown; one sent into the running turn (`pushed`) shows from here on.
+      if (ev.type === 'user' && ev.isReplay) {
+        if (replays++ === 0) return out;
+        out.events.push({ type: 'user', message: ev.message, uuid: ev.uuid || null, ...(typeof ev.timestamp === 'string' ? { ts: ev.timestamp } : {}), pushed: true });
+        return out;
+      }
+      const summary = ev.type === 'user' ? compactSummary(ev) : null;
+      if (summary != null) { out.events.push({ type: 'compact', text: summary, uuid: ev.uuid || null }); return out; }
       const detail = ev.type === 'user' ? toolDetail(ev.tool_use_result) : null;
       // Injected user messages (skill instructions, notices) are not the user's: flagged for the UI.
-      out.events.push({ type: ev.type, message: ev.message, uuid: ev.uuid || null, ...(ev.isSynthetic || ev.isMeta ? { meta: true } : {}), ...(ev.sourceToolUseID ? { source: ev.sourceToolUseID } : {}), ...(detail ? { detail } : {}) });
+      out.events.push({ type: ev.type, message: ev.message, uuid: ev.uuid || null, ...(typeof ev.timestamp === 'string' ? { ts: ev.timestamp } : {}), ...(ev.isSynthetic || ev.isMeta ? { meta: true } : {}), ...(ev.sourceToolUseID ? { source: ev.sourceToolUseID } : {}), ...(detail ? { detail } : {}) });
+    } else if (ev.type === 'system' && typeof ev.task_id === 'string' && /^task_(started|progress|updated|notification)$/.test(ev.subtype || '')) {
+      // status: started, progress, or how it ended (completed, failed, stopped...).
+      const status = ev.subtype === 'task_started' ? 'started' : ev.subtype === 'task_progress' ? 'progress' : ev.status || (ev.patch && ev.patch.status);
+      const u = ev.usage && typeof ev.usage === 'object' ? ev.usage : {};
+      if (typeof status === 'string' && status) out.events.push({ type: 'task', id: ev.task_id, status, tool: ev.tool_use_id, kind: ev.task_type, agent: ev.subagent_type, description: ev.description, background: ev.is_backgrounded, tokens: u.total_tokens, tools: u.tool_uses });
+    } else if (ev.type === 'system' && ev.subtype === 'background_tasks_changed' && Array.isArray(ev.tasks)) {
+      // How many background tasks (agents, shell commands) the CLI has running now.
+      out.events.push({ type: 'bgtasks', count: ev.tasks.length });
     } else if (ev.type === 'system' && ev.subtype === 'compact_boundary') {
-      out.events.push({ type: 'divider', text: 'Conversation compacted' });
+      out.events.push(compactDivider(ev.compact_metadata || ev.compactMetadata));
     } else if (ev.type === 'system' && ev.subtype === 'hook_response' && ev.outcome && ev.outcome !== 'success') {
       const text = [ev.stderr, ev.stdout, ev.output].find(t => typeof t === 'string' && t.trim()) || '';
       out.events.push({ type: 'note', kind: 'hook', bad: true, title: `Hook ${ev.outcome}: ${ev.hook_name || ev.hook_event || 'hook'}`, text: text.trim().slice(0, 4000) });
@@ -84,4 +129,4 @@ function createTurnParser() {
   };
 }
 
-module.exports = { createTurnParser, toolDetail };
+module.exports = { createTurnParser, toolDetail, compactDivider, compactSummary };

@@ -4,7 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const { PROJECTS_DIR } = require('./paths');
-const { toolDetail } = require('./stream');
+const { toolDetail, compactDivider, compactSummary } = require('./stream');
 
 const ID_RE = /^[0-9a-f-]{36}$/;
 
@@ -57,11 +57,11 @@ function sessionMeta(file) {
     tail = parseLines(readSlice(file, tailStart, st.size - tailStart), tailStart > 0, false);
     if (tailStart === 0 || len >= 16 * CHUNK || tail.some(isReply)) break;
   }
-  let cwd = null, firstPrompt = null, title = null, aiTitle = null, lastPrompt = null, entrypoint = null, model = null, lastUsage = null, lastApiAt = null, lastActive = null, cacheTtlMs = null;
+  let cwd = null, firstPrompt = null, title = null, aiTitle = null, lastPrompt = null, entrypoint = null, model = null, lastUsage = null, lastApiAt = null, lastActive = null, cacheTtlMs = null, compacted = null;
   for (const r of head) {
     if (!cwd && r.cwd) cwd = r.cwd;
     if (!entrypoint && r.entrypoint) entrypoint = r.entrypoint;
-    if (!firstPrompt && r.type === 'user' && !r.isMeta && !r.isSidechain) { const t = userText(r); if (!isNoise(t)) firstPrompt = t; }
+    if (!firstPrompt && r.type === 'user' && !r.isMeta && !r.isSidechain && !r.isCompactSummary) { const t = userText(r); if (!isNoise(t)) firstPrompt = t; }
   }
   for (const r of [...head, ...tail]) {
     if (r.type === 'custom-title' && r.customTitle) title = r.customTitle;
@@ -69,7 +69,9 @@ function sessionMeta(file) {
     if (r.type === 'summary' && r.summary && !aiTitle) aiTitle = r.summary;
     if (r.type === 'last-prompt' && r.lastPrompt) lastPrompt = r.lastPrompt;
     if (!cwd && r.cwd) cwd = r.cwd;
-    if (isReply(r)) { lastUsage = r.message.usage; model = r.message.model || model; lastApiAt = Date.parse(r.timestamp) || lastApiAt; cacheTtlMs = writeTtl(lastUsage) || cacheTtlMs; }
+    // A compaction since the last reply: the next one sends the summary, not what that reply read.
+    if (r.type === 'system' && r.subtype === 'compact_boundary') compacted = { post: Number(r.compactMetadata && r.compactMetadata.postTokens) || null };
+    if (isReply(r)) { compacted = null; lastUsage = r.message.usage; model = r.message.model || model; lastApiAt = Date.parse(r.timestamp) || lastApiAt; cacheTtlMs = writeTtl(lastUsage) || cacheTtlMs; }
     // Last activity: the newest message of the conversation itself. The CLI also appends
     // bookkeeping records (session-owner, mode, tools-used...) whenever a session is merely
     // resumed, e.g. for a context-usage check, which would make an untouched chat look new.
@@ -77,6 +79,7 @@ function sessionMeta(file) {
   }
   let contextTokens = null;
   if (lastUsage) contextTokens = (lastUsage.input_tokens || 0) + (lastUsage.cache_read_input_tokens || 0) + (lastUsage.cache_creation_input_tokens || 0) + (lastUsage.output_tokens || 0);
+  if (compacted) contextTokens = compacted.post;
   // cacheTtlMs: which prompt-cache lifetime the session writes with (1h or 5m), from the newest
   // reply that wrote to the cache. A reply that only read it (nothing new to write) says nothing
   // about the lifetime, and reading keeps the cache alive, so the earlier lifetime still holds.
@@ -169,12 +172,19 @@ function loadTranscript(file, recs) {
       // the Skill step that loaded them); other meta records (reminders, caveats) are dropped.
       if (r.isMeta) { if (r.sourceToolUseID && r.type === 'user') out.push({ type: 'user', meta: true, source: r.sourceToolUseID, message: r.message, uuid: r.uuid || null }); continue; }
       if (r.type === 'user' && typeof r.message?.content === 'string' && isNoise(r.message.content)) continue;
+      const summary = r.type === 'user' ? compactSummary(r) : null;
+      if (summary != null) { out.push({ type: 'compact', text: summary, uuid: r.uuid || null }); continue; }
       const detail = r.type === 'user' ? toolDetail(r.toolUseResult) : null;
       // uuid / parentUuid let the UI fork, retry and copy message ids; requestId is shown in reply details.
       out.push({ type: r.type, message: r.message, ts: r.timestamp, uuid: r.uuid || null, parentUuid: r.parentUuid || null, requestId: r.requestId || null, ...(detail ? { detail } : {}) });
       if (r.type === 'assistant') addSubagents(r, 0);
+    } else if (r.type === 'attachment' && r.attachment && r.attachment.type === 'queued_command' && r.attachment.commandMode === 'prompt' && r.attachment.prompt) {
+      // A message that was sent into a running turn and taken up in the middle of it: the CLI
+      // records it this way, not as a user message. Its id is the one the turn's stream gave it.
+      const text = Array.isArray(r.attachment.prompt) ? r.attachment.prompt.map(b => (b && b.type === 'text' ? b.text : '')).join('') : String(r.attachment.prompt);
+      if (text.trim() && !isNoise(text)) out.push({ type: 'user', message: { role: 'user', content: text }, ts: r.timestamp, uuid: r.attachment.source_uuid || r.uuid || null, parentUuid: r.parentUuid || null, pushed: true });
     } else if (r.type === 'system' && r.subtype === 'compact_boundary') {
-      out.push({ type: 'divider', text: 'Conversation compacted', uuid: r.uuid || null });
+      out.push({ ...compactDivider(r.compactMetadata), uuid: r.uuid || null });
     }
   }
   return out;

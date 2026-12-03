@@ -46,8 +46,14 @@ function preparePartition() {
  */
 function createBrowserPane({ window, isAppUrl, prefs = () => ({}), devAllowed = () => false }) {
   preparePartition();
-  const tabs = new Map(); // id -> { id, view }
-  let activeId = null;
+  const tabs = new Map(); // id -> { id, view, scope }
+  // Every chat has its own tabs: `scope` is the chat that is open (its session id, '' while a new
+  // chat has none yet), and only its tabs are listed and shown. The others stay loaded behind, so
+  // an agent in another chat keeps working with its pages, and coming back finds them as they were.
+  let scope = '';
+  const activeBy = new Map(); // scope -> the tab in front there
+  const activeOf = sc => { const id = activeBy.get(sc); const t = id && tabs.get(id); return t && t.scope === sc ? id : null; };
+  const inScope = sc => [...tabs.values()].filter(t => t.scope === sc);
   let layout = { open: false, visible: false, rect: null };
   let attached = null; // the view currently added to the window
   const closed = []; // recently closed tab URLs, newest last (Reopen closed tab)
@@ -55,12 +61,12 @@ function createBrowserPane({ window, isAppUrl, prefs = () => ({}), devAllowed = 
   const wcOf = t => t.view.webContents;
   const host = () => window.webContents;
 
-  function snapshot(reveal = false) {
+  function snapshot(reveal = false, sc = scope) {
     return {
       reveal,
-      activeId,
-      closedCount: closed.length,
-      tabs: [...tabs.values()].map(t => {
+      activeId: activeOf(sc),
+      closedCount: closed.filter(c => c.scope === sc).length,
+      tabs: inScope(sc).map(t => {
         const wc = wcOf(t);
         return {
           id: t.id, url: wc.getURL() || t.pendingUrl || '', title: wc.getTitle() || '', loading: wc.isLoading(),
@@ -82,7 +88,7 @@ function createBrowserPane({ window, isAppUrl, prefs = () => ({}), devAllowed = 
 
   function place() {
     if (window.isDestroyed()) return;
-    const t = tabs.get(activeId);
+    const t = tabs.get(activeOf(scope));
     const want = layout.open && layout.visible && layout.rect && t ? t.view : null;
     if (attached && attached !== want) { try { window.contentView.removeChildView(attached); } catch {} attached = null; }
     if (!want) return;
@@ -94,12 +100,12 @@ function createBrowserPane({ window, isAppUrl, prefs = () => ({}), devAllowed = 
     if (attached !== want) { window.contentView.addChildView(want); attached = want; }
   }
 
-  function create(url) {
+  function create(url, sc) {
     const id = crypto.randomUUID();
     const view = new WebContentsView({
       webPreferences: { partition: PARTITION, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, spellcheck: true },
     });
-    const t = { id, view, pendingUrl: url };
+    const t = { id, view, pendingUrl: url, scope: sc };
     tabs.set(id, t);
     const wc = view.webContents;
     for (const ev of ['did-start-loading', 'did-stop-loading', 'did-navigate', 'did-navigate-in-page', 'page-title-updated', 'did-fail-load']) wc.on(ev, () => push());
@@ -107,7 +113,7 @@ function createBrowserPane({ window, isAppUrl, prefs = () => ({}), devAllowed = 
     // Electron has no popup blocker, so cap the tab count: a page looping on window.open must
     // not be able to exhaust memory.
     wc.setWindowOpenHandler(({ url: next }) => {
-      if (isPaneUrl(next) && !isAppUrl(next) && tabs.size < MAX_TABS) setImmediate(() => open(next));
+      if (isPaneUrl(next) && !isAppUrl(next) && tabs.size < MAX_TABS) setImmediate(() => { try { open(next, { scope: t.scope }); } catch {} });
       return { action: 'deny' };
     });
     wc.on('will-navigate', (e, next) => { if (!isPaneUrl(next) || isAppUrl(next)) e.preventDefault(); });
@@ -119,14 +125,14 @@ function createBrowserPane({ window, isAppUrl, prefs = () => ({}), devAllowed = 
     return t;
   }
 
-  function open(url, { background = false } = {}) {
+  function open(url, { background = false, scope: sc = scope } = {}) {
     if (!isPaneUrl(url)) throw new Error('Only http(s) pages can open in the browser pane');
     if (tabs.size >= MAX_TABS) throw new Error(`The browser pane holds at most ${MAX_TABS} tabs; close some first`);
     if (isAppUrl(url)) throw new Error("Prompter's own address can't open in the browser pane");
-    const t = create(url);
-    if (!background || !activeId) activeId = t.id;
+    const t = create(url, sc);
+    if (!background || !activeOf(sc)) activeBy.set(sc, t.id);
     place();
-    push(!background);
+    push(!background && sc === scope); // a tab of another chat does not pull the pane open
     return t.id;
   }
 
@@ -212,14 +218,14 @@ function createBrowserPane({ window, isAppUrl, prefs = () => ({}), devAllowed = 
   function close(id) {
     const t = tabs.get(id);
     if (!t) return;
-    const ids = [...tabs.keys()];
+    const ids = inScope(t.scope).map(x => x.id);
     const i = ids.indexOf(id);
     tabs.delete(id);
     const u = t.view.webContents.getURL();
-    if (isWebUrl(u)) { closed.push(u); if (closed.length > MAX_CLOSED) closed.shift(); }
+    if (isWebUrl(u)) { closed.push({ url: u, scope: t.scope }); if (closed.length > MAX_CLOSED) closed.shift(); }
     if (attached === t.view) { try { window.contentView.removeChildView(t.view); } catch {} attached = null; }
     try { t.view.webContents.close(); } catch {}
-    if (activeId === id) { const rest = [...tabs.keys()]; activeId = rest[Math.min(i, rest.length - 1)] || null; }
+    if (activeBy.get(t.scope) === id) { const rest = inScope(t.scope).map(x => x.id); const next = rest[Math.min(i, rest.length - 1)]; if (next) activeBy.set(t.scope, next); else activeBy.delete(t.scope); }
     place();
     push();
   }
@@ -231,10 +237,10 @@ function createBrowserPane({ window, isAppUrl, prefs = () => ({}), devAllowed = 
     switch (op) {
       case 'list': return snapshot(false);
       case 'open': return open(String(a), { background: !!(b && b.background) });
-      case 'duplicate': { const t = tabs.get(a); if (!t) return null; const u = wcOf(t).getURL(); return isPaneUrl(u) && !isAppUrl(u) ? open(u) : null; }
-      case 'reopen': { const u = closed.pop(); push(); return u ? open(u) : null; }
-      case 'closeOthers': for (const id of [...tabs.keys()]) if (id !== a) close(id); return;
-      case 'closeRight': { const ids = [...tabs.keys()]; const i = ids.indexOf(a); if (i >= 0) for (const id of ids.slice(i + 1)) close(id); return; }
+      case 'duplicate': { const t = tabs.get(a); if (!t) return null; const u = wcOf(t).getURL(); return isPaneUrl(u) && !isAppUrl(u) ? open(u, { scope: t.scope }) : null; }
+      case 'reopen': { let i = closed.length - 1; while (i >= 0 && closed[i].scope !== scope) i--; const c = i >= 0 ? closed.splice(i, 1)[0] : null; push(); return c ? open(c.url) : null; }
+      case 'closeOthers': { const t = tabs.get(a); if (t) for (const x of inScope(t.scope)) if (x.id !== a) close(x.id); return; }
+      case 'closeRight': { const t = tabs.get(a); const ids = t ? inScope(t.scope).map(x => x.id) : []; const i = ids.indexOf(a); if (i >= 0) for (const id of ids.slice(i + 1)) close(id); return; }
       case 'hardReload': return withTab(a, (_t, wc) => wc.reloadIgnoringCache());
       case 'mute': return withTab(a, (_t, wc) => wc.setAudioMuted(!!b));
       case 'print': return withTab(a, (_t, wc) => wc.print());
@@ -257,7 +263,22 @@ function createBrowserPane({ window, isAppUrl, prefs = () => ({}), devAllowed = 
       case 'forward': return withTab(a, (_t, wc) => wc.navigationHistory.canGoForward() && wc.navigationHistory.goForward());
       case 'reload': return withTab(a, (_t, wc) => wc.reload());
       case 'stop': return withTab(a, (_t, wc) => wc.stop());
-      case 'select': if (tabs.has(a)) { activeId = a; place(); } push(); return;
+      case 'select': if (tabs.has(a)) { activeBy.set(tabs.get(a).scope, a); place(); } push(); return;
+      // The chat that is open now. `from`: the tabs of that scope come along (a new chat that just
+      // got its session id keeps the tabs opened before it had one).
+      case 'scope': {
+        const to = typeof a === 'string' && a.length <= 100 ? a : '';
+        const from = b && typeof b.from === 'string' ? b.from : null;
+        if (from != null && from !== to) {
+          for (const t of inScope(from)) t.scope = to;
+          for (const c of closed) if (c.scope === from) c.scope = to;
+          if (activeBy.has(from)) { if (!activeOf(to)) activeBy.set(to, activeBy.get(from)); activeBy.delete(from); }
+        }
+        scope = to;
+        place();
+        if (!window.isDestroyed()) host().send('prompter:browser-state', snapshot(false));
+        return;
+      }
       case 'close': return close(a);
       case 'external': return withTab(a, (_t, wc) => { const u = wc.getURL(); if (isWebUrl(u)) shell.openExternal(u); });
       case 'layout': {
@@ -277,7 +298,26 @@ function createBrowserPane({ window, isAppUrl, prefs = () => ({}), devAllowed = 
   // For the built-in MCP server's browser tools (mcp-bridge.js): the page behind a tab, and
   // bringing a tab to the front so the user sees what the agent is doing.
   const tabContents = id => { const t = tabs.get(id); return t ? wcOf(t) : null; };
-  function reveal(id) { if (tabs.has(id)) { activeId = id; place(); } push(true); }
+  // A tab of the chat that is open comes to the front; one of another chat only becomes the tab
+  // in front there, for when that chat is opened.
+  function reveal(id) { const t = tabs.get(id); if (!t) return push(); activeBy.set(t.scope, id); if (t.scope === scope) { place(); push(true); } else push(); }
+  /**
+   * A picture of a tab's page. A view only paints while it is in the window, so one that is not
+   * showing (its chat is not the open one, or the pane is closed) is put behind what shows, or
+   * past the window's edge, for the moment it takes.
+   */
+  async function capture(id) {
+    const t = tabs.get(id); if (!t || window.isDestroyed()) return null;
+    if (attached === t.view) return wcOf(t).capturePage();
+    const z = host().getZoomFactor() || 1, r = layout.rect;
+    const cover = attached && r; // something of the open chat hides it
+    const [ww] = window.getContentSize();
+    const b = cover ? { x: Math.round(r.x * z), y: Math.round(r.y * z), width: Math.max(1, Math.round(r.width * z)), height: Math.max(1, Math.round(r.height * z)) } : { x: ww + 64, y: 0, width: 1280, height: 800 };
+    t.view.setBounds(b);
+    try { window.contentView.addChildView(t.view, 0); } catch { return null; }
+    try { await new Promise(res => setTimeout(res, 350)); return await wcOf(t).capturePage(); }
+    finally { if (attached !== t.view) { try { window.contentView.removeChildView(t.view); } catch {} } place(); }
+  }
   const isShowing = id => { const t = tabs.get(id); return !!(t && attached === t.view); };
 
   function destroy() {
@@ -287,7 +327,7 @@ function createBrowserPane({ window, isAppUrl, prefs = () => ({}), devAllowed = 
   // Zoom changes move the page area without a renderer layout change.
   host().on('zoom-changed', () => setTimeout(place, 0));
 
-  return { handle, open, isOpen, destroy, tabContents, reveal, isShowing, activeId: () => activeId };
+  return { handle, open, isOpen, destroy, tabContents, reveal, isShowing, capture, snapshot: sc => snapshot(false, sc), scope: () => scope, tabScope: id => { const t = tabs.get(id); return t ? t.scope : null; }, activeId: (sc = scope) => activeOf(sc) };
 }
 
 module.exports = { createBrowserPane, isWebUrl, isLocalDevUrl, PARTITION };

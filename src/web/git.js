@@ -118,7 +118,7 @@ const GIT = (() => {
   const side = document.createElement('div');
   side.id = 'gitSide';
   side.innerHTML = `<div class="gside-top">
-      <div class="search"><svg class="i" viewBox="0 0 24 24">${IC.search}</svg><input id="gitSearch" data-ctx-field="search" placeholder="Filter repositories" autocomplete="off"></div>
+      <div class="search"><svg class="i" viewBox="0 0 24 24">${IC.search}</svg><input id="gitSearch" data-ctx-field="search" placeholder="Filter repositories" autocomplete="off"><button class="sclear" type="button" title="Clear" aria-label="Clear search" tabindex="-1"><svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
       <button class="iconbtn" id="gitAddBtn" title="Add repository" aria-haspopup="menu">${icon('plus')}</button>
       <button class="iconbtn" id="gitCollapseBtn" title="Hide sidebar (Ctrl+B)"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>
     </div>

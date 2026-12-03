@@ -9,7 +9,7 @@ const path = require('path');
 const http = require('http');
 const { createTools, globToRegExp } = require('../src/server/agent/tools');
 const sessions = require('../src/server/agent/sessions');
-const { fitContext } = require('../src/server/agent/turn');
+const { fitContext, runTurn, allowedByRule } = require('../src/server/agent/turn');
 const { normalizeUsage } = require('../src/server/agent/chat');
 const { createProviders } = require('../src/server/providers');
 const { createRuns } = require('../src/server/runs');
@@ -74,8 +74,20 @@ test('tools: read, search and edit; permission modes decide what is refused', as
   r = await fenced.run('Read', { file_path: secret });
   assert.ok(r.isError); assert.ok(!r.text.includes('sk-leak'));
   assert.ok((await plan.run('Read', { file_path: '/proc/self/environ' })).isError);
-  r = await edit.run('Bash', { command: 'echo hi' });
-  assert.ok(r.isError); assert.match(r.text, /Full access/);
+  // No shell in Read only; the refusal names the mode that has one.
+  r = await plan.run('Bash', { command: 'echo hi' });
+  assert.ok(r.isError); assert.match(r.text, /Edit files/); assert.doesNotMatch(r.text, /Full access/);
+  // Edit files runs commands, in the session folder, and their output comes back.
+  r = await edit.run('Bash', { command: 'echo hi && node -p "process.cwd()"' });
+  assert.ok(!r.isError, r.text); assert.match(r.text, /^hi\r?\n/); assert.ok(r.text.includes(fs.realpathSync(cwd)), r.text);
+  // ...while its file tools still keep to that folder.
+  r = await edit.run('Write', { file_path: path.join(outside, 'after-shell.txt'), content: 'x' });
+  assert.ok(r.isError); assert.match(r.text, /outside the session folder/); assert.ok(!fs.existsSync(path.join(outside, 'after-shell.txt')));
+  // A turn another agent started (agent_run) has no shell in any mode.
+  for (const mode of ['acceptEdits', 'bypassPermissions']) {
+    r = await createTools({ cwd, mode, shell: false }).run('Bash', { command: 'echo hi' });
+    assert.ok(r.isError); assert.match(r.text, /another agent started/);
+  }
   assert.ok((await edit.run('constructor', {})).isError); // not an inherited key
 
   const full = createTools({ cwd, mode: 'bypassPermissions' });
@@ -111,6 +123,8 @@ test('transcripts: records map to API messages and to the chat view', () => {
   const meta = sessions.sessionMeta(f);
   assert.deepStrictEqual([meta.id, meta.cwd, meta.title, meta.model, meta.contextTokens], [id, '/w', 'do it', 'm1', 7]);
   assert.strictEqual(sessions.findSession(dir, '../' + id), null);
+  // Last activity is the last request (here the tool result), not only the last reply.
+  assert.strictEqual(meta.lastApiAt, recs[recs.length - 1].ts);
   // A fork that would end on unanswered tool calls drops them.
   // Calls a killed turn never answered are answered for the API, so the session stays usable.
   assert.deepStrictEqual(sessions.apiMessages(recs.slice(0, 3)).map(m => [m.role, m.tool_call_id || null]), [['user', null], ['assistant', null], ['tool', 'c1']]);
@@ -133,7 +147,8 @@ test('old tool output is dropped first when the context is over budget', () => {
 function fakeApi(seen) {
   const srv = http.createServer((req, res) => {
     let b = ''; req.on('data', c => { b += c; }); req.on('end', () => {
-      if (req.url.endsWith('/models')) { res.setHeader('content-type', 'application/json'); return res.end(JSON.stringify({ data: [{ id: 'fake-1', context_length: 8000 }, { id: 'text-embedding-x' }] })); }
+      if (req.url.endsWith('/models')) { res.setHeader('content-type', 'application/json'); return res.end(JSON.stringify({ data: [{ id: 'fake-1', context_length: 8000, model_spec: { pricing: { input: { usd: 2, diem: 2 }, cache_input: { usd: 0.5 }, output: { usd: 10 } } } }, { id: 'text-embedding-x' }] })); }
+      if (req.url.endsWith('/user/balance')) { res.setHeader('content-type', 'application/json'); return res.end(JSON.stringify({ is_available: true, balance_infos: [{ currency: 'USD', total_balance: '12.50', granted_balance: '0.00', topped_up_balance: '12.50' }] })); }
       const j = JSON.parse(b);
       // The request for a session name (providers/title.js): answered the untidy way some models do.
       if (/^Name this conversation/.test(j.messages[0].content)) {
@@ -176,6 +191,7 @@ test('a whole turn: stream, tool calls, transcript, resume; the key stays out of
     const p = reg.get('deepseek');
     assert.deepStrictEqual((await p.listModels()).models.map(m => m.id), ['fake-1']); // embeddings are not chat models
     assert.strictEqual((await p.status(true)).ok, true);
+    assert.deepStrictEqual((await p.usage(true)).limits, [{ label: 'Balance', amount: 12.5, currency: 'USD' }]); // what is left on the account
 
     const runs = createRuns({ store, activeBySession: new Map(), dataDir, providerFor: id => reg.get(id) });
     await assert.rejects(() => p.buildTurn({ text: 'x', cwd: work, model: '--evil' }), /bad model/);
@@ -184,6 +200,9 @@ test('a whole turn: stream, tool calls, transcript, resume; the key stays out of
     // The key goes to the turn process on stdin only: not in its arguments, its environment or the preview.
     assert.ok(!spec.command.args.join(' ').includes('sk-test-secret') && !spec.displayArgs.join(' ').includes('sk-test-secret') && !JSON.stringify(spec.env).includes('sk-test-secret'));
     assert.strictEqual(JSON.parse(spec.input).apiKey, 'sk-test-secret');
+    // A turn started for another agent (agent_run) is built without a shell; the user's own has one.
+    assert.strictEqual(JSON.parse(spec.input).noShell, false);
+    assert.strictEqual(JSON.parse((await p.buildTurn({ text: 'x', cwd: work, model: 'fake-1' }, { noShell: true })).input).noShell, true);
     const r = await runs.wait(runs.start(p, { cwd: work }, spec));
     // Counter events (exact output tokens per request, and tool input as it is written) come along too.
     assert.deepStrictEqual(r.events.filter(e => e.kind === 'usage').map(e => e.output), [5, 3]);
@@ -192,7 +211,7 @@ test('a whole turn: stream, tool calls, transcript, resume; the key stays out of
     assert.deepStrictEqual(types, ['init', 'delta:start', 'delta:thinking', 'assistant', 'user', 'user', 'user', 'delta:start', 'delta:text', 'delta:text', 'assistant', 'result', 'end']);
     const results = r.events.filter(e => e.type === 'user').map(e => e.message.content[0]);
     assert.match(results[0].content, /hello/);
-    assert.ok(results[1].is_error); assert.match(results[1].content, /Full access/); // Bash is refused in the default mode
+    assert.ok(!results[1].is_error); assert.match(results[1].content, /^hi\s*$/); // Bash runs in the default mode (Edit files)
     assert.match(results[2].content, /Edited/);
     assert.strictEqual(fs.readFileSync(path.join(work, 'a.txt'), 'utf8'), 'hello\nthere\n');
     const result = r.events.find(e => e.type === 'result');
@@ -228,7 +247,119 @@ test('a whole turn: stream, tool calls, transcript, resume; the key stays out of
     store.state.prefs.autoTitle = true;
 
     // Without a key the provider says so instead of calling the API.
+    // Cost: each reply at the prices the service's model list states, kept with the reply.
+    assert.deepStrictEqual((await p.listModels({})).models.find(m => m.id === 'fake-1').pricing, { inputTokens: 2, outputTokens: 10, promptCacheReadTokens: 0.5, promptCacheWriteTokens: null });
+    const h = p.findSession(r.sessionId), cost = p.sessionCost(h);
+    const replies = sessions.readRecords(h).filter(x => x.t === 'msg' && x.m.role === 'assistant');
+    assert.deepStrictEqual(replies.slice(0, 2).map(x => Math.round(x.cost * 1e8)), [7000, 9000]); // (10 in, 5 out) and (30 in, 3 out) at $2 / $10 per million
+    assert.strictEqual(Math.round(cost.perReply[replies[0].uuid] * 1e8), 7000);
+    assert.ok(Math.abs(cost.total - replies.reduce((n, x) => n + x.cost, 0)) < 1e-12 && cost.byModel['fake-1'].priced && !cost.unpriced.length);
+    assert.strictEqual(p.transcript(h).cost.total, cost.total);
+    // A service without prices in its list: the preset's table, by the time of the reply (DeepSeek
+    // bills half outside its peak hours). A model nobody has a price for is named, not counted.
+    const dsDir = sessions.sessionsDir(dataDir, 'deepseek'), old = sessions.create(dsDir, { provider: 'deepseek', cwd: work }), oldFile = sessions.fileFor(dsDir, old);
+    const million = { input_tokens: 1e6, cache_read_input_tokens: 1e6, output_tokens: 1e6 };
+    for (const [ts, model] of [[Date.UTC(2026, 11, 2, 2), 'deepseek-flash'], [Date.UTC(2026, 11, 2, 12), 'deepseek-flash'], [Date.UTC(2026, 11, 5, 2), 'deepseek-v4-pro'], [Date.UTC(2026, 11, 2, 2), 'nobody-knows']]) {
+      sessions.append(oldFile, { ...sessions.msgRecord({ role: 'assistant', content: 'x' }, { model, usage: million }), ts });
+    }
+    const oc = p.sessionCost(oldFile);
+    assert.deepStrictEqual(Object.values(oc.perReply).map(v => Math.round(v * 1000)), [1506, 753, 2662]); // Wednesday peak, Wednesday off-peak, Saturday
+    assert.deepStrictEqual(oc.unpriced, ['nobody-knows']);
+    fs.rmSync(oldFile);
+    // A model a session got a reply from is in the list from then on, also one the service doesn't list.
+    const unlisted = sessions.create(sessions.sessionsDir(dataDir, 'deepseek'), { provider: 'deepseek', cwd: work });
+    sessions.append(sessions.fileFor(sessions.sessionsDir(dataDir, 'deepseek'), unlisted), sessions.msgRecord({ role: 'assistant', content: 'hi' }, { model: 'hidden-model-9' }));
+    assert.ok((await p.listModels({})).models.some(m => m.id === 'hidden-model-9'));
     reg.config.setKey('deepseek', null);
     await assert.rejects(() => p.buildTurn({ text: 'x', cwd: work, model: 'fake-1' }), /No API key/);
+    assert.strictEqual(await p.usage(true), null);
+  } finally { srv.close(); }
+});
+
+// A stand-in for Prompter's MCP server: an approve tool that answers by what is asked (and notes
+// every question in a file), and one window tool.
+const FAKE_MCP = `
+const fs = require('fs');
+require('readline').createInterface({ input: process.stdin }).on('line', l => {
+  const m = JSON.parse(l); if (m.id == null) return;
+  let result = {};
+  if (m.method === 'tools/list') result = { tools: [{ name: 'approve', inputSchema: { type: 'object' } }, { name: 'app_click', inputSchema: { type: 'object' } }] };
+  if (m.method === 'tools/call') {
+    const a = m.params.arguments;
+    let text = 'clicked';
+    if (m.params.name === 'approve') {
+      fs.appendFileSync(process.env.ASK_LOG, JSON.stringify(a) + '\\n');
+      text = JSON.stringify(/forbidden/.test(JSON.stringify(a.input)) ? { behavior: 'deny', message: 'The user denied this action and said: not that' }
+        : { behavior: 'allow', updatedInput: a.input, ...(a.tool_name === 'Bash' ? { updatedPermissions: [{ type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'echo:*' }], behavior: 'allow' }] } : {}) });
+    }
+    result = { content: [{ type: 'text', text }] };
+  }
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result }) + '\\n');
+});`;
+
+test('what the mode refuses is asked of the user: allowed once, always for the session, or denied', async () => {
+  assert.ok(allowedByRule([{ toolName: 'Bash', ruleContent: 'git status:*' }], 'Bash', { command: 'git status -s' }));
+  assert.ok(!allowedByRule([{ toolName: 'Bash', ruleContent: 'git status:*' }], 'Bash', { command: 'git status; rm -rf x' })); // more than the rule names
+  assert.ok(!allowedByRule([{ toolName: 'Bash', ruleContent: 'git status:*' }], 'Bash', { command: 'git statusx' }));
+  assert.ok(allowedByRule([{ toolName: 'mcp__a__b' }], 'mcp__a__b', {}));
+  assert.ok(!allowedByRule([{ toolName: 'Bash', ruleContent: 'ls' }], 'Write', { command: 'ls' }));
+
+  const work = tmp('ask'), dir = tmp('ask-sessions'), bin = tmp('ask-mcp'), outside = tmp('ask-outside');
+  const askLog = path.join(bin, 'asks.jsonl'), script = path.join(bin, 'mcp.js');
+  fs.writeFileSync(script, FAKE_MCP);
+  // The model's calls for each turn, then a closing text.
+  let calls = [];
+  const seen = [];
+  const srv = http.createServer((req, res) => {
+    let b = ''; req.on('data', c => { b += c; }); req.on('end', () => {
+      const j = JSON.parse(b);
+      seen.push({ tools: (j.tools || []).map(t => t.function.name), system: j.messages[0].content });
+      res.setHeader('content-type', 'text/event-stream');
+      const send = o => res.write('data: ' + JSON.stringify(o) + '\n\n');
+      if (j.messages.at(-1).role === 'user') send({ choices: [{ delta: { tool_calls: calls.map(([name, args], index) => ({ index, id: 'c' + index, function: { name, arguments: JSON.stringify(args) } })) }, finish_reason: 'tool_calls' }] });
+      else send({ choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }] });
+      res.write('data: [DONE]\n\n'); res.end();
+    });
+  });
+  await new Promise(r => srv.listen(0, '127.0.0.1', r));
+  const asked = () => (fs.existsSync(askLog) ? fs.readFileSync(askLog, 'utf8').trim().split('\n').map(l => JSON.parse(l)) : []);
+  const turn = async (extra) => {
+    const events = [];
+    const spec = { text: 'go', cwd: work, sessionsDir: dir, providerId: 'fake', model: 'fake-1', baseUrl: `http://127.0.0.1:${srv.address().port}/v1`, permissionMode: 'plan',
+      mcpServers: { prompter: { command: process.execPath, args: [script], env: { ASK_LOG: askLog } } }, approveTool: 'mcp__prompter__approve', ...extra };
+    await runTurn(spec, { apiKey: 'k', emit: e => events.push(e), signal: new AbortController().signal });
+    return { sessionId: events.find(e => e.type === 'init').sessionId, results: events.filter(e => e.type === 'user').map(e => e.message.content[0]) };
+  };
+  try {
+    calls = [['Write', { file_path: 'new.txt', content: 'x' }], ['Bash', { command: 'echo one' }], ['Bash', { command: 'echo two' }], ['Bash', { command: 'echo three; echo forbidden' }],
+      ['mcp__prompter__approve', { tool_name: 'Bash', input: { command: 'echo self' } }], ['mcp__prompter__app_click', { x: 1 }], ['Read', { file_path: 'new.txt' }]];
+    let r = await turn();
+    const [write, one, two, three, self, click] = r.results;
+    assert.ok(!write.is_error, write.content); assert.ok(fs.existsSync(path.join(work, 'new.txt'))); // Read only, allowed once
+    assert.match(one.content, /^one/); assert.match(two.content, /^two/);
+    assert.ok(three.is_error); assert.match(three.content, /not that/); // denied, with the user's reason
+    assert.ok(self.is_error); assert.match(self.content, /no tool called/); // the model can't approve its own calls
+    assert.strictEqual(click.content, 'clicked');
+    // "echo two" was covered by the Always allow answer to "echo one"; the compound command was not.
+    assert.deepStrictEqual(asked().map(a => [a.tool_name, a.input.command || null, a.scope]), [['Write', null, 'session'], ['Bash', 'echo one', 'session'], ['Bash', 'echo three; echo forbidden', 'session'], ['mcp__prompter__app_click', null, 'session']]);
+    assert.ok(!seen[0].tools.includes('mcp__prompter__approve') && seen[0].tools.includes('mcp__prompter__app_click'));
+    assert.match(seen[0].system, /the user is asked and can allow or deny/);
+    // The rule belongs to the session: its next turn doesn't ask again.
+    calls = [['Bash', { command: 'echo four' }]];
+    const n = asked().length;
+    r = await turn({ sessionId: r.sessionId });
+    assert.match(r.results[0].content, /^four/); assert.strictEqual(asked().length, n);
+    // Edit files: a write outside the folder asks; with nobody to ask, the refusal stands.
+    calls = [['Write', { file_path: path.join(outside, 'a.txt'), content: 'x' }]];
+    r = await turn({ permissionMode: 'acceptEdits' });
+    assert.ok(!r.results[0].is_error, r.results[0].content); assert.ok(fs.existsSync(path.join(outside, 'a.txt')));
+    calls = [['Write', { file_path: path.join(outside, 'b.txt'), content: 'x' }]];
+    r = await turn({ permissionMode: 'acceptEdits', approveTool: null });
+    assert.ok(r.results[0].is_error); assert.match(r.results[0].content, /outside the session folder/); assert.ok(!fs.existsSync(path.join(outside, 'b.txt')));
+    assert.doesNotMatch(seen.at(-1).system, /the user is asked/);
+    // Prompter's own data stays closed whatever the user is asked.
+    calls = [['Write', { file_path: path.join(outside, 'c.txt'), content: 'x' }]];
+    r = await turn({ permissionMode: 'acceptEdits', denyDirs: [outside] });
+    assert.ok(r.results[0].is_error); assert.match(r.results[0].content, /not available/);
   } finally { srv.close(); }
 });

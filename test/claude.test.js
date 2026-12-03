@@ -16,6 +16,7 @@ test('stream parser maps CLI events to UI events', () => {
   assert.deepStrictEqual(d.events, [{ type: 'delta', kind: 'text', text: 'hi' }]);
   // For the live token counter: the API's own output count, and tool input as it is written.
   assert.deepStrictEqual(parse(JSON.stringify({ type: 'stream_event', event: { type: 'message_delta', usage: { output_tokens: 42 } } })).events, [{ type: 'delta', kind: 'usage', output: 42 }]);
+  assert.deepStrictEqual(parse(JSON.stringify({ type: 'stream_event', event: { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 0 } } })).events, [{ type: 'delta', kind: 'stop', reason: 'end_turn' }]);
   assert.deepStrictEqual(parse(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'input_json_delta', partial_json: '{"a":' } } })).events, [{ type: 'delta', kind: 'tick', chars: 5 }]);
   assert.deepStrictEqual(parse('not json').events, []);
   assert.strictEqual(parse(JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { a: 1 } })).rateLimit, null);
@@ -42,6 +43,17 @@ test('stream parser passes on what an edit changed, subagent tool results and fa
   // A subagent: its messages and its tool results, not its prompt.
   assert.strictEqual(parse(result('t5', { parent_tool_use_id: 'agent1' })).events[0].type, 'sub');
   assert.deepStrictEqual(parse(JSON.stringify({ type: 'user', parent_tool_use_id: 'agent1', message: { role: 'user', content: [{ type: 'text', text: 'the brief' }] } })).events, []);
+  // A message keeps its own time.
+  assert.strictEqual(parse(result('t6', { timestamp: '2026-12-03T08:00:00.000Z' })).events[0].ts, '2026-12-03T08:00:00.000Z');
+  // Tasks (subagents): started, getting on, ended.
+  const task = o => parse(JSON.stringify({ type: 'system', task_id: 'a1', tool_use_id: 'agent1', ...o })).events[0];
+  assert.deepStrictEqual(task({ subtype: 'task_started', description: 'Fix it', subagent_type: 'general-purpose', task_type: 'local_agent', is_backgrounded: false }),
+    { type: 'task', id: 'a1', status: 'started', tool: 'agent1', kind: 'local_agent', agent: 'general-purpose', description: 'Fix it', background: false, tokens: undefined, tools: undefined });
+  const prog = task({ subtype: 'task_progress', description: 'Reading c.txt', usage: { total_tokens: 18417, tool_uses: 1, duration_ms: 1551 } });
+  assert.deepStrictEqual([prog.status, prog.description, prog.tokens, prog.tools], ['progress', 'Reading c.txt', 18417, 1]);
+  assert.strictEqual(task({ subtype: 'task_updated', patch: { status: 'completed' } }).status, 'completed');
+  assert.strictEqual(task({ subtype: 'task_notification', status: 'failed' }).status, 'failed');
+  assert.strictEqual(task({ subtype: 'task_updated', patch: { end_time: 1 } }), undefined);
   // Hooks: only one that failed is reported.
   assert.deepStrictEqual(parse(JSON.stringify({ type: 'system', subtype: 'hook_response', hook_name: 'Stop', outcome: 'success', stdout: 'OK' })).events, []);
   const hook = parse(JSON.stringify({ type: 'system', subtype: 'hook_response', hook_name: 'PreToolUse:Bash', outcome: 'error', stderr: 'boom\n', exit_code: 2 })).events[0];
@@ -88,6 +100,22 @@ test('a reply that only read the prompt cache keeps the lifetime of the last one
     // no reply in sight wrote to the cache: the short lifetime is assumed
     fs.writeFileSync(b, reply('2026-12-03T08:26:47.000Z', readOnly));
     assert.strictEqual(sessionMeta(b).cacheTtlMs, 300e3);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a session compacted since its last reply has the size it was compacted to', () => {
+  const fs = require('fs'), os = require('os'), path = require('path');
+  const { sessionMeta } = require('../src/server/providers/claude/transcripts');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-compacted-'));
+  try {
+    const reply = (ts, read) => JSON.stringify({ type: 'assistant', timestamp: ts, message: { role: 'assistant', model: 'm', content: [{ type: 'text', text: 'x' }], usage: { cache_read_input_tokens: read } } }) + '\n';
+    const boundary = JSON.stringify({ type: 'system', subtype: 'compact_boundary', timestamp: '2026-12-03T09:00:00.000Z', compactMetadata: { trigger: 'manual', preTokens: 772590, postTokens: 19000 } }) + '\n';
+    const f = path.join(dir, 'a.jsonl');
+    fs.writeFileSync(f, reply('2026-12-03T08:00:00.000Z', 772590) + boundary);
+    assert.strictEqual(sessionMeta(f).contextTokens, 19000);
+    // a reply after it counts again
+    fs.writeFileSync(f, reply('2026-12-03T08:00:00.000Z', 772590) + boundary + reply('2026-12-03T09:05:00.000Z', 21000));
+    assert.strictEqual(sessionMeta(f).contextTokens, 21000);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 

@@ -10,7 +10,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const { stopProcess } = require('./proc');
 
 const RUN_ID_RE = /^[0-9a-f-]{36}$/;
@@ -25,6 +25,10 @@ const DENIED = {
   lost: 'Denied: the connection to Prompter was lost before the user answered the permission prompt.',
 };
 
+// Every turn's process is told which turn it is (PROMPTER_RUN, not a secret): what it starts
+// inherits that, so an agent CLI a command of the turn started can be traced back to the chat it
+// belongs to (./shellAgents.js), also when it was put in the background.
+const runEnv = (env, runId) => ({ ...(env || process.env), PROMPTER_RUN: runId });
 function pidAlive(pid) {
   if (!pid) return false;
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
@@ -56,7 +60,7 @@ function killPid(pid, signal) {
 /**
  * @param {{ store: object, activeBySession: Map<string,string>, dataDir?: string, providerFor?: (id: string) => object }} deps
  */
-function createRuns({ store, activeBySession, dataDir = null, providerFor = null, autoAllowMs = 30000 }) {
+function createRuns({ store, activeBySession, dataDir = null, providerFor = null, autoAllowMs = 0 }) {
   const runs = new Map();
   let lastCommands = [];
   // Called when a turn ends, before 'end' goes out: (info) -> Promise<{ runId, text } | null>.
@@ -64,16 +68,21 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
   // `next` so a UI watching the session can follow it (src/server/queue.js).
   let endHook = null;
   const dir = dataDir ? path.join(dataDir, 'runs') : null;
-  const files = runId => ({ meta: path.join(dir, `${runId}.json`), input: path.join(dir, `${runId}.in`), out: path.join(dir, `${runId}.out`), err: path.join(dir, `${runId}.err`) });
+  const files = runId => ({ meta: path.join(dir, `${runId}.json`), input: path.join(dir, `${runId}.in`), out: path.join(dir, `${runId}.out`), err: path.join(dir, `${runId}.err`), fifo: path.join(dir, `${runId}.fifo`) });
 
   function broadcast(run, ev) {
+    // When it happened (`at`), so a page that opens the run later can show how long things have
+    // been going on. A message carries its own time; a run picked up from its files after a
+    // restart has no better time for the rest than that of the event before.
+    // The caller's object is left as it is.
+    if (ev.type !== 'delta') { run.lastAt = (ev.ts && Date.parse(ev.ts)) || (run.replaying ? run.lastAt || run.startedAt : Date.now()); ev = { ...ev, at: run.lastAt }; }
     run.events.push(ev);
     const data = `data: ${JSON.stringify(ev)}\n\n`;
     for (const res of run.clients) res.write(data);
   }
   function saveMeta(run) {
     if (!dir) return;
-    const m = { runId: run.id, sessionId: run.sessionId, cwd: run.cwd, provider: run.provider, pid: run.pid, startedAt: run.startedAt, stopped: !!run.stopped, interrupted: !!run.interrupted };
+    const m = { runId: run.id, sessionId: run.sessionId, cwd: run.cwd, provider: run.provider, pid: run.pid, startedAt: run.startedAt, stopped: !!run.stopped, interrupted: !!run.interrupted, ...(run.live && run.live.holder && !run.live.closed ? { holder: run.live.holder } : {}) };
     try { fs.writeFileSync(files(run.id).meta + '.tmp', JSON.stringify(m)); fs.renameSync(files(run.id).meta + '.tmp', files(run.id).meta); } catch {}
   }
 
@@ -102,12 +111,82 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
         broadcast(run, { type: 'ratelimit', info: store.state.rateLimit });
       }
       for (const ev of r.events) {
-        if (ev.type === 'init' && ev.permissionMode) run.permissionMode = ev.permissionMode;
+        if (ev.type === 'init' && ev.permissionMode && !run.modeSet) run.permissionMode = ev.permissionMode;
         if (ev.type === 'result' && ev.modelUsage) noteModelLimits(ev.modelUsage);
         if (ev.type === 'result' && run.interrupted) ev.interrupted = true; // stopped on purpose, not a failure
         broadcast(run, ev);
+        trackLive(run, ev);
       }
     }
+  }
+  // ---- live input: messages sent into a running turn
+  // A turn whose provider can take them (spec.liveInput) gets its input over a pipe that stays
+  // open. The CLI then lives until the pipe closes, so it is closed here once the turn has
+  // nothing left to do: its reply ended (a result), no message sent in is still to be taken up,
+  // and no background task is running. Closing too early is harmless: the CLI finishes what it
+  // has (background tasks included) and exits, as a turn without live input always did; only
+  // the chance to send into it is gone.
+  function trackLive(run, ev) {
+    const L = run.live; if (!L || L.closed) return;
+    if (ev.type === 'bgtasks') L.bg = ev.count;
+    else if (ev.type === 'result') L.idle = true;
+    else if (ev.type === 'user' && ev.pushed) {
+      const c = ev.message && ev.message.content, text = typeof c === 'string' ? c : Array.isArray(c) ? c.map(b => (b && b.type === 'text' ? b.text : '')).join('') : '';
+      const i = L.pending.indexOf(text); if (i >= 0) L.pending.splice(i, 1);
+      L.idle = false;
+    } else if (ev.type === 'assistant' || ev.type === 'delta') L.idle = false;
+    else return;
+    settleLive(run);
+  }
+  // Not while a recovered run's output is read again from the start: only its last state counts.
+  function settleLive(run) { const L = run.live; if (L && !L.closed && !run.replaying && L.idle && !L.pending.length && !L.bg) closeLive(run); }
+  function closeLive(run) {
+    const L = run.live; if (!L || L.closed) return;
+    L.closed = true;
+    try { L.stdin.end(); } catch {}
+    // The keeper holds the pipe's other writing end (see openLive): the CLI sees the end of its
+    // input only once that is gone too.
+    if (L.holder) { killPid(L.holder, 'SIGKILL'); saveMeta(run); }
+  }
+  // ---- an input pipe that outlives Prompter
+  // A pipe from this process would close when Prompter quits or restarts: the turn carries on,
+  // but nothing can be sent into it any more, so a message for its chat could only go out by
+  // stopping it, background agents and all. So the input is a named pipe in the runs folder, and
+  // a small keeper process holds a writing end for as long as the CLI lives. Prompter writes
+  // through its own end; the next Prompter opens the pipe again (recover). Not on Windows, which
+  // has no such pipes: there the turn's input is a plain pipe, as before.
+  const KEEPER = 'while kill -0 "$1" 2>/dev/null; do sleep 5; done';
+  function makeFifo(file) {
+    if (process.platform === 'win32') return false;
+    try { fs.unlinkSync(file); } catch {}
+    try { return spawnSync('mkfifo', ['-m', '600', file], { stdio: 'ignore' }).status === 0; } catch { return false; }
+  }
+  /** The keeper of a run's pipe, when that process still is one (its pid may have been reused). */
+  function keeperAlive(pid, runId) {
+    if (!pid || !pidAlive(pid)) return false;
+    try { return String(spawnSync('ps', ['-o', 'args=', '-p', String(pid)], { encoding: 'utf8' }).stdout || '').includes(runId); } catch { return false; }
+  }
+  function liveStream(run, fd) {
+    const stdin = fs.createWriteStream(null, { fd });
+    stdin.on('error', () => { if (run.live) run.live.closed = true; });
+    return stdin;
+  }
+  /** Whether a message can be sent into this run now. */
+  /** Whether a message sent into this run is still waiting to be taken up. */
+  function unsent(runId, text) { const run = runs.get(runId); return !!(run && !run.done && run.live && run.live.pending.includes(String(text))); }
+  function canPush(runId) { const run = runs.get(runId); return !!(run && !run.done && !run.stopped && run.live && !run.live.closed); }
+  /**
+   * Send a message into a running turn. `now`: taken up at once (what the agent is writing is cut
+   * short); otherwise at the agent's next step. False when the run cannot take it.
+   */
+  function push(runId, text, now) {
+    if (!canPush(runId)) return false;
+    const run = runs.get(runId), L = run.live;
+    try { L.stdin.write(L.line(text, now ? 'now' : undefined)); } catch { closeLive(run); return false; }
+    L.pending.push(String(text)); L.idle = false;
+    // Until the CLI takes it up (a user event with `pushed`) the message is on its way.
+    broadcast(run, { type: 'pushing', text: String(text), now: !!now });
+    return true;
   }
   // The CLI reports each model's real context window and output limit with every result; the
   // model picker shows them (store.state.modelLimits, by model id).
@@ -135,20 +214,22 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
    * collects answers instead of a yes or no, and the result carries them: { ..., answers }.
    *
    * In the "Bypass permissions" mode the CLI still asks about the few calls its own safety checks
-   * hold back. The user chose not to be asked, so such a prompt is allowed by itself after
-   * `autoAllowMs` (the event's `autoAt` says when): time to deny it, or to hold it and decide
-   * later (hold()). Questions always wait for an answer.
+   * hold back. The user chose not to be asked, so such a prompt is allowed by itself: at once, with
+   * nothing to answer (the chat only notes that it was), or, when `autoAllowMs` is set, after that
+   * long (the event's `autoAt` says when), which leaves time to deny it or to hold it (hold()).
+   * Questions always wait for an answer.
    */
-  function ask(runId, { tool, input, rule = null, kind = null }, signal = null) {
+  function ask(runId, { tool, input, rule = null, kind = null, scope = null }, signal = null) {
     const run = runs.get(runId);
     if (!run || run.done || run.finishing) return Promise.resolve({ allow: false, always: false, message: DENIED.end });
     const id = crypto.randomUUID();
     return new Promise(resolve => {
       const a = { resolve, rule, kind, timer: null };
       (run.asks = run.asks || new Map()).set(id, a);
-      const auto = run.permissionMode === 'bypassPermissions' && kind !== 'question' && autoAllowMs > 0;
-      if (auto) a.timer = setTimeout(() => settle(run, id, { allow: true, auto: true }), autoAllowMs);
-      broadcast(run, { type: 'permission', id, tool, input, rule, ...(kind ? { kind } : {}), ...(auto ? { autoAt: Date.now() + autoAllowMs } : {}) });
+      const auto = run.permissionMode === 'bypassPermissions' && kind !== 'question';
+      if (auto && autoAllowMs > 0) a.timer = setTimeout(() => settle(run, id, { allow: true, auto: true }), autoAllowMs);
+      broadcast(run, { type: 'permission', id, tool, input, rule, ...(kind ? { kind } : {}), ...(scope ? { scope } : {}), ...(auto && autoAllowMs > 0 ? { autoAt: Date.now() + autoAllowMs } : {}) });
+      if (auto && !(autoAllowMs > 0)) { settle(run, id, { allow: true, auto: true }); return; }
       if (signal) {
         if (signal.aborted) settle(run, id, { allow: false, message: DENIED.lost });
         else signal.addEventListener('abort', () => settle(run, id, { allow: false, message: DENIED.lost }), { once: true });
@@ -175,6 +256,18 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
     if (a.timer) { clearTimeout(a.timer); a.timer = null; broadcast(run, { type: 'permission_hold', id: String(id) }); }
     return true;
   }
+  /**
+   * The user changed the permission mode while the turn runs. The CLI keeps the mode it started
+   * with, but its prompts come here: from now on they are answered as the new mode says, and in
+   * "Bypass permissions" the ones already waiting are allowed. Questions keep waiting.
+   */
+  function setMode(runId, mode) {
+    const run = runs.get(runId);
+    if (!run || run.done || run.finishing) return false;
+    run.permissionMode = String(mode || ''); run.modeSet = true;
+    if (run.permissionMode === 'bypassPermissions') for (const [id, a] of run.asks ? [...run.asks] : []) if (a.kind !== 'question') settle(run, id, { allow: true, auto: true });
+    return true;
+  }
   /** How many prompts of a run wait for an answer. */
   function asking(runId) { const run = runs.get(runId); return run && run.asks ? run.asks.size : 0; }
 
@@ -184,10 +277,14 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
     denyAll(run, DENIED.end);
     if (run.timer) { clearInterval(run.timer); run.timer = null; }
     if (run.cleanup) { try { run.cleanup(); } catch {} run.cleanup = null; }
+    if (run.live && run.live.holder && !run.live.closed) { run.live.closed = true; try { run.live.stdin.destroy(); } catch {} killPid(run.live.holder, 'SIGKILL'); }
     if (code !== 0 && run.stderr.trim() && !run.interrupted) broadcast(run, { type: 'error', text: run.stderr.trim().slice(-4000) });
     if (run.sessionId && activeBySession.get(run.sessionId) === run.id) activeBySession.delete(run.sessionId);
     let next = null;
-    if (endHook && run.sessionId) { try { next = await endHook({ runId: run.id, sessionId: run.sessionId, cwd: run.cwd, code, stopped: !!run.stopped }); } catch {} }
+    // Messages sent into the turn that it never took up (it ended, or was stopped, first): the
+    // caller puts them back in the queue, so they are not lost.
+    const unsent = run.live ? run.live.pending.splice(0) : [];
+    if (endHook && run.sessionId) { try { next = await endHook({ runId: run.id, sessionId: run.sessionId, cwd: run.cwd, code, stopped: !!run.stopped, unsent }); } catch {} }
     broadcast(run, { type: 'end', code, sessionId: run.sessionId, ...(run.interrupted ? { interrupted: true } : {}), ...(next ? { next } : {}) });
     run.done = true; run.code = code;
     // A session nobody named gets a short name from its provider (autoTitle); the sidebar picks
@@ -235,7 +332,7 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
       if (gone) { readNew(); run.replaying = false; finish(run, child ? exitCode : (run.stopped ? 130 : 0)); }
     };
     run.replaying = !child;
-    readNew(); run.replaying = false;
+    readNew(); run.replaying = false; settleLive(run);
     run.timer = setInterval(tick, POLL_MS);
   }
 
@@ -247,19 +344,33 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
     const parse = provider.createTurnParser();
     if (!dir) return startPiped(provider, runId, { sessionId, cwd, noPin }, spec, parse, cleanup);
     const f = files(runId);
-    let child;
+    let child, wfd = null, holder = null;
     const fds = [];
     try {
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
       fs.writeFileSync(f.input, spec.input == null ? '' : String(spec.input), { mode: 0o600 });
       fds.push(fs.openSync(f.input, 'r'), fs.openSync(f.out, 'w', 0o600), fs.openSync(f.err, 'w', 0o600));
-      child = spawn(spec.command.file, spec.command.args, { cwd: spec.cwd, env: spec.env, stdio: fds, detached: true, windowsHide: true, windowsVerbatimArguments: !!spec.command.verbatim });
-    } catch (e) { cleanup(); for (const x of Object.values(f)) fs.unlink(x, () => {}); throw e; }
+      // Live input: a pipe in place of the input file (see trackLive), a named one where there are
+      // such (see makeFifo). Opened for reading and writing first, so that neither that nor the
+      // reading end's open waits for the other side. Output still goes to files.
+      if (spec.liveInput && makeFifo(f.fifo)) { wfd = fs.openSync(f.fifo, 'r+'); fds.push(fs.openSync(f.fifo, 'r')); }
+      child = spawn(spec.command.file, spec.command.args, { cwd: spec.cwd, env: runEnv(spec.env, runId), stdio: spec.liveInput ? [wfd == null ? 'pipe' : fds[3], fds[1], fds[2]] : fds, detached: true, windowsHide: true, windowsVerbatimArguments: !!spec.command.verbatim });
+      if (wfd != null) {
+        const k = spawn('/bin/sh', ['-c', KEEPER, `prompter-keep-${runId}`, String(child.pid)], { stdio: ['ignore', wfd, 'ignore'], detached: true });
+        k.on('error', () => {}); k.unref(); holder = k.pid || null;
+      }
+    } catch (e) { cleanup(); if (wfd != null) { try { fs.closeSync(wfd); } catch {} } for (const x of Object.values(f)) fs.unlink(x, () => {}); throw e; }
     finally { for (const fd of fds) { try { fs.closeSync(fd); } catch {} } }
     child.unref();
     const run = newRun(runId, { sessionId, cwd, provider: provider.id, pid: child.pid, parse });
     run.proc = child; run.cleanup = cleanup; run.onSession = spec.onSession || null; run.resumedSession = !!sessionId || noPin;
     child.on('error', err => broadcast(run, { type: 'error', text: String(err) }));
+    if (spec.liveInput && (wfd != null || child.stdin)) {
+      run.live = { stdin: null, holder, line: spec.liveInput.line, pending: [], bg: 0, idle: false, closed: false };
+      if (wfd != null) run.live.stdin = liveStream(run, wfd);
+      else { run.live.stdin = child.stdin; child.stdin.on('error', () => { run.live.closed = true; }); }
+      run.live.stdin.write(spec.liveInput.line(spec.input == null ? '' : String(spec.input)));
+    }
     saveMeta(run);
     tail(run, child);
     return runId;
@@ -267,7 +378,7 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
 
   function startPiped(provider, runId, { sessionId, cwd, noPin }, spec, parse, cleanup) {
     let proc;
-    try { proc = spawn(spec.command.file, spec.command.args, { cwd: spec.cwd, env: spec.env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, windowsVerbatimArguments: !!spec.command.verbatim }); }
+    try { proc = spawn(spec.command.file, spec.command.args, { cwd: spec.cwd, env: runEnv(spec.env, runId), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, windowsVerbatimArguments: !!spec.command.verbatim }); }
     catch (e) { cleanup(); throw e; }
     const run = newRun(runId, { sessionId, cwd, provider: provider.id, parse });
     run.proc = proc; run.cleanup = cleanup; run.onSession = spec.onSession || null; run.resumedSession = !!sessionId || noPin;
@@ -295,11 +406,16 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
       const run = newRun(m[1], { ...meta, parse: provider.createTurnParser() });
       run.samePid = pidAlive(meta.pid) ? sameProcess(meta.pid, meta.startedAt) : false;
       run.resumedSession = true; // never re-pin
+      // Its input pipe is still there when its keeper is: messages can be sent into it again.
+      if (run.samePid && provider.liveInputLine && keeperAlive(meta.holder, run.id)) {
+        try { run.live = { stdin: null, holder: meta.holder, line: provider.liveInputLine, pending: [], bg: 0, idle: false, closed: false }; run.live.stdin = liveStream(run, fs.openSync(files(run.id).fifo, 'r+')); }
+        catch { run.live = null; }
+      }
       tail(run, null);
       found.push(run.id);
     }
     // Leftovers without metadata (a crash between writes) are of no use.
-    for (const n of names) { const m = n.match(/^(.+)\.(in|out|err|json\.tmp)$/); if (m && RUN_ID_RE.test(m[1]) && !names.includes(m[1] + '.json')) fs.unlink(path.join(dir, n), () => {}); }
+    for (const n of names) { const m = n.match(/^(.+)\.(in|out|err|fifo|json\.tmp)$/); if (m && RUN_ID_RE.test(m[1]) && !names.includes(m[1] + '.json')) fs.unlink(path.join(dir, n), () => {}); }
     return found;
   }
 
@@ -309,7 +425,7 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
     for (const ev of run.events) res.write(`data: ${JSON.stringify(ev)}\n\n`);
     if (run.done) { res.end(); return true; }
-    res.write(`data: ${JSON.stringify({ type: 'replayed' })}\n\n`);
+    res.write(`data: ${JSON.stringify({ type: 'replayed', startedAt: run.startedAt })}\n\n`);
     run.clients.add(res);
     req.on('close', () => run.clients.delete(res));
     return true;
@@ -353,7 +469,9 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
 
   /** The session a run belongs to, once known. */
   const sessionOf = runId => { const r = runs.get(runId); return (r && r.sessionId) || null; };
-  return { sessionOf, start, attach, stop, stopAll, detachAll, recover, forSession, resumeAfterStop, wait, ask, answer, hold, asking, onEnd: fn => { endHook = fn; }, commands: () => lastCommands };
+  return { sessionOf, start, attach, stop, stopAll, canPush, push, unsent,
+    /** The turns running now: [{ runId, pid, sessionId }]. */
+    active: () => [...runs.values()].filter(r => !r.done && r.pid).map(r => ({ runId: r.id, pid: r.pid, sessionId: r.sessionId || null })), detachAll, recover, forSession, resumeAfterStop, wait, ask, answer, hold, setMode, asking, onEnd: fn => { endHook = fn; }, commands: () => lastCommands };
 }
 
 module.exports = { createRuns };

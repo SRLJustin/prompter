@@ -4,9 +4,100 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.7]
+
 ### Added
 
+- An agent that a shell command started in a chat can be stopped from that chat: the Stop button (or Esc) interrupts its process.
+- **Agents started from a shell are picked up.** When an agent runs another agent's CLI in a command (`claude -p "..."`, `codex exec ...`, `gemini -p ...`) instead of using the built-in `agent_run` tool, Prompter now finds that process, shows its session under the chat that started it, marks it as working until the process ends, and keeps its transcript updating while you have it open. This also works for one put in the background (Linux), and does not depend on the built-in tools being on. Linux and macOS.
+- **Lifetime usage.** Prompter keeps a running count of everything the chats on this computer have used: spend at API prices, tokens (input, cached, output), replies, turns and the time agents worked, per day, per model and per provider, and how many percent of each plan limit were used over all its windows. The **Stats** button next to Settings (bottom of the sidebar) shows it. Codex CLI and Gemini CLI chats are counted too, by their tokens and replies (no prices are known for them), and the page lists what each provider's figures are counted from. Every day is kept and shown (a chart of all days and a table), each reply dated by its own day. Chats in other user folders on the same computer (a Windows profile seen from Linux) are counted too, and days whose chats Claude Code has already deleted come from its own daily count, as marked estimates. A bar in the page and a dot on the button show when a count is running. The count is kept as counters in one small file (`stats.json`), not as a log; chats from before are counted in the background, and a deleted chat keeps its figures.
+- **Cost for API providers.** Sessions of Venice, OpenRouter and DeepSeek show what they cost, like Claude Code sessions do: the conversation's total with a breakdown per model, and the cost of each reply. Venice and OpenRouter state their prices in their model lists; DeepSeek's come from its pricing page, at half price outside its peak hours. Each reply's cost is kept with the reply, so a later price change does not rewrite it; replies from before are counted at today's prices. The model menu shows these prices per model. A provider whose prices are not known shows token counts only.
+- **Idle sessions are compacted before their cache expires.** A random 2 to 5 minutes before a session's prompt cache runs out, Prompter compacts it, so taking it up later re-sends a summary instead of the whole conversation at the full price. Claude Code sessions that had a turn since Prompter started, with a one-hour cache and at least 40k tokens of context; once per reply, never while a reply runs or a message is queued. The agent then continues from the summary. On by default; **Settings, Compact before expiry** turns it off.
+- **Send faster, and a Send now that stops nothing.** A message typed while a reply runs still waits in the queue until the whole reply has ended, background work included. Two ways send it sooner, into the running reply (Claude Code): **Send faster** (Ctrl+X, then F) has the agent take it up at its next step, after the tool call or message in progress, the way the CLI itself picks up a message typed meanwhile; **Send now** (Ctrl+X) has the agent take it up at once, leaving off what it is writing. Neither stops a running tool or a background agent, and when the agent is only waiting for its background agents both are taken up immediately. Until the agent takes the message up it shows as on its way. Before, Send now stopped the reply and everything it had running. A reply that cannot take messages while it runs (another provider, or one started before Prompter was restarted) keeps a Send faster message queued, and Send now stops it to send, as before.
+- **Running agents above the message box.** While a session's subagents run, each has a row above the message box: what it was asked, what it is doing right now, its tool uses, tokens and how long it has run. A click opens the row: what the agent wrote and did so far, carried on live, with **Show in reply** for its full step (tool results and diffs) and a field to send it a message. A message to an agent queues like a message to the session, which passes it on to the agent: it waits in the agent's row with **Send now**, take back and remove, and goes out when the current turn ends. With Send faster or Send now it reaches the agent while it works. In the chat such a message shows as "To agent" with what you wrote. The status line under the reply, which before showed only the last thing any one of them did, keeps to the session's own agent and is hidden while that agent only runs or waits for the agents in the rows. Its time reads in minutes and hours once it passes a minute.
 - **Split view**: two chats side by side. Drag a chat from the sidebar onto the right half of the chat, or right-click it and choose **Open to the side**. Each half has its own thread, message box, model and running reply; drag the divider to resize. The pair becomes a group in the sidebar, below Active, named **Side by side** until you rename it, and you can have several: click a row to show that pair, any other chat to show it alone. Drop a chat on a row (or on a half of the pair on screen) to put it in that half, drop one row on the other or use the group's swap button to swap sides, drag a row out to anywhere else in the list to take that chat out of the group, and use the group's close button to ungroup. Groups come back after a restart.
+- **Venice.** Settings > Providers has Venice (venice.ai) among the API providers: paste a Venice API key, or set `VENICE_API_KEY`, and its models are listed from the service.
+- **Subchats.** A session an agent starts with another provider ("ask Venice", "have DeepSeek review this") is a subchat of the chat that asked: its step in the reply shows the brief beside what the other agent wrote and did, live while it works, with **Open subchat**; in the sidebar it sits under that chat instead of among your own chats.
+- **Venice rules** instruction set: the rules Venice adds for its own models, to use with any provider.
+- **Usage for every provider.** The usage lines at the bottom of the sidebar cover every provider that is on, not only the open chat's: Claude Code's plan windows, and what is left on the account for Venice, DeepSeek and OpenRouter. The last known figures are kept, so they are there right after Prompter starts.
+
+### Changed
+
+- The browser pane's tabs belong to the chat they were opened in: switching chats switches the tabs, and each chat's stay loaded for when you come back. An agent's browser tools see and open only its own chat's tabs, and can read and screenshot them while another chat is in view.
+- Up in the message box walks through the queued messages first, then the prompt history, and Down walks back. A queued message you look at this way stays queued (its row is marked, and Enter does not queue it twice); the Edit button on its row is what takes it out of the queue.
+- **A quieter sidebar.** A chat at work no longer has a spinner in front of its title: a light moves back and forth over the title itself, so more of it fits. The chats an agent started stay folded under their chat until you click the count on its row, their rows no longer carry a provider tag (it is in the tooltip), and the count, queue and time take less room. Folded parts point right and unfolded ones down everywhere, the sidebar's groups included.
+- **Sidebar rows have no buttons to hit by accident.** The star, pin and mark-inactive buttons that appeared over a chat's row under the pointer are gone: a click on a row opens the chat. Those actions are in the row's menu (right-click, or the "more" button that takes the place of the time), with their shortcuts as before.
+- **Subchats fold under their chat.** A chat whose agent started other agents' chats shows their count on its row; a click on it folds or shows them. They are open while there are three or fewer, or while one runs, is unread or is on screen. Each subchat's row names its provider, and its tooltip the model.
+- **Usage at the bottom of the sidebar.** Limits that reset together share one block: the figures and the time left until the reset (counting down, to the minute) stand above one bar with two strips, the whole plan's on top and the per-model part's below it. The weekly figure goes by the provider's name (`Claude 93%  Fable 92%  2d 4h 12m`). The balances of API providers share one line.
+- **Shorter context menus.** A chat's menu is grouped (open, where it sits in the list, the chat itself, its folder and copies, delete), with the folder actions and the copies in submenus. Message and code block menus keep one **Copy** and put the other formats and the message ID under **Copy as**.
+- **One model list for every provider.** The model menu lists the models of all providers that are on, each under its provider's name, and the search covers them all; picking a model picks its provider. The Provider dropdown is gone. In a chat, which keeps the provider it started with, picking another provider's model offers a new session in the same folder.
+- **A model ID is typed once.** For API and local providers, a model a session got a reply from is in the model list from then on, also when the service does not list it itself. Before, a model entered under **Other model ID** was gone from the menu as soon as another model was picked.
+- **API and local models ask instead of being refused.** When the built-in agent (Venice, DeepSeek, OpenAI, Ollama, ...) wants to do something its permission mode does not allow (run a command or edit a file in Read only, write outside the session folder or into `.git` in Edit files, use a window tool outside Full access), the reply shows the same permission card Claude Code's prompts use: **Allow once**, **Always allow in this session** or **Deny** with a reason. Before, the call was refused and the agent could only tell you what to run or to switch the mode. Needs Built-in tools on; an agent another agent started is still refused.
+- **Instructions belong to the model, and start with nothing added.** New sessions run under the provider's own prompt (Claude Code's, Codex CLI's, Gemini CLI's) instead of the Prompter set, which replaced it; API and local models, which have no prompt of their own, keep the Prompter set. Picking other instructions for a new session sets them for the model selected: later new sessions with that model start with them. The choice made before for all new sessions is dropped. In the model menu, Instructions is folded to the choice in force, and the button under the message box names the instructions only when they are not the plain ones. Agents started with `agent_run` run under their provider's own prompt too.
+- **API and local providers run commands in Edit files.** The built-in agent (Venice, DeepSeek, OpenAI, Ollama, ...) had no shell in **Edit files**, its default mode, so a session that needed one command (`npm test`, `git push`) had to ask you to paste it into a terminal or be switched to Full access. It now runs shell commands there, started in the session folder, and may use the terminal pane tools and `wake_when_done`, as Claude Code does in Accept edits. Its file tools still write only inside the session folder and outside `.git`. That limit is on the file tools, not on the shell: a command runs as you and can reach whatever you can. **Read only** still runs nothing, and **Full access** still means writing anywhere (and driving Prompter's window), with its confirmation. An agent another agent started with `agent_run` gets no shell.
+- **Providers are set up before they are turned on.** A provider's card in Settings > Providers shows what it needs while it is still off: whether its CLI or local server is installed, with the **Install** button, or the API key field, and a **Turn on** button. An API provider's card is its key field and **Save key**, which also turns the provider on; base URL, default model and the rest are under **More settings**. The "unconfirmed" labels and warnings on every provider but Claude Code are gone, and so are the provider tags on chats in the sidebar.
+
+### Fixed
+
+- The line that says what a reply is waiting for no longer keeps naming background commands that have already ended, with a time that went on counting from the first of them. A command that ended is taken off the line when the CLI reports its end.
+- A chat where an agent started from a shell command is at work no longer gets a false "Background task stopped" note: the context-usage check left such chats alone only once they were noticed again after a restart, and resumed their session before that. Those agents are now remembered across restarts.
+- A reply that was still running when Prompter restarted can take messages again: its input is a named pipe that outlives the app, so a message for that chat goes into the reply instead of having to stop it, background agents and all (not on Windows).
+- What you typed on the new-session screen is no longer lost when Prompter restarts (or its window reloads): opening the last chat at startup wiped that draft. It is there again when you click **+**, at the top or in a folder.
+- **Bypass permissions no longer asks.** A call the CLI's own safety checks held back used to come up as a card that allowed itself after 30 seconds; it is now allowed at once, and the chat only notes that it was. Switching to Bypass permissions while a reply runs applies to that reply too, a waiting prompt included, instead of only from the next message.
+- The cache warning of a session that was compacted while idle no longer counts the conversation as it was before: it gives the size it was compacted to, which is what the next reply sends.
+- Prompter no longer freezes for seconds shortly after it starts. To say how much of a plan limit
+  a chat used, it read every transcript of the past week in one go as soon as the window asked
+  for the plan figures (measured: 3.3 seconds for 930 MB, during which no click was answered).
+  What it reads is now kept in `plan-index.json`, so a start only reads the transcripts that
+  changed, and it gives way to other work between files.
+- Each start writes how long its steps took, and where the app stalled, to `startup.json` in the
+  data folder.
+- The step of an agent of another provider (`agent_run`) shows what that agent is doing while it
+  works. Its activity side stayed at "Nothing was recorded for this agent" whenever the step had
+  been drawn while the window caught up with a turn already under way (after switching to
+  another chat and back, a reload, a restart), which is most of the time for a long task. It is
+  now filled for every step that has no answer yet, follows the agent's latest step, and the
+  step's own line says how many steps the agent took and what it does right now, also when folded.
+- Agents of other providers (`agent_run`):
+  - A delegated agent can ask for permission. It ran without any way to ask, so whatever its mode
+    did not cover (a shell command such as `ssh` in a Claude Code delegate) was simply denied, and
+    the agent that had started it could only work around that. It now gets the permission prompt
+    (and no other built-in tool): the request shows in its chat, under the chat that started it,
+    whose count in the sidebar is highlighted while an answer is waited for.
+  - Several `agent_run` calls made in one reply run at the same time (up to 3). They ran one
+    after another: the built-in agent waited for each, and the server queued the calls of one
+    session.
+  - A call without `provider` is no longer answered with "provider must be a provider id from
+    agents_list", which read as if the id were wrong. The provider is taken from the model when
+    only one provider has it; otherwise the error says that it is missing and lists the ids.
+- A turn that is still running when Prompter is restarted (or updated) keeps its built-in tools:
+  permission prompts, `agent_run`, wake-ups, the browser and terminal panes. The turn itself
+  always carried on, but its access to the tools ended with the app, so every tool call after the
+  restart failed and a permission prompt was denied. The access of chat turns is now kept across
+  the restart (as a hash of its token, in `run/mcp-grants.json`), and the bridge waits up to 30
+  seconds for the app to come back before it fails a call.
+- **Send now** on a queued message, while the agent is in the middle of a long step (a build, a
+  wait), no longer sits there until that step is over: when the agent has not taken the message
+  up after six seconds, the reply is stopped and the message goes out as the next turn.
+- A message that was on its way into a reply ("Sending now", "Sending at the next step") is no
+  longer lost when the reply ends or is stopped before the agent took it up: it goes back to the
+  front of the queue.
+- The cache warning no longer claims that a chat with a warm cache will be read again in full
+  ("New instructions mean re-reading the whole conversation") when no other instructions were
+  picked for it: a chat started with its model's default instructions was taken for one whose
+  instructions had changed.
+- Chats of API and local providers (Venice, DeepSeek, ...) no longer drop out of **Active** after
+  five minutes. Those providers do not report how long their prompt cache lasts, so five minutes
+  was a guess, shown as a countdown that read like the chat's age. Their chats now stay in Active
+  for an hour after the last request (a message of yours counts, also when no reply followed) and
+  show their age; the cache countdown is left to providers that report it.
+- Hovering a chat in the sidebar no longer puts its "more" button on top of the count of chats it
+  started, the wake-up clock or the queue count: the time it replaces keeps its place.
+- The message box remembers where the caret (or the selection) was in each chat's draft, and how
+  far it was scrolled, instead of starting over when you come back to the chat.
+- A compacted conversation no longer looks like a new one started in the middle of the chat. The summary the CLI hands the agent was shown as a long message of yours; it is now folded under the "Conversation compacted" line, which also says whether the context was full and how many tokens went in and came out.
+- `/compact`, `/context`, `/usage` and every other slash command the CLI can run without its terminal UI now run in the chat, with the output as the reply, instead of switching to the Terminal view. **Compact conversation** in the context menus does the same, and `/clear` starts a new session in the same folder. Only commands that are a terminal screen in the CLI itself (`/login`, `/rewind`, `/permissions`, ...) still open the Terminal view.
+- Opening a session again while its reply runs no longer starts the status line over: the timer counts from when the reply (or the part of it after a wait for background work) really started, the line says what the agent is doing instead of going back to "Thinking", the waiting time is kept, and the status word stays the same for the whole reply.
 
 ## [0.1.6]
 
@@ -155,7 +246,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.4...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.7...HEAD
+[0.1.7]: https://github.com/roe69/prompter/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/roe69/prompter/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/roe69/prompter/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/roe69/prompter/compare/v0.1.3...v0.1.4

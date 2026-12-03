@@ -8,16 +8,11 @@ Prompter, see the [README](README.md).
   you expected.
 - Fixes: fork, branch, and open a pull request against `main`. Keep a change
   small and say how you tested it.
-- **Other providers:** Claude Code is the only provider confirmed working. The
-  **Codex CLI** and **Gemini CLI** providers and the **API providers** (OpenAI,
-  DeepSeek, Ollama, OpenRouter and other OpenAI-compatible endpoints, through
-  the built-in agent) are implemented but marked *unconfirmed*: they were
-  written against documentation, not against a signed-in account. If you use
-  one, turn it on in Settings, try it, and send fixes; when one works end to
-  end, set `confirmed: true` on it in a pull request that says what you
-  tested. Providers for **Aider, OpenCode, Goose or Cline** are welcome too;
-  see [Adding a provider](#adding-a-provider) and
-  [what needs testing](docs/PROVIDERS.md#status-and-what-needs-testing).
+- **Other providers:** fixes for the **Codex CLI** and **Gemini CLI** providers
+  and the **API providers** (OpenAI, DeepSeek, Ollama, OpenRouter and other
+  OpenAI-compatible endpoints, through the built-in agent) are welcome; say in
+  the pull request what you tested. Providers for **Aider, OpenCode, Goose or
+  Cline** are welcome too; see [Adding a provider](#adding-a-provider).
 
 ## Ground rules
 

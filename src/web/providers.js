@@ -7,7 +7,7 @@
 // API keys go to the back end once and are never sent back: the card only knows that one is set.
 
 (function () {
-  const PS = { list: [], defaultProvider: null, open: new Set(), status: {}, loading: new Set(), models: {}, tools: [], method: {} };
+  const PS = { list: [], defaultProvider: null, open: new Set(), more: new Set(), status: {}, loading: new Set(), models: {}, tools: [], method: {} };
 
   async function loadTools() { try { PS.tools = (await getJSON('/api/install')).tools || []; } catch {} }
   async function load() {
@@ -23,7 +23,7 @@
   // One line under the name: what it is, then what is known about it right now.
   function summary(p) {
     const s = PS.status[p.id], parts = [p.vendor && p.vendor !== p.displayName ? p.vendor : null, kindLabel(p)].filter(Boolean);
-    if (p.enabled && s) {
+    if (s) {
       if (p.kind === 'api') parts.push(s.status?.ok ? `${s.status.models} model${s.status.models === 1 ? '' : 's'}` : (s.status?.error || 'not reachable'));
       else parts.push(!s.detect?.installed ? 'not installed' : s.auth?.json ? (s.auth.json.email || (s.auth.json.loggedIn === false ? 'not signed in' : 'signed in')) : (s.detect.version || 'installed'));
     }
@@ -95,19 +95,26 @@
     }
     return `<label>${esc(f.label)}</label><div><input class="fi mono" data-pf="${esc(f.key)}" value="${esc(v || '')}" placeholder="${esc(f.placeholder || '')}" autocomplete="off" spellcheck="false">${help}</div>`;
   }
+  const canUse = p => p.kind !== 'api' || p.keyless || p.custom || !!(p.key && (p.key.stored || p.key.env));
   function bodyHtml(p) {
     let html = `<div class="note">${esc(p.description)}</div>`;
-    if (!p.confirmed) html += `<div class="note warn">Not confirmed working yet: this integration is new and was written against the provider's documentation. If something breaks, please open an issue or a pull request.</div>`;
-    if (!p.enabled) return html + `<div class="note">Turn it on to set it up and use it for sessions.</div>`;
-    html += `<div class="pstatus" id="pstatus-${esc(p.id)}">${statusHtml(p)}</div>`;
+    const api = p.kind === 'api';
+    // An API provider is its key: the key field first, everything else under "More settings".
+    const secret = api && !p.keyless ? p.fields.filter(f => f.type === 'secret') : [], rest = p.fields.filter(f => !secret.includes(f));
+    if (secret.length) html += `<div class="sgrid pfields">${secret.map(f => fieldHtml(p, f)).join('')}</div>`;
+    if (!api || p.keyless || p.enabled) html += `<div class="pstatus" id="pstatus-${esc(p.id)}">${statusHtml(p)}</div>`;
     const acts = [];
-    if (p.kind !== 'api' && p.capabilities.auth) acts.push(`<button class="pill" data-provauth="login">${icon('login')}Sign in / switch</button>`, `<button class="pill" data-provauth="logout">${icon('logout')}Sign out</button>`);
-    if (p.kind !== 'api' && !p.capabilities.auth && p.capabilities.terminal) acts.push(`<span class="note">Sign in inside the CLI itself: open a session's Terminal view.</span>`);
-    acts.push(`<button class="pill" data-provcheck="1">${icon('refresh')}${p.kind === 'api' ? 'Test connection' : 'Check again'}</button>`);
-    if (!p.isDefault) acts.push(`<button class="pill" data-provdefault="1">Use for new sessions</button>`);
-    if (p.custom) acts.push(`<button class="pill danger" data-provremove="1">${icon('trash')}Remove</button>`);
-    html += `<div class="acctrow pacts">${acts.join('')}</div>`;
-    if (p.fields.length) html += `<div class="sgrid pfields">${p.fields.map(f => fieldHtml(p, f)).join('')}</div>`;
+    if (!p.enabled && canUse(p)) acts.push(`<button class="pill primary" data-provenable="1">Turn on</button>`);
+    if (p.enabled && !api && p.capabilities.auth) acts.push(`<button class="pill" data-provauth="login">${icon('login')}Sign in / switch</button>`, `<button class="pill" data-provauth="logout">${icon('logout')}Sign out</button>`);
+    if (p.enabled && !api && !p.capabilities.auth && p.capabilities.terminal) acts.push(`<span class="note">Sign in inside the CLI itself: open a session's Terminal view.</span>`);
+    const more = [`<button class="pill" data-provcheck="1">${icon('refresh')}${api ? 'Test connection' : 'Check again'}</button>`];
+    if (p.enabled && !p.isDefault) more.push(`<button class="pill" data-provdefault="1">Use for new sessions</button>`);
+    if (p.custom) more.push(`<button class="pill danger" data-provremove="1">${icon('trash')}Remove</button>`);
+    if (!api) acts.push(...more);
+    if (acts.length) html += `<div class="acctrow pacts">${acts.join('')}</div>`;
+    const fields = rest.length ? `<div class="sgrid pfields">${rest.map(f => fieldHtml(p, f)).join('')}</div>` : '';
+    if (api) html += `<details class="pmore" data-pmore="1" ${PS.more.has(p.id) ? 'open' : ''}><summary>More settings</summary><div class="acctrow pacts">${more.join('')}</div>${fields}</details>`;
+    else html += fields;
     if (p.id === 'claude' && window.claudeSettingsHtml) html += `<div id="claudeSet">${claudeSettingsHtml()}</div>`;
     return html;
   }
@@ -116,7 +123,7 @@
     return `<div class="prov ${open ? 'open' : ''} ${p.enabled ? '' : 'off'}" data-prov="${esc(p.id)}">
       <div class="provhead">
         <button class="provopen" data-provopen="1" aria-expanded="${open}" aria-label="${open ? 'Hide' : 'Show'} ${esc(p.displayName)} settings">${icon('chev', 'i chev')}</button>
-        <div class="provname" data-provopen="1"><b>${esc(p.displayName)}</b>${p.isDefault && p.enabled ? '<em class="def" title="New sessions start with this provider">default</em>' : ''}${p.confirmed ? '' : '<em class="al" title="New integration, not confirmed working yet">unconfirmed</em>'}<small>${esc(summary(p))}</small></div>
+        <div class="provname" data-provopen="1"><b>${esc(p.displayName)}</b>${p.isDefault && p.enabled ? '<em class="def" title="New sessions start with this provider">default</em>' : ''}<small>${esc(summary(p))}</small></div>
         <label class="provon" title="${p.enabled ? 'Turn off: hides its sessions and models' : 'Turn on'}"><input type="checkbox" data-provon="1" ${p.enabled ? 'checked' : ''} aria-label="Use ${esc(p.displayName)}"><span>${p.enabled ? 'On' : 'Off'}</span></label>
       </div>
       ${open ? `<div class="provbody">${bodyHtml(p)}</div>` : ''}
@@ -138,14 +145,14 @@
     sec.outerHTML = html();
   }
   async function check(id, refresh) {
-    const p = byId(id); if (!p || !p.enabled) return;
+    const p = byId(id); if (!p) return;
     PS.loading.add(id);
     const el = $(`#pstatus-${CSS.escape(id)}`); if (el && !PS.status[id]) el.innerHTML = statusHtml(p);
     try { PS.status[id] = await getJSON(`/api/providers/${id}/status${refresh ? '?refresh' : ''}`); } catch (e) { PS.status[id] = { detect: { installed: false, error: e.message }, status: { ok: false, error: e.message } }; }
     PS.loading.delete(id);
     // The model list for the "Default model" field's suggestions.
-    if (!PS.models[id] || refresh) { try { PS.models[id] = ((await getJSON(`/api/models?provider=${encodeURIComponent(id)}`)).models || []).map(m => m.id).slice(0, 300); } catch {} }
-    if (document.activeElement?.closest?.(`.prov[data-prov="${CSS.escape(id)}"] .pfields`)) {
+    if (p.enabled && (!PS.models[id] || refresh)) { try { PS.models[id] = ((await getJSON(`/api/models?provider=${encodeURIComponent(id)}`)).models || []).map(m => m.id).slice(0, 300); } catch {} }
+    if (document.activeElement?.closest?.(`.prov[data-prov="${CSS.escape(id)}"] .pfields`) && $(`#pstatus-${CSS.escape(id)}`)) {
       // Typing in this card: only the status lines change, the fields stay as they are.
       const st = $(`#pstatus-${CSS.escape(id)}`); if (st) st.innerHTML = statusHtml(p);
       return;
@@ -165,7 +172,7 @@
   }
   function auth(id, what) {
     const p = byId(id); if (!p) return;
-    const go = () => { $('#setModal').classList.remove('on'); openTerminal({ kind: what, provider: id, label: `${what === 'login' ? 'Sign in to' : 'Sign out of'} ${p.displayName}${what === 'login' ? ' (finish in your browser if it opens)' : ''}` }); };
+    const go = () => { const fromSettings = $('#setModal').classList.contains('on'); $('#setModal').classList.remove('on'); openTerminal({ kind: what, provider: id, fromSettings, label: `${what === 'login' ? 'Sign in to' : 'Sign out of'} ${p.displayName}${what === 'login' ? ' (finish in your browser if it opens)' : ''}` }); };
     if (what === 'login') return go();
     confirmDialog({ title: `Sign out of ${p.displayName}?`, body: `Signs ${p.cliName} out on this computer (runs its own logout in a terminal).`, ok: 'Sign out', danger: true }).then(ok => { if (ok) go(); });
   }
@@ -191,6 +198,7 @@
       redraw(id); return;
     }
     const a = e.target.closest('[data-provauth]'); if (a) { auth(id, a.dataset.provauth); return; }
+    if (e.target.closest('[data-provenable]')) { if (await post(id, { enabled: true }, `${p.displayName} is on`)) { redraw(); check(id); } return; }
     if (e.target.closest('[data-provcheck]')) { delete PS.status[id]; redraw(id); check(id, true); return; }
     if (e.target.closest('[data-provdefault]')) { if (await post(id, { default: true }, `New sessions start with ${p.displayName}`)) redraw(); return; }
     if (e.target.closest('[data-provremove]')) {
@@ -201,11 +209,13 @@
     if (e.target.closest('[data-pkeysave]')) {
       const inp = card.querySelector('[data-pkey]'), key = inp.value.trim();
       if (!key) { inp.focus(); return; }
-      if (await post(id, { apiKey: key }, 'Key saved')) { delete PS.status[id]; redraw(id); check(id, true); }
+      if (await post(id, p.enabled ? { apiKey: key } : { apiKey: key, enabled: true }, p.enabled ? 'Key saved' : `Key saved. ${p.displayName} is on`)) { delete PS.status[id]; redraw(id); check(id, true); }
       return;
     }
     if (e.target.closest('[data-pkeydel]')) { if (await post(id, { apiKey: null }, 'Key removed')) { delete PS.status[id]; redraw(id); check(id, true); } }
   });
+  // <details> does not bubble its toggle: remember which cards have "More settings" open across redraws.
+  document.addEventListener('toggle', e => { const d = e.target; if (!d.matches?.('#provSection [data-pmore]')) return; const id = d.closest('.prov')?.dataset.prov; if (id) PS.more[d.open ? 'add' : 'delete'](id); }, true);
   document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches?.('#provSection [data-pkey]')) { e.preventDefault(); e.target.closest('.prov').querySelector('[data-pkeysave]').click(); } });
   document.addEventListener('change', async e => {
     // Another way to install: show its command before anything runs.

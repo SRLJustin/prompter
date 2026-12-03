@@ -55,10 +55,9 @@ test('only Claude Code is on at first; the window sees providers that are on', a
   const { call } = setup();
   const app = (await call('GET', '/api/app')).json;
   assert.deepStrictEqual(app.providers.map(p => p.id), ['claude']);
-  assert.strictEqual(app.providers[0].confirmed, true);
   const all = (await call('GET', '/api/providers')).json.providers;
-  for (const id of ['claude', 'codex', 'gemini', 'openai', 'deepseek', 'ollama', 'openrouter']) assert.ok(all.some(p => p.id === id), id);
-  assert.ok(all.filter(p => p.id !== 'claude').every(p => !p.enabled && !p.confirmed));
+  for (const id of ['claude', 'codex', 'gemini', 'openai', 'deepseek', 'ollama', 'openrouter', 'venice']) assert.ok(all.some(p => p.id === id), id);
+  assert.ok(all.filter(p => p.id !== 'claude').every(p => !p.enabled));
   assert.strictEqual((await call('GET', '/api/models?provider=deepseek')).status, 404); // off
 });
 
@@ -127,14 +126,15 @@ test('sessions of every enabled provider are listed and found by id', async () =
 test('agent_run: validated, kept inside the session folder, off when the user says so', async () => {
   const calls = [];
   let on = true;
-  const agents = { enabled: () => on, list: async () => [{ id: 'claude', name: 'Claude Code', confirmed: true, defaultModel: 'm', models: ['m'], moreModels: 0 }], run: async o => { calls.push(o); return { text: 'done', isError: false, sessionId: 's1', provider: o.provider, providerName: 'Codex CLI' }; } };
+  const agents = { enabled: () => on, list: async () => [{ id: 'claude', name: 'Claude Code', defaultModel: 'm', models: ['m'], moreModels: 0 }], run: async o => { calls.push(o); return { text: 'done', isError: false, sessionId: 's1', provider: o.provider, providerName: 'Codex CLI' }; } };
   const [list, run] = createAgentTools({ agents: () => agents });
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-agents-'));
   fs.mkdirSync(path.join(base, 'sub'));
-  const grant = { cwd: base, provider: 'claude' };
+  const grant = { cwd: base, provider: 'claude', sessionId: 'parent-1', turn: 'run-9' };
   assert.match(await list.run({}, { grant }), /claude \(you\): Claude Code/);
   assert.match(await run.run({ provider: 'codex', prompt: 'review', mode: 'read', cwd: 'sub' }, { grant }), /done[\s\S]*Codex CLI, sessionId s1/);
   assert.deepStrictEqual([calls[0].provider, calls[0].readOnly, calls[0].cwd], ['codex', true, fs.realpathSync(path.join(base, 'sub'))]);
+  assert.deepStrictEqual(calls[0].parent, { sessionId: 'parent-1', runId: 'run-9' }); // whose subchat the delegate's session is
   await assert.rejects(() => run.run({ provider: 'codex', prompt: 'x', cwd: os.tmpdir() }, { grant }), /session folder/);
   await assert.rejects(() => run.run({ provider: 'codex', prompt: 'x', cwd: '..' }, { grant }), /session folder/);
   await assert.rejects(() => run.run({ provider: '../x', prompt: 'x' }, { grant }), /provider id/);

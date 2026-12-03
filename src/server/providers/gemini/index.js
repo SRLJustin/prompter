@@ -80,7 +80,6 @@ module.exports = {
       assistantName: 'Gemini',
       cliName: 'gemini',
       kind: 'cli',
-      confirmed: false,
       vendor: 'Google',
       description: 'Runs your own gemini CLI, signed in with your Google account or a Gemini API key.',
       capabilities: {
@@ -105,6 +104,7 @@ module.exports = {
       findSession: id => sessions.findSession(id),
       sessionMeta: h => sessions.sessionMeta(h),
       transcript: h => sessions.transcript(h),
+      sessionUsage: h => sessions.sessionUsage(h),
       trashSession: h => sessions.trashSession(h),
       restoreSession: (id, from, to) => sessions.restoreSession(id, from, to),
       sessionFile: h => h,

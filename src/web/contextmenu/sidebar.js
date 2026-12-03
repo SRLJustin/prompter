@@ -65,6 +65,7 @@
   function sessionItems(s) {
     const isCur = s.id === S.current, running = chatRun(s), unread = isUnread(s);
     const termBusyHint = running ? 'Replying in chat' : '';
+    // Sections: open it; where it sits in the list; the chat itself; its folder and copies; delete.
     return [
       { type: 'header', label: CMA.short(s.title, 40), sub: s.cwd ? tilde(s.cwd) : '' },
       { id: 'open', label: 'Open', icon: 'open', accel: 'Enter', visible: !isCur, run: () => openChat(s.id) },
@@ -75,26 +76,30 @@
       { id: 'fav', label: s.pinned ? 'Remove from favourites' : 'Add to favourites', icon: 'star', visible: !s.archived, run: () => setPin([s.id], !s.pinned) },
       { id: 'pin', label: s.top ? 'Unpin' : 'Pin to top of folder', icon: 'pin', accel: 'Mod+Shift+P', visible: !s.archived && !s.pinned, run: () => setTop([s.id], !s.top) },
       { id: 'idle', label: 'Mark inactive', icon: 'sleep', visible: !s.running && groupKeyOf(s) === '__active', run: () => { setInactive(s.id, true); toast('Marked inactive', { undo: () => setInactive(s.id, false) }); } },
-      { id: 'rename', label: 'Rename...', icon: 'rename', accel: 'F2', visible: caps().rename !== false, run: () => { S.renaming = s.id; renderList(); } },
       { id: 'unread', label: unread ? 'Mark as read' : 'Mark as unread', icon: 'dot', accel: 'Mod+Shift+U', visible: !isCur, run: () => toggleUnread(s) },
       { id: 'archive', label: s.archived ? 'Unarchive' : 'Archive', icon: 'archive', accel: 'Mod+Shift+A', run: () => setArchived([s.id], !s.archived) },
       CM.sep(),
+      { id: 'rename', label: 'Rename...', icon: 'rename', accel: 'F2', visible: caps().rename !== false, run: () => { S.renaming = s.id; renderList(); } },
       { id: 'fork', label: 'Fork session', icon: 'plus', visible: !!caps().fork, enabled: !s.running, hint: 'Session is busy', run: () => CMA.fork(s.id, null) },
-      { id: 'newhere', label: 'New session in this folder', icon: 'plus', visible: realFolder(s.cwd), run: () => newChat(s.cwd) },
-      { id: 'openfolder', label: 'Open folder', icon: 'folder', visible: realFolder(s.cwd), run: () => postJSON(`/api/session/${s.id}/open-folder`) },
       { id: 'export', label: 'Export transcript', icon: 'file', visible: !!caps().export, submenu: [
         { id: 'md', label: 'Markdown (.md)...', run: () => CMA.exportSession(s.id, 'md') },
         { id: 'jsonl', label: 'JSON lines (.jsonl, raw)...', run: () => CMA.exportSession(s.id, 'jsonl') },
       ] },
-      { id: 'copy', label: 'Copy', icon: 'copy', submenu: [
-        { id: 'title', label: 'Copy title', run: () => copyText(s.title, 'title') },
-        { id: 'id', label: 'Copy session ID', run: () => copyText(s.id, 'session ID') },
-        { id: 'resume', label: 'Copy resume command', run: () => copyText(resumeCommand(s.cwd, s.id), 'resume command') },
-        { id: 'path', label: 'Copy folder path', visible: !!s.cwd, run: () => copyText(s.cwd, 'path') },
-        { id: 'tpath', label: 'Copy transcript path', electronOnly: true, run: async () => copyText((await getJSON(`/api/session/${s.id}/file`)).path, 'path') },
-      ] },
       CM.sep(),
-      { id: 'showfile', label: 'Show transcript file', icon: 'folder', electronOnly: true, run: () => revealTranscript(s.id) },
+      { id: 'folder', label: 'Folder', icon: 'folder', visible: realFolder(s.cwd), submenu: [
+        { id: 'newhere', label: 'New session here', icon: 'plus', run: () => newChat(s.cwd) },
+        { id: 'openfolder', label: 'Open folder', icon: 'folder', run: () => postJSON(`/api/session/${s.id}/open-folder`) },
+        { id: 'path', label: 'Copy folder path', icon: 'copy', run: () => copyText(s.cwd, 'path') },
+      ] },
+      { id: 'copy', label: 'Copy', icon: 'copy', submenu: [
+        { id: 'title', label: 'Title', run: () => copyText(s.title, 'title') },
+        { id: 'id', label: 'Session ID', run: () => copyText(s.id, 'session ID') },
+        { id: 'resume', label: 'Resume command', run: () => copyText(resumeCommand(s.cwd, s.id), 'resume command') },
+        { id: 'path', label: 'Folder path', visible: !!s.cwd && !realFolder(s.cwd), run: () => copyText(s.cwd, 'path') },
+        { id: 'tpath', label: 'Transcript path', electronOnly: true, run: async () => copyText((await getJSON(`/api/session/${s.id}/file`)).path, 'path') },
+      ] },
+      { id: 'showfile', label: 'Show transcript file', icon: 'file', electronOnly: true, run: () => revealTranscript(s.id) },
+      CM.sep(),
       { id: 'trash', label: 'Delete...', icon: 'trash', accel: 'Delete', danger: true, visible: caps().trash !== false, enabled: !s.running, hint: 'Session is busy', confirm: trashConfirm([s.id]), run: () => trash([s.id]) },
     ];
   }
@@ -200,7 +205,7 @@
     build: ctx => {
       const key = ctx.el.dataset.showall, g = ctx.el.closest('.group');
       return [
-        { id: 'showall', label: ctx.el.textContent.replace(/more$/, 'more').trim(), run: () => { S.showAllGroups.add(key); renderList(); } },
+        { id: 'showall', label: ctx.el.textContent.trim(), run: () => { if (S.showAllGroups.has(key)) S.showAllGroups.delete(key); else S.showAllGroups.add(key); renderList(); } },
         { id: 'collapse', label: 'Collapse group', run: () => toggleGroup(g) },
       ];
     },

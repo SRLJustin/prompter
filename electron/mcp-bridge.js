@@ -23,12 +23,14 @@ function createMcpBridge({ getPane }) {
     if (!p) throw new Error('The Prompter window is not open.');
     return p;
   }
-  function resolveTab(p, tabId) {
+  // The tabs an agent works with are those of its own chat (browserPane.js): `sc`.
+  const scopeOf = (p, a) => (typeof a.scope === 'string' ? a.scope : p.scope());
+  function resolveTab(p, tabId, sc) {
     if (tabId != null) {
-      if (typeof tabId !== 'string' || !UUID_RE.test(tabId) || !p.tabContents(tabId)) throw new Error(`No browser tab with id ${tabId}; use browser_tabs to list them.`);
+      if (typeof tabId !== 'string' || !UUID_RE.test(tabId) || !p.tabContents(tabId) || p.tabScope(tabId) !== sc) throw new Error(`No browser tab with id ${tabId}; use browser_tabs to list them.`);
       return tabId;
     }
-    const id = p.activeId();
+    const id = p.activeId(sc);
     if (!id) throw new Error('No browser tab is open; use browser_open first.');
     return id;
   }
@@ -53,25 +55,25 @@ function createMcpBridge({ getPane }) {
   }
 
   async function browser(op, a = {}) {
-    const p = pane();
+    const p = pane(), sc = scopeOf(p, a);
     switch (op) {
       case 'tabs': {
-        const s = p.handle('list');
+        const s = p.snapshot(sc);
         return { activeId: s.activeId, tabs: s.tabs.map(t => ({ id: t.id, url: t.url, title: t.title, loading: t.loading, active: t.id === s.activeId })) };
       }
       case 'open': {
-        const id = p.open(String(a.url)); // validates http(s) and refuses Prompter's own address
+        const id = p.open(String(a.url), { scope: sc }); // validates http(s) and refuses Prompter's own address
         return settle(p, id);
       }
       case 'navigate': {
-        if (a.tabId == null && !p.activeId()) return settle(p, p.open(String(a.url)));
-        const id = resolveTab(p, a.tabId);
+        if (a.tabId == null && !p.activeId(sc)) return settle(p, p.open(String(a.url), { scope: sc }));
+        const id = resolveTab(p, a.tabId, sc);
         p.reveal(id);
         p.handle('navigate', id, String(a.url));
         return settle(p, id);
       }
       case 'back': case 'forward': case 'reload': {
-        const id = resolveTab(p, a.tabId);
+        const id = resolveTab(p, a.tabId, sc);
         const wc = p.tabContents(id);
         p.reveal(id);
         if (op === 'back' && !wc.navigationHistory.canGoBack()) throw new Error('This tab has no previous page.');
@@ -80,7 +82,7 @@ function createMcpBridge({ getPane }) {
         return settle(p, id);
       }
       case 'read': {
-        const id = resolveTab(p, a.tabId);
+        const id = resolveTab(p, a.tabId, sc);
         p.reveal(id);
         const meta = await settle(p, id);
         const wc = p.tabContents(id);
@@ -93,11 +95,12 @@ function createMcpBridge({ getPane }) {
         return { ...meta, title: (r && r.title) || meta.title, text, length, truncated: length > max };
       }
       case 'screenshot': {
-        const id = resolveTab(p, a.tabId);
+        const id = resolveTab(p, a.tabId, sc);
         p.reveal(id);
         const meta = await settle(p, id);
-        if (!(await shown(p, id))) throw new Error('The browser pane is hidden (a dialog may be open over it); try again.');
-        let img = await p.tabContents(id).capturePage();
+        // The open chat's own tab is given a moment to show; any other is captured behind the scenes.
+        if (p.tabScope(id) === p.scope() && p.isOpen()) await shown(p, id);
+        let img = await p.capture(id);
         if (!img || img.isEmpty()) throw new Error('The page could not be captured (it may not have painted yet); try again.');
         const size = img.getSize();
         if (size.width > MAX_SHOT_WIDTH) img = img.resize({ width: MAX_SHOT_WIDTH, quality: 'good' });

@@ -86,6 +86,27 @@ async function streamChat({ baseUrl, apiKey, body, signal, onDelta = () => {}, e
 }
 
 /** Model ids the endpoint offers (GET <baseUrl>/models). */
+// A model's prices when the service's model list states them, in USD per million tokens under
+// the names the CLI's own price table uses: Venice (model_spec.pricing, per million) and
+// OpenRouter (pricing, per token, as strings). Null when the list has none.
+function pricingOf(m) {
+  const num = v => { const n = v == null || v === '' ? NaN : Number(v && typeof v === 'object' ? v.usd : v); return Number.isFinite(n) && n >= 0 ? n : null; };
+  const vp = m.model_spec && m.model_spec.pricing;
+  if (vp && num(vp.input) != null && num(vp.output) != null) return { inputTokens: num(vp.input), outputTokens: num(vp.output), promptCacheReadTokens: num(vp.cache_input), promptCacheWriteTokens: num(vp.cache_write) };
+  const op = m.pricing, perM = v => (num(v) == null ? null : num(v) * 1e6);
+  if (op && typeof op === 'object' && num(op.prompt) != null && num(op.completion) != null) return { inputTokens: perM(op.prompt), outputTokens: perM(op.completion), promptCacheReadTokens: perM(op.input_cache_read), promptCacheWriteTokens: perM(op.input_cache_write) };
+  return null;
+}
+/**
+ * What one reply cost in USD: its token counts (normalizeUsage) at `price`. Null without either.
+ * Cached input the service has no price for counts as plain input.
+ */
+function replyUsd(usage, price) {
+  if (!usage || !price || !(price.inputTokens >= 0) || !(price.outputTokens >= 0)) return null;
+  const read = price.promptCacheReadTokens != null ? price.promptCacheReadTokens : price.inputTokens;
+  return ((usage.input_tokens || 0) * price.inputTokens + (usage.cache_read_input_tokens || 0) * read + (usage.output_tokens || 0) * price.outputTokens) / 1e6;
+}
+
 async function listModels({ baseUrl, apiKey, timeoutMs = 8000, extraHeaders = null }) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
@@ -97,7 +118,19 @@ async function listModels({ baseUrl, apiKey, timeoutMs = 8000, extraHeaders = nu
     if (!res.ok) throw Object.assign(new Error(errorText(res.status, text)), { status: res.status });
     let j; try { j = JSON.parse(text); } catch { throw new Error('the endpoint did not answer with JSON'); }
     const list = Array.isArray(j) ? j : Array.isArray(j.data) ? j.data : Array.isArray(j.models) ? j.models : [];
-    return list.map(m => (typeof m === 'string' ? { id: m } : { id: m.id || m.name || m.model, contextWindow: m.context_length || m.context_window || null, created: m.created || null, name: m.name && m.name !== m.id ? m.name : null })).filter(m => typeof m.id === 'string' && m.id);
+    return list.map(m => (typeof m === 'string' ? { id: m } : { id: m.id || m.name || m.model, contextWindow: m.context_length || m.context_window || null, created: m.created || null, name: m.name && m.name !== m.id ? m.name : null, pricing: pricingOf(m) })).filter(m => typeof m.id === 'string' && m.id);
+  } finally { clearTimeout(timer); }
+}
+
+/** GET <url> with the key, as JSON. For the few account endpoints a service has beside chat (its balance). */
+async function getJson({ url, apiKey, timeoutMs = 8000, extraHeaders = null }) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { headers: headers(apiKey, extraHeaders), signal: ctl.signal });
+    const text = await res.text();
+    if (!res.ok) throw Object.assign(new Error(errorText(res.status, text)), { status: res.status });
+    return JSON.parse(text);
   } finally { clearTimeout(timer); }
 }
 
@@ -108,4 +141,4 @@ function normalizeUsage(u) {
   return { input_tokens: Math.max(0, (u.prompt_tokens || 0) - cached), cache_read_input_tokens: cached, output_tokens: u.completion_tokens || 0 };
 }
 
-module.exports = { streamChat, listModels, normalizeUsage, errorText };
+module.exports = { streamChat, listModels, getJson, normalizeUsage, errorText, pricingOf, replyUsd };

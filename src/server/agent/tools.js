@@ -5,10 +5,15 @@
 //
 // Every argument comes from a model. What a tool may do depends on the session's permission mode:
 //   plan               read only (Read, Glob, Grep, LS)
-//   acceptEdits        also Write / Edit, inside the session folder (and attached folders) only
-//   bypassPermissions  also Bash, and files anywhere
-// A turn is one process with nobody to ask, so a tool the mode doesn't allow is refused with a
-// message the model can pass on, the way the CLIs do in their non-interactive modes.
+//   acceptEdits        also Write / Edit, inside the session folder (and attached folders) only,
+//                      and Bash, started in the session folder
+//   bypassPermissions  also Write / Edit anywhere
+// The folder rule confines the file tools, not the shell: a command runs as the user and can
+// reach whatever the user can. A turn started for another agent (agent_run) gets no shell.
+// A call the mode doesn't allow is refused with a message the model can pass on. Most refusals
+// are `askable`: the turn (./turn.js) puts the call to the user when it has a way to ask, and
+// runs it once with `approved` when they allow it. What no approval opens: Prompter's own data,
+// and a shell for a turn another agent started.
 
 const fs = require('fs');
 const os = require('os');
@@ -21,7 +26,7 @@ const MAX_READ_BYTES = 2 * 1024 * 1024;
 const MAX_OUT = 30000;
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.hg', '.svn', 'dist', 'out', 'build', 'target', '.venv', 'venv', '__pycache__', '.next', '.cache']);
 
-class Refused extends Error {}
+class Refused extends Error { constructor(msg, askable = false) { super(msg); this.askable = askable; } }
 
 const obj = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
 const DEFS = [
@@ -88,9 +93,10 @@ function walk(root, { max = 20000 } = {}) {
  * @param {string} o.mode           plan | acceptEdits | bypassPermissions.
  * @param {string[]} [o.addDirs]    More folders edits are allowed in (pasted attachments).
  * @param {AbortSignal} [o.signal]  Stops a running command.
- * @param {string[]} [o.deny]       Folders no tool may read or write (Prompter's data dir: keys, other sessions).
+ * @param {string[]} [o.deny]       Folders no file tool may read or write (Prompter's data dir: keys, other sessions).
+ * @param {boolean} [o.shell]       False: no Bash in any mode (a turn another agent started).
  */
-function createTools({ cwd, mode, addDirs = [], signal = null, deny = [] }) {
+function createTools({ cwd, mode, addDirs = [], signal = null, deny = [], shell = true }) {
   if (!MODES.includes(mode)) mode = 'acceptEdits';
   const full = mode === 'bypassPermissions';
   const roots = [cwd, ...addDirs].map(d => { try { return fs.realpathSync(d); } catch { return null; } }).filter(Boolean);
@@ -107,11 +113,13 @@ function createTools({ cwd, mode, addDirs = [], signal = null, deny = [] }) {
   const deniedUnder = root => { let r = root; try { r = fs.realpathSync(root); } catch {} return denied.filter(d => d !== r && isInside(d, r)).map(d => path.relative(r, d).split(path.sep).join('/')); };
   const str = (a, k, max = 2e6) => { const v = a[k]; if (typeof v !== 'string' || !v) throw new Error(`${k} is required (a string)`); if (v.length > max) throw new Error(`${k} is too long`); if (v.includes('\0')) throw new Error(`${k} must not contain NUL characters`); return v; };
 
-  function writable(p) {
-    if (mode === 'plan') throw new Refused(`This session is in ${MODE_NAME.plan} mode, so files can't be changed. Describe the change instead; the user can switch the mode to "${MODE_NAME.acceptEdits}".`);
+  // `approved`: the user allowed this one call, whatever the mode.
+  function writable(p, approved) {
     const real = realTarget(p);
-    if (!full && /(^|[\\/])\.git([\\/]|$)/.test(path.relative(cwd, real))) throw new Refused(`${p} is inside .git, which can make git run commands. Changing it needs the "${MODE_NAME.bypassPermissions}" mode.`);
-    if (!full && !roots.some(r => isInside(real, r))) throw new Refused(`${p} is outside the session folder (${cwd}). In "${MODE_NAME.acceptEdits}" mode only files inside it can be changed; the user can switch the mode to "${MODE_NAME.bypassPermissions}".`);
+    if (approved || full) return real;
+    if (mode === 'plan') throw new Refused(`This session is in ${MODE_NAME.plan} mode, so files can't be changed. Describe the change instead; the user can switch the mode to "${MODE_NAME.acceptEdits}".`, true);
+    if (/(^|[\\/])\.git([\\/]|$)/.test(path.relative(cwd, real))) throw new Refused(`${p} is inside .git, which can make git run commands. Changing it needs the "${MODE_NAME.bypassPermissions}" mode.`, true);
+    if (!roots.some(r => isInside(real, r))) throw new Refused(`${p} is outside the session folder (${cwd}). In "${MODE_NAME.acceptEdits}" mode only files inside it can be changed; the user can switch the mode to "${MODE_NAME.bypassPermissions}".`, true);
     return real;
   }
 
@@ -167,16 +175,16 @@ function createTools({ cwd, mode, addDirs = [], signal = null, deny = [] }) {
       }
       return out.length ? out.join('\n') + (out.length >= 300 ? '\n... (more matches; narrow the search)' : '') : 'No matches.';
     },
-    Write(a) {
-      const p = writable(abs(str(a, 'file_path', 4096)));
+    Write(a, approved) {
+      const p = writable(abs(str(a, 'file_path', 4096)), approved);
       if (typeof a.content !== 'string') throw new Error('content is required (a string)');
       const existed = fs.existsSync(p);
       fs.mkdirSync(path.dirname(p), { recursive: true });
       fs.writeFileSync(p, a.content);
       return `${existed ? 'Replaced' : 'Created'} ${p} (${a.content.split('\n').length} lines)`;
     },
-    Edit(a) {
-      const p = writable(abs(str(a, 'file_path', 4096)));
+    Edit(a, approved) {
+      const p = writable(abs(str(a, 'file_path', 4096)), approved);
       if (typeof a.old_string !== 'string' || typeof a.new_string !== 'string') throw new Error('old_string and new_string are required (strings)');
       if (a.old_string === a.new_string) throw new Error('old_string and new_string are the same');
       if (a.old_string === '') {
@@ -191,8 +199,9 @@ function createTools({ cwd, mode, addDirs = [], signal = null, deny = [] }) {
       fs.writeFileSync(p, a.replace_all ? text.split(a.old_string).join(a.new_string) : text.replace(a.old_string, () => a.new_string));
       return `Edited ${p} (${n} replacement${n > 1 ? 's' : ''})`;
     },
-    Bash(a) {
-      if (!full) throw new Refused(`Shell commands need the "${MODE_NAME.bypassPermissions}" permission mode; this session is in "${MODE_NAME[mode]}". Tell the user which command you wanted to run (they can run it in the terminal pane) or ask them to switch the mode.`);
+    Bash(a, approved) {
+      if (!shell) throw new Refused('Shell commands are not available to an agent another agent started. Say in your answer which command you wanted to run.');
+      if (mode === 'plan' && !approved) throw new Refused(`Shell commands need the "${MODE_NAME.acceptEdits}" permission mode; this session is in "${MODE_NAME.plan}". Tell the user which command you wanted to run (they can run it in the terminal pane) or ask them to switch the mode.`, true);
       const command = str(a, 'command', 100000);
       const secs = Math.min(Math.max(1, Number.isInteger(a.timeout) ? a.timeout : 120), 600);
       return runShell(command, secs);
@@ -267,16 +276,19 @@ function createTools({ cwd, mode, addDirs = [], signal = null, deny = [] }) {
   // call was refused and can tell the user instead of working around it.
   const specs = () => DEFS.map(d => ({ type: 'function', function: { name: d.name, description: d.description, parameters: d.parameters } }));
 
-  /** Run one tool call. Never throws: { text, isError }. */
-  async function run(name, args) {
+  /**
+   * Run one tool call. Never throws: { text, isError }, with `askable: true` when the mode refused
+   * a call the user could allow. `approved`: they did, so the mode's limits don't apply to it.
+   */
+  async function run(name, args, { approved = false } = {}) {
     const fn = Object.hasOwn(impl, name) ? impl[name] : null;
     if (!fn) return { text: `Unknown tool ${name}`, isError: true };
     try {
-      const r = await fn(args && typeof args === 'object' ? args : {});
+      const r = await fn(args && typeof args === 'object' ? args : {}, approved);
       return typeof r === 'string' ? { text: r, isError: false } : r;
     } catch (e) {
       const msg = e instanceof Refused ? e.message : e.code === 'ENOENT' ? `No such file or folder: ${e.path || ''}`.trim() : String(e.message || e);
-      return { text: msg, isError: true };
+      return { text: msg, isError: true, ...(e instanceof Refused && e.askable ? { askable: true } : {}) };
     }
   }
 

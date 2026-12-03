@@ -68,6 +68,7 @@ async function start(o = {}) {
   const matchesAppToken = t => { const b = Buffer.from(String(t)); return b.length === appTokenBuf.length && crypto.timingSafeEqual(b, appTokenBuf); };
   let route = null;
   const mcp = createMcp({
+    grantsFile: dataDir ? path.join(dataDir, 'run', 'mcp-grants.json') : null,
     agents: () => (route ? route.agents : null), permissions: () => runs, wakes: () => (route ? route.wakes : null),
     matchesAppToken, hooks: () => platformHooks, terms, git, prefs: () => store.state.prefs,
     startShell: cwd => startShell(cwd, { cols: 120, rows: 30 }), app: { name: 'Prompter', version: pkg.version },

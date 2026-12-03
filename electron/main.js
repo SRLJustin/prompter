@@ -337,6 +337,25 @@ function applyAppearance(a) {
 }
 function windowBackground() { return applyAppearance(appearance); }
 
+// How long a start took, step by step (ms since the process began), in <data dir>/startup.json:
+// for finding out what a slow start is spent on.
+const startup = { at: Date.now(), main: {}, page: null };
+const began = Date.now() - Math.round(process.uptime() * 1000);
+function mark(name) { startup.main[name] = Date.now() - began; }
+// Stalls of this process in the first 15 seconds ([ms since the process began, length]): while it
+// is stalled, nothing the window asks for is answered, so a click does nothing.
+startup.stalls = [];
+{
+  let last = Date.now();
+  const t = setInterval(() => {
+    const now = Date.now(), lag = now - last - 20;
+    if (lag > 40 && startup.stalls.length < 60) startup.stalls.push([last - began, lag]);
+    last = now;
+    if (now - began > 15000) clearInterval(t);
+  }, 20);
+  t.unref();
+}
+function writeStartup() { try { fs.writeFileSync(path.join(app.getPath('userData'), 'startup.json'), JSON.stringify(startup, null, 1)); } catch {} }
 function createWindow(state) {
   const bounds = state.windowBounds({ width: 1320, height: 860 });
   win = new BrowserWindow({
@@ -376,7 +395,10 @@ function createWindow(state) {
   // the old page's streams. Nothing is closed when a navigation merely starts: one that is then
   // refused (will-navigate above, a dropped file) would leave the page running without them.
   wc.once('destroyed', () => closeStreams(wc));
-  win.once('ready-to-show', () => { const ic = windowIcon(); if (ic) win.setIcon(ic); win.show(); });
+  win.once('ready-to-show', () => { const ic = windowIcon(); if (ic) win.setIcon(ic); win.show(); mark('shown'); });
+  wc.once('did-finish-load', () => mark('pageLoaded'));
+  // The page reports its own marks once it has settled (src/web/app.js: init).
+  wc.on('console-message', d => { const m = /^\[startup\] (\{.*\})$/.exec(String(d.message || '')); if (m) { try { startup.page = JSON.parse(m[1]); } catch {} writeStartup(); } });
   // The window (taskbar, dock, alt-tab) is always "Prompter"; the page title is the session's.
   win.on('page-title-updated', e => e.preventDefault());
   win.on('closed', () => { if (pane) pane.destroy(); pane = null; win = null; });
@@ -567,11 +589,13 @@ function main() {
   registerShutdown();
 
   app.whenReady().then(async () => {
+    mark('ready');
     if (!SMOKE) registerLinuxDesktopEntry();
     await importLoginPath().catch(() => false);
+    mark('loginPath');
     const state = createDesktopState(app.getPath('userData'));
     registerAppProtocol();
-    try { core = await startCore(); }
+    try { core = await startCore(); mark('core'); }
     catch (e) {
       dialog.showErrorBox('Prompter could not start', String((e && e.stack) || e));
       app.exit(1);
@@ -590,6 +614,7 @@ function main() {
       // The page runs the check so its result shows as a toast / banner like a Settings check.
       checkForUpdates: () => send('prompter:command', 'check-updates'),
     }));
+    mark('beforeWindow');
     createWindow(state);
     app.on('activate', () => { if (!win) createWindow(state); });
     if (!SMOKE) {

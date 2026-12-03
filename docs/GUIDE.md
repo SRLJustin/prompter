@@ -52,6 +52,10 @@ an **Install** button there (see [Installing tools](#installing-tools)).
 - **Plan usage limits in percent**: the 5-hour and weekly limits of your
   Claude plan as bars in the sidebar, and on subscription plans the share of
   your limit each conversation used.
+- **Lifetime usage**: spend at API prices, tokens, replies, turns and working
+  time since you started using Prompter, per day, model and provider, and the
+  plan percent used over all windows. Open it with the Stats button next to
+  Settings, at the bottom of the sidebar. Kept as counters in `stats.json` in the data folder.
 - **Sessions sidebar**: every Claude Code session from `~/.claude/projects`,
   grouped by folder, with pinned and archived groups, search, drag to reorder,
   rename, export and delete (to a trash folder you can restore from).
@@ -82,9 +86,22 @@ an **Install** button there (see [Installing tools](#installing-tools)).
   the card to the folder's `.claude/settings.local.json`) and **Deny**, with
   an optional reason for the model. The turn waits for your answer; a session
   that is not in view gets a toast and a dot in the sidebar. Needs Built-in
-  tools on (the default).
+  tools on (the default). API and local models ask the same way for what
+  their mode does not allow (a command or an edit in Read only, a file
+  outside the session folder in Edit files); their **Always allow** lasts for
+  the session.
 - **Context and cache**: a context usage ring, and a warning before a message
   would re-send the whole conversation because the prompt cache expired.
+- **Compaction**: when a conversation is compacted (the context filled up, or
+  `/compact`), the chat stays one conversation: a line marks the place and
+  says how much was dropped, and the summary the agent continues from is
+  folded under it. By default Prompter also compacts an idle Claude Code
+  session a random 2 to 5 minutes before its prompt cache expires, so taking
+  it up hours later sends a summary instead of the whole conversation at the
+  full price. It does so once per reply, only for sessions that had a turn
+  since Prompter started, with a one-hour cache and at least 40k tokens of
+  context. The agent then knows the summary, not every detail; turn it off
+  under **Settings, Compact before expiry**.
 - **Terminal pane** (Ctrl+J): tabs of your own shell in the session's folder.
 - **Browser pane** (Ctrl+Shift+B): open your local dev server next to the
   chat. Pages run sandboxed in their own profile.
@@ -123,27 +140,33 @@ slash commands. On macOS use Cmd.
 
 ## Instructions
 
-The **Instructions** button under the message box picks the system prompt a
-session runs with. It applies to the chat and the terminal view.
+**Instructions** in the model menu under the message box picks the system
+prompt a session runs with. It applies to the chat and the terminal view.
+New sessions run under the provider's own prompt with nothing added (for API
+and local models, which have none, the Prompter set). A choice made for a
+new session belongs to the model selected then: every later new session
+with that model starts with it, and other models keep theirs. The button
+under the message box names the choice only when it is not the plain one.
 
 ![The Instructions menu open under the message box](screenshot-instructions.png)
 
 - **Prompter's instruction sets**: system prompts that come with Prompter and
-  work the same under every provider. **Prompter** is the default for new
-  sessions: a provider-neutral set of working rules in the spirit of Claude
+  work the same under every provider. **Prompter** is a provider-neutral set
+  of working rules in the spirit of Claude
   Code's own (read before changing, stay in scope, check the work, ask before
   anything hard to undo, report plainly). The others are that set plus a
   working mode, or stand alone:
 
   | Set | For |
   | --- | --- |
-  | Prompter | Everyday coding work. The default. |
+  | Prompter | Everyday coding work. What API and local models run under by default. |
   | Autonomous | Handing a task over: it decides for itself and reports at the end. |
   | Collaborative | Staying in the loop: plans first, small steps, offers choices. |
   | Plan first | Investigating and writing a plan to follow; changes nothing. |
   | Code review | Reviewing changes for bugs and risks; edits only when asked. |
   | Debugging | Finding the cause with evidence, then the smallest fix. |
   | Explain as you go | Learning from the work: the why and the trade-offs. |
+  | Venice rules | The rules Venice adds for its own models (full answers, the prompt's language, no links it was not given), on any provider. |
   | Minimal | A few lines of rules, for small or local models. |
   | General assistant | Work that is not programming: writing, research, files. |
 
@@ -151,8 +174,10 @@ session runs with. It applies to the chat and the terminal view.
   platform, date and provider at the end.
 - **Session default** (an existing session): whatever the session started
   with.
-- **Claude Code default**, **Codex CLI default**, **Gemini CLI default**: the
-  CLI's own prompt, unchanged.
+- **Claude Code's own**, **Codex CLI's own**, **Gemini CLI's own**: the
+  CLI's own prompt, unchanged. The default. A set or a custom prompt replaces
+  it (Codex CLI keeps its base prompt and takes the text on top), so the
+  agent then works by other rules than the ones its CLI ships with.
 - **Claude Code CLI** and **Claude desktop app**: the exact system prompt the
   CLI recorded in your most recent session from that app. These show up once
   you have such a session. Click the eye icon to read the prompt, its blocks
@@ -177,17 +202,18 @@ cache (the cache warning says so before you send).
 ## Providers
 
 **Settings, Providers** lists where your models can come from. Claude Code is
-on by default; everything else is off until you turn it on, and is marked
-*unconfirmed* until someone has tested it properly.
+on by default; everything else is off until you turn it on. Open a provider's card to see
+what it needs, install or set that up, then turn it on.
 
-- **Agent CLIs** (Claude Code, Codex CLI, Gemini CLI): turn the provider on.
-  The card shows whether the CLI was found and whether you are signed in,
-  with an **Install** button when it is missing and **Sign in** and
+- **Agent CLIs** (Claude Code, Codex CLI, Gemini CLI): the card shows whether the CLI was found and whether you are signed in,
+  with an **Install** button when it is missing and, once it is on, **Sign in** and
   **Sign out** buttons that run the CLI's own commands in a terminal. Codex CLI is how a
   ChatGPT plan is used; Gemini signs in inside its own terminal view.
-- **APIs and local models** (OpenAI, DeepSeek, OpenRouter, Google AI Studio,
-  xAI, Mistral, Groq, Ollama, LM Studio): paste an API key, or name an
-  environment variable that holds it; local servers need none. **Test
+- **APIs and local models** (OpenAI, DeepSeek, OpenRouter, Venice, Google AI Studio,
+  xAI, Mistral, Groq, Ollama, LM Studio): paste an API key and choose **Save
+  key**, which also turns the provider on; there is nothing to install. Local
+  servers need no key. Under **More settings** you can name an environment
+  variable that holds the key instead; **Test
   connection** lists the models the endpoint offers. Change the base URL for
   a proxy or another host, and **Add an OpenAI-compatible endpoint** for
   anything else.
@@ -217,16 +243,26 @@ GitHub CLI and Node.js the same way.
 Prompter only starts the installer: it downloads nothing itself, and the list
 of commands is fixed in the app.
 
-With more than one provider on, the model menu under the message box has a
-**Provider** list for new sessions; a session keeps the provider it started
-with, and the sidebar tags sessions of the non-default ones. The menu then
-shows that provider's models and permission modes. **Use for new sessions**
+With more than one provider on, the model menu under the message box lists
+every provider's models in one list, under the provider's name: the one in
+use first, the others folded until you open them or search. Picking a model
+picks its provider with it. A session keeps the provider it started with
+(its conversation lives there), so picking another provider's model from a
+chat offers a new session in the same folder. The options and permission
+modes below the list are those of the provider in use. **Use for new sessions**
 on a card makes it the default.
 
 API and local providers run through Prompter's built-in agent. Its modes:
-**Read only** (reads and searches), **Edit files** (the default: also creates
-and edits files inside the session folder, no shell commands) and **Full
-access** (also runs shell commands and edits files anywhere, without asking).
+**Read only** (reads and searches, no shell), **Edit files** (the default:
+also creates and edits files inside the session folder and runs shell
+commands, without asking) and **Full access** (also edits files anywhere and
+can drive Prompter's window). What a mode does not allow is not simply
+refused: the agent's call shows as a permission card in the reply, and you
+allow it once, always for the session, or deny it (with Built-in tools off
+there is nothing to ask through, and it is refused). The folder limit of
+Edit files is on the agent's file tools, not on the shell: a command runs as
+you and can reach whatever you can, so use Read only when the agent should
+not run anything without asking.
 There is no terminal view, cost or plan-usage display for these. A model
 needs tool calling to act on files; without it, it can only chat. An
 `AGENTS.md` (or `CLAUDE.md`) in the folder is given to the model as project
@@ -235,7 +271,8 @@ instructions.
 **Agents of other providers.** With Built-in tools on, a session can hand a
 task to an agent of another provider when you ask ("have Codex review this
 change", "ask the local model") or when another model suits the task. The
-other agent works in the same folder, never with full access, and appears as
+other agent works in the same folder, never with full access and without a
+shell when it runs through the built-in agent, and appears as
 its own session in the sidebar so you can see what it did. It uses that
 provider's quota or credit. Turn this off under **Settings, Other providers'
 agents**.

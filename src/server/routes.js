@@ -23,6 +23,10 @@ const { checkBaseUrl } = require('./providers/config');
 const { createInstaller } = require('./install');
 const instructionSets = require('./instructions');
 const { createWakes } = require('./wakes');
+const { createAutoCompact } = require('./autocompact');
+const { createStats, sweep: sweepStats, usageFn } = require('./stats');
+const statsImport = require('./statsImport');
+const { createShellAgents } = require('./shellAgents');
 
 // Working folders from the UI must be absolute paths to existing directories (a relative path
 // would resolve against wherever Prompter happened to start).
@@ -87,33 +91,114 @@ function createRouter(ctx) {
   // the user turned it off. Returns the extras for buildTurn / buildTerminal and a revoke().
   // One chat turn from a send body (the UI's Send, or the next queued message): validated, built
   // and started. Returns { runId, args }; throws with .status for the HTTP answer.
-  async function startTurn(provider, body, { noMcp = false, noPin = false } = {}) {
+  async function startTurn(provider, body, { noMcp = false, askOnly = false, noPin = false, noShell = false, auto = false } = {}) {
     const fail = (status, msg) => Object.assign(new Error(msg), { status });
     if (body.sessionId && !validSessionId(body.sessionId)) throw fail(400, 'bad session id');
     if (!provider) throw fail(body.sessionId ? 404 : 400, body.sessionId ? 'session not found' : 'that provider is not turned on (Settings > Providers)');
     if (!body.text || typeof body.text !== 'string') throw fail(400, 'text required');
     if (body.sessionId && !provider.isValidSessionId(body.sessionId)) throw fail(400, 'bad session id');
     if (body.sessionId && activeBySession.has(body.sessionId)) throw fail(409, 'session busy (running or open in terminal)');
+    if (body.sessionId && shellAgents.running(body.sessionId)) throw fail(409, 'an agent started from a shell command is at work in this chat; wait for it to finish');
     if (body.cwd === '__nofolder' && !body.sessionId) body.cwd = makeScratch(scratchRoot);
     if (body.cwd && !isDir(body.cwd)) throw fail(400, `folder not found: ${body.cwd}`);
-    const g = noMcp ? { extras: {}, revoke() {} } : mcpGrant(provider, body.cwd, body.sessionId);
+    // askOnly (a delegated agent): of the built-in tools only the permission prompt, so what its
+    // mode would refuse is asked in its chat instead of failing; none where the provider's CLI
+    // cannot hand its prompts to a tool.
+    const canAsk = !!(provider.capabilities && provider.capabilities.permissionPrompts);
+    const g = noMcp || (askOnly && !canAsk) ? { extras: {}, revoke() {} } : mcpGrant(provider, body.cwd, body.sessionId, askOnly ? ['approve'] : null);
     const addDirs = attachDirsFor(dataDir, body.text); // pasted attachments the message refers to
     // A provider whose CLI can hand its permission prompts to a tool gets the built-in server's
     // approve tool: the turn asks in the chat instead of denying what would have prompted.
     const asks = !!(g.bind && provider.capabilities && provider.capabilities.permissionPrompts);
-    const extras = { ...g.extras, ...(asks ? { permissionPromptTool: g.approveTool } : {}), ...(addDirs.length ? { addDirs } : {}) };
+    const extras = { ...g.extras, ...(asks ? { permissionPromptTool: g.approveTool } : {}), ...(addDirs.length ? { addDirs } : {}), ...(noShell ? { noShell: true } : {}) };
     let spec; try { spec = await provider.buildTurn(body, extras); } catch (e) { g.revoke(); throw fail(400, e.message); }
     const runId = runs.start(provider, { sessionId: body.sessionId, cwd: body.cwd, noPin }, withRevoke(spec, g.revoke));
     if (asks) g.bind(runId); // the approve tool only works for this turn's own grant
     if (g.attach) g.attach(runId);
     rememberOpts(runId, body);
+    autoCompact.turnStarted(runId, provider, body, auto);
+    turnStart.set(runId, { at: Date.now(), providerId: provider.id });
     return { runId, args: spec.displayArgs, provider: provider.id };
   }
+  // Lifetime usage (./stats.js): a chat is counted when one of its turns ends, and a sweep picks
+  // up the chats from before tracking began or continued outside Prompter.
+  const stats = createStats({ dataDir });
+  const turnStart = new Map(); // runId -> { at, providerId }
+  function countTurn(ev) {
+    const t = turnStart.get(ev.runId);
+    turnStart.delete(ev.runId);
+    const p = t ? getProv(t.providerId) : sessionProv(ev.sessionId); // no start seen: a turn recovered after a restart
+    if (!p) return;
+    if (t) stats.turn(p.id, Date.now() - t.at);
+    const usage = usageFn(p); if (!usage) return;
+    try { const h = p.findSession(ev.sessionId), c = h && usage(h); if (c && c.byModel) stats.record(p.id, ev.sessionId, c.byModel, { byDay: c.byDay }); } catch {}
+  }
+  // Other user folders on this computer (./statsImport.js), read with the providers' own readers
+  // whether or not the provider is in use here. One sweep at a time; `other` is what the page shows.
+  const other = { homes: [], busy: false, done: 0, total: 0 };
+  const counting = { busy: false, done: 0, total: 0, what: '' }; // either sweep, for the page's progress bar
+  const otherReaders = {
+    claude: f => require('./providers/claude/costs').sessionCost(f),
+    codex: f => require('./providers/codex/sessions').sessionUsage(f),
+  };
+  async function sweepLocal() {
+    if (counting.busy) return;
+    Object.assign(counting, { busy: true, done: 0, total: 0, what: 'chats' });
+    try { await sweepStats(stats, enabledList, { progress: (d, t) => { counting.done = d; counting.total = t; } }); } catch {} finally { counting.busy = false; }
+  }
+  const claudePrices = () => { try { return require('./providers/claude/globalConfig').priceTable(); } catch { return {}; } };
+  async function sweepOther() {
+    if (other.busy) return;
+    if (store.state.prefs.statsOtherHomes === false) { other.homes = []; statsImport.dropHomes(stats, Object.keys(otherReaders)); return; }
+    other.busy = true; other.done = other.total = 0;
+    Object.assign(counting, { busy: true, done: 0, total: 0, what: 'other folders' });
+    try {
+      other.homes = statsImport.otherHomes();
+      const local = (pid, id) => { try { const p = getProv(pid); return !!(p && p.findSession(id)); } catch { return false; } };
+      await statsImport.sweepHomes({ stats, homes: other.homes, readers: otherReaders, local, progress: (d, t) => { other.done = counting.done = d; other.total = counting.total = t; } });
+    } catch {} finally { other.busy = false; counting.busy = false; }
+  }
+  if (dataDir) {
+    const run = () => sweepLocal().then(sweepOther);
+    setTimeout(run, 20e3).unref();
+    setInterval(run, 3600e3).unref();
+  }
+  // Idle sessions are compacted shortly before their prompt cache expires (./autocompact.js).
+  // The window follows the turn the way it follows a wake-up's.
+  const autoCompact = createAutoCompact({
+    enabled: () => store.state.prefs.autoCompact !== false,
+    provider: id => getProv(id),
+    busy: sid => activeBySession.has(sid) || queue.list(sid).length > 0 || !!shellAgents.running(sid),
+    start: (p, body) => startTurn(p, body, { auto: true }),
+    started: ev => { if (mcp && mcp.ui) mcp.ui.emit({ type: 'wake', sessionId: ev.sessionId, delivered: true, started: { runId: ev.runId, text: ev.text } }); },
+  });
+  autoCompact.start();
+  // Messages sent into a running turn (Send now, Send faster), by run: when the turn ends
+  // without having taken one up, it goes back to the front of the queue with its options.
+  const pushedByRun = new Map(); // runId -> [body]
+  const sendNowGraceMs = Number(ctx.sendNowGraceMs) >= 0 ? Number(ctx.sendNowGraceMs) : 6000;
+  function notePushed(runId, body) { const l = pushedByRun.get(runId) || []; l.push(body); pushedByRun.set(runId, l); }
+  function requeueUnsent(ev) {
+    const bodies = pushedByRun.get(ev.runId) || [];
+    pushedByRun.delete(ev.runId);
+    const back = [];
+    for (const text of ev.unsent || []) { const i = bodies.findIndex(b => b.text === text); if (i >= 0) back.push(bodies.splice(i, 1)[0]); }
+    // Added at the end, then moved to the front, last first, so they keep their order.
+    for (const item of back.map(b => queue.add(ev.sessionId, b)).reverse()) queue.front(ev.sessionId, item.id);
+  }
+  // When a turn of ours last ended in a session. A transcript written to after that, a short while
+  // ago, is being written by a process that is not ours (an agent started from a shell whose
+  // starter is gone, a CLI in a terminal): see the usage probe below.
+  const ownEnd = new Map();
+  const writtenElsewhere = (h, id) => {
+    if (typeof h !== 'string') return false;
+    try { const m = fs.statSync(h).mtimeMs; return Date.now() - m < 15 * 60e3 && m > (ownEnd.get(id) || 0) + 5000; } catch { return false; }
+  };
   const queue = createQueue({ startTurn: body => startTurn(turnProvider(body), body), file: dataDir ? path.join(dataDir, 'queue.json') : null });
   if (typeof runs.onEnd === 'function') {
-    runs.onEnd(({ sessionId, stopped }) => (stopped ? null : queue.drain(sessionId)));
+    runs.onEnd(ev => { if (ev.sessionId) ownEnd.set(ev.sessionId, Date.now()); try { requeueUnsent(ev); } catch {} autoCompact.turnEnded(ev); try { countTurn(ev); } catch {} if (mcp && mcp.revokeTurn) mcp.revokeTurn(ev.runId); return ev.stopped ? null : queue.drain(ev.sessionId); });
     // Turns left running (or finished) while Prompter was closed, then queues that can go on.
-    if (typeof runs.recover === 'function') setImmediate(() => { try { runs.recover(); } catch {} queue.resumeIdle(sid => !activeBySession.has(sid)); });
+    if (typeof runs.recover === 'function') setImmediate(() => { let found = []; try { found = runs.recover() || []; } catch {} if (mcp && mcp.keepTurns) mcp.keepTurns(found); queue.resumeIdle(sid => !activeBySession.has(sid)); });
   }
 
   // ---- wake-ups (src/server/wakes.js): a session's agent asks to be sent a message later
@@ -146,11 +231,11 @@ function createRouter(ctx) {
   };
   setImmediate(() => { try { wakes.restore(); } catch {} });
 
-  function mcpGrant(provider, cwd, sessionId) {
+  function mcpGrant(provider, cwd, sessionId, only = null) {
     if (!mcp || !provider.capabilities || !provider.capabilities.mcp || store.state.prefs.mcpServer === false) return { extras: {}, revoke() {} };
     // The socket failed to open (Settings says why): the session runs without the tools.
     let g;
-    try { g = mcp.grant({ cwd: cwd || os.homedir(), sessionId: sessionId || null, provider: provider.id }); }
+    try { g = mcp.grant({ cwd: cwd || os.homedir(), sessionId: sessionId || null, provider: provider.id, ...(only ? { only } : {}) }); }
     catch { return { extras: {}, revoke() {} }; }
     return { extras: { mcpServers: g.servers }, revoke: g.revoke, bind: g.bind, attach: g.attach, approveTool: g.approveTool };
   }
@@ -169,7 +254,7 @@ function createRouter(ctx) {
   // What the window needs to know about a provider to draw its controls.
   function providerInfo(p) {
     return {
-      id: p.id, displayName: p.displayName, assistantName: p.assistantName, cliName: p.cliName || null, kind: p.kind || 'cli', confirmed: p.confirmed === true || (p.confirmed == null && p.id === 'claude'),
+      id: p.id, displayName: p.displayName, assistantName: p.assistantName, cliName: p.cliName || null, kind: p.kind || 'cli',
       custom: !!p.custom, vendor: p.vendor || null, description: p.description || '', capabilities: p.capabilities || {}, paths: p.paths ? p.paths() : {},
       permissionModes: p.permissionModes || null, defaultPermissionMode: p.defaultPermissionMode || null, efforts: p.efforts || null,
     };
@@ -212,6 +297,36 @@ function createRouter(ctx) {
   const MAX_DELEGATED = 3;
   let delegated = 0;
   const delegatedSessions = new Map(); // session id -> folder: only these can be continued with agent_run
+  // A delegate's session is a subchat of the session whose agent started it: state.subchats[child]
+  // = { parent, provider, prompt, at }. While its first turn runs the child's id may not be known
+  // yet, so the running ones are kept by run id too.
+  const delegatedRuns = new Map(); // delegate's run id -> { parentOf: () => session id|null, provider, prompt, at }
+  const subchatMap = () => { const st = store.state; if (!st.subchats || typeof st.subchats !== 'object' || Array.isArray(st.subchats)) st.subchats = {}; return st.subchats; };
+  function noteSubchat(child, parent, d) {
+    if (!child || !parent || child === parent) return;
+    const m = subchatMap();
+    if (m[child] && m[child].parent === parent) return;
+    m[child] = { parent, provider: d.provider, prompt: d.prompt, at: d.at };
+    const ids = Object.keys(m);
+    if (ids.length > 2000) for (const id of ids.sort((a, b) => (m[a].at || 0) - (m[b].at || 0)).slice(0, ids.length - 2000)) delete m[id];
+    store.save();
+  }
+  /** The parent session of a subchat, or null: recorded, or its first turn is running right now. */
+  function parentOfSession(id, runId) {
+    const d = runId && delegatedRuns.get(runId);
+    if (d) noteSubchat(id, d.parentOf(), d);
+    const rec = subchatMap()[id];
+    return rec ? rec.parent : null;
+  }
+  // Agents a turn started from its shell (`claude -p ...` in a command) are picked up from the
+  // process table and shown as subchats of the turn's chat, running until their process ends.
+  const shellAgents = createShellAgents({
+    turns: () => (typeof runs.active === 'function' ? runs.active() : []),
+    providers: enabledList,
+    note: (child, parent, info) => noteSubchat(child, parent, info),
+    file: dataDir ? path.join(dataDir, 'shell-agents.json') : null,
+  });
+  if (dataDir) { shellAgents.start(); setTimeout(() => { shellAgents.tick().catch(() => {}); }, 300).unref(); }
   const agents = {
     enabled: () => store.state.prefs.agentDelegation !== false,
     async list() {
@@ -219,12 +334,12 @@ function createRouter(ctx) {
       for (const p of enabledList()) {
         let models = [], def = null;
         if (p.listModels) { try { const l = await p.listModels({}); models = (l.models || []).map(m => m.id); def = l.settingsModel || (l.defaultModel && l.defaultModel.resolvedModel) || null; } catch {} }
-        out.push({ id: p.id, name: p.displayName, kind: p.kind || 'cli', confirmed: providerInfo(p).confirmed, defaultModel: def, models: models.slice(0, 40), moreModels: Math.max(0, models.length - 40) });
+        out.push({ id: p.id, name: p.displayName, kind: p.kind || 'cli', defaultModel: def, models: models.slice(0, 40), moreModels: Math.max(0, models.length - 40) });
       }
       return out;
     },
     /** Run one turn on another provider and wait for it: { text, isError, sessionId, provider }. */
-    async run({ provider: pid, prompt, model = null, cwd, sessionId = null, readOnly = false }) {
+    async run({ provider: pid, prompt, model = null, cwd, sessionId = null, readOnly = false, parent = null }) {
       if (!agents.enabled()) throw new Error('Handing work to other providers is turned off in Settings.');
       const p = getProv(String(pid || ''));
       if (!p) throw new Error(`No provider "${String(pid).slice(0, 40)}" is turned on. Use agents_list to see the ones that are.`);
@@ -232,13 +347,17 @@ function createRouter(ctx) {
       if (model && p.isValidModel && !p.isValidModel(model)) throw new Error('bad model id');
       if (delegated >= MAX_DELEGATED) throw new Error(`${MAX_DELEGATED} delegated agents are running already; wait for one to finish.`);
       delegated++;
+      let runId = null;
       try {
         const body = { text: prompt, cwd, ...(sessionId ? { sessionId } : {}), ...(model ? { model } : {}), permissionMode: readOnly ? 'plan' : (p.defaultPermissionMode || 'acceptEdits') };
-        // A new delegate works under the default instruction set, like a new session of the user's.
-        if (!sessionId && p.capabilities && p.capabilities.instructionSets) body.instructions = { mode: 'set', id: instructionSets.DEFAULT_SET };
-        // No built-in tools for the delegate, so it can't delegate further; and it doesn't pin itself.
-        const { runId } = await startTurn(p, body, { noMcp: true, noPin: true });
+        // Of the built-in tools the delegate gets only the permission prompt (it can ask the user,
+        // in its own chat, for what its mode refuses), so it can't delegate further; and it doesn't pin itself.
+        // No shell either (the built-in agent's edit mode has one): the caller may not have one itself.
+        ({ runId } = await startTurn(p, body, { askOnly: true, noPin: true, noShell: true }));
+        const sub = { parentOf: () => (parent && (parent.sessionId || (parent.runId && runs.sessionOf && runs.sessionOf(parent.runId)))) || null, provider: p.id, prompt: String(prompt).slice(0, 200), at: Date.now() };
+        delegatedRuns.set(runId, sub);
         const r = await runs.wait(runId);
+        if (r && r.sessionId) noteSubchat(r.sessionId, sub.parentOf(), sub);
         const evs = (r && r.events) || [];
         const result = [...evs].reverse().find(e => e.type === 'result');
         const lastText = () => { for (const e of [...evs].reverse()) { if (e.type !== 'assistant' || !e.message || !Array.isArray(e.message.content)) continue; const t = e.message.content.filter(b => b.type === 'text').map(b => b.text).join('\n').trim(); if (t) return t; } return ''; };
@@ -246,7 +365,7 @@ function createRouter(ctx) {
         if (r && r.sessionId) delegatedSessions.set(r.sessionId, cwd);
         const text = (result && typeof result.result === 'string' && result.result.trim()) || lastText() || errs || '(the agent ended without a reply)';
         return { text, isError: !!(result ? result.isError : true), sessionId: (r && r.sessionId) || null, provider: p.id, providerName: p.displayName };
-      } finally { delegated--; }
+      } finally { delegated--; if (runId) delegatedRuns.delete(runId); }
     },
   };
 
@@ -322,6 +441,15 @@ function createRouter(ctx) {
       return json(res, 200, { ok: true, provider: providerSettings(target), defaultProvider: P().id });
     }
     // What a session waits for (./wakes.js), and cancelling one from the UI.
+    if (req.method === 'GET' && p === '/api/subchats') {
+      // The sessions this session's agent started with agent_run, oldest first.
+      const sid = url.searchParams.get('session');
+      if (!sid || !validSessionId(sid)) return json(res, 400, { error: 'session required' });
+      for (const [rid, d] of delegatedRuns) { const child = runs.sessionOf && runs.sessionOf(rid); if (child) noteSubchat(child, d.parentOf(), d); }
+      const m = subchatMap();
+      const subchats = Object.keys(m).filter(id => m[id].parent === sid).map(id => ({ id, provider: m[id].provider || null, prompt: m[id].prompt || '', at: m[id].at || 0, running: activeBySession.get(id) || null })).sort((a, b) => a.at - b.at);
+      return json(res, 200, { subchats });
+    }
     if (req.method === 'GET' && p === '/api/wakes') {
       const sid = url.searchParams.get('session');
       if (!sid || !validSessionId(sid)) return json(res, 400, { error: 'session required' });
@@ -536,6 +664,8 @@ function createRouter(ctx) {
       if (b.mcpServer != null) store.state.prefs.mcpServer = !!b.mcpServer;
       if (b.agentDelegation != null) store.state.prefs.agentDelegation = !!b.agentDelegation;
       if (b.autoTitle != null) store.state.prefs.autoTitle = !!b.autoTitle;
+      if (b.autoCompact != null) store.state.prefs.autoCompact = !!b.autoCompact;
+      if (b.statsOtherHomes != null) { store.state.prefs.statsOtherHomes = !!b.statsOtherHomes; sweepOther(); }
       if (b.agentWindowControl != null) store.state.prefs.agentWindowControl = !!b.agentWindowControl;
       if (b.unpinAfterHours != null) {
         const h = Number(b.unpinAfterHours);
@@ -559,6 +689,39 @@ function createRouter(ctx) {
       return json(res, 200, store.state.prefs);
     }
     if (req.method === 'GET' && p === '/api/limits') return json(res, 200, { rateLimit: store.state.rateLimit });
+    if (req.method === 'GET' && p === '/api/usage') {
+      // What is left with every provider that is on: plan windows (a percent each) or an account
+      // balance. The last known figures are kept in state.usage, so they are there after a restart
+      // and when a provider can't be asked right now.
+      const st = store.state;
+      if (!st.usage || typeof st.usage !== 'object' || Array.isArray(st.usage)) st.usage = {};
+      const refresh = url.searchParams.has('refresh');
+      let dirty = false;
+      const out = await Promise.all(enabledList().map(async pr => {
+        const caps = pr.capabilities || {};
+        let cur = null;
+        try {
+          if (caps.planLimits && typeof pr.plan === 'function') { const pl = await pr.plan(false); if (pl && Array.isArray(pl.limits) && pl.limits.length) cur = { limits: pl.limits, at: pl.at || Date.now() }; }
+          else if (typeof pr.usage === 'function') cur = await pr.usage(refresh);
+        } catch {}
+        if (!cur && caps.rateLimits && st.rateLimit && Array.isArray(st.rateLimit.windows) && st.rateLimit.windows.length) cur = { limits: st.rateLimit.windows, at: st.rateLimit.at || Date.now() };
+        if (cur && cur.limits.length) {
+          const limits = cur.limits.map(w => ({ label: w.label, short: w.short, percent: w.percent, resetsAt: w.resetsAt, active: w.active, amount: w.amount, currency: w.currency }));
+          if (JSON.stringify(st.usage[pr.id] && st.usage[pr.id].limits) !== JSON.stringify(limits)) dirty = true;
+          st.usage[pr.id] = { limits, at: cur.at };
+          stats.percent(pr.id, limits);
+        }
+        const u = st.usage[pr.id];
+        return u ? { id: pr.id, name: pr.displayName, limits: u.limits, at: u.at } : null;
+      }));
+      if (dirty) store.save();
+      return json(res, 200, { providers: out.filter(Boolean) });
+    }
+    if (req.method === 'GET' && p === '/api/stats') {
+      if (url.searchParams.has('counting')) return json(res, 200, counting);
+      if (url.searchParams.has('refresh')) sweepLocal().then(sweepOther);
+      return json(res, 200, { ...statsImport.withOwnCounts(stats.summary(Object.fromEntries(providers.list.map(x => [x.id, x.displayName]))), claudePrices()), counting, other: { enabled: store.state.prefs.statsOtherHomes !== false, homes: other.homes, busy: other.busy, done: other.done, total: other.total } });
+    }
     if (req.method === 'GET' && p === '/api/plan') return lacks('plan') ? unsupported() : json(res, 200, await provider.plan(url.searchParams.has('refresh')));
     if (req.method === 'GET' && p === '/api/auth') return lacks('authStatus') ? unsupported() : json(res, 200, await provider.authStatus());
     if (req.method === 'GET' && p === '/api/prompts') return lacks('capturedPrompts') ? unsupported() : json(res, 200, provider.capturedPrompts());
@@ -575,7 +738,20 @@ function createRouter(ctx) {
       // Favourites stay until you remove them (they used to expire as "pins").
       const pins = new Set(store.state.pins), tops = new Set(store.state.tops), arch = new Set(store.state.archived);
       for (const s of list) { s.running = activeBySession.get(s.id) || null; s.asking = !!(s.running && runs.asking && runs.asking(s.running)); s.queued = queue.list(s.id).length; s.waiting = wakes.count(s.id); s.pinned = pins.has(s.id); if (s.pinned) s.pinnedAt = store.state.pinnedAt[s.id] || null; s.top = tops.has(s.id); if (s.top) s.topAt = store.state.topAt[s.id] || null; s.archived = arch.has(s.id); }
+      for (const s of list) { const par = parentOfSession(s.id, s.running); if (par) s.parent = par; s.external = !s.running && !!shellAgents.running(s.id); }
       return json(res, 200, list);
+    }
+    // Stop the agent a shell command started in this chat (./shellAgents.js). It is not a turn of
+    // ours, so its process is told directly: an interrupt, and an end for one that ignores it.
+    if (req.method === 'POST' && seg[1] === 'api' && seg[2] === 'session' && seg[3] && seg[4] === 'stop' && !seg[5]) {
+      if (!validSessionId(seg[3])) return json(res, 400, { error: 'bad id' });
+      const pid = shellAgents.running(seg[3]);
+      if (!pid) return json(res, 404, { error: 'no agent is at work in this chat' });
+      const sig = s => { try { if (shellAgents.running(seg[3]) === pid) process.kill(pid, s); } catch {} };
+      sig('SIGINT');
+      setTimeout(() => sig('SIGTERM'), 5000).unref();
+      setTimeout(() => sig('SIGKILL'), 10000).unref();
+      return json(res, 200, { ok: true, pid });
     }
     if (req.method === 'GET' && seg[1] === 'api' && seg[2] === 'session' && seg[3]) {
       const id = seg[3];
@@ -586,7 +762,10 @@ function createRouter(ctx) {
       if (seg[4] === 'prompt') return lacks('sessionPrompt') ? unsupported() : json(res, 200, provider.sessionPrompt(h));
       if (seg[4] === 'usage') {
         if (lacks('sessionUsage')) return unsupported();
-        if (activeBySession.has(id)) return json(res, 409, { error: 'session busy' });
+        // The probe resumes the session in a process of its own. On one that is at work elsewhere
+        // (an agent started from a shell command) the CLI then writes into its transcript that its
+        // background tasks were stopped, which they were not.
+        if (activeBySession.has(id) || shellAgents.running(id) || writtenElsewhere(h, id)) return json(res, 409, { error: 'session busy' });
         const r = await provider.sessionUsage(h, id, { refresh: url.searchParams.has('refresh') });
         if (r.rateLimit) { store.state.rateLimit = { ...r.rateLimit, at: Date.now() }; store.save(); }
         return json(res, 200, r.data);
@@ -601,7 +780,7 @@ function createRouter(ctx) {
         res.writeHead(200, { 'Content-Type': x.type + '; charset=utf-8', 'Content-Disposition': `attachment; filename="${name}"` });
         return res.end(x.text);
       }
-      return json(res, 200, { ...provider.transcript(h), running: activeBySession.get(id) || null, provider: provider.id });
+      return json(res, 200, { ...provider.transcript(h), running: activeBySession.get(id) || null, external: !activeBySession.get(id) && !!shellAgents.running(id), provider: provider.id });
     }
     if (req.method === 'POST' && p === '/api/send') {
       try { const body = await readBody(req); return json(res, 200, await startTurn(turnProvider(body), body)); }
@@ -630,6 +809,28 @@ function createRouter(ctx) {
         }
         if (seg[4] === 'remove') { const item = queue.take(sid, Number(b.id)); return json(res, 200, { items: queue.list(sid), item: item ? queue.view(item) : null }); }
         if (seg[4] === 'now') {
+          // mode 'now' (Send now) or 'faster' (Send faster). A reply that takes messages while it
+          // runs gets this one sent into it: nothing is stopped (runs.js push).
+          const cur0 = runs.forSession(sid), faster = b.mode === 'faster';
+          if (cur0 && runs.canPush(cur0)) {
+            const item = queue.take(sid, Number(b.id));
+            if (!item) return json(res, 404, { error: 'not queued' });
+            if (runs.push(cur0, item.body.text, !faster)) {
+              notePushed(cur0, item.body);
+              // Send now means now. The agent takes a message up between two steps, so one sent
+              // while a long step runs (a build, a wait) would sit there until that step is over.
+              // When it was not taken up after a moment, the reply is stopped and the message
+              // goes out as the next turn (it is put back at the front of the queue as the turn ends).
+              if (!faster && typeof runs.unsent === 'function') {
+                setTimeout(() => { if (runs.unsent(cur0, item.body.text)) { runs.stop(cur0); runs.resumeAfterStop(cur0); } }, sendNowGraceMs).unref();
+              }
+              return json(res, 200, { items: queue.list(sid), pushed: true });
+            }
+            queue.add(sid, item.body); // the reply ended meanwhile: back in the queue, which sends it
+            return json(res, 200, { items: queue.list(sid), pushed: false });
+          }
+          // Send faster never stops a reply: one that cannot take the message keeps it queued.
+          if (cur0 && faster) return json(res, 200, { items: queue.list(sid), pushed: false, kept: true });
           if (!queue.front(sid, Number(b.id))) return json(res, 404, { error: 'not queued' });
           const cur = runs.forSession(sid);
           if (cur) { runs.stop(cur); runs.resumeAfterStop(cur); return json(res, 200, { items: queue.list(sid), stopping: cur }); }
@@ -642,6 +843,12 @@ function createRouter(ctx) {
     if (req.method === 'GET' && seg[1] === 'api' && seg[2] === 'run' && seg[3]) {
       if (!runs.attach(seg[3], req, res)) return json(res, 404, { error: 'no such run' });
       return;
+    }
+    // The permission mode was changed while the turn runs: its prompts follow the new one.
+    if (req.method === 'POST' && seg[1] === 'api' && seg[2] === 'run' && seg[3] && seg[4] === 'mode' && !seg[5]) {
+      const b = await readBody(req);
+      if (typeof b.mode !== 'string' || !/^[A-Za-z]{1,40}$/.test(b.mode)) return json(res, 400, { error: 'mode is required' });
+      return runs.setMode(seg[3], b.mode) ? json(res, 200, { ok: true }) : json(res, 404, { error: 'no such running turn' });
     }
     // The user's answer to a permission prompt of a running turn (the card in the chat). Only a
     // prompt that is still waiting in that run can be answered; the rule "Always allow" adds is

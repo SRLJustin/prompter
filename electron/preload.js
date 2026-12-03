@@ -128,6 +128,8 @@ contextBridge.exposeInMainWorld('prompter', {
 
   browser: {
     list: () => browser('list'),
+    // The chat whose tabs show; `from`: that scope's tabs come along (a new chat that got its id).
+    setScope: (id, from) => browser('scope', String(id || ''), from == null ? null : { from: String(from) }),
     open: (url, o) => browser('open', String(url || ''), { background: !!(o && o.background) }),
     duplicate: id => browser('duplicate', String(id)),
     reopenClosed: () => browser('reopen'),

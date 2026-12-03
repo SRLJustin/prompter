@@ -1,6 +1,6 @@
 'use strict';
 // API providers: any service or local server that speaks OpenAI-compatible chat completions
-// (OpenAI, DeepSeek, Ollama, OpenRouter, Groq, Mistral, xAI, Google AI Studio, LM Studio, and
+// (OpenAI, DeepSeek, Ollama, OpenRouter, Venice, Groq, Mistral, xAI, Google AI Studio, LM Studio, and
 // endpoints the user adds). These have no agent CLI of their own, so the agent is Prompter's
 // built-in one (src/server/agent): one process per turn, with its own file and shell tools and
 // its transcripts in <dataDir>/sessions/<providerId>.
@@ -14,7 +14,7 @@ const os = require('os');
 const path = require('path');
 const sessions = require('../../agent/sessions');
 const { MODES } = require('../../agent/tools');
-const { listModels: fetchModels, streamChat } = require('../../agent/chat');
+const { listModels: fetchModels, streamChat, getJson, replyUsd } = require('../../agent/chat');
 const { cleanTitle, TITLE_PROMPT } = require('../title');
 const { exportMarkdown } = require('../claude/fork');
 const { cleanEnv } = require('../cli');
@@ -25,11 +25,36 @@ const MODEL_RE = /^[A-Za-z0-9][\w.:\/@+-]{0,199}$/;
 const EFFORTS = ['low', 'medium', 'high'];
 const NOT_CHAT = /embed|whisper|tts|dall-e|moderation|transcri|image|audio|realtime|rerank|speech|babbage|davinci|guard|sora|veo|imagen|aqa/i;
 const MODELS_TTL_MS = 5 * 60 * 1000;
+const BALANCE_TTL_MS = 60 * 1000;
+
+// What is left on the account, for the services that say so: the path under the base URL and how
+// to read the answer into [{ label, amount, currency }]. Chosen by a preset's `balance`.
+const num = v => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+const BALANCES = {
+  venice: { path: '/api_keys/rate_limits', read: j => [['USD', 'USD', 'USD'], ['DIEM', 'DIEM', 'DIEM'], ['BUNDLED_CREDITS', 'Credits', 'USD']].map(([k, label, currency]) => ({ label, amount: num(((j.data || {}).balances || {})[k]), currency })).filter(b => b.amount) },
+  deepseek: { path: '/user/balance', read: j => (Array.isArray(j.balance_infos) ? j.balance_infos : []).map(b => ({ label: 'Balance', amount: num(b.total_balance), currency: String(b.currency || 'USD') })) },
+  openrouter: { path: '/credits', read: j => [{ label: 'Credits', amount: num((j.data || {}).total_credits) == null ? null : num(j.data.total_credits) - (num(j.data.total_usage) || 0), currency: 'USD' }] },
+};
+
+// Prices of services whose model list does not state them, in USD per million tokens, as a
+// function of the model and the time of the reply. DeepSeek: its pricing page (December 2026);
+// off-peak is half the peak price, peak being 01:00-04:00 and 06:00-10:00 UTC on weekdays (its
+// Chinese public holidays, off-peak too, are not known here). Retired names bill as Flash.
+const DEEPSEEK_PEAK = { 'deepseek-flash': [0.3, 0.006, 1.2], 'deepseek-v4-flash': [0.3, 0.006, 1.2], 'deepseek-v4-flash-vision-exp': [0.3, 0.006, 1.2], 'deepseek-v4-pro': [1.32, 0.044, 3.96] };
+const PRICES = {
+  deepseek(id, at) {
+    const p = DEEPSEEK_PEAK[String(id).toLowerCase()];
+    if (!p) return null;
+    const d = new Date(at || Date.now()), h = d.getUTCHours(), day = d.getUTCDay();
+    const k = day >= 1 && day <= 5 && ((h >= 1 && h < 4) || (h >= 6 && h < 10)) ? 1 : 0.5;
+    return { inputTokens: p[0] * k, promptCacheReadTokens: p[1] * k, outputTokens: p[2] * k };
+  },
+};
 
 const PERMISSION_MODES = [
-  { id: 'plan', label: 'Read only', tiny: 'Read only', description: 'Reads and searches; changes nothing' },
-  { id: 'acceptEdits', label: 'Edit files', tiny: 'Edit files', description: 'Edits files in the session folder; no shell' },
-  { id: 'bypassPermissions', label: 'Full access', tiny: 'Full access', description: 'Runs commands and edits anywhere, unasked', danger: true },
+  { id: 'plan', label: 'Read only', tiny: 'Read only', description: 'Reads and searches; asks before anything else' },
+  { id: 'acceptEdits', label: 'Edit files', tiny: 'Edit files', description: 'Edits in the session folder, runs commands; asks for more' },
+  { id: 'bypassPermissions', label: 'Full access', tiny: 'Full access', description: 'Runs commands and edits files anywhere, unasked', danger: true },
 ];
 
 /**
@@ -43,14 +68,17 @@ const PERMISSION_MODES = [
  * @property {string[]} [models]    Shown when the endpoint's own model list can't be read.
  * @property {boolean} [effort]     Models take `reasoning_effort`.
  * @property {boolean} [echoReasoning]  Wants the thinking text back during a tool loop.
+ * @property {string} [balance]      Its account balance can be read: a key of BALANCES.
+ * @property {string} [prices]       Its prices are not in its model list: a key of PRICES.
  * @property {string} description
  */
 /** @type {Preset[]} */
 const PRESETS = [
   { id: 'openai', name: 'OpenAI API', vendor: 'OpenAI', baseUrl: 'https://api.openai.com/v1', keyEnv: 'OPENAI_API_KEY', keyUrl: 'https://platform.openai.com/api-keys', models: ['gpt-5.1', 'gpt-5', 'gpt-5-mini', 'gpt-4.1', 'o4-mini'], effort: true, description: 'GPT models with an OpenAI API key, billed per token. For a ChatGPT plan use Codex CLI instead.' },
-  { id: 'deepseek', name: 'DeepSeek', vendor: 'DeepSeek', baseUrl: 'https://api.deepseek.com', keyEnv: 'DEEPSEEK_API_KEY', keyUrl: 'https://platform.deepseek.com/api_keys', models: ['deepseek-chat', 'deepseek-reasoner'], echoReasoning: true, description: 'DeepSeek models with a DeepSeek API key.' },
+  { id: 'deepseek', name: 'DeepSeek', vendor: 'DeepSeek', baseUrl: 'https://api.deepseek.com', keyEnv: 'DEEPSEEK_API_KEY', keyUrl: 'https://platform.deepseek.com/api_keys', models: ['deepseek-chat', 'deepseek-reasoner'], echoReasoning: true, balance: 'deepseek', prices: 'deepseek', description: 'DeepSeek models with a DeepSeek API key.' },
   { id: 'ollama', name: 'Ollama', vendor: 'Ollama', baseUrl: 'http://localhost:11434/v1', keyless: true, models: [], description: 'Models running on this computer (or another one) through Ollama. No key needed; pick a model that supports tools.' },
-  { id: 'openrouter', name: 'OpenRouter', vendor: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', keyEnv: 'OPENROUTER_API_KEY', keyUrl: 'https://openrouter.ai/keys', models: [], effort: true, description: 'Hundreds of models from many vendors behind one API key.' },
+  { id: 'openrouter', name: 'OpenRouter', vendor: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', keyEnv: 'OPENROUTER_API_KEY', keyUrl: 'https://openrouter.ai/keys', models: [], effort: true, balance: 'openrouter', description: 'Hundreds of models from many vendors behind one API key.' },
+  { id: 'venice', name: 'Venice', vendor: 'Venice.ai', baseUrl: 'https://api.venice.ai/api/v1', keyEnv: 'VENICE_API_KEY', keyUrl: 'https://venice.ai/settings/api', models: [], effort: true, balance: 'venice', description: 'Open and uncensored models, and models of other vendors, with a Venice API key. Venice says it keeps no prompts.' },
   { id: 'google', name: 'Google AI Studio', vendor: 'Google', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', keyEnv: 'GEMINI_API_KEY', keyUrl: 'https://aistudio.google.com/apikey', models: ['gemini-2.5-pro', 'gemini-2.5-flash'], effort: true, description: 'Gemini models with a Gemini API key. For a Google account sign-in use Gemini CLI instead.' },
   { id: 'xai', name: 'xAI', vendor: 'xAI', baseUrl: 'https://api.x.ai/v1', keyEnv: 'XAI_API_KEY', keyUrl: 'https://console.x.ai', models: [], description: 'Grok models with an xAI API key.' },
   { id: 'mistral', name: 'Mistral', vendor: 'Mistral AI', baseUrl: 'https://api.mistral.ai/v1', keyEnv: 'MISTRAL_API_KEY', keyUrl: 'https://console.mistral.ai/api-keys', models: ['mistral-large-latest', 'codestral-latest', 'devstral-medium-latest'], description: 'Mistral and Codestral models with a Mistral API key.' },
@@ -64,7 +92,7 @@ const family = id => {
   const m = s.match(/^[a-z]+/);
   return m ? m[0] : 'other';
 };
-const modelEntry = (m, i) => ({ id: m.id, label: m.name || m.id, aliases: [], family: family(m.id), version: m.created || 0, order: i, contextWindow: m.contextWindow || null });
+const modelEntry = (m, i, pricing = null) => ({ id: m.id, label: m.name || m.id, aliases: [], family: family(m.id), version: m.created || 0, order: i, contextWindow: m.contextWindow || null, pricing });
 
 /**
  * @param {Preset & { custom?: boolean }} def
@@ -92,6 +120,7 @@ function createCompat(def, ctx) {
 
   const titleTries = new Map(); // sessionId -> generated-name attempts by this Prompter
   let modelCache = null; // { at, key, live: [{ id, ... }], error }
+  let balanceCache = null; // { at, key, value }
   async function liveModels(force) {
     const k = baseUrl() + '|' + (apiKey().source || '');
     if (modelCache && !force && modelCache.key === k && Date.now() - modelCache.at < MODELS_TTL_MS) return modelCache;
@@ -103,13 +132,23 @@ function createCompat(def, ctx) {
     modelCache = { at: Date.now(), key: k, live, error };
     return modelCache;
   }
+  // A model's prices at the time `at`: from the service's model list, else the preset's table.
+  // Null when neither has them (and until the list was read once).
+  function priceFor(id, at) {
+    if (!modelCache) liveModels(false).catch(() => {});
+    const live = modelCache && modelCache.live.find(m => m.id === id);
+    return (live && live.pricing) || (def.prices && PRICES[def.prices] ? PRICES[def.prices](id, at) : null);
+  }
   async function listModels({ recheck } = {}) {
     const c = await liveModels(!!recheck);
     const seen = new Set(), models = [];
-    const add = (m, i) => { if (!seen.has(m.id) && MODEL_RE.test(m.id)) { seen.add(m.id); models.push(modelEntry(m, i)); } };
+    const add = (m, i) => { if (!seen.has(m.id) && MODEL_RE.test(m.id)) { seen.add(m.id); models.push(modelEntry(m, i, m.pricing || priceFor(m.id, Date.now()))); } };
     c.live.forEach(add);
     if (!c.live.length) (def.models || []).forEach((id, i) => add({ id }, i));
     (Array.isArray(cfg().models) ? cfg().models : []).forEach((id, i) => add({ id: String(id) }, i));
+    // And every model a session here got a reply from: one the service does not list (typed in
+    // as "Other model ID") is typed once, and is in the list from then on.
+    try { sessions.listSessions(dir, 500).forEach((s, i) => { if (s.model) add({ id: String(s.model) }, i); }); } catch {}
     // Grouped by family, newest first inside one (by the service's own "created" time when it gives one).
     models.sort((a, b) => a.family.localeCompare(b.family) || (b.version - a.version) || (a.order - b.order));
     const settingsModel = cfg().defaultModel && MODEL_RE.test(cfg().defaultModel) ? cfg().defaultModel : null;
@@ -118,14 +157,14 @@ function createCompat(def, ctx) {
   }
 
   const provider = {
-    id: def.id, displayName: def.name, assistantName: def.name, cliName: null, kind: 'api', confirmed: false, custom: !!def.custom,
+    id: def.id, displayName: def.name, assistantName: def.name, cliName: null, kind: 'api', custom: !!def.custom,
     vendor: def.vendor || def.name, description: def.description || 'An OpenAI-compatible endpoint you added.',
     keyUrl: def.keyUrl || null, keyless: !!def.keyless,
     capabilities: {
       terminal: false, models: true, modelProbe: false, costs: false, contextUsage: false, rateLimits: false, planLimits: false,
       instructions: false, customInstructions: true, instructionSets: true, capturedPrompts: false, settingsFile: false, auth: false, apiKey: true, advancedFlags: false,
       effort: !!def.effort || !!def.custom, fastMode: false, permissionModes: true, folderTrust: false,
-      rename: true, trash: true, restore: true, fork: true, export: true, mcp: true,
+      rename: true, trash: true, restore: true, fork: true, export: true, mcp: true, permissionPrompts: true,
     },
     permissionModes: PERMISSION_MODES, defaultPermissionMode: 'acceptEdits', efforts: def.effort || def.custom ? EFFORTS : [],
     settingsFields: [
@@ -148,6 +187,19 @@ function createCompat(def, ctx) {
       const c = await liveModels(!!force);
       return { ok: !c.error, error: c.error === 'no API key' ? 'No API key yet' : c.error, models: c.live.length, baseUrl: baseUrl(), key: k.source, keyStored: !!ctx.key.get() };
     },
+    /** What is left on the account: { limits: [{ label, amount, currency }], at }, or null when the service does not say. */
+    async usage(force) {
+      const how = BALANCES[def.balance], k = apiKey();
+      if (!how || !k.key) return null;
+      if (balanceCache && !force && balanceCache.key === baseUrl() + '|' + k.source && Date.now() - balanceCache.at < BALANCE_TTL_MS) return balanceCache.value;
+      let value = null;
+      try {
+        const limits = how.read(await getJson({ url: baseUrl() + how.path, apiKey: k.key, extraHeaders: extraHeaders() })).filter(b => b.amount != null);
+        if (limits.length) value = { limits, at: Date.now() };
+      } catch {}
+      balanceCache = { at: Date.now(), key: baseUrl() + '|' + k.source, value };
+      return value;
+    },
     paths() { return { configDir: dir }; },
 
     // ---- sessions
@@ -155,7 +207,8 @@ function createCompat(def, ctx) {
     listSessions: limit => sessions.listSessions(dir, limit),
     findSession: id => sessions.findSession(dir, id),
     sessionMeta: h => sessions.sessionMeta(h),
-    transcript(h) { return { meta: sessions.sessionMeta(h), messages: sessions.transcript(sessions.readRecords(h)), cost: null }; },
+    transcript(h) { return { meta: sessions.sessionMeta(h), messages: sessions.transcript(sessions.readRecords(h)), cost: sessions.sessionCost(h, priceFor, replyUsd) }; },
+    sessionCost: h => sessions.sessionCost(h, priceFor, replyUsd),
     renameSession(h, id, title) { sessions.append(h, { t: 'title', title }); },
     // A short name from the session's own model once its first answer is in: one small request.
     async autoTitle(h, id) {
@@ -197,6 +250,7 @@ function createCompat(def, ctx) {
       if (opts.permissionMode != null && opts.permissionMode !== '' && !MODES.includes(opts.permissionMode)) throw new Error(`permission mode must be one of ${MODES.join(', ')}`);
       const mode = opts.permissionMode || (MODES.includes(cfg().permissionMode) ? cfg().permissionMode : 'acceptEdits');
       const text = v => (typeof v === 'string' && v.trim() ? v.slice(0, 200000) : null);
+      await liveModels(false); // the model's context window and prices, for this turn
       const live = modelCache && modelCache.live.find(m => m.id === model);
       const spec = {
         text: opts.text, sessionId: opts.sessionId || null, cwd, sessionsDir: dir, denyDirs: [ctx.dataDir],
@@ -208,9 +262,11 @@ function createCompat(def, ctx) {
         instructions: opts.instructions && opts.instructions.mode === 'set' && instructionSets.has(opts.instructions.id) ? { mode: 'set', id: opts.instructions.id }
           : opts.instructions && opts.instructions.mode === 'custom' && text(opts.instructions.text) ? { mode: 'custom', text: text(opts.instructions.text) } : opts.instructions && opts.instructions.mode === 'fresh' ? { mode: 'fresh' } : null,
         appendSystemPrompt: text(opts.appendSystemPrompt),
-        mcpServers: extras.mcpServers || null,
+        mcpServers: extras.mcpServers || null, noShell: !!extras.noShell,
+        // The built-in server's approve tool: what the mode refuses is asked in the chat (agent/turn.js).
+        approveTool: extras.mcpServers && typeof extras.permissionPromptTool === 'string' && /^mcp__[\w-]+__[\w-]+$/.test(extras.permissionPromptTool) ? extras.permissionPromptTool : null,
         addDirs: Array.isArray(extras.addDirs) ? extras.addDirs.filter(d => typeof d === 'string' && path.isAbsolute(d)) : [],
-        contextWindow: (live && live.contextWindow) || null, echoReasoning: !!def.echoReasoning, extraHeaders: extraHeaders(),
+        contextWindow: (live && live.contextWindow) || null, pricing: priceFor(model, Date.now()), echoReasoning: !!def.echoReasoning, extraHeaders: extraHeaders(),
       };
       const cmd = ctx.agentCommand();
       return {
@@ -235,7 +291,7 @@ function createCompat(def, ctx) {
     async catalog() { return { models: [], permissionModes: MODES, permissionMode: MODES.includes(cfg().permissionMode) ? cfg().permissionMode : 'acceptEdits', efforts: provider.efforts, commands: [], version: null }; },
     listModels,
     isValidModel: id => MODEL_RE.test(String(id || '')),
-    onConfigChanged() { modelCache = null; },
+    onConfigChanged() { modelCache = null; balanceCache = null; },
   };
   return provider;
 }

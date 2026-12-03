@@ -29,9 +29,10 @@ const NOT_RUNNING = -32000;
  * @returns {Promise<void>} resolves when input ends
  */
 const DRAIN_TIMEOUT_MS = 30000;
+const RECONNECT_MS = 30000;
 
-function runBridge({ resolveEndpoint, input, output, log = () => {}, drainTimeoutMs = DRAIN_TIMEOUT_MS }) {
-  let conn = null, connecting = null;
+function runBridge({ resolveEndpoint, input, output, log = () => {}, drainTimeoutMs = DRAIN_TIMEOUT_MS, reconnectMs = RECONNECT_MS }) {
+  let conn = null, connecting = null, wasConnected = false;
   const inflight = new Set(); // ids sent to the app and not answered yet
   // Resolvers waiting for inflight to empty (stdin ended with requests still being answered).
   let idleWaiters = [];
@@ -44,8 +45,15 @@ function runBridge({ resolveEndpoint, input, output, log = () => {}, drainTimeou
     if (connecting) return connecting;
     const ep = resolveEndpoint();
     if (!ep) return Promise.reject(new Error('Prompter is not running (no MCP endpoint found). Start Prompter, or turn on its built-in tools in Settings.'));
-    connecting = connectMcp(ep).then(c => {
-      conn = c; connecting = null;
+    // A connection that was there and is gone means Prompter quit or is restarting. Its turns
+    // carry on meanwhile, so wait for it to come back for a while before failing the request.
+    const until = Date.now() + (wasConnected ? reconnectMs : 0);
+    const attempt = () => connectMcp(ep).catch(e => {
+      if (Date.now() >= until || !/ENOENT|ECONNREFUSED/.test(e.code || e.message)) throw e;
+      return new Promise(r => setTimeout(r, 500)).then(attempt);
+    });
+    connecting = attempt().then(c => {
+      conn = c; connecting = null; wasConnected = true;
       c.onLine(line => {
         try { const m = JSON.parse(line); for (const r of Array.isArray(m) ? m : [m]) if (r && r.id != null) inflight.delete(r.id); } catch {}
         out(line);

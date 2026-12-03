@@ -8,6 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const { readRecords } = require('./transcripts');
 const { priceTable } = require('./globalConfig');
+const { dayOf } = require('../../stats');
 
 function replyCost(model, u, table) {
   const id = String(model || '').replace(/\[1m\]$/, '');
@@ -31,21 +32,26 @@ function costFromRecords(recs, table, into, bucket) {
     const m = r.message.model;
     const b = into.byModel[m] || (into.byModel[m] = { usd: 0, replies: 0, inp: 0, out: 0, cr: 0, cw: 0, priced: !!c });
     b.replies++;
+    // The same figures by the day of the reply, for the lifetime stats ('?': no time recorded).
+    const t = Date.parse(r.timestamp), day = into.byDay[t ? dayOf(t) : '?'] || (into.byDay[t ? dayOf(t) : '?'] = {});
+    const db = day[m] || (day[m] = { usd: 0, replies: 0, inp: 0, out: 0, cr: 0, cw: 0 });
+    db.replies++;
     if (!c) { into.unpriced.add(m); continue; }
     b.usd += c.usd; b.inp += c.inp; b.out += c.out; b.cr += c.cr; b.cw += c.cw;
+    db.usd += c.usd; db.inp += c.inp; db.out += c.out; db.cr += c.cr; db.cw += c.cw;
     into.total += c.usd; into[bucket] += c.usd;
     if (bucket === 'main') into.perReply[mid] = c.usd;
   }
 }
 function sessionCost(file, recs) {
   const table = priceTable();
-  const into = { total: 0, main: 0, subagents: 0, byModel: {}, unpriced: new Set(), perReply: {} };
+  const into = { total: 0, main: 0, subagents: 0, byModel: {}, byDay: {}, unpriced: new Set(), perReply: {} };
   costFromRecords(recs || readRecords(file), table, into, 'main');
   const subDir = path.join(path.dirname(file), path.basename(file, '.jsonl'), 'subagents');
   let subs = [];
   try { subs = fs.readdirSync(subDir).filter(f => f.endsWith('.jsonl')); } catch {}
   for (const f of subs) { try { costFromRecords(readRecords(path.join(subDir, f)), table, into, 'subagents'); } catch {} }
-  return { total: into.total, main: into.main, subagents: into.subagents, subagentFiles: subs.length, byModel: into.byModel, unpriced: [...into.unpriced], perReply: into.perReply };
+  return { total: into.total, main: into.main, subagents: into.subagents, subagentFiles: subs.length, byModel: into.byModel, byDay: into.byDay, unpriced: [...into.unpriced], perReply: into.perReply };
 }
 
 module.exports = { sessionCost, replyCost };

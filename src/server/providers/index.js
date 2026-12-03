@@ -12,7 +12,7 @@
 // and the UI hides that feature. See docs/PROVIDERS.md.
 //
 // The user turns providers on and sets them up in Settings > Providers (./config.js). Only Claude
-// Code is on by default and confirmed working; the others are marked unconfirmed until tested.
+// Code is on by default.
 //
 // Rules every provider must follow:
 //  - CLI providers launch only the user's own installed, unmodified CLI, signed in with the
@@ -110,7 +110,6 @@
  * @property {string} assistantName        e.g. "Claude" (used in "Message Claude...").
  * @property {string|null} cliName         e.g. "claude"; null for API providers.
  * @property {'cli'|'api'} [kind]          Default 'cli'.
- * @property {boolean} [confirmed]         Tested and known to work (only Claude Code so far).
  * @property {string} [vendor]             Who makes the models, for the provider list.
  * @property {string} [description]        One line for Settings > Providers.
  * @property {PermissionMode[]} [permissionModes]  Absent = Claude Code's modes.

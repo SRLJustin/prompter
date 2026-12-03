@@ -53,15 +53,16 @@
     const forkable = !!caps().fork && !!S.current;
     return [
       { id: 'copy', label: 'Copy', icon: 'copy', accel: 'Mod+C', run: () => copyText(text) },
-      { id: 'quote', label: 'Copy as Markdown quote', icon: 'copy', run: () => copyText(CMA.quoteLines(text), 'quote') },
+      { id: 'copyas', label: 'Copy as', icon: 'copy', submenu: [
+        { id: 'quote', label: 'Markdown quote', run: () => copyText(CMA.quoteLines(text), 'quote') },
+        { id: 'id', label: 'Message ID', visible: !!S.current, run: async () => copyText((await CMA.idsForUser(el)).uuid, 'message ID') },
+      ] },
+      { id: 'reply', label: 'Quote in reply', icon: 'spark', run: () => CMA.quoteIntoComposer(text) },
       CM.sep(),
       { id: 'edit', label: 'Edit and resend...', icon: 'edit', accel: 'E', visible: forkable, enabled: idle(), hint: busyHint, run: () => startEdit(el) },
       { id: 'resend', label: 'Resend', icon: 'refresh', visible: forkable, enabled: idle(), hint: busyHint, title: 'Creates a new session; this one is kept', run: () => CMA.resendFrom(el, text) },
       { id: 'fork', label: 'Fork from here', icon: 'plus', visible: forkable, enabled: idle(), hint: busyHint, run: async () => CMA.fork(S.current, (await CMA.idsForUser(el)).uuid) },
       { id: 'rewind', label: 'Rewind to here (terminal)', icon: 'terminal', visible: !!S.current && caps().terminal !== false, enabled: idle(), hint: busyHint, title: `${PROV().cliName}'s own /rewind, which can also restore files`, run: () => openTerminal({ then: '/rewind' }) },
-      CM.sep(),
-      { id: 'reply', label: 'Quote in reply', icon: 'spark', run: () => CMA.quoteIntoComposer(text) },
-      { id: 'id', label: 'Copy message ID', icon: 'id', visible: !!S.current, run: async () => copyText((await CMA.idsForUser(el)).uuid, 'message ID') },
     ];
   }
   CM.register('user', { priority: 40, match: t => t.closest('#thread .msg.user'), label: 'Message', build: ctx => userItems(ctx.el) });
@@ -77,18 +78,19 @@
     const ids = (META.get(el)?.records || []).map(r => r.id);
     return [
       { id: 'copy', label: 'Copy', icon: 'copy', accel: asAncestor ? undefined : 'Mod+C', visible: has, run: () => copyRich({ text, html: replyHtml(el) }) },
-      { id: 'copymd', label: 'Copy as Markdown', icon: 'copy', visible: has, run: () => copyText(text, 'Markdown') },
-      { id: 'copyplain', label: 'Copy as plain text', icon: 'copy', visible: has, run: () => copyText(replyPlain(el), 'text') },
-      { id: 'turn', label: 'Copy whole turn', icon: 'copy', run: () => copyText(wholeTurn(el), 'turn') },
+      { id: 'copyas', label: 'Copy as', icon: 'copy', submenu: [
+        { id: 'copymd', label: 'Markdown', visible: has, run: () => copyText(text, 'Markdown') },
+        { id: 'copyplain', label: 'Plain text', visible: has, run: () => copyText(replyPlain(el), 'text') },
+        { id: 'turn', label: 'Whole turn, with your message', run: () => copyText(wholeTurn(el), 'turn') },
+        { id: 'id', label: 'Message ID', visible: ids.length > 0, run: () => copyText(ids[ids.length - 1], 'message ID') },
+      ] },
+      { id: 'reply', label: 'Quote in reply', icon: 'spark', visible: has, run: () => CMA.quoteIntoComposer(text) },
       CM.sep(),
       { id: 'retry', label: 'Retry', icon: 'refresh', visible: !!caps().fork && !!S.current && isLastReply(el) && !!prevUser(el), enabled: idle(), hint: busyHint, title: 'Creates a new session; this one is kept', run: () => retry(el) },
       { id: 'fork', label: 'Fork from here', icon: 'plus', visible: !!caps().fork && !!S.current, enabled: idle(), hint: busyHint, run: async () => CMA.fork(S.current, await CMA.lastUuidOfReply(el)) },
       CM.sep(),
       { id: 'expand', label: anyClosed ? 'Expand all steps' : 'Collapse all steps', icon: 'chev', visible: exp.length > 0, run: () => setOpen(expandables(el), anyClosed) },
-      { id: 'reply', label: 'Quote in reply', icon: 'spark', visible: has, run: () => CMA.quoteIntoComposer(text) },
-      CM.sep(),
       { id: 'details', label: 'Reply details...', icon: 'list', run: () => showDetails(el) },
-      { id: 'id', label: 'Copy message ID', icon: 'id', visible: ids.length > 0, run: () => copyText(ids[ids.length - 1], 'message ID') },
     ];
   }
   CM.register('assistant', { priority: 40, match: t => t.closest('#thread .msg.assistant'), label: 'Message', build: ctx => replyItems(ctx.el, ctx.asAncestor) });
@@ -128,8 +130,10 @@
     const wrapBtn = pre.querySelector('[data-wrap]');
     return [
       { id: 'copy', label: 'Copy code', icon: 'copy', run: () => copyText(d.src, 'code') },
-      { id: 'copyn', label: 'Copy with line numbers', icon: 'copy', visible: n > 1, run: () => copyText(d.src.split('\n').map((l, i) => String(i + 1).padStart(4) + '  ' + l).join('\n'), 'code') },
-      { id: 'copymd', label: 'Copy as Markdown block', icon: 'copy', run: () => copyText(CMA.fence(d.src, d.lang), 'Markdown') },
+      { id: 'copyas', label: 'Copy as', icon: 'copy', submenu: [
+        { id: 'copyn', label: 'With line numbers', visible: n > 1, run: () => copyText(d.src.split('\n').map((l, i) => String(i + 1).padStart(4) + '  ' + l).join('\n'), 'code') },
+        { id: 'copymd', label: 'Markdown block', run: () => copyText(CMA.fence(d.src, d.lang), 'Markdown') },
+      ] },
       CM.sep(),
       { id: 'wrap', type: 'checkbox', label: 'Wrap long lines', checked: pre.classList.contains('wrap'), run: () => wrapBtn ? wrapBtn.click() : pre.classList.toggle('wrap') },
       { id: 'fold', label: pre.classList.contains('folded') ? `Show all ${n} lines` : 'Show less', visible: !!more, run: () => more.click() },

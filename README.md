@@ -38,8 +38,7 @@ Prompter works with the [Claude Code](https://docs.claude.com/en/docs/claude-cod
 CLI out of the box; install it (Prompter can do that for you) and sign in once. Other providers (Codex CLI
 with a ChatGPT plan, Gemini CLI, and OpenAI, DeepSeek, Ollama, OpenRouter or
 any OpenAI-compatible API with your own key) can be turned on in **Settings,
-Providers**; they are new and not confirmed working yet, so reports and fixes
-are welcome. On a Mac, the first time, right-click
+Providers**. On a Mac, the first time, right-click
 Prompter and choose **Open**. More install help is in the [guide](docs/GUIDE.md#installing).
 
 ## What you get

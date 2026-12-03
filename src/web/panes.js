@@ -383,6 +383,8 @@
     window.addEventListener('resize', syncBrowserView);
     const mo = new MutationObserver(syncBrowserView);
     $$('.modal').forEach(m => mo.observe(m, { attributes: true, attributeFilter: ['class'] }));
+    // The chat that was open before this script ran (app.js tells every later change).
+    try { if (!window.SPLIT && bridge.browser.setScope && typeof S !== 'undefined') bridge.browser.setScope(S.current || ''); } catch {}
     bridge.browser.list().then(state => {
       B.tabs = state.tabs || []; B.activeId = state.activeId || null;
       if (store.get('prompter.browserOpen', false)) showBrowser(); else renderBrowser();
@@ -398,6 +400,8 @@
     browser: {
       tabs: () => B.tabs.slice(), active: activeBrowserTab, byId: id => B.tabs.find(x => x.id === id) || null,
       show: showBrowser, hide: hideBrowser, isOpen: browserOpen, normalizeUrl,
+      // Each chat has its own tabs: tell the pane which chat is open (see electron/browserPane.js).
+      scope: (id, from) => { if (bridge && bridge.browser.setScope) bridge.browser.setScope(id || '', from).catch(() => {}); },
     },
   };
 

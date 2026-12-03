@@ -13,6 +13,12 @@ const { sessionCost } = require('./costs');
 const { capturedPrompts, sessionPrompt, ENTRY_LABEL } = require('./prompts');
 const { claudeControl, getCatalog, invalidateCatalog } = require('./control');
 const { getFlags } = require('./flags');
+// A CLI that reads messages while a turn runs and says when it takes each one up.
+// One message for a turn's live input, as the CLI reads it (--input-format stream-json).
+const liveInputLine = (text, priority) => JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: String(text) }] }, ...(priority ? { priority } : {}) }) + '\n';
+async function liveInputSupported() {
+  try { const f = await getFlags(); return ['--input-format', '--replay-user-messages'].every(x => f.some(y => y.flag === x)); } catch { return false; }
+}
 const { authStatus, AUTH_COMMANDS } = require('./auth');
 const { settingArgs, turnArgs, removeTempFiles, MODEL_RE } = require('./args');
 const { createTurnParser } = require('./stream');
@@ -43,13 +49,13 @@ module.exports = {
       displayName: 'Claude Code',
       assistantName: 'Claude',
       cliName: 'claude',
-      kind: 'cli', confirmed: true, vendor: 'Anthropic',
+      kind: 'cli', vendor: 'Anthropic',
       description: 'Runs your own claude CLI, signed in with your Claude plan or an API key.',
       capabilities: {
         terminal: true, models: true, modelProbe: true, costs: true, contextUsage: true, rateLimits: true,
         instructions: true, capturedPrompts: true, settingsFile: true, auth: true, advancedFlags: true,
         effort: true, fastMode: true, permissionModes: true, folderTrust: true, rename: true, trash: true, planLimits: true,
-        fork: true, restore: true, export: true, mcp: true, instructionSets: true, permissionPrompts: true,
+        fork: true, restore: true, export: true, mcp: true, instructionSets: true, permissionPrompts: true, compact: true,
       },
 
       async detect() {
@@ -119,12 +125,19 @@ module.exports = {
 
       // ---- chat turns
       async buildTurn(opts, extras) {
-        const built = await turnArgs(opts, extras);
+        // Live input: the turn's process keeps reading messages while it runs, so one can be sent
+        // into a running reply (runs.js push). The CLI takes a plain message at its next step (after
+        // the tool call or message in progress) and one with priority 'now' at once, cutting short
+        // what the agent is writing; neither stops running tools or background agents. A slash
+        // command goes in the old way, as the whole input.
+        const live = !/^\s*\//.test(String(opts.text || '')) && (await liveInputSupported());
+        const built = await turnArgs(opts, { ...extras, liveInput: live });
         let command;
         try { command = bin.commandFor(built.args); } catch (e) { removeTempFiles(built.tempFiles); throw e; }
-        return { command, env: cleanEnv(built.env), cwd: opts.cwd || os.homedir(), input: opts.text, displayArgs: shortArgs(built.args), cleanup: () => removeTempFiles(built.tempFiles) };
+        return { command, env: cleanEnv(built.env), cwd: opts.cwd || os.homedir(), input: opts.text, ...(live ? { liveInput: { line: liveInputLine } } : {}), displayArgs: shortArgs(built.args), cleanup: () => removeTempFiles(built.tempFiles) };
       },
       createTurnParser,
+      liveInputLine,
 
       // ---- interactive terminal
       async buildTerminal({ kind, sessionId, opts, mcpServers }) {
@@ -141,7 +154,7 @@ module.exports = {
         return { command, cleanup: () => removeTempFiles(tempFiles), env: cleanEnv({ ...extraEnv, TERM: 'xterm-256color', COLORTERM: 'truecolor' }), displayArgs, authChange: kind === 'login' || kind === 'logout' };
       },
       trustFolder: dir => ensureTrusted(dir),
-      onAuthChanged() { getCatalog(true).catch(() => {}); },
+      onAuthChanged() { plan.reset(); getCatalog(true).catch(() => {}); },
 
       // ---- catalog, models, flags
       catalog: force => getCatalog(force),

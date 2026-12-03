@@ -26,6 +26,7 @@ const SETS = [
   { id: 'reviewer', name: 'Code review', description: 'Reviews changes for bugs and risks, most serious first; edits only when asked', parts: ['core', 'reviewer'] },
   { id: 'debugger', name: 'Debugging', description: 'Finds the cause with evidence before touching code, then the smallest fix', parts: ['core', 'debugger'] },
   { id: 'teacher', name: 'Explain as you go', description: 'Does the work and teaches it: the why, the trade-offs, what to read next', parts: ['core', 'teacher'] },
+  { id: 'venice', name: 'Venice rules', description: 'The rules Venice gives its own models: full answers, the language of the prompt, no links it was not given', parts: ['core', 'venice'] },
   { id: 'minimal', name: 'Minimal', description: 'A few lines of rules, for small or local models with little context', parts: ['minimal'] },
   { id: 'assistant', name: 'General assistant', description: 'For work that is not programming: writing, research, files, data', parts: ['assistant'] },
 ];

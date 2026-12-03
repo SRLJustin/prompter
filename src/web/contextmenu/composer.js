@@ -52,7 +52,7 @@
     const b = e.currentTarget, r = b.getBoundingClientRect();
     CM.open({ target: b, items: composerExtras(), label: 'Insert', x: r.left, y: r.top, anchor: b, invoker: b, ctx: { ...CM.makeCtx(b, r.left, r.top, 'button') } });
   });
-  CM.field('search', () => [{ id: 'clear', label: 'Clear search', enabled: !!$('#search').value, run: () => { $('#search').value = ''; renderList(); $('#search').focus(); } }]);
+  CM.field('search', () => [{ id: 'clear', label: 'Clear search', enabled: !!$('#search').value, run: () => { $('#search').value = ''; $('#search').dispatchEvent(new Event('input', { bubbles: true })); $('#search').focus(); } }]);
 
   // ---------------------------------------------------------------- S24 pills
   const pill = (sel, name, build) => CM.register(name, { priority: 60, match: t => t.closest(sel), label: name, build });
@@ -86,9 +86,7 @@
   function instrRadio() {
     const v = curInstr();
     return instrOptions().map(o => ({ id: 'i-' + o.v, type: 'radio', label: o.t, sub: o.d, checked: v === o.v, run: () => {
-      if (S.current) { if (o.v === '__recorded') delete CFG.instrSess[S.current]; else CFG.instrSess[S.current] = o.v; } else CFG.instrNew = o.v;
-      saveCfg(); syncInstr(); updateCache(); renderSetup();
-      syncPills();
+      setInstr(o.v);
       if (o.v === 'custom') { toggleMenu('modelMenu', true); setTimeout(() => $('#customText')?.focus(), 50); }
     } }));
   }
@@ -131,7 +129,7 @@
     const c = S.ctx?.context; if (!c) return '';
     return [`Context ${c.percentage}% ${GL.dot} ${fmtK(c.totalTokens)} of ${fmtK(c.maxTokens)} tokens`, ...c.categories.filter(x => x.tokens > 0).map(x => `${x.name}: ${fmtK(x.tokens)}`)].join('\n');
   }
-  const compactItem = () => ({ id: 'compact', label: 'Compact conversation', icon: 'terminal', visible: !!S.current && caps().terminal !== false, enabled: !S.runId, hint: 'Wait for the reply to finish', run: () => openTerminal({ then: '/compact' }) });
+  const compactItem = () => ({ id: 'compact', label: 'Compact conversation', icon: 'refresh', visible: !!S.current && caps().terminal !== false, enabled: !S.runId, hint: 'Wait for the reply to finish', run: () => { if (!routeToTerminal('/compact')) dispatch('/compact'); } });
   const newHere = () => ({ id: 'new', label: 'New session in this folder', icon: 'plus', visible: !!S.cwd && !isScratch(S.cwd), run: () => newSession(S.cwd) });
   pill('#ctxBtn', 'Context and cost', () => [
     { id: 'open', label: 'Show details', icon: 'list', run: openDrop('ctxMenu') },

@@ -64,6 +64,65 @@ test('detached runs survive a restart: a new instance recovers, replays and fini
   assert.deepStrictEqual(fs.readdirSync(path.join(dataDir, 'runs')), [], 'files are removed once finished');
 });
 
+test('live input: a message goes into the running turn, and the input closes when nothing is left to do', async () => {
+  const fs = require('fs'), os = require('os'), path = require('path');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-live-'));
+  const store = { state: { pins: [] }, setListFlag() {}, save() {} };
+  // A stand-in CLI: answers every input line with a result. The first also starts a "background
+  // task" that ends 250 ms after a second line came in. It exits when its input closes.
+  const script = "let n=0,b='';process.stdin.on('data',d=>{b+=d;let i;while((i=b.indexOf('\\n'))>=0){const t=JSON.parse(b.slice(0,i)).text;b=b.slice(i+1);if(n++===0)console.log('bg:1');else{console.log('took:'+t);setTimeout(()=>console.log('bg:0'),250)}console.log('result:'+t)}}).on('end',()=>{console.log('eof');process.exit(0)})";
+  const provider = { id: 'p', createTurnParser: () => line => {
+    const [k, v] = line.split(/:(.*)/s);
+    return { events: k === 'bg' ? [{ type: 'bgtasks', count: Number(v) }] : k === 'took' ? [{ type: 'user', pushed: true, message: { content: v } }] : k === 'result' ? [{ type: 'result', result: v }] : [{ type: 'line', text: line }] };
+  } };
+  const liveInput = { line: (text, priority) => JSON.stringify({ text, priority }) + '\n' };
+  const collect = (runs, id) => new Promise(resolve => { const out = []; runs.attach(id, { on() {} }, { writeHead() {}, write(d) { out.push(JSON.parse(d.slice(6))); }, end() { resolve(out); } }); });
+  const until = async f => { for (let i = 0; i < 200 && !f(); i++) await new Promise(r => setTimeout(r, 20)); assert.ok(f(), 'timed out'); };
+  const runs = createRuns({ store, activeBySession: new Map(), dataDir, providerFor: () => provider });
+  const spec = input => ({ command: { file: process.execPath, args: ['-e', script] }, cwd: process.cwd(), env: process.env, input, liveInput });
+
+  // A background task is running after the first result: the turn stays open for messages.
+  const id = runs.start(provider, { sessionId: 'sid', cwd: process.cwd() }, spec('first'));
+  const seen = [], done = collect(runs, id).then(ev => seen.push(...ev));
+  await new Promise(r => setTimeout(r, 400));
+  assert.strictEqual(runs.canPush(id), true);
+  assert.strictEqual(runs.push(id, 'second', true), true);
+  await done; // the task ended -> input closed -> the stand-in exited
+  const kinds = seen.filter(e => e.type !== 'replayed').map(e => e.type + (e.result ? ':' + e.result : e.text ? ':' + e.text : ''));
+  assert.deepStrictEqual(kinds, ['bgtasks', 'result:first', 'pushing:second', 'user', 'result:second', 'bgtasks', 'line:eof', 'end']);
+  assert.strictEqual(seen.find(e => e.type === 'pushing').now, true);
+  assert.strictEqual(runs.canPush(id), false);
+  assert.strictEqual(runs.push(id, 'late'), false);
+
+  // Nothing in the background: the input closes with the first result, like a turn always ended.
+  const quick = "let b='';process.stdin.on('data',d=>{b+=d;if(b.includes('\\n')){console.log('result:x')}}).on('end',()=>{console.log('eof');process.exit(0)})";
+  const id2 = runs.start(provider, { sessionId: 'sid2', cwd: process.cwd() }, { ...spec('only'), command: { file: process.execPath, args: ['-e', quick] } });
+  const ev2 = await collect(runs, id2);
+  assert.deepStrictEqual(ev2.filter(e => e.type !== 'replayed').map(e => e.type), ['result', 'line', 'end']);
+  await until(() => fs.readdirSync(path.join(dataDir, 'runs')).length === 0);
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+test('live input: a message the turn never took up is reported when the turn ends', async () => {
+  const store = { state: { pins: [] }, setListFlag() {}, save() {} };
+  // A stand-in CLI that is busy with one long step: it reads its input and never answers.
+  const script = "process.stdin.on('data',()=>{});setTimeout(()=>{},60000)";
+  const provider = { id: 'p', createTurnParser: () => line => ({ events: [{ type: 'line', text: line }] }) };
+  const fs = require('fs'), os = require('os'), path = require('path');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-unsent-'));
+  const runs = createRuns({ store, activeBySession: new Map(), dataDir, providerFor: () => provider });
+  const ended = new Promise(resolve => runs.onEnd(ev => { resolve(ev); return null; }));
+  const id = runs.start(provider, { sessionId: 'busy', cwd: process.cwd() }, { command: { file: process.execPath, args: ['-e', script] }, cwd: process.cwd(), env: process.env, input: 'first', liveInput: { line: t => t + '\n' } });
+  await new Promise(r => setTimeout(r, 200));
+  assert.strictEqual(runs.push(id, 'do not lose me', true), true);
+  assert.strictEqual(runs.unsent(id, 'do not lose me'), true);
+  assert.strictEqual(runs.unsent(id, 'something else'), false);
+  runs.stop(id);
+  const ev = await ended;
+  assert.deepStrictEqual([ev.runId, ev.stopped, ev.unsent], [id, true, ['do not lose me']]);
+  assert.strictEqual(runs.unsent(id, 'do not lose me'), false);
+});
+
 test('queue survives a restart', () => {
   const fs = require('fs'), os = require('os'), path = require('path');
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-q-')), 'queue.json');

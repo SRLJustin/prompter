@@ -21,6 +21,7 @@
 // Not verified against a real install: whether the hashed path is the realpath, and its case on
 // Windows (the registry lower-cases there), so each known folder is hashed in those variants.
 
+const { dayOf } = require('../../stats');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -346,7 +347,28 @@ function createSessions({ store, knownFolders, trashRoot }) {
     return dst;
   }
 
-  return { listSessions, findSession, sessionMeta: f => sessionMeta(f), transcript, trashSession, restoreSession, rememberFolder, folderOf };
+  const sessionUsage = file => usageFor(readSession(file).messages);
+  return { listSessions, findSession, sessionMeta: f => sessionMeta(f), transcript, sessionUsage, trashSession, restoreSession, rememberFolder, folderOf };
 }
 
-module.exports = { createSessions, parseSession, toMessages, partsText, ID_RE };
+/**
+ * What a session used, per model, for the lifetime stats: replies and tokens as the CLI wrote them
+ * with each of the model's messages. No prices are known for the CLI, so nothing is priced.
+ */
+function usageFor(messages) {
+  const byModel = {}, byDay = {};
+  const blank = () => ({ usd: 0, replies: 0, inp: 0, out: 0, cr: 0, cw: 0, priced: false });
+  for (const m of Array.isArray(messages) ? messages : []) {
+    if (!isObj(m) || m.type !== 'gemini') continue;
+    const u = usageOf(m.tokens); if (!u) continue;
+    const model = typeof m.model === 'string' && m.model ? m.model : 'gemini';
+    const at = Date.parse(m.timestamp), dk = at ? dayOf(at) : '?', day = byDay[dk] || (byDay[dk] = {});
+    for (const b of [byModel[model] || (byModel[model] = blank()), day[model] || (day[model] = blank())]) {
+      b.replies++; b.inp += u.input_tokens; b.out += u.output_tokens; b.cr += u.cache_read_input_tokens;
+    }
+  }
+  return { byModel, byDay };
+}
+const usageByModel = messages => usageFor(messages).byModel;
+
+module.exports = { createSessions, parseSession, toMessages, partsText, usageByModel, ID_RE };

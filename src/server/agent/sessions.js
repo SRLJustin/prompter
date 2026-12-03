@@ -8,11 +8,12 @@
 //   { t: 'title', title }                         a rename; the last one wins
 //   { t: 'aititle', title }                       a name the model gave; shown until a rename
 //   { t: 'system', set, custom, append }          the session's instructions from here on (./turn.js)
-//   { t: 'msg', uuid, ts, m, model?, usage?, err? }
+//   { t: 'msg', uuid, ts, m, model?, usage?, cost?, err? }   cost: USD, for a reply whose price was known
 // `m` is the message exactly as the chat completions API takes it back: { role: 'user', content },
 // { role: 'assistant', content, tool_calls?, reasoning? } or { role: 'tool', tool_call_id, content }.
 // `reasoning` (the model's thinking text) is kept for display only and never sent back.
 
+const { dayOf } = require('../stats');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -78,6 +79,32 @@ function displayMessage(r) {
 }
 const transcript = recs => recs.filter(r => r.t === 'msg' && r.m).map(displayMessage);
 
+/**
+ * What a session cost, in the shape the Claude provider's has (providers/claude/costs.js):
+ * { total, main, subagents, subagentFiles, byModel, unpriced, perReply }. A reply counts with the
+ * cost recorded with it; one from before costs were recorded, at `priceFor(model, ts)` (today's
+ * prices, or null). `usd` is the pricing function of agent/chat.js.
+ */
+function sessionCost(file, priceFor, usd) {
+  const out = { total: 0, main: 0, subagents: 0, subagentFiles: 0, byModel: {}, byDay: {}, unpriced: [], perReply: {} };
+  const unpriced = new Set();
+  for (const r of readRecords(file)) {
+    if (r.t !== 'msg' || !r.m || r.m.role !== 'assistant' || !r.usage) continue;
+    const model = r.model || 'unknown', u = r.usage;
+    const c = typeof r.cost === 'number' ? r.cost : usd(u, priceFor(model, r.ts));
+    const b = out.byModel[model] || (out.byModel[model] = { usd: 0, replies: 0, inp: 0, out: 0, cr: 0, cw: 0, priced: false });
+    b.replies++; b.inp += u.input_tokens || 0; b.out += u.output_tokens || 0; b.cr += u.cache_read_input_tokens || 0;
+    const t = typeof r.ts === 'number' ? r.ts : Date.parse(r.ts), dk = t ? dayOf(t) : '?', day = out.byDay[dk] || (out.byDay[dk] = {});
+    const db = day[model] || (day[model] = { usd: 0, replies: 0, inp: 0, out: 0, cr: 0, cw: 0 });
+    db.replies++; db.inp += u.input_tokens || 0; db.out += u.output_tokens || 0; db.cr += u.cache_read_input_tokens || 0;
+    if (c != null) db.usd += c;
+    if (c == null) { unpriced.add(model); continue; }
+    b.priced = true; b.usd += c; out.total += c; out.main += c; out.perReply[r.uuid] = c;
+  }
+  out.unpriced = [...unpriced].filter(m => !out.byModel[m].priced);
+  return out;
+}
+
 const metaCache = new Map(); // file -> { mtimeMs, size, meta }
 function sessionMeta(file) {
   const st = fs.statSync(file);
@@ -90,8 +117,12 @@ function sessionMeta(file) {
     else if (r.t === 'aititle' && r.title) aiTitle = r.title;
     else if (r.t === 'msg' && r.m) {
       n++;
+      // The last request, not the last reply: a message from the user or a tool result is written
+      // as its request goes out, and that request warms the cache even when no reply follows it
+      // (the turn was stopped, failed, or is one the app lost track of).
+      lastAt = r.ts || lastAt;
       if (!first && r.m.role === 'user') first = textOf(r.m.content);
-      if (r.m.role === 'assistant') { model = r.model || model; usage = r.usage || usage; lastAt = r.ts || lastAt; if (!reply) reply = textOf(r.m.content); }
+      if (r.m.role === 'assistant') { model = r.model || model; usage = r.usage || usage; if (!reply) reply = textOf(r.m.content); }
     }
   }
   const named = title || aiTitle;
@@ -164,4 +195,4 @@ function restore(from, to, trashDir, dir) {
   return to;
 }
 
-module.exports = { ID_RE, sessionsDir, fileFor, readRecords, append, create, msgRecord, apiMessages, displayMessage, transcript, sessionMeta, untitled, listSessions, findSession, fork, trash, restore, textOf, parseArgs };
+module.exports = { ID_RE, sessionsDir, fileFor, readRecords, append, create, msgRecord, apiMessages, displayMessage, transcript, sessionCost, sessionMeta, untitled, listSessions, findSession, fork, trash, restore, textOf, parseArgs };

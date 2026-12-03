@@ -15,7 +15,7 @@ const os = require('os');
 const path = require('path');
 const sessions = require('./sessions');
 const { createTools, MODES, MODE_NAME } = require('./tools');
-const { streamChat, normalizeUsage } = require('./chat');
+const { streamChat, normalizeUsage, replyUsd } = require('./chat');
 const { connectAll } = require('./mcpClient');
 const instructionSets = require('../instructions');
 
@@ -24,9 +24,12 @@ const MAX_STEPS = 200;
 // `sys` is the session's instruction choice: { set, custom, append } (see runTurn). Without a
 // custom prompt it is one of Prompter's instruction sets (../instructions), the default one unless
 // the session chose another, with this run's folder, model and permission mode added.
-function systemPrompt(spec, mode, sys = {}) {
+function systemPrompt(spec, mode, sys = {}, canAsk = false) {
   if (sys.custom) return sys.custom + (sys.append ? '\n\n' + sys.append : '');
-  const permissions = `${MODE_NAME[mode]}. ${mode === 'plan' ? 'You can read and search but not change files or run commands.' : mode === 'acceptEdits' ? 'You can read, search and change files inside the working folder, but not run shell commands.' : 'You can read and change files anywhere and run shell commands.'}`;
+  const can = mode === 'plan' ? 'You can read and search but not change files or run commands.'
+    : `You can read and search, change files ${mode === 'acceptEdits' ? 'inside the working folder' : 'anywhere'}${spec.noShell ? ', but not run shell commands' : mode === 'acceptEdits' ? ' with the file tools, and run shell commands (they start in the working folder)' : ' and run shell commands'}.`;
+  const ask = canAsk && mode !== 'bypassPermissions' ? ' A call outside these limits is not refused outright: the user is asked and can allow or deny it. So make the call when the task needs it, instead of asking in text or telling the user to do it.' : '';
+  const permissions = `${MODE_NAME[mode]}. ${can}${ask}`;
   const lines = [instructionSets.render(instructionSets.has(sys.set) ? sys.set : instructionSets.DEFAULT_SET, {
     cwd: spec.cwd, platform: `${process.platform} (${os.release()})`, provider: spec.providerName || spec.providerId, model: spec.model, permissions,
   })];
@@ -40,12 +43,30 @@ function systemPrompt(spec, mode, sys = {}) {
   return lines.join('\n');
 }
 
-// MCP tools in the modes without full access: read-only ones, and those that neither run commands
-// nor drive the app window.
+// MCP tools in the modes without full access: read-only ones in Read only; in Edit files also
+// the rest (those that run commands too, as Bash does there) except the ones that drive the app
+// window, which could switch the session's own mode.
 function mcpAllowed(mcp, full, mode) {
   if (mode === 'bypassPermissions' || mcp.readOnly(full)) return true;
   if (mode === 'plan') return false;
-  return !/^(terminal_|app_|wake_when_done$)/.test(mcp.toolName(full) || '');
+  return !/^app_/.test(mcp.toolName(full) || '');
+}
+
+// "Always allow" answers of a session ({ t: 'allow', rule } records): calls the user is not asked
+// about again there. A rule is the approve tool's (../mcp/permissionTools.js): { toolName } for a
+// whole tool, or with ruleContent for a command line, "git status:*" (that prefix) or the exact
+// line. A prefix only covers a plain command: with shell syntax in it, more could run than it names.
+const validRule = r => !!r && typeof r === 'object' && typeof r.toolName === 'string' && !!r.toolName && (r.ruleContent == null || typeof r.ruleContent === 'string');
+function allowedByRule(rules, name, args) {
+  const cmd = args && typeof args.command === 'string' ? args.command.trim() : '';
+  return rules.some(r => {
+    if (r.toolName !== name) return false;
+    if (r.ruleContent == null) return true;
+    if (!cmd) return false;
+    if (!r.ruleContent.endsWith(':*')) return cmd === r.ruleContent;
+    const head = r.ruleContent.slice(0, -2);
+    return !/[;&|`$<>(){}\\\r\n]/.test(cmd) && (cmd === head || cmd.startsWith(head + ' '));
+  });
 }
 
 // Keep the request inside the model's context: the oldest tool outputs are replaced by a stub.
@@ -83,10 +104,42 @@ async function runTurn(spec, { apiKey, emit, signal }) {
   }
   const userRec = sessions.msgRecord({ role: 'user', content: spec.text });
   sessions.append(file, userRec);
-  const messages = [{ role: 'system', content: systemPrompt(spec, mode, sys) }, ...history, userRec.m];
-
-  const tools = createTools({ cwd: spec.cwd, mode, addDirs: spec.addDirs || [], signal, deny: spec.denyDirs || [] });
+  const tools = createTools({ cwd: spec.cwd, mode, addDirs: spec.addDirs || [], signal, deny: spec.denyDirs || [], shell: !spec.noShell });
   const mcp = await connectAll(spec.mcpServers);
+  // Prompter's approve tool, when this turn has one: a call the mode refuses is put to the user
+  // in the chat instead. It is the turn's own channel, never a tool for the model.
+  const approve = typeof spec.approveTool === 'string' && mcp.has(spec.approveTool) ? spec.approveTool : null;
+  const rules = recs.filter(r => r.t === 'allow' && validRule(r.rule)).map(r => r.rule);
+  // { allow, message } from the user, or null when there was nobody to ask (no approve tool, or
+  // the connection to Prompter is gone): the refusal then stands as it is.
+  async function askUser(name, args) {
+    if (!approve) return null;
+    if (allowedByRule(rules, name, args)) return { allow: true };
+    const r = await mcp.run(approve, { tool_name: name, input: args, scope: 'session' });
+    let d = null; try { d = JSON.parse(r.text); } catch {}
+    if (r.isError || !d || typeof d !== 'object') return null;
+    if (d.behavior !== 'allow') return { allow: false, message: typeof d.message === 'string' && d.message ? d.message : 'The user denied this action.' };
+    const rule = d.updatedPermissions && d.updatedPermissions[0] && d.updatedPermissions[0].rules && d.updatedPermissions[0].rules[0];
+    if (validRule(rule)) { rules.push(rule); sessions.append(file, { t: 'allow', rule }); }
+    return { allow: true };
+  }
+  // One tool call under the session's mode; what the mode refuses goes to the user first.
+  async function callTool(name, args) {
+    if (name !== approve && tools.has(name)) {
+      const res = await tools.run(name, args);
+      if (!res.askable) return res;
+      const d = await askUser(name, args);
+      return !d ? res : d.allow ? tools.run(name, args, { approved: true }) : { text: d.message, isError: true };
+    }
+    if (name !== approve && mcp.has(name)) {
+      if (mcpAllowed(mcp, name, mode)) return mcp.run(name, args);
+      const d = await askUser(name, args);
+      if (d) return d.allow ? mcp.run(name, args) : { text: d.message, isError: true };
+      return { text: `${name} needs the "${MODE_NAME[mcpAllowed(mcp, name, 'acceptEdits') ? 'acceptEdits' : 'bypassPermissions']}" permission mode; this session is in "${MODE_NAME[mode]}". Tell the user what you wanted to do.`, isError: true };
+    }
+    return { text: `There is no tool called ${name}.`, isError: true };
+  }
+  const messages = [{ role: 'system', content: systemPrompt(spec, mode, sys, !!approve) }, ...history, userRec.m];
   const total = { input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 };
   // What the endpoint turned out not to support, found by its 400 answers and left out afterwards.
   const without = { usage: false, tools: false, effort: !spec.effort };
@@ -99,7 +152,7 @@ async function runTurn(spec, { apiKey, emit, signal }) {
       emit({ type: 'delta', kind: 'start' });
       let r;
       for (;;) {
-        const specs = without.tools ? [] : [...tools.specs(), ...mcp.specs()];
+        const specs = without.tools ? [] : [...tools.specs(), ...mcp.specs().filter(s => s.function.name !== approve)];
         const body = { model: spec.model, messages: fitContext(messages, budget) };
         if (specs.length) body.tools = specs;
         if (!without.usage) body.stream_options = { include_usage: true };
@@ -121,7 +174,10 @@ async function runTurn(spec, { apiKey, emit, signal }) {
       if (usage) for (const k of Object.keys(total)) total[k] += usage[k] || 0;
       const m = { role: 'assistant', content: r.content || null };
       if (r.toolCalls.length) m.tool_calls = r.toolCalls.map(t => ({ id: t.id, type: 'function', function: { name: t.name, arguments: t.arguments } }));
-      const rec = sessions.msgRecord(r.reasoning ? { ...m, reasoning: r.reasoning } : m, { model: r.model || spec.model, ...(usage ? { usage } : {}) });
+      // What the reply cost, kept with it (prices change): the service's own figure when it sends
+      // one (OpenRouter), else the token counts at the model's prices as they were for this turn.
+      const cost = r.usage && typeof r.usage.cost === 'number' && r.usage.cost >= 0 ? r.usage.cost : replyUsd(usage, spec.pricing);
+      const rec = sessions.msgRecord(r.reasoning ? { ...m, reasoning: r.reasoning } : m, { model: r.model || spec.model, ...(usage ? { usage } : {}), ...(cost != null ? { cost } : {}) });
       sessions.append(file, rec);
       // Some services want the thinking text back while a tool loop is still going (never later).
       messages.push(spec.echoReasoning && r.reasoning && r.toolCalls.length ? { ...m, reasoning_content: r.reasoning } : m);
@@ -129,15 +185,21 @@ async function runTurn(spec, { apiKey, emit, signal }) {
       if (r.content) last = r.content;
       if (!r.toolCalls.length) break;
 
+      // Tool calls run one after another, in the order given, except agents of other providers
+      // (agent_run): several asked for in one reply work at the same time, which is the point of
+      // asking for several. Their answers are still recorded in the order of the calls.
+      const parsed = tc => { let args = null; try { args = JSON.parse(tc.arguments || '{}'); } catch {} return args !== null && typeof args === 'object' ? args : null; };
+      const side = r.toolCalls.filter(tc => /^mcp__[\w-]+__agent_run$/.test(tc.name) && parsed(tc));
+      const ahead = new Map();
+      if (side.length > 1 && !signal.aborted) for (const tc of side) ahead.set(tc.id, callTool(tc.name, parsed(tc)).catch(e => ({ text: String((e && e.message) || e), isError: true })));
       for (const tc of r.toolCalls) {
         let res;
-        if (signal.aborted) res = { text: 'Interrupted before this ran.', isError: true };
+        if (ahead.has(tc.id)) res = await ahead.get(tc.id);
+        else if (signal.aborted) res = { text: 'Interrupted before this ran.', isError: true };
         else {
-          let args = null; try { args = JSON.parse(tc.arguments || '{}'); } catch {}
-          if (args === null || typeof args !== 'object') res = { text: 'The arguments were not valid JSON. Call the tool again with a JSON object.', isError: true };
-          else if (tools.has(tc.name)) res = await tools.run(tc.name, args);
-          else if (mcp.has(tc.name)) res = mcpAllowed(mcp, tc.name, mode) ? await mcp.run(tc.name, args) : { text: `${tc.name} needs the "${MODE_NAME.bypassPermissions}" permission mode; this session is in "${MODE_NAME[mode]}". Tell the user what you wanted to do.`, isError: true };
-          else res = { text: `There is no tool called ${tc.name}.`, isError: true };
+          const args = parsed(tc);
+          if (!args) res = { text: 'The arguments were not valid JSON. Call the tool again with a JSON object.', isError: true };
+          else res = await callTool(tc.name, args);
         }
         const trec = sessions.msgRecord({ role: 'tool', tool_call_id: tc.id, content: res.text }, res.isError ? { err: true } : {});
         sessions.append(file, trec);
@@ -197,4 +259,4 @@ function main({ input: stdin = process.stdin, exit = code => process.exit(code) 
 
 if (require.main === module) main();
 
-module.exports = { main, runTurn, systemPrompt, fitContext };
+module.exports = { main, runTurn, systemPrompt, fitContext, allowedByRule };

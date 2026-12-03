@@ -144,13 +144,16 @@ const IC = {
 // Spinners are re-created whenever their row re-renders (the sidebar refreshes often), which
 // would restart the rotation and make it jump. A negative delay puts every new spinner at the
 // phase of one shared clock, so a re-rendered spinner continues where the old one was.
+// A chat at work has no spinner in its sidebar row: a light moves back and forth over its title
+// (.item.busy .t), which leaves the row's width to the title. Same shared clock as the spinners.
+const flashPhase = () => `animation-delay:-${Math.round((document.timeline?.currentTime ?? performance.now()) % 3600)}ms`;
 const spinHtml = (extra = '') => `<span class="spin" style="animation-delay:-${Math.round((document.timeline?.currentTime ?? performance.now()) % 800)}ms"${extra}></span>`;
 const icon = (n, cls = 'i') => `<svg class="${cls}" viewBox="0 0 24 24">${IC[n] || IC.tool}</svg>`;
 
 // ============================================================ state
 const DEFAULT_CFG = {
   provider: '', optsFor: '', model: '', ctx1m: false, favModels: [], customModel: '', effort: '', fast: '', perm: '', outputStyle: '', agent: '', fallback: [], budget: '', env: '', flags: {},
-  instrNew: 'set:prompter', instrSets: 0, instrSess: {}, instrApplied: {}, customText: '', append: '',
+  instrModel: {}, instrSets: 0, instrSess: {}, instrApplied: {}, customText: '', append: '',
   closedGroups: [], lastSeen: {}, unread: [], inactive: {}, activeOrder: [], newCwd: '', collapsed: false, lastSession: null,
 };
 const CFG = Object.assign(JSON.parse(JSON.stringify(DEFAULT_CFG)), store.get('prompter.v4', {}));
@@ -182,16 +185,16 @@ function openChat(id) { if (!SPLIT && window.Split) Split.leave(); return openSe
 function newChat(cwd) { if (!SPLIT && window.Split) Split.leave(); newSession(cwd); }
 // The frame tells the main page which chat it shows.
 function splitNotify() { if (SPLIT) { try { parent.Split.shows(S.current); } catch {} } }
-// Once, for settings from before Prompter had its own instruction sets: new sessions start with
-// the default set instead of the provider's own prompt. A later choice of the user's is kept.
-if (!CFG.instrSets) { if (CFG.instrNew === '__default') CFG.instrNew = 'set:prompter'; CFG.instrSets = 1; saveCfg(); }
+// Once: the one choice of instructions for every new session is gone. New sessions run under the
+// provider's own prompt unless the model has a choice of its own (CFG.instrModel).
+if (CFG.instrSets !== 2) { delete CFG.instrNew; CFG.instrSets = 2; saveCfg(); }
 
 const S = {
   installInfo: {}, // tool id -> how to install it here (/api/install/<id>), for the "not installed" bar
   sessions: [], current: null, cwd: null, meta: null, view: 'chat',
   runId: null, es: null, replaying: false, live: null, toolEls: new Map(), perms: new Map(), seen: new Set(), commits: [],
   catalog: null, models: null, prompts: null, flags: null, printCmds: [], limits: null, auth: null, ctx: null,
-  lastArgs: null, runModel: null, startedAt: 0, timer: null, coldArmed: 0, showAllGroups: new Set(), renaming: null,
+  lastArgs: null, runModel: null, startedAt: 0, timer: null, coldArmed: 0, showAllGroups: new Set(), subOlder: new Set(), renaming: null,
   term: null, xterm: null, fit: null, slash: { items: [], sel: 0 },
 };
 
@@ -202,7 +205,9 @@ async function loadPrompts() { if (!PROV().capabilities.capturedPrompts) { S.pro
 // Prompter's own instruction sets (src/server/instructions): the same list for every provider.
 async function loadInstrSets() { if (!S.instrSets) { try { S.instrSets = (await getJSON('/api/instructions')).sets; } catch {} } return S.instrSets || []; }
 async function loadPrintCmds() { try { S.printCmds = await getJSON('/api/commands'); } catch {} }
-async function loadLimits() { try { S.limits = (await getJSON('/api/limits')).rateLimit; } catch {} renderLimits(); loadPlan(); }
+async function loadLimits() { try { S.limits = (await getJSON('/api/limits')).rateLimit; } catch {} renderLimits(); loadPlan(); loadUsage(true); }
+// Every provider that is on: its plan windows or what is left on its account (the server keeps the last known figures).
+async function loadUsage(refresh) { try { S.usage = (await getJSON('/api/usage' + (refresh ? '?refresh' : ''))).providers || []; store.set('prompter.usageCache', S.usage); } catch {} renderLimits(); }
 // Plan windows with "$ per 1%" calibration (provider-computed; no model call). Cached 2 min server-side.
 async function loadPlan(refresh) {
   if (!PROV().capabilities.planLimits) return;
@@ -272,19 +277,43 @@ function markSeen(id) {
   if (keys.length > 600) for (const k of keys.sort((a, b) => CFG.lastSeen[a] - CFG.lastSeen[b]).slice(0, keys.length - 600)) delete CFG.lastSeen[k];
   saveCfg();
 }
-// With more than one provider on, sessions of the others say whose they are.
-function provTag(s) {
-  if (!APP || APP.providers.length < 2 || !s.provider || s.provider === APP.defaultProvider) return '';
-  const p = APP.providers.find(x => x.id === s.provider);
-  return p ? `<span class="ptag" title="${esc(p.displayName)}">${esc(p.assistantName)}</span>` : '';
+// Chats an agent of this chat started (agent_run) are its subchats: rows under it, not in a group of their own.
+const isSub = s => !!s.parent && S.sessions.some(x => x.id === s.parent);
+// They fold under it, and stay folded until the count on the chat's row is clicked (CFG.subShown
+// keeps the choice) or one of them is the chat on screen. The count shows when one runs, is
+// unread or waits for an answer.
+const subsOf = s => S.sessions.filter(x => x.parent === s.id).sort((a, b) => (b.mtime || 0) - (a.mtime || 0)); // newest first
+function subsOpen(s, kids) {
+  const pick = (CFG.subShown || {})[s.id];
+  if (kids.some(c => c.id === focusedId())) return true;
+  return pick === true;
 }
+const SUB_OLD_MS = 3600e3;
 function itemHtml(s, side) {
-  const unread = isUnread(s), cur = s.id === focusedId();
+  const kids = subsOf(s), open = kids.length > 0 && subsOpen(s, kids);
+  if (!open) return itemRow(s, side, false, kids, false);
+  // Those not touched for an hour are behind a fold of their own, unless something is up with one.
+  const old = kids.filter(c => Date.now() - (c.mtime || 0) > SUB_OLD_MS && !atWork(c) && !c.asking && !isUnread(c) && c.id !== focusedId());
+  const rows = list => list.map(c => itemRow(c, null, true)).join('');
+  if (!old.length) return itemRow(s, side, false, kids, true) + rows(kids);
+  const shown = S.subOlder.has(s.id);
+  return itemRow(s, side, false, kids, true) + rows(kids.filter(c => !old.includes(c)))
+    + `<div class="showmore subolder ${shown ? 'open' : ''}" data-subolder="${s.id}" role="button" aria-expanded="${shown}" title="Chats this one's agent started that were last active over an hour ago">${icon('chev', 'i chev')}${old.length} older</div>`
+    + (shown ? rows(old) : '');
+}
+// A row has no action buttons of its own: a click anywhere on it opens the chat, and every
+// action is in its menu (right-click, or the "more" button that takes the place of the time).
+function itemRow(s, side, sub, kids = [], open = false) {
+  // Unread (bold, with a dot) only once the agent has stopped: while it works the title has its moving light.
+  const unread = isUnread(s) && !atWork(s), cur = s.id === focusedId();
   const title = S.renaming === s.id ? `<input value="${esc(s.title)}" data-rename="${s.id}">` : esc(s.title);
   // Rows are a roving-tabindex list: only the current session is in the tab order (see sidebar provider).
-  const drag = S.canDrag && S.renaming !== s.id, inActive = groupKeyOf(s) === '__active';
-  return `<div class="item ${cur ? 'active' : ''} ${unread ? 'unread' : ''} ${S.bulk?.has(s.id) ? 'sel' : ''}" data-id="${s.id}"${side ? ` data-side="${side}"` : ''}${drag ? ' draggable="true"' : ''} tabindex="${cur ? 0 : -1}" role="option" aria-selected="${cur}" title=""${esc(s.title)}${s.cwd ? '\n' + esc(tilde(s.cwd)) : ''}">
-    ${side ? sideTag(side) : ''}${s.asking ? '<span class="udot" title="Waiting for your answer to a permission prompt"></span>' : s.running ? spinHtml() : unread ? '<span class="udot"></span>' : ''}${s.top && !s.pinned && !s.archived ? `<span class="toppin" title="Pinned">${icon('pin')}</span>` : ''}<span class="t">${title}</span>${provTag(s)}${s.waiting ? `<span class="wbadge" title="Waiting to wake up: ${s.waiting} thing${s.waiting > 1 ? 's' : ''} the agent set">${icon('clock')}</span>` : ''}${s.queued ? `<span class="qbadge" title="${s.queued} queued message${s.queued > 1 ? 's' : ''}">+${s.queued}</span>` : ''}${s.archived || s.pinned || !isWarm(s) || s.running ? `<span class="ago">${ago(s.mtime)}</span>` : `<span class="ago warm" title="Prompt cache warm for ${Math.ceil(cacheLeft(s) / 60000)} more min">${Math.ceil(cacheLeft(s) / 60000)}m</span>`}${s.archived ? '' : `${s.pinned ? '' : inActive ? (s.running ? '' : `<button class="rowbtn idle" data-idle="${s.id}" title="Mark inactive: move back to its folder" aria-label="Mark inactive" tabindex="-1">${icon('sleep')}</button>`) : `<button class="rowbtn pin ${s.top ? 'on' : ''}" data-top="${s.id}" title="${s.top ? 'Unpin' : 'Pin to the top of this folder'}" aria-label="${s.top ? 'Unpin' : 'Pin'}" tabindex="-1">${icon(s.top ? 'unpin' : 'pin')}</button>`}<button class="rowbtn star ${s.pinned ? 'on' : ''}" data-fav="${s.id}" title="${s.pinned ? 'Remove from favourites' : 'Add to favourites'}" aria-label="${s.pinned ? 'Remove from favourites' : 'Add to favourites'}" tabindex="-1">${icon('star')}</button>`}<button class="more" data-more="${s.id}" title="More actions" aria-haspopup="menu" aria-expanded="false" tabindex="-1">${icon('more')}</button></div>`;
+  const drag = S.canDrag && S.renaming !== s.id && !sub;
+  const prov = sub ? APP?.providers.find(p => p.id === s.provider) : null;
+  const busy = !s.asking && atWork(s) && S.renaming !== s.id;
+  const busyKids = !open && kids.some(atWork), newKids = !open && kids.some(isUnread), askKids = kids.some(c => c.asking);
+  return `<div class="item ${sub ? 'sub' : ''} ${busy ? 'busy' : ''} ${cur ? 'active' : ''} ${unread ? 'unread' : ''} ${S.bulk?.has(s.id) ? 'sel' : ''}" data-id="${s.id}"${side ? ` data-side="${side}"` : ''}${drag ? ' draggable="true"' : ''} tabindex="${cur ? 0 : -1}" role="option" aria-selected="${cur}" title="${esc(s.title)}${prov ? '\n' + esc(prov.displayName) + (s.model ? ` ${GL.dot} ` + esc(s.model) : '') : ''}${s.cwd ? '\n' + esc(tilde(s.cwd)) : ''}">
+    ${side ? sideTag(side) : ''}${s.asking ? '<span class="udot" title="Waiting for your answer to a permission prompt"></span>' : unread ? '<span class="udot"></span>' : ''}${s.top && !s.pinned && !s.archived ? `<span class="toppin" title="Pinned">${icon('pin')}</span>` : ''}<span class="t"${busy ? ` style="${flashPhase()}"` : ''}>${title}</span><span class="imeta">${kids.length ? `<button class="subtog ${open ? 'open' : ''} ${busyKids ? 'busy' : ''} ${newKids ? 'new' : ''} ${askKids ? 'ask' : ''}" data-subtog="${s.id}" aria-expanded="${open}" title="${kids.length} chat${kids.length > 1 ? 's' : ''} started by this one's agent${askKids ? ', one waiting for your answer to a permission prompt' : busyKids ? ', one running' : ''}: ${open ? 'fold' : 'show'}" tabindex="-1">${icon('chev', 'i chev')}<span>${kids.length}</span></button>` : ''}${s.waiting ? `<span class="wbadge" title="Waiting to wake up: ${s.waiting} thing${s.waiting > 1 ? 's' : ''} the agent set">${icon('clock')}</span>` : ''}${s.queued ? `<span class="qbadge" title="${s.queued} queued message${s.queued > 1 ? 's' : ''}">+${s.queued}</span>` : ''}${s.archived || s.pinned || !isWarm(s) || !knowsCache(s) || atWork(s) ? `<span class="ago">${ago(s.mtime)}</span>` : `<span class="ago warm" title="Prompt cache warm for ${Math.ceil(cacheLeft(s) / 60000)} more min">${Math.ceil(cacheLeft(s) / 60000)}m</span>`}</span><button class="more" data-more="${s.id}" title="More actions" aria-haspopup="menu" aria-expanded="false" tabindex="-1">${icon('more')}</button></div>`;
 }
 // ---------- split view: each pair of chats is a group of its own, below Active ----------
 // A pair (split.js) is named "Side by side" until renamed. Each row is a half (data-side: main
@@ -320,6 +349,7 @@ function groupHtml(key, name, items, opts = {}) {
   let html = `<div class="group ${closed ? 'closed' : ''} ${opts.cls || ''}" data-key="${esc(key)}" data-defclosed="${opts.defaultClosed ? 1 : ''}"><div class="ghead" tabindex="0" role="button" aria-expanded="${!closed}"${S.canDrag && !opts.cls ? ' draggable="true"' : ''} title="${esc(opts.title || name)}${S.canDrag && !opts.cls ? '\nDrag (or Alt+Up/Down) to reorder' : ''}">${icon('chev', 'i chev')}${opts.icon ? icon(opts.icon, 'i') : ''}<span class="name">${esc(name)}</span>${opts.newIn ? `<button class="gnew" data-gnew="${esc(opts.newIn)}" title="New session in ${esc(opts.newIn === NOFOLDER ? 'a new scratch folder' : tilde(opts.newIn))}" aria-label="New session in ${esc(name)}" tabindex="-1">${icon('plus')}</button>` : ''}<span class="count">${items.length}</span></div><div class="gitems">`;
   html += items.slice(0, limit).map(s => itemHtml(s)).join('');
   if (items.length > limit) html += `<div class="showmore" data-showall="${esc(key)}">Show ${items.length - limit} more</div>`;
+  else if (!q && S.showAllGroups.has(key) && items.length > (opts.limit || 8)) html += `<div class="showmore" data-showall="${esc(key)}">Show fewer</div>`;
   return html + '</div></div>';
 }
 // The group a session belongs to when it isn't pinned or archived: its folder, or one of the
@@ -328,9 +358,17 @@ const folderKey = s => s.cwd && !isScratch(s.cwd) ? s.cwd : isOwnScratch(s.cwd) 
 // Warm: the last reply's prompt cache hasn't expired yet (5 min or 1 h, from the transcript), or
 // a reply is running. Such chats sit in "Active" until it expires.
 const cacheLeft = s => (s.lastApiAt ? (s.cacheTtlMs || 300e3) - (Date.now() - s.lastApiAt) : 0);
-const isWarm = s => !!s.running || cacheLeft(s) > 0;
+// At work: in a turn Prompter runs, or in an agent CLI another chat's agent started from its shell (s.external).
+const atWork = s => !!(s.running || s.external);
+const isWarm = s => atWork(s) || cacheLeft(s) > 0;
+// Whether the row may show the cache countdown: only where the provider reports how long its
+// cache lasts (Claude Code). The API providers do not, so their chats show their age, and stay
+// in Active for an hour after their last request instead of a guessed five minutes.
+const knowsCache = s => !!s.cacheTtlMs;
+const RECENT_MS = 3600e3;
+const isRecent = s => atWork(s) || (knowsCache(s) ? cacheLeft(s) > 0 : !!s.lastApiAt && Date.now() - s.lastApiAt < RECENT_MS);
 // Marked inactive (CFG.inactive: id -> when): back in its folder until its next reply.
-const isActive = s => !!s.running || (isWarm(s) && !((CFG.inactive[s.id] || 0) >= (s.lastApiAt || 0)));
+const isActive = s => atWork(s) || (isRecent(s) && !((CFG.inactive[s.id] || 0) >= (s.lastApiAt || 0)));
 function setInactive(id, on) {
   if (on) CFG.inactive[id] = Date.now(); else delete CFG.inactive[id];
   for (const k of Object.keys(CFG.inactive)) if (Date.now() - CFG.inactive[k] > 2 * 3600e3) delete CFG.inactive[k]; // caches last an hour at most
@@ -340,7 +378,7 @@ const groupKeyOf = s => s.archived ? '__archived' : s.pinned ? '__pinned' : isAc
 const groupName = key => key === '__pinned' ? 'Favourites' : key === '__active' ? 'Active' : key === '__archived' ? 'Archived' : key === '__scratch' ? 'Desktop app (no folder)' : key === NOFOLDER ? 'No folder' : key === '__none' ? 'Unknown folder' : base(key);
 // The order chats entered Active in, newest arrival first (CFG.activeOrder); chats that left are dropped.
 function activeSeq() {
-  const now = S.sessions.filter(s => groupKeyOf(s) === '__active'), ids = new Set(now.map(s => s.id));
+  const now = S.sessions.filter(s => groupKeyOf(s) === '__active' && !isSub(s)), ids = new Set(now.map(s => s.id));
   const kept = (CFG.activeOrder || []).filter(id => ids.has(id)), had = new Set(kept);
   const fresh = now.filter(s => !had.has(s.id)).sort((a, b) => (b.lastApiAt || b.mtime) - (a.lastApiAt || a.mtime)).map(s => s.id);
   const seq = [...fresh, ...kept];
@@ -385,7 +423,7 @@ function renderList() {
   S.canDrag = !q; // filtered lists hide sessions, so their order can't be edited
   const pairs = !SPLIT && window.Split ? Split.groups() : [], paired = new Set(pairs.flatMap(g => [g.left, g.right]));
   const pairsHtml = pairs.map(splitGroupHtml).join('');
-  const { groups, order } = sidebarGroups(S.sessions.filter(s => match(s) && !paired.has(s.id)));
+  const { groups, order } = sidebarGroups(S.sessions.filter(s => match(s) && !paired.has(s.id) && !isSub(s)));
   let html = '';
   for (const key of order) {
     const items = groups.get(key);
@@ -399,7 +437,7 @@ function renderList() {
   if (!groups.has('__active')) html = pairsHtml + html;
   // While a chat is dragged and nothing is pinned yet, an empty Pinned group is the drop target.
   if (html && S.canDrag && !groups.has('__pinned')) html = `<div class="group pinzone" data-key="__pinned"><div class="ghead">${icon('star', 'i')}<span class="name">Drop here to add to favourites</span></div><div class="gitems"></div></div>` + html;
-  $('#list').innerHTML = html || '<div class="showmore">No sessions</div>';
+  $('#list').innerHTML = html || `<div class="listempty">${$('#search').value.trim() ? 'No sessions match' : 'No sessions yet'}</div>`;
   if (!$('#list .item[tabindex="0"]')) $('#list .item')?.setAttribute('tabindex', '0');
   const inp = $('#list input[data-rename], #list input[data-pairrename]');
   if (inp) { inp.focus(); inp.select(); }
@@ -569,31 +607,18 @@ $('#list').addEventListener('click', e => {
     if (act === 'rename') { S.renaming = PAIR_RENAME + pair; renderList(); } else if (act === 'swap') Split.swap(pair); else Split.remove(pair);
     return;
   }
-  // Row buttons: pin = top of its folder, star = favourites; in Active the pin is "mark inactive".
-  const idle = e.target.closest('[data-idle]');
-  if (idle) { e.stopPropagation(); const id = idle.dataset.idle; setInactive(id, true); toast('Marked inactive', { undo: () => setInactive(id, false) }); return; }
-  const rb = e.target.closest('[data-fav], [data-top]');
-  if (rb) {
-    e.stopPropagation();
-    const fav = 'fav' in rb.dataset, id = rb.dataset.fav || rb.dataset.top, s = S.sessions.find(x => x.id === id); if (!s) return;
-    const key = fav ? 'pinned' : 'top', was = !!s[key];
-    const set = async on => {
-      s[key] = on; if (fav && on) s.pinnedAt = Date.now(); if (!fav && on) s.topAt = Date.now();
-      if (on) orderFirst(fav ? '__pinned' : folderKey(s), id);
-      renderList();
-      try { await postJSON('/api/sessions/bulk', { action: fav ? (on ? 'pin' : 'unpin') : (on ? 'top' : 'untop'), ids: [id] }); } catch (err) { s[key] = !on; renderList(); toast(err.message); }
-    };
-    set(!was).then(() => toast(fav ? (was ? 'Removed from favourites' : 'Added to favourites') : (was ? 'Unpinned' : 'Pinned to the top of its folder'), { undo: () => set(was) }));
-    return;
-  }
+  const tog = e.target.closest('[data-subtog]');
+  if (tog) { e.stopPropagation(); const id = tog.dataset.subtog; CFG.subShown = CFG.subShown || {}; CFG.subShown[id] = tog.getAttribute('aria-expanded') !== 'true'; saveCfg(); renderList(); return; }
   const gnew = e.target.closest('[data-gnew]');
   if (gnew) { e.stopPropagation(); clearBulk(); newChat(gnew.dataset.gnew); syncFolder(); validateSend(); document.body.classList.remove('sideopen'); return; }
   const it = e.target.closest('.item');
   if (it && (e.ctrlKey || e.metaKey || e.shiftKey)) { toggleBulk(it.dataset.id, e.shiftKey); return; }
   if (it && it.dataset.side) { clearBulk(); Split.show(it.closest('.splitgroup').dataset.pair, it.dataset.side); return; }
   if (it) { clearBulk(); openChat(it.dataset.id); document.body.classList.remove('sideopen'); return; }
+  const so = e.target.closest('[data-subolder]');
+  if (so) { const id = so.dataset.subolder; if (S.subOlder.has(id)) S.subOlder.delete(id); else S.subOlder.add(id); renderList(); return; }
   const sm = e.target.closest('[data-showall]');
-  if (sm) { S.showAllGroups.add(sm.dataset.showall); renderList(); return; }
+  if (sm) { const k = sm.dataset.showall; if (S.showAllGroups.has(k)) S.showAllGroups.delete(k); else S.showAllGroups.add(k); renderList(); return; }
   const gh = e.target.closest('.ghead');
   if (gh) {
     const g = gh.parentElement, key = g.dataset.key, tok = g.dataset.defclosed ? 'open:' + key : key;
@@ -654,33 +679,218 @@ function limitRow(w, title) {
 // reset times and calibration are in the popover (#limitsPop, opened by clicking the summary).
 const usageWindows = () => { const plan = S.plan?.limits?.length ? S.plan : null; return { plan, ws: plan ? plan.limits : (S.limits?.windows || []), at: plan ? plan.at : S.limits?.at }; };
 const shortLabel = w => String(w.label || w.short || '').replace(/^Current\s+/i, '').replace(/\s*\(.*\)$/, '') || '?';
+// One entry per provider that has figures: the provider of the open chat from what this window
+// knows live (its plan, or the last reply's rate limits), the others from the server's last known.
+function usageList() {
+  const cur = PROV(), caps = cur.capabilities || {}, live = caps.rateLimits || caps.planLimits ? usageWindows() : { ws: [] };
+  const list = (S.usage || []).map(u => (u.id === cur.id && live.ws.length ? { ...u, limits: live.ws, at: live.at, plan: live.plan } : u));
+  if (live.ws.length && !list.some(u => u.id === cur.id)) list.unshift({ id: cur.id, name: cur.displayName, limits: live.ws, at: live.at, plan: live.plan });
+  const on = new Set((APP?.providers || []).map(p => p.id));
+  return list.filter(u => (!on.size || on.has(u.id)) && u.limits?.length);
+}
+const isBalance = w => w.percent == null && w.amount != null;
+const balanceText = w => (w.currency === 'USD' ? (w.amount < 0 ? '-$' : '$') + Math.abs(w.amount).toFixed(2) : `${Number(w.amount).toFixed(2)} ${w.currency || ''}`.trim());
+// How far through its window a limit is (0..1), for the pace tick on its bar: the window's own
+// start when the server knows it, else the usual length of a weekly or five-hour window.
+function windowElapsed(w) {
+  if (!w.resetsAt) return null;
+  const end = w.resetsAt > 1e12 ? w.resetsAt : w.resetsAt * 1000;
+  const len = w.startedAt ? end - (w.startedAt > 1e12 ? w.startedAt : w.startedAt * 1000) : /week/i.test(w.label || '') ? 7 * 86400e3 : /5.?h|session/i.test(w.label || '') ? 5 * 3600e3 : 0;
+  return len > 0 ? Math.max(0, Math.min(1, 1 - (end - Date.now()) / len)) : null;
+}
+// The footer: one line per reset time: the figures and the time left, no bars. Limits that reset
+// together (the weekly one and its per-model part) share the line. The weekly figure goes by the
+// provider's name ("Claude 93%"), other windows by the name and the window ("Claude 5h"). Names
+// are never cut short and the line never wraps (see fitLimits). One line holds the balances.
+const leftShort = ms => { const m = Math.max(0, Math.round(ms / 60000)), d = Math.floor(m / 1440), h = Math.floor((m % 1440) / 60); return (d ? `${d}d ` : '') + (d || h ? `${h}h ` : '') + `${m % 60}m`; };
+// Each footer line holds its names, figures and time left whole, on one line: when the sidebar is
+// too narrow for that, the text of the footer shrinks a little rather than wrap or lose letters.
+function fitLimits() {
+  const el = $('#limits'); if (!el) return;
+  // Each tile by itself: a line that fits keeps the full size, whatever the one above it needs.
+  for (const row of el.querySelectorAll('.lgrp, .lbal')) {
+    const line = row.querySelector('.lrow') || row;
+    row.style.fontSize = '';
+    for (let px = 11; px >= 8 && line.scrollWidth > line.clientWidth + 0.5; px -= 0.5) row.style.fontSize = px + 'px';
+  }
+}
 function renderLimits() {
-  const { ws } = usageWindows(), el = $('#limits');
+  const list = usageList(), el = $('#limits');
   const cls = pct => pct >= 90 ? 'hot' : pct >= 70 ? 'warm' : '';
-  el.innerHTML = ws.length ? ws.slice(0, 3).map(w => {
-    const pct = Math.round(w.percent || 0);
-    const r = w.resetsAt ? until(w.resetsAt).replace(/^resets in /, '') : '';
-    return `<span class="lmini${w.active ? ' active' : ''}"><span class="ln">${esc(shortLabel(w))}</span><span class="lbar"><span style="width:${Math.min(100, pct)}%" class="${cls(pct)}"></span></span><span class="lp">${pct}%</span><span class="lr" title="${esc(w.resetsAt ? until(w.resetsAt) : '')}">${esc(r)}</span></span>`;
-  }).join('') : '<span class="lmini empty">Usage appears after a reply</span>';
-  el.title = ws.length ? ws.map(w => `${w.label}: ${Math.round(w.percent || 0)}%${w.resetsAt ? ', ' + until(w.resetsAt) : ''}`).join('\n') + '\nClick for details' : 'Plan usage';
-  $('.limwrap').hidden = CFG.showLimits === false || !(PROV().capabilities.rateLimits || PROV().capabilities.planLimits);
+  let html = '', tip = [];
+  const bals = [];
+  for (const u of list) {
+    const groups = [];
+    for (const w of u.limits.filter(w => !isBalance(w)).slice(0, 4)) {
+      const g = groups.find(x => x.at && w.resetsAt && Math.abs(x.at - w.resetsAt) < 60e3);
+      if (g) g.ws.push(w); else groups.push({ at: w.resetsAt || 0, ws: [w] });
+      }
+    for (const g of groups) {
+      const head = shortLabel(g.ws[0]).split(` ${GL.dot} `)[0];
+      const pv = APP?.providers.find(x => x.id === u.id), who = (pv && (pv.assistantName || pv.displayName)) || u.name;
+      const end = g.at > 1e12 ? g.at : g.at * 1000;
+      const ws = g.ws.map((w, k) => ({
+        w, pct: Math.round(w.percent || 0),
+        // A limit for part of the same window ("Weekly - Fable") is named by that part.
+name: k ? shortLabel(w).replace(head, '').replace(new RegExp(`^\\s*${GL.dot}\\s*`), '').trim() || shortLabel(w) : /week/i.test(head) ? who : `${who} ${head}`,
+      }));
+      const figs = ws.map(x => `<span class="lfig${x.w.active ? ' active' : ''}"><span class="ln">${esc(x.name)}</span><span class="lp ${cls(x.pct)}">${x.pct}%</span></span>`).join('');
+      const gone = windowElapsed(g.ws[0]);
+      const title = ws.map(x => `${u.name}, ${x.w.label}: ${x.pct}% used`).join('\n') + (g.at ? `\n${until(g.at)} (${new Date(end).toLocaleString([], { weekday: 'long', hour: '2-digit', minute: '2-digit' })})${gone != null ? `, ${Math.round(gone * 100)}% of the time gone` : ''}` : '');
+      html += `<span class="lgrp" title="${esc(title)}"><span class="lrow"><span class="lfigs">${figs}</span>${g.at ? `<span class="lr">${end > Date.now() ? esc(leftShort(end - Date.now())) : 'now'}</span>` : ''}</span></span>`;
+    }
+    const bal = u.limits.filter(isBalance);
+    if (bal.length) {
+      const left = `${u.name}: ${bal.map(w => `${balanceText(w)}${w.label && w.label !== w.currency ? ' ' + w.label.toLowerCase() : ''}`).join(', ')} left`;
+      bals.push(`<span class="lbal" title="${esc(left)}"><span class="ln">${esc(u.name)}</span><span class="lp">${esc(bal.map(balanceText).join(` ${GL.dot} `))}</span></span>`);
+    }
+  }
+  if (bals.length) html += `<span class="lbals">${bals.join('')}</span>`;
+  el.innerHTML = html || '<span class="lmini empty">Usage appears after a reply</span>';
+  fitLimits();
+  if (!fitLimits.ro && window.ResizeObserver) (fitLimits.ro = new ResizeObserver(fitLimits)).observe(el);
+  el.title = ''; el.removeAttribute('data-tip'); // each tile carries its own
+  $('.limwrap').hidden = CFG.showLimits === false;
   if (menuOpen('limitsPop')) renderLimitsPop();
 }
 function renderLimitsPop() {
-  const { plan, ws, at } = usageWindows();
-  let html = `<div class="lh"><span>Plan usage</span><span>${at ? 'updated ' + ago(at) + (ago(at) === 'now' ? '' : ' ago') : ''}</span></div>`;
-  if (!ws.length) html += `<div class="note">Appears after your next reply.</div>`;
-  for (const w of ws) html += limitRow(w, plan ? (w.usdPerPercent ? `${GL.approx}${money(w.usdPerPercent)} of API-priced use per 1%` : 'Calibrating: needs a few percent of use in this window') : '');
-  if (plan) html += `<div class="note" style="margin-top:6px">${ws.map(w => `${esc(w.label)}: ${w.usdPerPercent ? `${GL.approx}${money(w.usdPerPercent)} per 1%` : 'calibrating'}`).join(` ${GL.dot} `)}</div>`;
+  const list = usageList();
+  let html = '';
+  if (!list.length) html += `<div class="lh"><span>Usage</span><span></span></div><div class="note">Appears after your next reply.</div>`;
+  for (const u of list) {
+    html += `<div class="lh"><span>${esc(u.name)}</span><span>${u.at ? 'updated ' + ago(u.at) + (ago(u.at) === 'now' ? '' : ' ago') : ''}</span></div>`;
+    for (const w of u.limits) html += isBalance(w) ? `<div class="lim"><span class="ln">${esc(w.label || 'Balance')} left</span><span class="lp">${esc(balanceText(w))}</span></div>` : limitRow(w, u.plan ? (w.usdPerPercent ? `${GL.approx}${money(w.usdPerPercent)} of API-priced use per 1%` : 'Calibrating: needs a few percent of use in this window') : '');
+    if (u.plan) html += `<div class="lcal">${u.limits.map(w => `<div><span>${esc(w.label)}</span><span>${w.usdPerPercent ? `${GL.approx}${money(w.usdPerPercent)} per 1%` : 'calibrating'}</span></div>`).join('')}</div>`;
+  }
   $('#limitsPop').innerHTML = html;
 }
+// Lifetime usage (GET /api/stats): spend, tokens, replies, turns, every model, plan percent.
+const bigNum = n => n >= 1e9 ? (n / 1e9).toFixed(2) + 'B' : n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(Math.round(n || 0));
+const usd2 = n => '$' + (n >= 100 ? Math.round(n).toLocaleString() : (n || 0).toFixed(2));
+async function openStats(refresh, quiet) {
+  closeMenus();
+  $('#detailsTitle').textContent = 'Stats';
+  const body = $('#detailsBody');
+  if (!refresh) body.innerHTML = '<div class="note" style="padding-top:12px">Loading...</div>';
+  $('#detailsModal').classList.add('on');
+  let st; try { st = await getJSON('/api/stats' + (refresh && !quiet ? '?refresh' : '')); } catch (e) { body.innerHTML = `<div class="note" style="padding-top:12px">${esc(e.message || 'Could not load')}</div>`; return; }
+  const t = st.total, hrs = st.seconds / 3600;
+  const tile = (k, v, sub) => `<div class="sttile"><span class="stv">${esc(v)}</span><span class="stk">${esc(k)}</span>${sub ? `<span class="sts">${esc(sub)}</span>` : ''}</div>`;
+  const hit = t.input + t.cacheRead + t.cacheWrite ? Math.round(100 * t.cacheRead / (t.input + t.cacheRead + t.cacheWrite)) : 0;
+  const cn = st.counting || {}, es = st.estimated;
+  let html = cn.busy ? `<section class="stcount"><div class="stcbar"><span style="width:${cn.total ? Math.max(3, Math.round(100 * cn.done / cn.total)) : 3}%"></span></div><div class="note">${spinHtml()} Counting ${cn.what === 'other folders' ? 'the chats of other user folders' : 'chats'}${cn.total ? `: ${cn.done.toLocaleString()} of ${cn.total.toLocaleString()}` : ''}. The figures below fill in as it goes.</div></section>` : '';
+  html += `<section><div class="sttiles">
+    ${tile('Spend', usd2(t.usd), t.replies ? `${money(t.usd / t.replies)} a reply` : '')}
+    ${tile('Tokens', bigNum(t.tokens), `${bigNum(t.output)} written`)}
+    ${tile('Replies', t.replies.toLocaleString(), `${st.chats.toLocaleString()} chats`)}
+    ${tile('Turns', st.turns.toLocaleString(), st.seconds ? `${hrs >= 10 ? Math.round(hrs) : hrs.toFixed(1)}h of work` : '')}
+    ${tile('Read from cache', hit + '%', `${bigNum(t.cacheRead)} of the input`)}
+    ${tile('Days in use', String(st.activeDays), st.busiest ? `most: ${usd2(st.busiest.usd)} on ${st.busiest.day.slice(5)}` : '')}
+  </div><div class="note">Spend is at API prices. On a plan it is what the same use would have cost, not what you paid. Counted from the chats on this computer; turns and time since ${new Date(st.since).toLocaleDateString()}.${es ? ` ${GL.approx}${usd2(es.usd)} and ${bigNum(es.tokens)} tokens of this are estimated: ${es.days} days from ${esc(es.from)} to ${esc(es.to)}, whose chats are no longer on disk, taken from Claude Code's own daily count (lighter bars).` : ''}</div></section>`;
+  // Every day from the first one with use to today, days without use included, as bars (by spend,
+  // or by tokens when nothing is priced) that scroll sideways, and as a table.
+  const dayKey = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const bars = (points, unit) => { // points: [{ day, v, tip }]
+    if (!points.length) return '';
+    const by = new Map(points.map(x => [x.day, x])), max = Math.max(...points.map(x => x.v), 0.000001), out = [];
+    const end = new Date(points[points.length - 1].day + 'T12:00:00');
+    for (const d = new Date(points[0].day + 'T12:00:00'); d <= end && out.length < 5000; d.setDate(d.getDate() + 1)) {
+      const k = dayKey(d), x = by.get(k);
+      out.push(`<i class="${x && x.v ? '' : 'none'}${x && x.est ? ' est' : ''}${d.getDate() === 1 ? ' mo' : ''}" style="height:${x && x.v ? Math.max(3, Math.round(100 * x.v / max)) : 2}%" title="${esc(x ? x.tip : `${k}: nothing`)}"></i>`);
+    }
+    return `<div class="stdays" data-stdays>${out.join('')}</div><div class="note">${esc(points[0].day)} to ${esc(points[points.length - 1].day)}, by ${unit}. Hover a bar for the day; a gap before a bar is the first of a month.</div>`;
+  };
+  if (st.days.length) {
+    const priced = t.usd > 0;
+    const tip = d => `${d.day}: ${d.est ? GL.approx : ''}${usd2(d.usd)}, ${bigNum(d.tokens)} tokens, ${d.est ? `${(d.messages || 0).toLocaleString()} messages (estimated from Claude Code's own count)` : `${d.replies} replies`}` + d.models.slice(0, 6).map(m => `\n${m.model}: ${m.usd ? usd2(m.usd) + ', ' : ''}${bigNum(m.tokens)} tokens, ${m.replies} replies`).join('');
+    html += `<section><h4>Per day <span>${st.activeDays} day${st.activeDays > 1 ? 's' : ''} with use</span></h4>${bars(st.days.map(d => ({ day: d.day, est: d.est, v: (priced ? d.usd : d.tokens) || (d.est ? 1e-9 : 0), tip: tip(d) })), priced ? 'spend' : 'tokens')}
+      <details class="stall"><summary>Every day</summary><div class="stscroll"><table class="sttable"><thead><tr><th>Day</th><th>Spend</th><th>Replies</th><th>Input</th><th>Cached</th><th>Output</th></tr></thead><tbody>${[...st.days].reverse().map(d => `<tr title="${esc(tip(d))}"><td><span class="stm">${esc(d.day)}</span><span class="stp">${esc(d.models.slice(0, 2).map(m => m.model).join(', '))}${d.models.length > 2 ? ` +${d.models.length - 2}` : ''}</span></td><td>${d.est ? GL.approx : ''}${usd2(d.usd)}</td><td>${d.est ? '' : d.replies.toLocaleString()}</td><td>${bigNum(d.input + d.cacheWrite)}</td><td>${bigNum(d.cacheRead)}</td><td>${bigNum(d.output)}</td></tr>`).join('')}</tbody></table></div></details></section>`;
+  }
+  const table = (rows, first) => `<table class="sttable"><thead><tr><th>${first}</th><th>Spend</th><th>Replies</th><th>Input</th><th>Cached</th><th>Output</th></tr></thead><tbody>${rows.join('')}</tbody></table>`;
+  const cells = r => `<td>${usd2(r.usd)}<span class="stshare"><span style="width:${t.usd ? Math.round(100 * r.usd / t.usd) : 0}%"></span></span></td><td>${r.replies.toLocaleString()}</td><td>${bigNum(r.input + r.cacheWrite)}</td><td>${bigNum(r.cacheRead)}</td><td>${bigNum(r.output)}</td>`;
+  if (st.models.length) html += `<section><h4>Models</h4>${table(st.models.map(m => `<tr title="${esc(`${m.model}\nFirst use ${m.first}, last ${m.last}`)}"><td><span class="stm">${esc(m.model)}</span><span class="stp">${esc(m.providerName)}</span></td>${cells(m)}</tr>`), 'Model')}</section>`;
+  if (st.providers.length > 1) html += `<section><h4>Providers</h4>${table(st.providers.map(p => `<tr><td><span class="stm">${esc(p.name)}</span><span class="stp">${p.turns.toLocaleString()} turn${p.turns === 1 ? '' : 's'}</span></td>${cells(p)}</tr>`), 'Provider')}</section>`;
+  if (st.limits.length) html += `<section><h4>Plan limits <span>percent used, added up over every window seen</span></h4>${st.limits.map(l => `<div class="stlim"><span>${esc(l.providerName)} ${GL.dot} ${esc(l.label)}</span><b>${Math.round(l.percent).toLocaleString()}%</b><span class="stp">over ${l.windows} window${l.windows > 1 ? 's' : ''}, ${Math.round(l.current)}% now</span></div>`).join('')}</section>`;
+  // Where the figures come from: each provider's own record of its chats on this computer.
+  const src = (APP?.providers || []).filter(p => p.enabled !== false).map(p => {
+    const row = st.providers.find(x => x.id === p.id), priced = p.capabilities?.costs;
+    return `<div class="stlim"><span>${esc(p.displayName)}</span><b>${row ? row.replies.toLocaleString() + ' replies' : 'nothing yet'}</b><span class="stp">${esc(p.cliName ? `every ${p.cliName} chat kept on this computer, whichever app ran it${priced ? '' : '; tokens only, no prices'}` : 'chats made in Prompter')}</span></div>`;
+  });
+  // Claude Code's own daily count, which reaches back past the transcripts it has deleted since.
+  for (const x of st.extra || []) {
+    if (x.kind !== 'claude-stats-cache') continue;
+    html += `<section><h4>Claude Code's own count <span>${esc(tilde(x.home))}${x.upTo ? `, up to ${esc(x.upTo)}` : ''}</span></h4><div class="sttiles">
+      ${tile('First session', x.first ? new Date(x.first).toLocaleDateString() : '?', '')}${tile('Sessions', x.sessions.toLocaleString(), '')}${tile('Messages', bigNum(x.messages), `${Object.keys(x.days).length} days`)}</div>
+      <div class="note">Kept by the CLI itself (its <code>/stats</code>), and it goes back further than the chats that are still on disk. Its days from before the chats that are still on disk are in the chart and totals above, as estimates: per day it has the tokens per model and a message count, but no cost and no split, so those come from each model's all-time split at today's prices. The first weeks have message counts only.</div></section>`;
+  }
+  const o = st.other || {};
+  if (src.length || o.homes?.length) html += `<section><h4>Counted from <span>the providers' own chat records</span></h4>${src.join('')}
+    ${o.homes?.length || o.enabled === false ? `<label class="stother"><input type="checkbox" id="statsOtherHomes" ${o.enabled !== false ? 'checked' : ''}><span>Also count the chats in other user folders on this computer${o.homes?.length ? `: ${o.homes.map(h => esc(h)).join(', ')}` : ''}${st.otherChats ? ` (${st.otherChats.toLocaleString()} chats counted)` : ''}</span></label>` : ''}
+    </section>`;
+  if (!st.models.length) html += `<section><div class="note">Nothing counted yet. Chats are counted as their turns end, and the ones from before in the background.</div></section>`;
+  html += `<section><button class="pill" data-stats="refresh">Count again now</button></section>`;
+  // Redrawn while a count runs: keep what was open and how far it was scrolled.
+  const keep = { top: body.scrollTop, all: !!body.querySelector('.stall[open]') };
+  body.innerHTML = html;
+  if (keep.all) body.querySelector('.stall')?.setAttribute('open', '');
+  body.scrollTop = keep.top;
+  for (const el of body.querySelectorAll('[data-stdays]')) el.scrollLeft = el.scrollWidth; // newest in view
+  clearTimeout(openStats.timer);
+  watchCounting(cn.busy);
+  if (o.busy || cn.busy) openStats.timer = setTimeout(() => { if ($('#detailsModal').classList.contains('on') && $('#detailsTitle').textContent === 'Stats') openStats(true, true); }, 4000);
+}
+// ---------- instant tooltips ----------
+// In the lists and the stats (TIP_SCOPE) the browser's own tooltip, slow and small, is replaced by
+// one that shows at once: the title of what the pointer is on is taken over (data-tip) and drawn
+// beside it. The first line is the heading. Rows in the sidebar get it to their right, so it
+// never covers the list; anything else gets it above (or below when there is no room).
+const TIP_SCOPE = '#list, #gitRepoList, #sidefoot, #detailsBody .stdays, #detailsBody .sttable, #detailsBody .sttiles';
+const tipEl = document.createElement('div'); tipEl.id = 'tip'; tipEl.setAttribute('role', 'tooltip'); document.body.appendChild(tipEl);
+let tipFor = null;
+function hideTip() { tipFor = null; tipEl.classList.remove('on'); }
+function showTip(el) {
+  const text = el.dataset.tip; if (!text) return hideTip();
+  tipFor = el;
+  const [head, ...rest] = text.split('\n');
+  tipEl.innerHTML = `<b>${esc(head)}</b>${rest.length ? `<span>${esc(rest.join('\n'))}</span>` : ''}`;
+  tipEl.classList.add('on');
+  const r = el.getBoundingClientRect(), w = tipEl.offsetWidth, h = tipEl.offsetHeight, pad = 8, side = el.closest('#side');
+  let x, y;
+  if (side && !el.closest('#sidefoot')) { x = side.getBoundingClientRect().right + 6; y = r.top + r.height / 2 - Math.min(h / 2, 14); }
+  else { x = r.left + r.width / 2 - w / 2; y = r.top - h - 6; if (y < pad) y = r.bottom + 6; }
+  tipEl.style.left = Math.round(Math.max(pad, Math.min(x, innerWidth - w - pad))) + 'px';
+  tipEl.style.top = Math.round(Math.max(pad, Math.min(y, innerHeight - h - pad))) + 'px';
+}
+document.addEventListener('mouseover', e => {
+  const scope = e.target.closest?.(TIP_SCOPE); if (!scope) return hideTip();
+  const el = e.target.closest('[title], [data-tip]'); if (!el || !scope.contains(el)) return hideTip();
+  if (el.hasAttribute('title')) { const t = el.getAttribute('title'); el.removeAttribute('title'); if (t) el.dataset.tip = t; else delete el.dataset.tip; }
+  if (el !== tipFor || !tipEl.classList.contains('on')) showTip(el);
+});
+// Typing does not hide it: the mouse can rest on a row while you write. Escape does.
+for (const ev of ['mousedown', 'wheel', 'dragstart']) addEventListener(ev, hideTip, { capture: true, passive: true });
+addEventListener('blur', e => { if (e.target === window) hideTip(); }, { capture: true }); // the window's own, not a field's
+addEventListener('keydown', e => { if (e.key === 'Escape') hideTip(); }, { capture: true, passive: true });
+document.addEventListener('mouseleave', hideTip);
+
+// The Stats button shows when a count runs (after start-up, or one asked for): checked now and
+// then, and every few seconds while one runs.
+function watchCounting(busy) {
+  $('#statsBtn')?.classList.toggle('counting', !!busy);
+  clearTimeout(watchCounting.timer);
+  watchCounting.timer = setTimeout(async () => { let c = null; try { c = await getJSON('/api/stats?counting'); } catch {} watchCounting(c?.busy); }, busy ? 4000 : 60000);
+  watchCounting.busy = !!busy;
+}
+setTimeout(() => watchCounting(false), 0); setTimeout(async () => { try { watchCounting((await getJSON('/api/stats?counting')).busy); } catch {} }, 25000);
+document.addEventListener('change', async e => { if (e.target.id !== 'statsOtherHomes') return; try { S.prefs = await postJSON('/api/prefs', { statsOtherHomes: e.target.checked }); } catch {} setTimeout(() => openStats(true, true), 300); });
+document.addEventListener('click', e => { const b = e.target.closest('[data-stats]'); if (b) { e.preventDefault(); openStats(b.dataset.stats === 'refresh'); } });
 function renderAccount() {
   const a = S.auth?.json;
   const pv = PROV(), hasAuth = !!pv.capabilities.auth;
   const email = !hasAuth ? pv.displayName : a?.email || (a?.loggedIn ? `Signed in to ${pv.displayName}` : S.auth ? 'Not signed in' : '...');
   const sub = [S.catalog?.subscriptionType, a?.authMethod].filter(Boolean).join(` ${GL.dot} `);
   // One button: accounts, sign-in and plan usage live in Settings > Providers, per provider.
-  $('#account').innerHTML = `<button class="iconbtn" id="acctSettings" title="${esc('Settings\n' + pv.displayName + (hasAuth ? ': ' + email : '') + (sub ? ` ${GL.dot} ` + sub : ''))}" aria-label="Settings">${icon('gear')}</button>`;
+  $('#account').innerHTML = `<button class="iconbtn${watchCounting.busy ? ' counting' : ''}" id="statsBtn" data-stats title="Stats: lifetime spend, tokens, replies, models and plan use" aria-label="Stats"><svg class="i" viewBox="0 0 24 24"><path d="M5 20v-8M12 20V4M19 20v-11"/></svg></button><button class="iconbtn" id="acctSettings" title="${esc('Settings\n' + pv.displayName + (hasAuth ? ': ' + email : '') + (sub ? ` ${GL.dot} ` + sub : ''))}" aria-label="Settings">${icon('gear')}</button>`;
   $('#acctSettings').onclick = () => openSettings();
   renderSignin();
 }
@@ -733,12 +943,26 @@ async function afterInstall(tool, code, then) {
 { let last = 0; addEventListener('focus', () => { if (S.auth && PROV().capabilities.auth && !S.auth.json?.loggedIn && Date.now() - last > 5000) { last = Date.now(); loadAuth(); } }); }
 function setCollapsed(c) {
   if (innerWidth <= 760) { document.body.classList.toggle('sideopen', !c); return; }
-  document.body.classList.toggle('collapsed', c); CFG.collapsed = c; saveCfg();
+  document.body.classList.toggle('collapsed', c); CFG.collapsed = c; saveCfg(); sideBtnTitle();
   requestAnimationFrame(() => S.doFit && S.doFit());
 }
-$('#collapseBtn').onclick = () => setCollapsed(true);
+// One button, in the top left corner of the chat, hides and shows the sidebar. While the sidebar
+// is shown it stays out of sight until the pointer is within 10px of where it is.
+const sideBtnTitle = () => { $('#expandBtn').title = `${document.body.classList.contains('collapsed') || (innerWidth <= 760 && !document.body.classList.contains('sideopen')) ? 'Show' : 'Hide'} sidebar (Ctrl+B)`; };
+addEventListener('mousemove', e => {
+  const b = $('#expandBtn'), r = b.getBoundingClientRect(); if (!r.width) return;
+  b.classList.toggle('near', e.clientX >= r.left - 10 && e.clientX <= r.right + 10 && e.clientY >= r.top - 10 && e.clientY <= r.bottom + 10);
+}, { passive: true });
+document.addEventListener('mouseleave', () => $('#expandBtn').classList.remove('near'));
+// The x in a search field: there while the field has text, and empties it.
+document.addEventListener('input', e => { const box = e.target.closest?.('.search'); if (box) box.classList.toggle('filled', !!e.target.value); });
+document.addEventListener('click', e => {
+  const x = e.target.closest('.search .sclear'); if (!x) return;
+  const inp = x.parentElement.querySelector('input'); inp.value = ''; inp.dispatchEvent(new Event('input', { bubbles: true })); inp.focus();
+});
 $('#expandBtn').onclick = () => setCollapsed(innerWidth <= 760 ? false : !document.body.classList.contains('collapsed'));
 if (CFG.collapsed && innerWidth > 760) document.body.classList.add('collapsed');
+sideBtnTitle();
 document.body.classList.toggle('hidethinking', CFG.showThinking === false);
 
 // ============================================================ thread rendering
@@ -928,8 +1152,12 @@ function md(src) {
   return t;
 }
 const rel = p => { if (!p) return ''; const c = S.cwd; return c && p.startsWith(c + '/') ? p.slice(c.length + 1) : p; };
+// agent_run (the built-in MCP server): an agent of another provider, whose session is a subchat of this one.
+const isAgentRun = name => /(^|__)agent_run$/.test(String(name || ''));
+const provName = id => APP?.providers.find(p => p.id === id)?.displayName || id || 'Agent';
 function toolInfo(name, inp) {
   inp = inp || {};
+  if (isAgentRun(name)) return { ic: 'bot', verb: `${provName(inp.provider)} agent`, arg: inp.prompt };
   const short = name.startsWith('mcp__') ? name.split('__').slice(2).join('__') || name : name;
   switch (name) {
     case 'Bash': return { ic: 'terminal', verb: 'Ran', arg: inp.description || String(inp.command || '').replace(/^cd\s+("[^"]*"|'[^']*'|\S+)\s*&&\s*/, '') };
@@ -1038,6 +1266,7 @@ function toolBody(name, inp) {
   }
   if (name === 'Bash') return { html: `<pre class="term"><span class="cmd">$ ${esc(inp.command)}</span></pre>` };
   if (name === 'Task' || name === 'Agent') return { html: agentSplitHtml(inp) };
+  if (isAgentRun(name)) return { html: agentSplitHtml({ prompt: inp.prompt, subagent_type: provName(inp.provider), model: inp.model }) };
   return { html: `<pre class="term">${esc(JSON.stringify(inp, null, 2))}</pre>` };
 }
 const resultText = c => typeof c === 'string' ? c : Array.isArray(c) ? c.map(b => b.type === 'text' ? b.text : b.type === 'image' ? '[image]' : b.title && b.url ? `${b.title}\n${b.url}` : '').join('\n') : JSON.stringify(c);
@@ -1049,7 +1278,8 @@ function makeTool(b) {
   TOOL.set(el, { id: b.id, name: b.name, input: b.input || {}, output: null, isError: false });
   el.innerHTML = `<div class="head" tabindex="0">${icon(info.ic, 'i ico')}<span class="verb">${esc(info.verb)}</span><span class="arg">${esc(String(info.arg || '').split('\n')[0])}</span><span class="stat"><span class="sv">${body.stat || ''}</span><span class="pending">${spinHtml()}</span></span>${icon('chev', 'i chev')}</div><div class="body">${body.html}</div>`;
   el.querySelector('.head').onclick = () => el.classList.toggle('open');
-  if (!S.runId || S.replaying) { el.querySelector('.pending').remove(); const w = el.querySelector('.as-empty'); if (w) w.textContent = 'Nothing was recorded for this agent.'; }
+  // An agent_run step keeps its waiting text: its agent's chat is looked up and read (pollSubchats).
+  if (!S.runId || S.replaying) { el.querySelector('.pending').remove(); const w = el.querySelector('.as-empty'); if (w && !isAgentRun(b.name)) w.textContent = 'Nothing was recorded for this agent.'; }
   return el;
 }
 // Consecutive tool calls collapse into one "steps" block, like Claude's apps. A step that shows
@@ -1255,17 +1485,19 @@ function addSubagentMessage(ev) {
   if (!log) { log = document.createElement('div'); log.className = 'sublog'; body.prepend(log); }
   const key = 's:' + (ev.message?.id || '') + ':', mine = ev.message?.role !== 'user';
   for (const b of Array.isArray(ev.message?.content) ? ev.message.content : []) {
-    if (b.type === 'tool_result') { if (!seen('r:' + b.tool_use_id)) applyResult(b, ev); continue; }
+    if (b.type === 'tool_result') { if (!seen('r:' + b.tool_use_id)) { applyResult(b, ev); feedResult(ev.parent, b.tool_use_id, !!b.is_error); } continue; }
     if (!mine || !['text', 'thinking', 'tool_use'].includes(b.type)) continue;
     const k = key + (b.type === 'tool_use' ? b.id : b.type === 'text' ? b.text.length + b.text.slice(0, 30) : 'h' + (b.thinking || '').length);
     if (seen(k)) continue;
-    if (b.type === 'text' && b.text.trim()) log.appendChild(md(b.text));
-    else if (b.type === 'thinking' && b.thinking?.trim()) { const t = document.createElement('div'); t.className = 'subthink'; t.textContent = b.thinking.trim(); log.appendChild(t); }
+    if (b.type === 'text' && b.text.trim()) { log.appendChild(md(b.text)); feedAdd(ev.parent, { k: 'text', text: b.text }); }
+    else if (b.type === 'thinking' && b.thinking?.trim()) { const t = document.createElement('div'); t.className = 'subthink'; t.textContent = b.thinking.trim(); log.appendChild(t); feedAdd(ev.parent, { k: 'think', text: b.thinking.trim() }); }
     else if (b.type === 'tool_use') {
       const t = makeTool(b); S.toolEls.set(b.id, t); log.appendChild(t);
       const n = log.querySelectorAll(':scope > .tool').length, cnt = el.querySelector('.as-count');
       if (cnt) cnt.textContent = `${n} step${n > 1 ? 's' : ''}`;
-      if (!S.replaying) setWork('Agent: ' + workLabel(b));
+      // An agent with a row above the message box says there what it is doing; the status line
+      // keeps to the session's own agent.
+      if (!taskActivity(ev.parent, workLabel(b))) setWork('Agent: ' + workLabel(b)); feedAdd(ev.parent, { k: 'tool', id: b.id, text: workLabel(b), state: S.runId ? 'run' : 'ok' });
     }
   }
 }
@@ -1353,7 +1585,10 @@ function applyResult(b, rec) {
   if (act) {
     act.querySelector(':scope > .as-empty')?.remove();
     const r = document.createElement('div'); r.className = 'as-result' + (b.is_error ? ' err' : '');
-    r.innerHTML = `<div class="as-lbl">${b.is_error ? 'Error' : 'Result'}</div>`;
+    // An agent_run answer ends with the subchat's id: that becomes a link, and its steps fill the activity.
+    const sub = isAgentRun(name) && txt.match(/\n*\[[^\[\]\n]*?(?:, sessionId (\S+?))?(?:, ended with an error)?\]\s*$/);
+    if (sub) { txt = txt.slice(0, sub.index); if (sub[1]) { el.dataset.sub = sub[1]; fillSubchat(el, sub[1]); } }
+    r.innerHTML = `<div class="as-lbl">${b.is_error ? 'Error' : 'Result'}${sub && sub[1] ? ` <button class="linkbtn" data-opensub="${esc(sub[1])}">Open subchat</button>` : ''}</div>`;
     r.appendChild(b.is_error ? Object.assign(document.createElement('pre'), { className: 'term err', textContent: txt }) : md(txt));
     act.appendChild(r);
     if (b.is_error) el.classList.add('open');
@@ -1365,6 +1600,108 @@ function applyResult(b, rec) {
   if (b.is_error) el.classList.add('open');
   const g = el.closest('.steps'); if (g) updateSteps(g);
 }
+// ---------- subchats ----------
+// What the agent of an agent_run step did, read from its own session: its messages and tool
+// steps in the step's activity side, like a subagent's. While it runs, the step is matched to its
+// session by the brief (GET /api/subchats) and read again every few seconds.
+async function fillSubchat(el, id) {
+  const body = el.querySelector('.as-act .as-body'); if (!body) return;
+  const cur = S.current;
+  let data; try { data = await getJSON('/api/session/' + id); } catch { return; }
+  if (S.current !== cur) return;
+  const msgs = data.messages || [], sig = id + ':' + msgs.length + ':' + JSON.stringify(msgs[msgs.length - 1] || '').length;
+  if (el.dataset.subsig === sig) return;
+  el.dataset.subsig = sig;
+  // The agent is still at work while the pane is read: keep showing its latest step, unless the
+  // reader scrolled up to look at an earlier one.
+  const atEnd = body.scrollHeight - body.scrollTop - body.clientHeight < 60;
+  body.querySelector(':scope > .as-empty')?.remove();
+  let log = body.querySelector(':scope > .sublog');
+  if (!log) { log = document.createElement('div'); log.className = 'sublog'; body.prepend(log); }
+  log.innerHTML = '';
+  let n = 0, lastUse = null;
+  for (const m of msgs) for (const b of Array.isArray(m.message?.content) ? m.message.content : []) {
+    if (b.type === 'tool_result') { applyResult(b, m); continue; }
+    if (m.message.role === 'user') continue;
+    if (b.type === 'text' && b.text?.trim()) log.appendChild(md(b.text));
+    else if (b.type === 'thinking' && b.thinking?.trim()) { const t = document.createElement('div'); t.className = 'subthink'; t.textContent = b.thinking.trim(); log.appendChild(t); }
+    else if (b.type === 'tool_use') { const t = makeTool(b); S.toolEls.set(b.id, t); log.appendChild(t); n++; lastUse = b; }
+  }
+  // The step's own line says how far the agent is and what it is doing now, so it can be followed
+  // with the step folded.
+  const sv = el.querySelector(':scope > .head .sv');
+  if (sv) {
+    const li = lastUse ? toolInfo(lastUse.name, lastUse.input) : null;
+    const now = data.running ? (li ? `${li.verb} ${String(li.arg || '').split('\n')[0]}`.trim() : 'starting') : '';
+    sv.classList.add('subnow');
+    sv.textContent = [n ? `${n} step${n > 1 ? 's' : ''}` : '', now].filter(Boolean).join(` ${GL.dot} `);
+    sv.title = now;
+  }
+  if (!data.running) { log.querySelectorAll('.pending').forEach(p => p.remove()); el.dataset.subdone = '1'; } else delete el.dataset.subdone;
+  const cnt = el.querySelector('.as-count'); if (cnt) cnt.textContent = (n ? `${n} step${n > 1 ? 's' : ''}` : '') + (data.running ? `${n ? ` ${GL.dot} ` : ''}working` : '');
+  if (atEnd) body.scrollTop = body.scrollHeight;
+}
+async function pollSubchats() {
+  const sid = S.current; if (!sid) return;
+  // Every agent_run step without an answer yet, whether or not it still shows as running: a step
+  // drawn from the transcript, or while the window caught up with a turn already under way (after
+  // switching chats and back, a reload, a restart), has no running mark, and its agent may well be
+  // at work. One whose agent has ended and was read once is left alone.
+  const els = [...$('#thread').querySelectorAll('.tool')].filter(el => isAgentRun(el.dataset.name) && !el.querySelector('.as-act .as-result') && !el.dataset.subdone);
+  if (!els.length) return;
+  let subs; try { subs = (await getJSON('/api/subchats?session=' + encodeURIComponent(sid))).subchats || []; } catch { return; }
+  if (S.current !== sid) return;
+  const taken = new Set([...$('#thread').querySelectorAll('.tool[data-sub]')].map(e => e.dataset.sub));
+  for (const el of els) {
+    let id = el.dataset.sub;
+    if (!id) {
+      const inp = TOOL.get(el)?.input || {}, brief = String(inp.prompt || '').slice(0, 200);
+      const mine = subs.filter(x => !taken.has(x.id) && x.prompt === brief);
+      const c = inp.sessionId ? { id: inp.sessionId } : mine.find(x => x.running) || (S.runId ? null : mine[mine.length - 1]);
+      if (!c) continue;
+      id = el.dataset.sub = c.id; taken.add(id);
+    }
+    fillSubchat(el, id);
+  }
+}
+setInterval(pollSubchats, 3000);
+// A chat an agent CLI is writing to on its own (started from another chat's shell, s.external):
+// no turn of Prompter's to follow, so its transcript is read again every few seconds and what is
+// new is added, until the process is gone. S.ext: the open chat's id, the messages drawn, and
+// whether it was at work when last read.
+function extKeys(msgs) {
+  const n = {};
+  return msgs.map(m => m.uuid || `${m.type}:${m.parent || ''}:${n[m.parent || ''] = (n[m.parent || ''] || 0) + 1}`);
+}
+async function pollExternal() {
+  const id = S.current, x = S.ext;
+  if (!id || S.runId || !x || x.id !== id || x.busy) return;
+  const listed = S.sessions.find(s => s.id === id);
+  if (!x.live && !(listed && listed.external)) return;
+  x.busy = true;
+  let data; try { data = await getJSON('/api/session/' + id); } catch { x.busy = false; return; }
+  x.busy = false;
+  if (S.current !== id || S.runId || S.ext !== x) return;
+  const msgs = data.messages || [], keys = extKeys(msgs), th = thread();
+  const atEnd = th.scrollHeight - th.scrollTop - th.clientHeight < 80;
+  let added = 0;
+  S.cost = data.cost || S.cost; S.costMap = data.cost?.perReply || S.costMap;
+  msgs.forEach((m, i) => { if (x.keys.has(keys[i])) return; x.keys.add(keys[i]); addMessage(m); added++; });
+  x.live = !!data.external;
+  if (!x.live) { flushTurnCost(); closeAssistant(); $$('#thread .pending').forEach(p => p.remove()); S.meta = data.meta; if (data.provider) S.meta.provider = data.provider; renderCost(); updateCache(); loadSessions(); }
+  setBusyExternal(x.live);
+  if (added && atEnd) scrollDown(true);
+}
+// The working line under the thread, for a chat an outside process is writing to.
+function setBusyExternal(on) {
+  let el = $('#extWork');
+  document.body.classList.toggle('extbusy', !!on);
+  if (!on) { if (el) el.remove(); return; }
+  if (!el) { el = document.createElement('div'); el.id = 'extWork'; el.className = 'extwork'; el.innerHTML = `${spinHtml()}<span>An agent started from a shell command is working in this chat. It updates here as it goes; you can write once it has finished, or stop it (the Stop button, or Esc).</span>`; }
+  if (el.parentNode !== thread() || el.nextSibling) thread().appendChild(el);
+}
+setInterval(pollExternal, 3000);
+document.addEventListener('click', e => { const b = e.target.closest?.('[data-opensub]'); if (b) { e.stopPropagation(); openSession(b.dataset.opensub); } });
 // ---------- permission prompts ----------
 // The agent CLI asks before a tool call it may not run on its own (the turn's 'permission'
 // event): a card in the reply with what the tool wants to do, and Allow once / Always allow /
@@ -1464,7 +1801,7 @@ function addQuestion(ev, runId, questions) {
   const w = Math.ceil(d.getBoundingClientRect().width);
   if (w) d.style.width = w + 'px';
   sync();
-  if (!S.replaying) setWork('Waiting for your answer');
+  setWork('Waiting for your answer');
   scrollDown();
 }
 function addPermission(ev, runId) {
@@ -1476,8 +1813,8 @@ function addPermission(ev, runId) {
   d.setAttribute('role', 'group'); d.setAttribute('aria-label', `Permission request: ${tool}`);
   const body = tool !== 'Bash' && typeof inp.command === 'string' ? `<pre class="term"><span class="cmd">${esc(inp.command)}</span></pre>` : toolBody(tool, inp).html;
   d.innerHTML = `<div class="tool open"><div class="head" tabindex="0">${icon(toolInfo(tool, inp).ic, 'i ico')}<span class="verb">Allow ${esc(tool)}?</span><span class="arg">${esc(permArg(ev))}</span>${icon('chev', 'i chev')}</div><div class="body">${body}</div></div>`
-    + `<div class="permacts"><button class="pill primary" data-pa="once">Allow once</button>${ev.rule ? '<button class="pill" data-pa="always" title="Adds this rule to .claude/settings.local.json in the session folder, so the CLI stops asking for calls it matches">Always allow in this folder</button>' : ''}<input class="fi" maxlength="500" placeholder="Reason for denying (optional)" aria-label="Reason for denying (optional)"><button class="pill danger" data-pa="deny">Deny</button></div>`
-    + (ev.rule ? `<div class="note">Always allow adds the rule <code>${esc(ev.rule)}</code> to this folder's .claude/settings.local.json.</div>` : '');
+    + `<div class="permacts"><button class="pill primary" data-pa="once">Allow once</button>${!ev.rule ? '' : ev.scope === 'session' ? '<button class="pill" data-pa="always" title="Calls this rule matches are not asked about again in this session">Always allow in this session</button>' : '<button class="pill" data-pa="always" title="Adds this rule to .claude/settings.local.json in the session folder, so the CLI stops asking for calls it matches">Always allow in this folder</button>'}<input class="fi" maxlength="500" placeholder="Reason for denying (optional)" aria-label="Reason for denying (optional)"><button class="pill danger" data-pa="deny">Deny</button></div>`
+    + (!ev.rule ? '' : ev.scope === 'session' ? `<div class="note">Always allow stops asking about <code>${esc(ev.rule)}</code> for the rest of this session.</div>` : `<div class="note">Always allow adds the rule <code>${esc(ev.rule)}</code> to this folder's .claude/settings.local.json.</div>`);
   const head = d.querySelector('.head'); head.onclick = () => head.parentElement.classList.toggle('open');
   const reason = d.querySelector('input');
   // Bypass permissions: the server allows it by itself at ev.autoAt unless you deny or hold it.
@@ -1505,7 +1842,7 @@ function addPermission(ev, runId) {
   reason.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); send('deny'); } };
   S.perms.set(ev.id, { el: d, tool, arg: permArg(ev), rule: ev.rule || null, work: S.work });
   lastAssistant().appendChild(d);
-  if (!S.replaying) setWork('Waiting for your answer');
+  setWork('Waiting for your answer');
   scrollDown();
 }
 function settlePermission(ev) {
@@ -1524,7 +1861,7 @@ function settlePermission(ev) {
   n.innerHTML = `<span class="dot ${allow ? 'ok' : 'bad'}"></span><span class="st">${allow ? (ev.always ? 'Always allowed' : ev.auto ? 'Allowed by itself (Bypass permissions)' : 'Allowed') : 'Denied'} ${esc(p.tool)}</span><span class="sm" title="${esc(text)}">${esc(text.slice(0, 300))}</span>`;
   }
   p.el.replaceWith(n); p.el = n;
-  if (!S.replaying && ![...S.perms.values()].some(x => x.el.classList.contains('permask'))) setWork(p.work || 'Thinking');
+  if (![...S.perms.values()].some(x => x.el.classList.contains('permask'))) setWork(p.work || 'Thinking');
 }
 const thread = () => S.renderTarget || $('#thread');
 // Stick to the bottom: while you're at the bottom (within a few px), the thread stays there as it
@@ -1579,7 +1916,8 @@ function userBubble(text, rec) {
   const d = document.createElement('div'); d.className = 'msg user';
   d.tabIndex = -1; d.setAttribute('role', 'article'); d.setAttribute('aria-label', 'Your message');
   const { body, files } = splitAttachments(text);
-  d.innerHTML = `${termRunHtml(body) || wakeHtml(body) || `<div class="bubble">${esc(body)}</div>`}${files.length ? `<div class="uatt">${files.map(attChipHtml).join('')}</div>` : ''}`;
+  const am = agentMsg(body);
+  d.innerHTML = `${termRunHtml(body) || wakeHtml(body) || (am ? `<div class="bubble"><small class="toagent">To agent: ${esc(am.title)}</small>${esc(am.text)}</div>` : `<div class="bubble">${esc(body)}</div>`)}${files.length ? `<div class="uatt">${files.map(attChipHtml).join('')}</div>` : ''}`;
   if (files.length) { d.classList.add('hasatt'); hydrateAttChips(d); }
   META.set(d, { text, uuid: rec?.uuid || null, parentUuid: rec?.parentUuid || null, ts: rec?.ts || null });
   return d;
@@ -1743,12 +2081,24 @@ function addMessage(rec) {
   }
   if (rec.type === 'sub') { addSubagentMessage(rec); return; }
   if (rec.type === 'divider') { closeAssistant(); thread().insertAdjacentHTML('beforeend', `<div class="divider">${esc(rec.text)}</div>`); return; }
+  // What the agent carries on from after a compaction: the CLI's summary, not a message of the user's.
+  if (rec.type === 'compact') {
+    if (seen('c:' + (rec.uuid || rec.text.length + rec.text.slice(0, 40)))) return;
+    closeAssistant();
+    const box = document.createElement('details'); box.className = 'compactsum';
+    box.innerHTML = '<summary>Summary the conversation continues from</summary>';
+    box.appendChild(md(rec.text));
+    thread().appendChild(box);
+    return;
+  }
   if (rec.type === 'user' && isInjected(rec)) { showInjected(rec); return; }
   if (rec.type === 'user') {
+    // A message sent into a running turn is in the transcript and in the run's own events.
+    if (rec.uuid && (typeof content === 'string' || (content || []).some(b => b.type === 'text')) && seen('m:' + rec.uuid)) return;
     if (typeof content === 'string') { if (!isNoise(content)) { if (!addNotice(content)) { flushTurnCost(); closeAssistant(); thread().appendChild(userBubble(content, rec)); } } return; }
     let isText = false;
     for (const b of content || []) {
-      if (b.type === 'tool_result') { if (!seen('r:' + b.tool_use_id)) applyResult(b, rec); if (!S.replaying && S.runId) setWork('Thinking'); }
+      if (b.type === 'tool_result') { if (!seen('r:' + b.tool_use_id)) applyResult(b, rec); if (S.runId) setWork('Thinking'); }
       else if (b.type === 'text' && !isNoise(b.text)) { if (addNotice(b.text)) continue; isText = true; flushTurnCost(); closeAssistant(); thread().appendChild(userBubble(b.text, rec)); }
     }
     // Tool results belong to the reply in progress: its last uuid is where "Fork from here" cuts.
@@ -1786,7 +2136,7 @@ function addMessage(rec) {
         if (S.live?.thinkEl) { settleThinking(S.live.thinkEl); S.live.thinkEl = null; S.live.thinking = ''; }
       } else if (b.type === 'thinking') {
         if (S.live?.thinkEl) { setThinking(S.live.thinkEl, b.thinking); settleThinking(S.live.thinkEl); S.live.thinkEl = null; S.live.thinking = ''; } else addThinking(c, b.thinking);
-      } else if (b.type === 'tool_use') { const el = makeTool(b); S.toolEls.set(b.id, el); addToolToTurn(c, el); if (!S.replaying) setWork(workLabel(b)); }
+      } else if (b.type === 'tool_use') { const el = makeTool(b); S.toolEls.set(b.id, el); addToolToTurn(c, el); if (S.runId) setWork(workLabel(b)); }
     }
   }
 }
@@ -1813,9 +2163,13 @@ function countTokens(ev) {
   else TOK.chars += (ev.text || '').length;
 }
 function onDelta(ev) {
+  // S.mainDone: the session's own agent ended its message with nothing more to do (its agents
+  // may still run, and the turn's result only comes when the CLI reports it).
+  if (ev.kind === 'stop') { S.mainDone = ev.reason === 'end_turn'; if (!S.replaying) renderWork(); return; }
+  if (ev.kind === 'start') S.mainDone = false;
   countTokens(ev);
   if (ev.kind === 'usage' || ev.kind === 'tick') { if (!S.replaying) renderWork(); return; }
-  if (S.replaying) return;
+  if (S.replaying) { S.work = ev.kind === 'text' ? 'Writing' : 'Thinking'; return; }
   if (ev.kind === 'start' || !S.live) S.live = { text: '', thinking: '', textEl: null, thinkEl: null };
   if (ev.kind === 'start') { setWork('Thinking'); return; }
   setWork(ev.kind === 'text' ? 'Writing' : 'Thinking');
@@ -1846,13 +2200,17 @@ function workLabel(b) {
 // The CLI's spinner words (one per turn, like the terminal), or the user's own from settings.json
 // "spinnerVerbs": { "mode": "append" | "replace", "verbs": [...] }.
 const SPINNER_VERBS = ['Accomplishing', 'Actioning', 'Actualizing', 'Architecting', 'Baking', 'Beaming', "Beboppin'", 'Befuddling', 'Billowing', 'Blanching', 'Bloviating', 'Boogieing', 'Boondoggling', 'Booping', 'Bootstrapping', 'Brewing', 'Bunning', 'Burrowing', 'Calculating', 'Caramelizing', 'Cascading', 'Catapulting', 'Cerebrating', 'Channeling', 'Choreographing', 'Churning', 'Clauding', 'Coalescing', 'Cogitating', 'Combobulating', 'Composing', 'Computing', 'Concocting', 'Considering', 'Contemplating', 'Cooking', 'Crafting', 'Creating', 'Crunching', 'Crystallizing', 'Cultivating', 'Deciphering', 'Deliberating', 'Determining', 'Dilly-dallying', 'Discombobulating', 'Doing', 'Doodling', 'Drizzling', 'Ebbing', 'Effecting', 'Elucidating', 'Embellishing', 'Enchanting', 'Envisioning', 'Fermenting', 'Fiddle-faddling', 'Finagling', 'Flibbertigibbeting', 'Flowing', 'Flummoxing', 'Fluttering', 'Forging', 'Forming', 'Frolicking', 'Frosting', 'Gallivanting', 'Galloping', 'Garnishing', 'Generating', 'Gesticulating', 'Germinating', 'Gitifying', 'Grooving', 'Gusting', 'Harmonizing', 'Hashing', 'Hatching', 'Herding', 'Honking', 'Hullaballooing', 'Hyperspacing', 'Ideating', 'Imagining', 'Improvising', 'Incubating', 'Inferring', 'Infusing', 'Ionizing', 'Jitterbugging', 'Julienning', 'Kerfuffling', 'Kneading', 'Leavening', 'Levitating', 'Lollygagging', 'Manifesting', 'Marinating', 'Meandering', 'Metamorphosing', 'Misting', 'Moonwalking', 'Moseying', 'Mulling', 'Mustering', 'Nebulizing', 'Nesting', 'Newspapering', 'Noodling', 'Nucleating', 'Onioning', 'Orbiting', 'Orchestrating', 'Osmosing', 'Perambulating', 'Percolating', 'Perusing', 'Philosophizing', 'Photosynthesizing', 'Polishing', 'Pollinating', 'Pondering', 'Pontificating', 'Pouncing', 'Precipitating', 'Prestidigitating', 'Processing', 'Proofing', 'Propagating', 'Puttering', 'Puzzling', 'Quantumizing', 'Razzle-dazzling', 'Razzmatazzing', 'Recombobulating', 'Reticulating', 'Roosting', 'Ruminating', 'Scampering', 'Schlepping', 'Scurrying', 'Seasoning', 'Shenaniganing', 'Shimmying', 'Simmering', 'Skedaddling', 'Sketching', 'Slithering', 'Smooshing', 'Sock-hopping', 'Spelunking', 'Spinning', 'Sprouting', 'Stewing', 'Sublimating', 'Swirling', 'Swooping', 'Symbioting', 'Synthesizing', 'Tempering', 'Thinking', 'Thundering', 'Tinkering', 'Tomfoolering', 'Topsy-turvying', 'Transfiguring', 'Transmogrifying', 'Transmuting', 'Twisting', 'Undulating', 'Unfurling', 'Unraveling', 'Vibing', 'Waddling', 'Wandering', 'Warping', 'Whatchamacalliting', 'Whirlpooling', 'Whirring', 'Whisking', 'Wibbling', 'Working', 'Wrangling', 'Zesting', 'Zigzagging'];
-function spinnerVerb() {
+// One word per run, picked by the run's id: the same again when the session is opened again.
+function spinnerVerb(runId) {
   const sv = S.settings?.json?.spinnerVerbs;
   const own = sv && Array.isArray(sv.verbs) ? sv.verbs.filter(v => typeof v === 'string' && v.trim()) : [];
   const list = own.length && sv.mode === 'replace' ? own : [...SPINNER_VERBS, ...own];
-  return list[Math.floor(Math.random() * list.length)];
+  let h = 0; for (const ch of String(runId || '')) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return list[runId ? h % list.length : Math.floor(Math.random() * list.length)];
 }
-function setWork(label) { if (S.work === label) return; S.work = label; renderWork(); }
+// While a run's earlier events are replayed (a session opened again) the label is only kept:
+// the line shows where the replay ended up.
+function setWork(label) { if (S.work === label) return; S.work = label; if (!S.replaying) renderWork(); }
 // ---------- waiting on background work ----------
 // A reply can end while the agent's process stays alive: it started something in the background
 // (a command with run_in_background, a background agent) and is woken when that finishes. The
@@ -1890,19 +2248,187 @@ function showWaiting() {
   thread().appendChild(w); renderWork(); scrollDown();
 }
 // Something arrived after the wait (the background task reported back): a normal reply again.
-function endWaiting() {
+function endWaiting(ev) {
   if (!S.afterResult) return;
   S.afterResult = false; S.waiting = null; clearTimeout(S.waitTimer);
-  S.startedAt = Date.now(); S.work = 'Thinking'; resetTokens(); showWorking();
+  S.startedAt = ev?.at || (S.replaying && S.lastAt) || Date.now(); S.phased = true; S.work = 'Thinking'; resetTokens(); showWorking();
 }
+// ---------- running agents ----------
+// The subagents (and other tasks the CLI reports) running in this session, above the message
+// box: what each was asked, what it is doing now, its tool uses, tokens and time. The status line
+// under the reply only has room for the last thing one of them did. A click on a row opens it:
+// what the agent wrote and did so far, carried on as it works, and a field to send it a message.
+// S.tasks: task id -> { title, agent, activity, tools, tokens, at, tool, done }.
+// S.feeds: Agent tool call id -> what that agent wrote and did, in order (see addSubagentMessage).
+S.tasks = new Map(); S.feeds = new Map(); S.taskOpen = new Set();
+function onTask(ev) {
+  if (/^(completed|failed|stopped|killed|cancell?ed|error|timed_?out)$/.test(ev.status)) {
+    // A background call that has ended is no longer waited for. The CLI says so here; the notice
+    // in the conversation (see trackBackground) is not always part of the stream.
+    const was = S.bg.size;
+    if (ev.tool) S.bg.delete(ev.tool);
+    for (const [id, x] of S.bg) if (x.task === ev.id) S.bg.delete(id);
+    if (was !== S.bg.size && !S.replaying) renderWork();
+    const t = S.tasks.get(ev.id); if (!t) return;
+    // One that is open stays until it is closed, so what it did can still be read.
+    if (S.taskOpen.has(ev.id)) { t.done = ev.status; t.activity = ev.status === 'completed' ? 'Finished' : `Ended: ${ev.status}`; } else S.tasks.delete(ev.id);
+    if (!S.replaying) { renderTasks(); if (S.queueItems.length) renderQueue(); }
+    return;
+  }
+  if (ev.status !== 'started' && ev.status !== 'progress') return;
+  if (ev.tool && S.bg.has(ev.tool)) S.bg.get(ev.tool).task = ev.id; // its end may name only the task
+  let t = S.tasks.get(ev.id);
+  if (!t) {
+    // Shell commands in the background are tasks too: the waiting line names those.
+    if (ev.kind ? !/agent/i.test(ev.kind) : !ev.agent) return;
+    t = { title: '', agent: ev.agent || '', activity: '', tools: 0, tokens: 0, at: ev.at || Date.now(), tool: ev.tool || null, done: null };
+    S.tasks.set(ev.id, t);
+    if (!S.replaying && S.queueItems.length) renderQueue();
+  }
+  if (ev.status === 'started') t.title = String(ev.description || ev.agent || 'Agent').split('\n')[0];
+  else if (ev.description) t.activity = String(ev.description).split('\n')[0];
+  if (ev.tools != null) t.tools = ev.tools;
+  if (ev.tokens != null) t.tokens = ev.tokens;
+  if (!S.replaying) renderTasks();
+}
+function taskActivity(toolId, label) { for (const t of S.tasks.values()) if (t.tool === toolId && !t.done) { t.activity = label; if (!S.replaying) renderTasks(); return true; } return false; }
+// The status line would only repeat the agents' rows: the session's own agent is doing nothing
+// but run them, or wait for them.
+function workIsAgents() {
+  const rows = [...S.tasks.values()].filter(t => !t.done); if (!rows.length) return false;
+  if (S.waiting && $('#working')?.classList.contains('waiting')) return [...S.bg.keys()].every(id => rows.some(t => t.tool === id));
+  return S.mainDone || /^(Agent: |Running agent\b)/.test(S.work || '');
+}
+const FEED_MAX = 400;
+const feedBox = toolId => { for (const [id, t] of S.tasks) if (t.tool === toolId && S.taskOpen.has(id)) return $(`#agentRow .arun[data-task="${CSS.escape(id)}"] .afeed`); return null; };
+function feedItemEl(it) {
+  if (it.k === 'text') { const m = md(it.text); m.classList.add('aftext'); return m; }
+  const d = document.createElement('div');
+  if (it.k === 'think') { d.className = 'subthink'; d.textContent = it.text; return d; }
+  d.className = 'afstep ' + it.state; d.dataset.use = it.id;
+  d.innerHTML = `<span class="afmark">${it.state === 'run' ? spinHtml() : ''}</span><span></span>`;
+  d.lastElementChild.textContent = it.text;
+  return d;
+}
+function feedAdd(toolId, it) {
+  if (!toolId) return;
+  let f = S.feeds.get(toolId); if (!f) S.feeds.set(toolId, f = []);
+  f.push(it); if (f.length > FEED_MAX) f.shift();
+  const box = feedBox(toolId); if (!box) return;
+  const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  box.querySelector('.afempty')?.remove();
+  box.appendChild(feedItemEl(it));
+  while (box.children.length > FEED_MAX) box.firstElementChild.remove();
+  if (stick) box.scrollTop = box.scrollHeight;
+}
+function feedResult(toolId, useId, isError) {
+  const it = (S.feeds.get(toolId) || []).find(x => x.id === useId); if (!it) return;
+  it.state = isError ? 'err' : 'ok';
+  const el = feedBox(toolId)?.querySelector(`.afstep[data-use="${CSS.escape(useId)}"]`);
+  if (el) { el.className = 'afstep ' + it.state; el.querySelector('.afmark').innerHTML = ''; }
+}
+// Rows are kept and their text updated (this runs every second for the times): a row replaced
+// under the pointer would lose the click, and an open one what is typed in it.
+function renderTasks() {
+  const row = $('#agentRow'); if (!row) return;
+  row.classList.toggle('on', S.tasks.size > 0);
+  for (const el of [...row.children]) if (!S.tasks.has(el.dataset.task)) { S.taskOpen.delete(el.dataset.task); el.remove(); }
+  for (const [id, t] of S.tasks) {
+    let el = [...row.children].find(x => x.dataset.task === id);
+    if (!el) {
+      el = document.createElement('div'); el.className = 'arun'; el.dataset.task = id;
+      el.innerHTML = `<button class="witem" aria-expanded="false" title="Show what this agent has done and is doing">${icon('chev', 'i chev')}${spinHtml()}<span class="wt"><b></b> <span></span></span><span class="wd"></span><span class="wn"></span></button>`;
+      row.appendChild(el);
+    }
+    const set = (sel, text) => { const n = el.querySelector(sel); if (n.textContent !== text) n.textContent = text; };
+    set('.wt b', `${t.agent || 'Agent'}:`); set('.wt span', t.title || 'Agent'); set('.wd', t.activity || 'Starting');
+    const queued = [...S.pushing.map((p, i) => ({ id: 'p' + i, text: p.text, pushing: p.now ? 'now' : 'faster' })), ...S.queueItems].filter(q => agentMsg(q.text)?.id === id);
+    set('.wn', `${queued.length ? `${queued.length} queued ${GL.dot} ` : ''}${t.tools ? `${t.tools} tool use${t.tools === 1 ? '' : 's'} ${GL.dot} ` : ''}${t.tokens ? `${fmtK(t.tokens)} tokens${t.done ? '' : ` ${GL.dot} `}` : ''}${t.done ? '' : span(Date.now() - t.at)}`);
+    el.classList.toggle('done', !!t.done);
+    // Its queued messages, in the open row (drawn again only when they change).
+    const qbox = el.querySelector('.aqueue');
+    if (qbox) {
+      const sig = queued.map(q => q.id + (q.pushing || '')).join(',') + (S.runId ? 'r' : '');
+      if (qbox.dataset.sig !== sig) { qbox.dataset.sig = sig; qbox.innerHTML = queued.map(q => queueItemHtml(q, esc(agentMsg(q.text).text))).join(''); }
+    }
+  }
+}
+function toggleTask(id) {
+  const el = $(`#agentRow .arun[data-task="${CSS.escape(id)}"]`), t = S.tasks.get(id); if (!el || !t) return;
+  if (S.taskOpen.has(id)) {
+    S.taskOpen.delete(id); el.classList.remove('open'); el.querySelector('.apanel')?.remove(); el.querySelector('.witem').setAttribute('aria-expanded', 'false');
+    if (t.done) { S.tasks.delete(id); renderTasks(); renderQueue(); }
+    return;
+  }
+  S.taskOpen.add(id); el.classList.add('open'); el.querySelector('.witem').setAttribute('aria-expanded', 'true');
+  const p = document.createElement('div'); p.className = 'apanel';
+  p.innerHTML = `<div class="afeed" tabindex="0" aria-label="What this agent wrote and did"></div><div class="aqueue" aria-label="Messages queued for this agent"></div><form class="amsg"><input type="text" maxlength="4000" placeholder="Message this agent" aria-label="Message this agent"><button type="submit" class="pill primary">Send</button><button type="button" class="linkbtn" data-ashow title="Show this agent's step in the reply, with its tool results and diffs">Show in reply</button></form><div class="ahint">Queued like a message to the session, which passes it on to the agent: out when the reply ends, or sooner with Send faster or Send now. Neither stops the agents.</div>`;
+  const box = p.firstElementChild, items = S.feeds.get(t.tool) || [];
+  if (items.length) for (const it of items) box.appendChild(feedItemEl(it)); else box.innerHTML = '<div class="afempty">Nothing from this agent yet.</div>';
+  el.appendChild(p);
+  box.scrollTop = box.scrollHeight;
+  renderTasks();
+}
+// A message for one agent goes through the session: the main agent is the only one that can
+// reach it (its SendMessage tool, which also continues an agent that has finished). It is sent
+// like any message typed while a reply runs: queued, and out when the turn ends.
+// The message is wrapped in a note for the main agent; the queue, the agent's row and the chat
+// show only who it is for and what you wrote (agentMsg reads the wrapping back).
+const AGENT_MSG_RE = /^Message from me for the agent "([^\n]*)" \(agent id ([^)\n]+)\):\n\n([\s\S]*)\n\nPass this on to that agent now with SendMessage \(to: "[^"\n]*"\), word for word\.[^\n]*$/;
+function agentMsg(text) { const m = AGENT_MSG_RE.exec(String(text || '').trim()); return m ? { title: m[1], id: m[2], text: m[3] } : null; }
+function messageTask(id, text) {
+  const t = S.tasks.get(id); if (!t || !text.trim()) return false;
+  const msg = `Message from me for the agent "${t.title.replace(/"/g, "'")}" (agent id ${id}):\n\n${text.trim()}\n\nPass this on to that agent now with SendMessage (to: "${id}"), word for word. If it has already finished, that continues it. Then carry on with what you were doing.`;
+  if (S.runId) enqueue(msg); else dispatch(msg);
+  return true;
+}
+// The three ways a message typed while a reply runs goes out. Queued (the default): when the
+// whole reply has ended, background work included. Send faster: into the running reply, taken up
+// at the agent's next step, the way the CLI itself picks up a message typed meanwhile. Send now:
+// into the running reply at once, cutting short what the agent is writing. Neither stops a
+// running tool or a background agent. A reply that cannot take messages while it runs (another
+// provider, or one started before Prompter was restarted) keeps a Send faster message queued,
+// and Send now stops it to send, as it always did.
+const SEND_TIPS = {
+  now: 'Send now: the agent takes it up at once, leaving off what it is writing. Running tools and background agents carry on. (Ctrl+X)',
+  faster: 'Send faster: the agent takes it up at its next step, after the tool call or message in progress. Nothing is interrupted. (Ctrl+X, then F)',
+};
+// A queued message's row: what it says and Send now, Send faster, take back, remove. The same in the queue
+// above the message box and in an agent's row (queueAct handles both).
+function queueItemHtml(q, body, extra = '') {
+  // On its way into the running reply (S.pushing): nothing to do with it but wait.
+  if (q.pushing) return `<div class="qitem pushing"><div class="qbubble">${body}${extra}</div><div class="qacts"><span class="qn">${q.pushing === 'now' ? 'Sending now' : 'Sending at the next step'}</span></div></div>`;
+  const acts = q.early ? '' : `<button class="qb qnow" data-qa="now" title="${esc(SEND_TIPS.now)}">Send now</button><button class="qb qnow" data-qa="faster" title="${esc(SEND_TIPS.faster)}">Send faster</button><button class="qb" data-qa="edit" title="Take back to edit">${icon('edit')}</button><button class="qb" data-qa="del" title="Remove from queue">${icon('x')}</button>`;
+  return `<div class="qitem" data-q="${q.id}"><div class="qbubble" title="Queued: sends when the current reply finishes">${body}${extra}</div><div class="qacts"><span class="qn">Queued</span>${acts}</div></div>`;
+}
+document.addEventListener('click', e => {
+  const show = e.target.closest?.('#agentRow [data-ashow]');
+  if (show) {
+    const el = S.toolEls.get(S.tasks.get(show.closest('.arun').dataset.task)?.tool); if (!el) return;
+    for (let p = el; p; p = p.parentElement?.closest('.steps, .tool')) p.classList.add('open');
+    el.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    return;
+  }
+  const b = e.target.closest?.('#agentRow .arun > .witem'); if (b) toggleTask(b.parentElement.dataset.task);
+});
+document.addEventListener('submit', e => {
+  const f = e.target.closest?.('#agentRow .amsg'); if (!f) return;
+  e.preventDefault();
+  const inp = f.querySelector('input');
+  if (messageTask(f.closest('.arun').dataset.task, inp.value)) inp.value = '';
+});
+$('#agentRow').addEventListener('click', e => queueAct(e));
 function renderWork() {
+  if (S.tasks.size) renderTasks();
   const t = $('#workText'); if (!t) return;
+  $('#working').hidden = workIsAgents();
   if (S.waiting && $('#working')?.classList.contains('waiting')) { t.textContent = waitingText(); t.title = [...S.bg.values()].map(x => x.label).join('\n'); return; }
   const secs = S.startedAt ? Math.round((Date.now() - S.startedAt) / 1000) : 0;
   const w = !S.work || S.work === 'Thinking' ? (S.verb || 'Thinking') : S.work;
   const n = liveTokens();
   const tok = n ? ` ${GL.dot} ${GL.down} ${TOK.exact && !TOK.chars ? '' : '~'}${n < 1000 ? n : (n / 1000).toFixed(n < 10000 ? 1 : 0) + 'k'} tokens` : '';
-  t.textContent = `${w}...` + (secs ? `  ${secs}s` : '') + tok;
+  const time = secs < 60 ? `${secs}s` : secs < 3600 ? `${Math.floor(secs / 60)}m ${secs % 60}s` : `${Math.floor(secs / 3600)}h ${Math.floor((secs % 3600) / 60)}m`;
+  t.textContent = `${w}...` + (secs ? `  ${time}` : '') + tok;
   t.title = n ? 'Output tokens of this reply so far' + (TOK.exact ? '' : ' (estimated until the provider reports them)') : '';
 }
 function keepWorkingLast() { const w = $('#working'); if (w && w !== thread().lastElementChild) thread().appendChild(w); }
@@ -1914,7 +2440,7 @@ async function openSession(id) {
   if (!SPLIT && window.Split && Split.intercept(id)) return;
   saveDraft(); stashRunOpts();
   closeStream();
-  S.pendingProv = null; S.current = id; restoreDraft(); loadRunOpts(); syncProvider(); S.toolEls.clear(); S.commits = []; S.seen.clear(); S.live = null; S.ctx = null; S.coldArmed = 0;
+  S.pendingProv = null; S.current = id; browserScope(id); restoreDraft(); loadRunOpts(); syncProvider(); S.toolEls.clear(); S.feeds.clear(); S.commits = []; S.seen.clear(); S.live = null; S.ctx = null; S.coldArmed = 0;
   S.cost = null; S.costMap = null; renderCost(); // never show the previous session's figure while this one loads
   document.body.classList.remove('home');
   markSeen(id); CFG.lastSession = id; saveCfg();
@@ -1930,14 +2456,20 @@ async function openSession(id) {
   document.title = `${data.meta.title} ${GL.dot} Prompter`;
   // Long chats open at once: the last few exchanges are drawn now, older history is built
   // off-screen in short idle-time chunks and put above them (you start at the bottom anyway).
+  bootMark('sessionData');
   const msgs = data.messages, K = recentStart(msgs);
+  S.ext = { id, keys: new Set(extKeys(msgs)), live: !!data.external };
   for (let i = K; i < msgs.length; i++) addMessage(msgs[i]);
+  bootMark('sessionDrawn');
   // A reply still running is the last turn here: leave it open (no footer) so the live stream
   // continues the same bubble instead of starting a second one.
   const chatRunning = data.running && !String(data.running).startsWith('term:');
   if (chatRunning) S.turnCost = null; else { flushTurnCost(); closeAssistant(); }
   renderCost();
-  requestAnimationFrame(() => scrollDown(true));
+  setBusyExternal(!!data.external);
+  // At the end before the first frame is drawn (the chat left behind may have been scrolled up),
+  // and again once the layout has settled.
+  scrollDown(true); requestAnimationFrame(() => scrollDown(true));
   if (K > 0) renderOlder(id, msgs.slice(0, K));
   if (data.running && !String(data.running).startsWith('term:')) attachRun(data.running, true); else setBusy(false);
   S.queueItems = []; S.earlyQueue = []; loadQueue();
@@ -2010,14 +2542,15 @@ function renderOlder(id, older) {
     const frag = document.createDocumentFragment();
     while (holder.firstChild) frag.appendChild(holder.firstChild);
     $('#thread').prepend(frag);
-    if (!S.stick) m.scrollTop = m.scrollHeight - fromBottom; // keep what you're reading in place
+    // Keep what is on screen in place, in the same frame: the end of the chat, or what you're reading.
+    m.scrollTop = S.stick ? m.scrollHeight : m.scrollHeight - fromBottom;
   };
   idle(step);
 }
 function newSession(cwd) {
   saveDraft(); stashRunOpts();
   closeStream();
-  S.current = null; S.pendingProv = null; restoreDraft(); loadRunOpts(); S.cwd = null; S.meta = null; if (!syncProvider()) sanitizeRunOpts(); S.cost = null; S.costMap = null; S.toolEls.clear(); S.commits = []; S.seen.clear(); S.live = null; S.ctx = null;
+  S.current = null; browserScope(''); S.pendingProv = null; restoreDraft(); loadRunOpts(); S.cwd = null; S.meta = null; if (!syncProvider()) sanitizeRunOpts(); S.cost = null; S.costMap = null; S.toolEls.clear(); S.feeds.clear(); S.commits = []; S.seen.clear(); S.live = null; S.ctx = null;
   if (cwd) { CFG.newCwd = cwd; saveCfg(); }
   document.body.classList.add('home');
   document.title = 'Prompter';
@@ -2119,14 +2652,23 @@ $('#folderMenu').addEventListener('click', async e => {
 
 // ---------- instructions ----------
 const ORIGIN = { 'claude-desktop': 'desktop app', 'sdk-cli': 'Prompter / CLI print mode', cli: 'CLI' };
-// The choice in force: the session's own (kept as it is unless changed), or the one for new
-// sessions. That one is shared by all providers, so a choice this provider doesn't offer (a
-// prompt captured from Claude Code, say) falls back to the default set.
+// New sessions without a choice: the provider's own prompt, nothing added. The built-in agent
+// (API and local models) has no prompt of its own, so its plain one is the Prompter set.
+const instrBase = () => (PROV().kind === 'api' && PROV().capabilities?.instructionSets ? 'set:prompter' : '__default');
+// A choice for new sessions belongs to the model it was made for ('' = the provider's default model).
+const instrKey = () => `${provId()}/${CFG.customModel.trim() || CFG.model || ''}`;
+// The choice in force: the session's own (kept as it is unless changed), or the model's for new
+// sessions. One this provider no longer offers (a captured prompt that is gone) falls back.
 function curInstr() {
   if (S.current) return CFG.instrSess[S.current] || '__recorded';
-  const v = CFG.instrNew || 'set:prompter', opts = instrOptions();
+  const v = (CFG.instrModel || {})[instrKey()] || instrBase(), opts = instrOptions();
   if (v.startsWith('set:') && !S.instrSets && PROV().capabilities?.instructionSets) return v; // the list is still loading
-  return !opts.length || opts.some(o => o.v === v) ? v : (opts.find(o => o.v === 'set:prompter') || opts[0]).v;
+  return !opts.length || opts.some(o => o.v === v) ? v : (opts.find(o => o.v === instrBase()) || opts[0]).v;
+}
+function setInstr(v) {
+  if (S.current) { if (v === '__recorded') delete CFG.instrSess[S.current]; else CFG.instrSess[S.current] = v; }
+  else { CFG.instrModel = CFG.instrModel || {}; if (v === instrBase()) delete CFG.instrModel[instrKey()]; else CFG.instrModel[instrKey()] = v; }
+  saveCfg(); syncPills(); updateCache(); renderSetup();
 }
 // Values: '__recorded' (the session as it is), 'set:<id>' (one of Prompter's sets), '__default'
 // (the provider's own prompt), a captured prompt's entrypoint, 'custom'.
@@ -2135,12 +2677,12 @@ function instrOptions() {
   const out = [];
   const pv = PROV(), pc = pv.capabilities || {};
   if (!pc.instructions && !pc.customInstructions && !pc.instructionSets) return [];
-  const api = pv.kind === 'api';
+  const api = pv.kind === 'api', base = instrBase();
   if (S.current) out.push({ v: '__recorded', t: 'Session default', d: pc.instructions ? `As this session started (${ORIGIN[S.meta?.entrypoint] || 'unknown'})` : 'As this session is set up', view: pc.capturedPrompts ? 'session' : null });
-  if (pc.instructionSets) for (const s of S.instrSets || []) out.push({ v: 'set:' + s.id, t: s.name, d: s.description, view: 'set:' + s.id, def: s.isDefault });
-  // The provider's own prompt. The built-in agent has none of its own: its default is the Prompter set.
-  if (!api) out.push({ v: '__default', t: `${pv.displayName} default`, d: pv.id === 'claude' ? 'Claude Code\'s own prompt, as the CLI ships it' : `${pv.displayName}'s own prompt, unchanged`, view: caps.has('cli') ? 'cli' : null });
-  else if (!pc.instructionSets || !(S.instrSets || []).length) out.push({ v: '__default', t: 'Built-in', d: "Prompter's coding-agent prompt" });
+  // The provider's own prompt first. The built-in agent has none of its own: its plain one is the Prompter set.
+  if (!api) out.push({ v: '__default', t: `${pv.displayName}'s own`, d: pv.id === 'claude' ? 'Claude Code\'s own prompt, as the CLI ships it; nothing added' : `${pv.displayName}'s own prompt, unchanged`, view: caps.has('cli') ? 'cli' : null, def: base === '__default' });
+  else if (!pc.instructionSets || !(S.instrSets || []).length) out.push({ v: '__default', t: 'Built-in', d: "Prompter's coding-agent prompt", def: base === '__default' });
+  if (pc.instructionSets) for (const s of S.instrSets || []) out.push({ v: 'set:' + s.id, t: s.name, d: s.description, view: 'set:' + s.id, def: base === 'set:' + s.id });
   if (caps.has('cli')) out.push({ v: 'cli', t: 'Claude Code CLI', d: 'Prompt captured from the interactive CLI', view: 'cli' });
   if (caps.has('claude-desktop')) out.push({ v: 'claude-desktop', t: 'Claude desktop app', d: 'Prompt captured from the desktop app', view: 'claude-desktop' });
   out.push({ v: 'custom', t: 'Custom', d: 'Write your own' });
@@ -2159,11 +2701,17 @@ function syncInstr() {
   S.instrName = o ? o.t : v.startsWith('set:') ? v.slice(4).replace(/^./, c => c.toUpperCase()) : v;
   $('#instrLabel').textContent = 'Instructions: ' + S.instrName;
 }
+// Worth a place in the pill: a choice other than the plain one (a session's own is as it started).
+const instrShown = () => { const v = curInstr(); return v !== '__recorded' && v !== instrBase(); };
 // The Instructions section of the model menu (the system prompt the session runs with).
 function instrSectionHtml(m) {
   const v = curInstr();
   if (!instrOptions().length) return '';
-  let html = `<div class="msep"></div><div class="mh">Instructions <span>${S.current ? 'this session' : 'new session'} ${GL.dot} chat and terminal</span></div>`;
+  // Folded to the choice in force; a click on the heading shows the list.
+  const open = !!m.dataset.instr || v === 'custom' || !!m.dataset.append;
+  const whose = S.current ? 'this session' : `new sessions with ${CFG.customModel.trim() || CFG.model ? prettyModel(selModel()) : 'the default model'}`;
+  let html = `<div class="msep"></div><button class="msec ${open ? 'open' : ''}" data-instrfold="1" aria-expanded="${open}" title="The system prompt, for ${esc(whose)} (chat and terminal)">${icon('chev', 'i chev')}<span>Instructions</span><small>${esc(S.instrName || '')} ${GL.dot} ${esc(whose)}</small></button>`;
+  if (!open) return html;
   html += `<div class="mlist instrlist">${instrOptions().map(o => `<div class="mi ${v === o.v ? 'cur' : ''}" data-instr="${esc(o.v)}">${icon('check', 'i check')}<span class="mt"><b>${esc(o.t)}${o.def ? ' <em class="idef">default</em>' : ''}</b><small>${esc(o.d)}</small></span>${o.view ? `<button class="eye" data-view="${esc(o.view)}" title="View" aria-label="View ${esc(o.t)}">${icon('eye')}</button>` : ''}</div>`).join('')}</div>`;
   if (v === 'custom') html += `<div class="mrow"><textarea class="fi" id="customText" rows="6" placeholder="Your system prompt (replaces ${esc(PROV().displayName)}'s)">${esc(CFG.customText)}</textarea></div>`;
   // Where the provider puts the text, when it is not simply its system prompt.
@@ -2179,9 +2727,9 @@ function instrClick(e) {
   const m = $('#modelMenu');
   const eye = e.target.closest('[data-view]'); if (eye) { closeMenus(); openViewer(eye.dataset.view); return true; }
   if (e.target.closest('[data-addappend]')) { m.dataset.append = '1'; RENDER.modelMenu(true); $('#appendText')?.focus(); return true; }
+  if (e.target.closest('[data-instrfold]')) { if (m.dataset.instr) { delete m.dataset.instr; delete m.dataset.append; } else m.dataset.instr = '1'; RENDER.modelMenu(true); return true; }
   const o = e.target.closest('[data-instr]'); if (!o) return false;
-  if (S.current) { if (o.dataset.instr === '__recorded') delete CFG.instrSess[S.current]; else CFG.instrSess[S.current] = o.dataset.instr; } else CFG.instrNew = o.dataset.instr;
-  saveCfg(); syncInstr(); syncPills(); updateCache(); renderSetup();
+  setInstr(o.dataset.instr);
   RENDER.modelMenu(true);
   if (o.dataset.instr === 'custom') $('#customText')?.focus();
   return true;
@@ -2239,7 +2787,10 @@ async function setPerm(v) {
     if (!ok) return false;
     (S.bypassOk = S.bypassOk || new Set()).add(S.current || '__new');
   }
-  CFG.perm = v; saveCfg(); syncPills(); return true;
+  CFG.perm = v; saveCfg(); syncPills();
+  // A turn that is running takes the new mode for its prompts too (the next turn starts in it).
+  if (S.runId) postJSON(`/api/run/${S.runId}/mode`, { mode: v || curPerm() }).catch(() => {});
+  return true;
 }
 
 // ---------- model ----------
@@ -2323,21 +2874,51 @@ async function loadModels(opts = {}) {
   clearTimeout(modelPoll);
   if (allModels().some(m => m.checking)) modelPoll = setTimeout(() => loadModels(), 2000);
 }
+// The other providers' models, so the menu lists every model there is: { providerId: { models, at } }.
+// Shown from the last copy this window kept, and fetched again when the menu opens.
+const otherModelsKey = id => (id === 'claude' ? 'prompter.modelsCache' : `prompter.modelsCache.${id}`);
+function loadOtherModels() {
+  S.otherModels = S.otherModels || {};
+  for (const p of APP?.providers || []) {
+    if (p.id === provId()) continue;
+    const o = S.otherModels[p.id] || (S.otherModels[p.id] = { models: store.get(otherModelsKey(p.id), null)?.models || [], at: 0, busy: false });
+    if (o.busy || Date.now() - o.at < 5 * 60e3) continue;
+    o.busy = true;
+    getJSON('/api/models?provider=' + encodeURIComponent(p.id)).then(got => { o.models = got.models || []; store.set(otherModelsKey(p.id), got); }).catch(() => {})
+      .finally(() => { o.busy = false; o.at = Date.now(); if (menuOpen('modelMenu')) RENDER.modelMenu(true); });
+  }
+}
+// A model of another provider. A new session simply starts with it. A chat keeps the provider it
+// started with (its conversation lives there), so from a chat it is a new session in the same folder.
+async function pickOtherModel(pid, id) {
+  const p = APP?.providers.find(x => x.id === pid); if (!p) return;
+  if (S.current) {
+    const label = (S.otherModels?.[pid]?.models || []).find(m => m.id === id)?.label || id;
+    const ok = await confirmDialog({ title: `Start a new session with ${label}?`, body: `This chat runs on ${PROV().displayName} and stays there. ${label} is a ${p.displayName} model: it starts a new session in the same folder, without this conversation.`, ok: 'New session' });
+    if (!ok) return;
+    const cwd = S.cwd && !isScratch(S.cwd) ? S.cwd : null;
+    closeMenus(); newSession(cwd);
+  }
+  pickProvider(pid);
+  CFG.model = id; CFG.customModel = ''; CFG.ctx1m = false;
+  saveCfg(); syncPills(); updateCache();
+  if (menuOpen('modelMenu')) RENDER.modelMenu(true);
+}
 RENDER.modelMenu = (fromPoll) => {
   const menu = $('#modelMenu');
   if (!fromPoll && !S.models) loadModels();
+  if (!fromPoll) loadOtherModels();
   const list = allModels(), cur = CFG.customModel.trim() ? '__custom' : CFG.model;
   const keepScroll = menu.querySelector('.mlist')?.scrollTop;
   const sm = S.models?.settingsModel;
   const pv = PROV(), pcap = pv.capabilities || {}, provs = APP?.providers || [];
   let html = '';
-  // More than one provider on: pick one for the new session; a session keeps the one it started with.
-  if (provs.length > 1 && !S.current) html += `<div class="mrow provrow"><div class="lbl"><span>Provider</span><span>${esc(pv.kind === 'api' ? "API key, Prompter's built-in agent" : `your own ${pv.cliName} CLI`)}</span></div><select class="fi" id="provPick" aria-label="Provider">${provs.map(p => `<option value="${esc(p.id)}" ${p.id === pv.id ? 'selected' : ''}>${esc(p.displayName)}${p.confirmed ? '' : ' (unconfirmed)'}</option>`).join('')}</select></div>`;
-  else if (provs.length > 1) html += `<div class="mh">Provider <span>${esc(pv.displayName)} ${GL.dot} set when the session started</span></div>`;
-  if (!pv.confirmed && provs.length) html += `<div class="mrow note">${esc(pv.displayName)} support is new and not confirmed working yet. Please report what breaks.</div>`;
-  html += `<div class="mh">Model <span>${list.length ? `${list.length} available` : S.models ? 'none listed' : 'loading...'}</span></div>`;
+  // Every provider's models are in the one list, under the provider's name: the one in use first.
+  const others = provs.filter(p => p.id !== pv.id).map(p => ({ p, models: S.otherModels?.[p.id]?.models || [] }));
+  const total = list.length + others.reduce((n, o) => n + o.models.length, 0);
+  html += `<div class="mh">Model <span>${total ? `${total} available` : S.models ? 'none listed' : 'loading...'}${provs.length > 1 && S.current ? ` ${GL.dot} this chat runs on ${esc(pv.displayName)}` : ''}</span></div>`;
   if (S.models && !list.length) html += `<div class="mrow note warn">${esc(S.models.error ? `Could not read ${pv.displayName}'s model list: ${S.models.error}.` : `${pv.displayName} lists no models.`)} Check it in Settings ${GL.dot} Providers, or type a model ID below.</div>`;
-  if (list.length > 6) html += `<div class="mrow msearch"><input class="fi" id="modelSearch" placeholder="Search models" value="${esc(menu.dataset.q || '')}" autocomplete="off" spellcheck="false"></div>`;
+  if (total > 6) html += `<div class="mrow msearch"><input class="fi" id="modelSearch" placeholder="Search models" value="${esc(menu.dataset.q || '')}" autocomplete="off" spellcheck="false"></div>`;
   html += `<div class="mlist">`;
   const q = (menu.dataset.q || '').trim().toLowerCase();
   const hit = m => !q || `${m.label} ${m.id} ${m.aliases.join(' ')} ${m.blurb || ''}`.toLowerCase().includes(q);
@@ -2359,8 +2940,21 @@ RENDER.modelMenu = (fromPoll) => {
   // Then every model by family, newest first (the list comes sorted that way).
   const fams = [];
   for (const m of list) { if (CFG.favModels.includes(m.id) || !hit(m)) continue; const f = m.family || 'other'; let g = fams.find(x => x.f === f); if (!g) fams.push(g = { f, items: [] }); g.items.push(m); }
-  for (const g of fams) html += sec(g.f === 'other' ? 'Other' : g.f[0].toUpperCase() + g.f.slice(1), g.items, g.f);
-  if (q && !favs.length && !fams.length) html += `<div class="mrow note">No model matches "${esc(q)}". Advanced options take any model ID.</div>`;
+  // Every provider's heading folds, the chat's own like the others: it starts open, they start folded.
+  const ownKey = 'prov:' + pv.id, ownOpen = q || CFG.modelFold[ownKey] !== true, ownCount = fams.reduce((n, g) => n + g.items.length, 0);
+  if (provs.length > 1 && ownCount) html += `<button class="msec mprov ${ownOpen ? 'open' : ''}" data-fold="${esc(ownKey)}" aria-expanded="${!!ownOpen}">${icon('chev', 'i chev')}<span>${esc(pv.displayName)}</span><small>${ownCount}${!ownOpen && fams.some(g => g.items.some(m => m.id === inUse)) ? ` ${GL.dot} in use` : ''}</small></button>`;
+  else if (provs.length > 1 && !q) html += `<div class="mprov">${esc(pv.displayName)} <small>${S.models ? 'no models listed' : 'loading...'}</small></div>`;
+  if (ownOpen || provs.length < 2) for (const g of fams) html += sec(g.f === 'other' ? 'Other' : g.f[0].toUpperCase() + g.f.slice(1), g.items, g.f);
+  // The other providers, folded until opened or searched.
+  let otherHits = 0;
+  for (const o of others) {
+    const arr = o.models.filter(hit); otherHits += arr.length;
+    if (!arr.length) { if (!q) html += `<div class="mprov">${esc(o.p.displayName)} <small>${S.otherModels?.[o.p.id]?.busy ? 'loading...' : 'no models listed'}</small></div>`; continue; }
+    const key = 'prov:' + o.p.id, open = q || CFG.modelFold[key] === false;
+    html += `<button class="msec mprov ${open ? 'open' : ''}" data-fold="${esc(key)}" aria-expanded="${!!open}">${icon('chev', 'i chev')}<span>${esc(o.p.displayName)}</span><small>${arr.length}</small></button>`;
+    if (open) html += arr.map(m => `<div class="mi mrowm" data-xprov="${esc(o.p.id)}" data-xmodel="${esc(m.id)}" title="${esc(m.id)}">${icon('check', 'i check')}<span class="mt"><b>${esc(m.label)}</b><small>${esc([o.p.displayName, m.contextWindow ? fmtWindow(m.contextWindow) + ' context' : ''].filter(Boolean).join(` ${GL.dot} `))}</small></span></div>`).join('');
+  }
+  if (q && !favs.length && !fams.length && !otherHits) html += `<div class="mrow note">No model matches "${esc(q)}".</div>`;
   if (CFG.customModel.trim()) html += `<button class="mi mrowm cur" data-model="__custom">${icon('check', 'i check')}<span class="mt"><b>${esc(CFG.customModel)}</b><small>Custom ID</small></span></button>`;
   html += `</div>`;
   // options for the selected model
@@ -2389,12 +2983,13 @@ RENDER.modelMenu = (fromPoll) => {
   if (keepScroll != null && !hadFocus) menu.querySelector('.mlist').scrollTop = keepScroll;
   else menu.querySelector('.mlist .cur')?.scrollIntoView({ block: 'nearest' });
 };
-$('#modelMenu').addEventListener('change', e => { if (e.target.id === 'provPick') pickProvider(e.target.value); });
 $('#modelMenu').addEventListener('click', e => {
-  if (e.target.closest('#provPick, #customModelInput')) return;
+  if (e.target.closest('#customModelInput')) return;
   if (instrClick(e)) return;
   const pb = e.target.closest('[data-perm]');
   if (pb) { if (!pb.disabled) setPerm(pb.dataset.perm).then(() => { syncPills(); if (menuOpen('modelMenu')) RENDER.modelMenu(true); }); return; }
+  const xm = e.target.closest('[data-xmodel]');
+  if (xm) { pickOtherModel(xm.dataset.xprov, xm.dataset.xmodel); return; }
   const fold = e.target.closest('[data-fold]');
   if (fold) { const k = fold.dataset.fold; CFG.modelFold = CFG.modelFold || {}; CFG.modelFold[k] = fold.classList.contains('open'); saveCfg(); RENDER.modelMenu(true); return; }
   const star = e.target.closest('[data-fav]');
@@ -2431,7 +3026,7 @@ function syncPills() {
   const eff = effectiveModel();
   syncInstr();
   const pv = PROV(), pcap = pv.capabilities || {};
-  const parts = [...(APP && APP.providers.length > 1 && pv.id !== APP.defaultProvider ? [pv.assistantName] : []), prettyModel(selModel()) + (CFG.fast === 'on' ? ' fast' : ''), ...(pcap.effort ? [CFG.effort || 'auto'] : []), ...(instrOptions().length ? [S.instrName || 'Default'] : []), permLabel()];
+  const parts = [...(APP && APP.providers.length > 1 && pv.id !== APP.defaultProvider ? [pv.assistantName] : []), prettyModel(selModel()) + (CFG.fast === 'on' ? ' fast' : ''), ...(pcap.effort ? [CFG.effort || 'auto'] : []), ...(instrOptions().length && instrShown() ? [S.instrName] : []), permLabel()];
   const adv = advSummary();
   $('#modelLabel').innerHTML = esc(parts.join(' - ')) + (adv ? ` <small>+${adv.split(` ${GL.dot} `).length}</small>` : '');
   const instrChanged = !!S.current && curInstr() !== '__recorded';
@@ -2693,7 +3288,7 @@ window.providersChanged = async (id, o = {}) => {
   if (o.newDefault) { CFG.provOpts = CFG.provOpts || {}; if (!S.current) CFG.provOpts[was] = Object.fromEntries(OPT_KEYS.map(k => [k, CFG[k]])); CFG.provider = ''; if (CFG.runOpts?.__new) CFG.runOpts.__new.provider = ''; saveCfg(); }
   for (const k of Object.keys(CFG.provOpts || {})) if (!APP.providers.some(p => p.id === k)) delete CFG.provOpts[k];
   if (!syncProvider()) { applyProvider(); loadModels(); loadCatalog(); loadAuth(); }
-  loadSessions(); syncPills(); renderSetup();
+  loadSessions(); syncPills(); renderSetup(); loadUsage(true);
 };
 function renderSettings() {
   $('#setBody').innerHTML = `
@@ -2702,6 +3297,7 @@ function renderSettings() {
       <div class="sgrid" style="margin-bottom:10px"><label>Theme</label>${themePicker()}
         <label>Mode</label><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><div class="seg" id="modeSeg" style="width:240px">${[['system', 'System'], ['dark', 'Dark'], ['light', 'Light']].map(([v, t]) => `<button data-modepick="${v}">${t}</button>`).join('')}</div><span class="note" id="modeNote"></span></div>
         <label>Cache warning shows</label><select class="fi" id="cacheWarn" style="max-width:340px">${[['both', '% of plan limit with $ in brackets'], ['pct', '% of plan limit only'], ['usd', '$ (API prices) only'], ['off', 'Off (no warning)']].map(([v, t]) => `<option value="${v}" ${warnMode() === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
+        <label>Compact before expiry</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="autoCompact" ${S.prefs?.autoCompact !== false ? 'checked' : ''} style="margin-top:3px"><span>Compact an idle session 2 to 5 minutes before its prompt cache expires, so taking it up later re-sends a summary instead of the whole conversation. The agent then continues from the summary. Claude Code sessions with a one-hour cache and at least 40k tokens of context.</span></label>
         <label>Conversation cost shows</label><select class="fi" id="costShow" style="max-width:340px">${[['both', '% of plan limit ($)'], ['pct', '% only'], ['usd', '$ only'], ['off', 'Hidden']].map(([v, t]) => `<option value="${v}" ${costMode() === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
         <label>Thought process</label><select class="fi" id="thinkingOpen" style="max-width:340px"><option value="open" ${CFG.thinkingOpen !== false ? 'selected' : ''}>Expanded by default</option><option value="closed" ${CFG.thinkingOpen === false ? 'selected' : ''}>Collapsed by default</option></select>
         <label>Thinking text</label><select class="fi" id="thinkingSummaries" style="max-width:340px"><option value="on" ${CFG.thinkingSummaries !== false ? 'selected' : ''}>Show the model's thinking (summaries)</option><option value="off" ${CFG.thinkingSummaries === false ? 'selected' : ''}>Don't request it</option></select>
@@ -2777,6 +3373,7 @@ async function saveSetting(key, raw) {
 $('#setModal').addEventListener('change', async e => {
   if (e.target.id === 'thinkingOpen') { setThinkingDefault(e.target.value === 'open'); return; }
   if (e.target.id === 'thinkingSummaries' || e.target.id === 'subagentText') { CFG[e.target.id] = e.target.value === 'on'; saveCfg(); toast('Applies from the next reply'); return; }
+  if (e.target.id === 'autoCompact') { try { S.prefs = await postJSON('/api/prefs', { autoCompact: e.target.checked }); toast(S.prefs.autoCompact ? 'Idle sessions are compacted before their cache expires' : 'Sessions are no longer compacted by themselves'); } catch (err) { toast(err.message); } return; }
   if (e.target.id === 'cacheWarn' || e.target.id === 'confirmTokens' || e.target.id === 'costShow') {
     const body = e.target.id === 'cacheWarn' ? { cacheWarn: e.target.value } : e.target.id === 'costShow' ? { costShow: e.target.value } : { confirmAboveTokens: Number(e.target.value) };
     try { S.prefs = await postJSON('/api/prefs', body); toast('Saved'); updateCache(); renderCost(); } catch (err) { toast(err.message); }
@@ -2873,7 +3470,7 @@ function setCtx(c) {
   if (c !== undefined) S.ctxShown = c;
   c = S.ctxShown;
   const b = $('#ctxBtn');
-  const cost = S.current && S.cost && S.cost.total > 0 ? PLogic.costChip({ mode: costMode(), usd: S.cost.total, share: convShare(S.cost), billing: S.plan?.billing }) : null;
+  const cost = S.current && S.cost && S.cost.total > 0 ? PLogic.costChip({ mode: costMode(), usd: S.cost.total, share: convShare(S.cost), billing: PROV().kind === 'api' ? 'api' : S.plan?.billing }) : null;
   if (!S.current || (!c && !cost)) { b.style.display = 'none'; return; }
   b.style.display = '';
   const max = c?.max || sessionWindow();
@@ -2921,7 +3518,7 @@ const costMode = () => S.prefs?.costShow || 'both';
 const costUsdByModel = c => Object.fromEntries(Object.entries(c?.byModel || {}).map(([m, r]) => [m, r.priced ? r.usd : 0]));
 function convShare(c) {
   const p = S.plan;
-  if (!c || !p || p.billing !== 'subscription') return null;
+  if (!c || !p || p.billing !== 'subscription' || PROV().kind === 'api') return null; // an API key is billed per token, not against a plan
   return PLogic.planShare(p.limits, costUsdByModel(c));
 }
 function renderCost() {
@@ -2940,7 +3537,8 @@ RENDER.costMenu = (target) => {
   };
   const rows = Object.entries(c.byModel).sort((a, b) => b[1].usd - a[1].usd);
   const head = share ? `<b>${PLogic.fmtPct3(share.pct)}</b> <span>of your ${esc(share.label)} limit ${GL.dot} ${PLogic.usd2(c.total)} at API prices</span>`
-    : `<b>${PLogic.usd2(c.total)}</b><span>what this conversation would cost with API billing${S.plan?.billing === 'subscription' ? ` ${GL.dot} % still calibrating` : ''}</span>`;
+    : PROV().kind === 'api' ? `<b>${PLogic.usd2(c.total)}</b><span>what this conversation cost at ${esc(PROV().displayName)}'s prices</span>`
+      : `<b>${PLogic.usd2(c.total)}</b><span>what this conversation would cost with API billing${S.plan?.billing === 'subscription' ? ` ${GL.dot} % still calibrating` : ''}</span>`;
   let html = `<div class="ph">${share ? 'Plan limit' : 'At API prices'} ${head}</div><table class="ctab"><tr class="free"><td>Model</td><td>Replies</td><td>In ${GL.dot} cached ${GL.dot} out</td>${share ? '<td>Limit</td>' : ''}<td>Cost</td></tr>`;
   html += rows.map(([model, r]) => `<tr><td>${esc(prettyModel(model))}</td><td>${r.replies}</td><td>${fmtK(r.inp + r.cw)} ${GL.dot} ${fmtK(r.cr)} ${GL.dot} ${fmtK(r.out)}</td>${share ? `<td>${r.priced ? rowPct(model, r.usd) : ''}</td>` : ''}<td>${r.priced ? PLogic.usd2(r.usd) : 'no price'}</td></tr>`).join('');
   if (rows.length > 1) html += `<tr class="total"><td>Total</td><td>${rows.reduce((n, [, r]) => n + r.replies, 0)}</td><td></td>${share ? `<td>${PLogic.fmtPct3(share.pct)}</td>` : ''}<td>${PLogic.usd2(c.total)}</td></tr>`;
@@ -2964,7 +3562,11 @@ function cacheState() {
   const sel = selModel(), mm = sel ? modelMeta(sel) : null;
   const resolved = sel ? String(mm?.resolvedModel || sel).replace(/\[1m\]$/, '') : null;
   const switching = resolved && m.model && resolved !== m.model ? { from: m.model, to: resolved } : null;
-  const instrChange = curInstr() !== (CFG.instrApplied[S.current] || '__recorded');
+  // Instructions change only when another set was picked for this chat since its last turn.
+  // '__recorded' is "the chat as it is": never a change, whatever its first turn was started with
+  // (a new chat records the model's default there, which is not a choice made for the chat).
+  const instrNow = curInstr();
+  const instrChange = instrNow !== '__recorded' && instrNow !== CFG.instrApplied[S.current];
   const pr = findModel(resolved || m.model)?.pricing;
   const per = pr ? { write: (ttl >= 3600e3 ? pr.promptCacheWrite1hTokens : pr.promptCacheWriteTokens), read: pr.promptCacheReadTokens } : null;
   const cost = per ? { cold: m.contextTokens * per.write / 1e6, warm: m.contextTokens * per.read / 1e6 } : null;
@@ -3040,7 +3642,17 @@ function slashList() {
   for (const n of INTERACTIVE) if (!have.has(n)) cmds.push({ name: n, desc: 'Built-in CLI command', hint: '' });
   return cmds;
 }
-const needsTerminal = name => INTERACTIVE.has(name) || (S.printCmds.length > 0 && !S.printCmds.includes(name) && (S.catalog?.commands || []).some(c => c.name === name));
+// The CLI says which commands it runs without its terminal UI (S.printCmds, from a turn's first
+// event); those go out as a normal message and their output is the reply. Before the first turn
+// since Prompter started there is no such list yet, so these few are known to be among them.
+const HEADLESS = new Set(['compact', 'context', 'usage']);
+// Commands Prompter does itself: headless /clear would move the session to a new conversation id.
+const NATIVE = { clear: () => newSession(S.cwd || CFG.newCwd) };
+const needsTerminal = name => {
+  if (NATIVE[name] || S.printCmds.includes(name)) return false;
+  if (INTERACTIVE.has(name)) return S.printCmds.length > 0 || !HEADLESS.has(name);
+  return S.printCmds.length > 0 && (S.catalog?.commands || []).some(c => c.name === name);
+};
 function updateSlash(reset) {
   const el = $('#slash'), m = $('#input').value.match(/^\/(\S*)$/);
   if (!m) { el.classList.remove('on'); return; }
@@ -3071,6 +3683,7 @@ function slashKey(e) {
 }
 function routeToTerminal(text) {
   const m = text.trim().match(/^\/([\w:.-]+)/);
+  if (m && NATIVE[m[1]]) { NATIVE[m[1]](); return true; }
   if (!m || !needsTerminal(m[1])) return false;
   toast(`/${m[1]} runs in the terminal`);
   openTerminal({ then: text.trim() });
@@ -3085,36 +3698,54 @@ function setBusy(b) {
   else hideWorking();
   updateCache(); validateSend(); renderQueue();
 }
-function closeStream() { if (S.es) { S.es.close(); S.es = null; } S.runId = null; }
+// The browser pane shows the tabs of the chat that is open (not in a split view's inner panes,
+// which share the window's one pane).
+function browserScope(id, from) { if (!SPLIT && window.Panes && Panes.browser.scope) Panes.browser.scope(id, from); }
+function closeStream() { if (S.es) { S.es.close(); S.es = null; } S.runId = null; S.tasks.clear(); renderTasks(); S.pushing = []; }
 function attachRun(runId, fromHistory) {
   closeStream();
   S.runId = runId; S.replaying = !!fromHistory; S.live = null; S.perms = new Map();
   S.bg = new Map(); S.waiting = null; S.afterResult = false; clearTimeout(S.waitTimer);
-  setBusy(true); showWorking();
+  setBusy(true); S.verb = spinnerVerb(runId); S.phased = false; S.lastAt = 0; S.mainDone = false; S.pushing = []; showWorking();
   const es = openStream('/api/run/' + runId); S.es = es;
   es.onmessage = e => {
     const ev = JSON.parse(e.data);
+    if (ev.at) S.lastAt = ev.at;
     switch (ev.type) {
-      case 'replayed': S.replaying = false; if (S.waiting) showWaiting(); return;
+      // The run's earlier events are through: the timer counts from when the run (or the part
+      // of it after a wait) really started, not from when this page opened it.
+      case 'replayed': { bootMark('replayed'); S.replaying = false; const w = $('#working'); if (w && w !== thread().lastElementChild) thread().appendChild(w); } renderQueue(); if (!S.phased && ev.startedAt) S.startedAt = ev.startedAt; if (S.waiting) showWaiting(); else renderWork(); renderTasks(); scrollDown(); return;
       case 'init':
         S.runModel = ev.model;
-        if (!S.current && ev.sessionId) { S.pendingProv = provId(); S.current = ev.sessionId; S.cwd = ev.cwd; CFG.lastSession = ev.sessionId; stashRunOpts(); saveCfg(); splitNotify(); loadSessions(); syncPills(); flushEarlyQueue(); }
+        if (!S.current && ev.sessionId) { browserScope(ev.sessionId, 'run:' + runId); browserScope(ev.sessionId, ''); S.pendingProv = provId(); S.current = ev.sessionId; S.cwd = ev.cwd; CFG.lastSession = ev.sessionId; stashRunOpts(); saveCfg(); splitNotify(); loadSessions(); syncPills(); flushEarlyQueue(); }
         return;
       case 'delta': endWaiting(); onDelta(ev); return;
+      case 'task': onTask(ev); return;
+      case 'pushing': S.pushing.push({ text: ev.text, now: ev.now }); if (!S.replaying) renderQueue(); return;
       case 'sub': addSubagentMessage(ev); return;
-      case 'divider': if (!S.replaying) addMessage(ev); return;
+      case 'divider': case 'compact': if (!S.replaying) addMessage(ev); return;
       case 'note': if (!S.replaying) addNote(ev); return;
       case 'ratelimit': S.limits = ev.info; renderLimits(); return;
       case 'permission': { const w = $('#working'); addPermission(ev, runId); if (w && !S.replaying) thread().appendChild(w); return; }
       case 'permission_result': settlePermission(ev); return;
       case 'permission_hold': S.perms.get(ev.id)?.el.querySelector('.permauto')?.remove(); return;
-      case 'assistant': case 'user': { trackBackground(ev); endWaiting(); const w = $('#working'); addMessage(ev); if (w && !S.replaying) thread().appendChild(w); scrollDown(); return; }
+      case 'assistant': case 'user': {
+        if (ev.pushed) { // taken up: from on its way to a message in the chat
+          const c = ev.message?.content, text = typeof c === 'string' ? c : (c || []).map(b => (b.type === 'text' ? b.text : '')).join('');
+          const i = S.pushing.findIndex(p => p.text === text);
+          if (i >= 0) { S.pushing.splice(i, 1); if (!S.replaying) renderQueue(); }
+        }
+        trackBackground(ev); endWaiting(ev); const w = $('#working'); addMessage(ev);
+        // A replay is hundreds of these at once: the status line and the scroll position are set
+        // once, when it is through ('replayed'), not after each (a layout every time).
+        if (!S.replaying) { if (w) thread().appendChild(w); scrollDown(); }
+        return; }
       case 'result': {
         const empty = closeAssistant() === false; hideWorking();
         // The run normally ends right after its result. If it does not, the agent is waiting for
         // background work: say so (in a replay, once the replay is through).
         S.afterResult = !ev.isError;
-        if (!ev.isError) { if (S.replaying) S.waiting = Date.now(); else { clearTimeout(S.waitTimer); S.waitTimer = setTimeout(() => { if (S.runId === runId) showWaiting(); }, 1200); } }
+        if (!ev.isError) { if (S.replaying) S.waiting = ev.at || Date.now(); else { clearTimeout(S.waitTimer); S.waitTimer = setTimeout(() => { if (S.runId === runId) showWaiting(); }, 1200); } }
         if (S.replaying) return;
         if (ev.isError && (ev.interrupted || S.stopIntent)) {
           // Stopped on purpose (Stop, Ctrl+C, Send now): a quiet line, not an error.
@@ -3127,10 +3758,10 @@ function attachRun(runId, fromHistory) {
       case 'error': if (S.stopIntent) return; thread().insertAdjacentHTML('beforeend', `<div class="errbox">${esc(ev.text)}</div>`); scrollDown(); checkModelError(ev.text); return;
       case 'end':
         es.close(); S.es = null; S.runId = null; S.replaying = false; S.live = null;
-        S.stopIntent = null; S.waiting = null; S.afterResult = false; clearTimeout(S.waitTimer); S.bg = new Map();
+        S.stopIntent = null; S.waiting = null; S.afterResult = false; clearTimeout(S.waitTimer); S.bg = new Map(); S.tasks.clear(); renderTasks(); S.pushing = []; renderQueue();
         $$('#thread .pending').forEach(p => p.remove()); $$('#thread .caret').forEach(c => c.classList.remove('caret'));
         setBusy(false); closeAssistant();
-        if (ev.sessionId) S.current = ev.sessionId;
+        if (ev.sessionId) { if (S.current !== ev.sessionId) browserScope(ev.sessionId, S.current || ''); S.current = ev.sessionId; }
         afterTurn();
         // The back end started this session's next queued message: follow it here.
         if (ev.next && ev.sessionId && S.current === ev.sessionId) followRun(ev.next);
@@ -3163,10 +3794,12 @@ async function checkModelError(text) {
 }
 function validateSend() {
   $('#sendBtn').disabled = !$('#input').value.trim() || (!S.current && !CFG.newCwd) || ATT.list.some(a => !a.path);
-  $('#sendBtn').title = S.runId ? 'Queue: sends when the current reply finishes (Enter). Ctrl+X sends now' : 'Send (Enter)';
+  $('#sendBtn').title = S.runId ? 'Queue: sends when the current reply finishes (Enter). Ctrl+X sends now, Ctrl+X then F sends faster' : 'Send (Enter)';
 }
 async function send() {
   if (ATT.list.some(a => !a.path)) { toast('Still adding attachments...'); return; }
+  // A queued message looked at with Up is still in the queue: Enter must not queue it twice.
+  if (recalledQueued() != null) { S.hist = null; $('#input').value = ''; clearAttachments(); autosize(); validateSend(); dropDraft(); markRecalled(); toast('That message is already queued'); return; }
   const text = withAttachments($('#input').value);
   if (!text.trim()) return;
   if (!S.current && !CFG.newCwd) { toggleMenu('folderMenu', true); return; }
@@ -3199,27 +3832,46 @@ async function dispatch(text) {
 // ---------- queued messages: typed while a reply runs, sent one per turn in order ----------
 // The queue lives in the back end (src/server/queue.js), so it keeps going when another chat is
 // open. A message typed before a new session has its id waits here until the id arrives.
-S.queueItems = []; S.earlyQueue = [];
-async function enqueue(text, now = false) {
+// S.pushing: messages sent into the running reply that the agent has not taken up yet.
+S.queueItems = []; S.earlyQueue = []; S.pushing = [];
+async function enqueue(text, mode = null) {
   const body = { text, ...settingsBody(), cwd: S.cwd };
   if (!S.current) { S.earlyQueue.push(body); renderQueue(); return; }
   const sid = S.current;
   try {
     let r = await postJSON(`/api/queue/${sid}`, body);
-    // Send now: it goes to the front and the current reply stops; the queue then carries on.
-    if (now && !r.started && r.queued) { if (S.runId) S.stopIntent = 'sendnow'; r = await postJSON(`/api/queue/${sid}/now`, { id: r.queued }); }
     if (S.current !== sid) return;
     S.queueItems = r.items;
-    if (r.started) followRun(r.started); else renderQueue();
+    if (r.started) { followRun(r.started); return; }
+    renderQueue();
+    // Send now / Send faster: queued first, then sent ahead (sendQueued).
+    if (mode && r.queued) await sendQueued(r.queued, mode);
   } catch (e) { toast(e.message); $('#input').value ||= text; autosize(); validateSend(); }
+}
+// Send a queued message ahead of the queue: 'now' or 'faster' (SEND_TIPS). The back end sends it
+// into the running reply when that reply can take it; else Send now stops the reply to send it
+// and Send faster leaves it queued.
+async function sendQueued(id, mode) {
+  const sid = S.current; if (!sid) return;
+  const hadRun = !!S.runId;
+  if (hadRun && mode === 'now') S.stopIntent = 'sendnow';
+  try {
+    const r = await postJSON(`/api/queue/${sid}/now`, { id, mode });
+    if (S.current !== sid) return;
+    if (!r.stopping && S.stopIntent === 'sendnow') S.stopIntent = null; // nothing was stopped
+    S.queueItems = r.items;
+    if (r.started) { followRun(r.started); return; }
+    renderQueue();
+    if (r.stopping) toast('Sending now');
+    else if (r.kept) toast('This reply cannot take messages while it runs: the message stays queued');
+  } catch (err) { if (S.stopIntent === 'sendnow') S.stopIntent = null; toast(err.message); }
 }
 // Send right away, even while a reply runs (Ctrl+X with nothing selected): what's typed, or with
 // an empty box the next queued message. The current reply stops; the rest of the queue follows.
-function sendNow() {
+function sendNow(mode = 'now') {
   if (!$('#input').value.trim() && !ATT.list.length) {
     const q = (S.queueItems || [])[0];
-    if (q && S.current && S.runId) S.stopIntent = 'sendnow';
-    if (q && S.current) postJSON(`/api/queue/${S.current}/now`, { id: q.id }).then(r => { S.queueItems = r.items; if (r.started) followRun(r.started); else renderQueue(); }).catch(err => toast(err.message));
+    if (q && S.current) sendQueued(q.id, mode);
     return;
   }
   if (!S.runId) { send(); return; }
@@ -3228,7 +3880,7 @@ function sendNow() {
   if (!text.trim()) return;
   remember(text); S.hist = null; S.cleared = null; S.lastTyped = { text: '', att: [] };
   $('#input').value = ''; clearAttachments(); autosize(); validateSend(); dropDraft();
-  enqueue(text, true);
+  enqueue(text, mode);
 }
 function flushEarlyQueue() {
   const early = S.earlyQueue; S.earlyQueue = [];
@@ -3284,19 +3936,35 @@ function followRun(started) {
 function renderQueue() {
   const row = $('#queueRow');
   const base = `Message ${PROV().assistantName}...  ( / for commands )`;
-  $('#input').placeholder = S.queueItems.length ? `${GL.up} takes back the last queued message  ${GL.dot}  ` + base : `${GL.up} prompt history  ${GL.dot}  ` + base;
-  const mine = [...S.queueItems.map(q => ({ id: q.id, text: q.text })), ...S.earlyQueue.map((b, i) => ({ id: 'e' + i, text: b.text, early: true }))];
-  row.classList.toggle('on', mine.length > 0);
+  $('#input').placeholder = S.queueItems.length ? `${GL.up} queued messages, then prompt history  ${GL.dot}  ` + base : `${GL.up} prompt history  ${GL.dot}  ` + base;
+  const mine = [...S.pushing.map((p, i) => ({ id: 'p' + i, text: p.text, pushing: p.now ? 'now' : 'faster' })), ...S.queueItems.map(q => ({ id: q.id, text: q.text })), ...S.earlyQueue.map((b, i) => ({ id: 'e' + i, text: b.text, early: true }))];
+  // A message for an agent shows in that agent's row while the agent has one; here it says who it is for.
   row.innerHTML = mine.map(q => {
+    const am = agentMsg(q.text);
+    if (am && S.tasks.has(am.id)) return '';
+    if (am) return queueItemHtml(q, `<small class="toagent">To agent: ${esc(am.title)}</small>${esc(am.text)}`);
     const { body, files } = splitAttachments(q.text);
-    const acts = q.early ? '' : `<button class="qb qnow" data-qa="now" title="Send now${S.runId ? ': stops the current reply and sends this next (Ctrl+X)' : ''}">Send now</button><button class="qb" data-qa="edit" title="Take back to edit (Up in an empty box)">${icon('edit')}</button><button class="qb" data-qa="del" title="Remove from queue">${icon('x')}</button>`;
-    return `<div class="qitem" data-q="${q.id}"><div class="qbubble" title="Queued: sends when the current reply finishes">${esc(body.trim())}${files.length ? `<div class="qf">${files.map(f => `<span>${icon(attIcon(f.kind))}${esc(f.label)}</span>`).join('')}</div>` : ''}</div><div class="qacts"><span class="qn">Queued</span>${acts}</div></div>`;
+    return queueItemHtml(q, esc(body.trim()), files.length ? `<div class="qf">${files.map(f => `<span>${icon(attIcon(f.kind))}${esc(f.label)}</span>`).join('')}</div>` : '');
   }).join('');
+  row.classList.toggle('on', !!row.firstElementChild);
+  markRecalled();
+  if (S.tasks.size) renderTasks();
 }
-$('#queueRow').addEventListener('click', async e => {
+$('#queueRow').addEventListener('click', e => queueAct(e));
+async function queueAct(e) {
   const b = e.target.closest('[data-qa]'); if (!b || !S.current) return;
   const id = Number(b.closest('[data-q]').dataset.q), sid = S.current;
   try {
+    // Taken back from an agent's row: what you wrote goes back into that row's field.
+    const field = b.dataset.qa === 'edit' && b.closest('.arun')?.querySelector('.amsg input');
+    if (field) {
+      const r = await postJSON(`/api/queue/${sid}/remove`, { id });
+      if (S.current !== sid) return;
+      S.queueItems = r.items; renderQueue();
+      if (!r.item) { toast('That message was already sent'); return; }
+      field.value = agentMsg(r.item.text)?.text || ''; field.focus();
+      return;
+    }
     if (b.dataset.qa === 'edit') { unqueue(id); return; }
     if (b.dataset.qa === 'del') {
       const r = await postJSON(`/api/queue/${sid}/remove`, { id });
@@ -3304,15 +3972,9 @@ $('#queueRow').addEventListener('click', async e => {
       S.queueItems = r.items; renderQueue();
       return;
     }
-    if (b.dataset.qa === 'now') {
-      if (S.runId) S.stopIntent = 'sendnow';
-      const r = await postJSON(`/api/queue/${sid}/now`, { id });
-      if (S.current !== sid) return;
-      S.queueItems = r.items;
-      if (r.started) followRun(r.started); else { renderQueue(); if (r.stopping) toast('Sending now'); }
-    }
+    if (b.dataset.qa === 'now' || b.dataset.qa === 'faster') await sendQueued(id, b.dataset.qa);
   } catch (err) { toast(err.message); }
-});
+}
 // Put a message (with its <attachments> block) back into the composer as text plus chips.
 function loadComposer(text) {
   clearAttachments();
@@ -3326,29 +3988,42 @@ function loadComposer(text) {
 const DRAFT_KEY = 'prompter.drafts';
 const draftKey = () => S.current || (SPLIT ? '__new:split' : '__new');
 let draftTimer = null;
+// Nothing is saved before the box was filled from storage once: at startup it is still empty, and
+// saving that (opening the first chat does, like every change of chat) would wipe the draft of the
+// new-session screen.
+let draftReady = false;
 function saveDraftSoon() { clearTimeout(draftTimer); draftTimer = setTimeout(saveDraft, 250); }
 function saveDraft() {
   clearTimeout(draftTimer);
+  if (!draftReady) return;
   const all = store.get(DRAFT_KEY, {}), k = draftKey(), text = $('#input').value;
   const att = ATT.list.filter(a => a.path).map(a => ({ kind: a.kind, label: a.label, name: a.name, path: a.path }));
-  if (!text.trim() && !att.length) delete all[k]; else all[k] = { text, att, at: Date.now() };
+  const inp = $('#input');
+  // The caret (or selection) and the scroll position come back with the text.
+  if (!text.trim() && !att.length) delete all[k]; else all[k] = { text, att, at: Date.now(), sel: [inp.selectionStart, inp.selectionEnd, inp.scrollTop] };
   // Old drafts go after 30 days.
   for (const [key, d] of Object.entries(all)) if (!d || Date.now() - (d.at || 0) > 30 * 864e5) delete all[key];
   store.set(DRAFT_KEY, all);
 }
 function restoreDraft() {
-  clearTimeout(draftTimer);
+  clearTimeout(draftTimer); draftReady = true;
   const d = store.get(DRAFT_KEY, {})[draftKey()];
   clearAttachments();
   $('#input').value = d ? d.text || '' : '';
   if (d && Array.isArray(d.att)) ATT.list = d.att.map(a => ({ ...a, url: null }));
   renderAttachments(); autosize(); validateSend();
+  const inp = $('#input'), n = inp.value.length, sel = d && Array.isArray(d.sel) ? d.sel : null;
+  const at = i => Math.max(0, Math.min(n, Number.isInteger(i) ? i : n));
+  const a = at(sel ? sel[0] : n), b = Math.max(a, at(sel ? sel[1] : n));
+  const top = sel ? Number(sel[2]) || 0 : inp.scrollHeight; // no caret kept: the end of the text
+  const place = () => { if (inp.value.length !== n) return; inp.setSelectionRange(a, b); inp.scrollTop = top; };
+  place(); requestAnimationFrame(place); // again once the box has its height
 }
 function dropDraft() { const all = store.get(DRAFT_KEY, {}); delete all[draftKey()]; store.set(DRAFT_KEY, all); }
 window.addEventListener('beforeunload', () => saveDraft());
 
 // ---------- taking a queued message back ----------
-// Up in an empty message box (or the Edit button) takes a queued message out of the queue and
+// The Edit button takes a queued message out of the queue and
 // puts it back in the box as an ordinary unsent message; nothing is sent until Enter.
 async function unqueue(id) {
   const sid = S.current; if (!sid) return;
@@ -3365,10 +4040,13 @@ async function unqueue(id) {
   } catch (err) { toast(err.message); }
 }
 // ---------- prompt history (Up/Down) and restoring a cleared message ----------
-// Your last 100 sent prompts, across chats, newest last (localStorage). Up in an empty box (when
-// nothing is queued; queued messages come back first) shows the newest, Up again older ones;
-// Down goes newer and, past the newest, back to the empty box. Typing in a recalled prompt
-// makes it an ordinary message. Down in an empty box brings back what you last cleared.
+// In a chat, the prompts sent in that chat; in a new session, your last 100 sent prompts across
+// all chats, in the order they were sent (localStorage). Messages waiting in the queue count as
+// sent: they come last, as the newest. Up in an empty box shows the newest, Up again older ones
+// (the queued messages first, then the history); Down goes newer and, past the newest, back to
+// the empty box. Looking at a queued message leaves it in the queue (its row is marked); the
+// Edit button on its row is what takes it out. Typing in a recalled prompt makes it an ordinary
+// message. Down in an empty box brings back what you last cleared.
 const HIST_KEY = 'prompter.history', HIST_MAX = 100;
 function remember(text) {
   const t = String(text || ''); if (!t.trim()) return;
@@ -3376,17 +4054,25 @@ function remember(text) {
   h.push(t); store.set(HIST_KEY, h.slice(-HIST_MAX));
 }
 function historyList() {
-  const h = store.get(HIST_KEY, []);
-  if (h.length) return h;
-  // Nothing recorded yet: this chat's own messages.
-  return $$('#thread > .msg.user').map(u => META.get(u)?.text).filter(Boolean).slice(-HIST_MAX);
+  // In a chat: only what was sent in this chat, oldest first. In a new session: every chat's.
+  const queued = S.current ? (S.queueItems || []).map(q => ({ text: q.text, q: q.id })) : [];
+  const waiting = new Set(queued.map(x => x.text));
+  const sent = S.current ? $$('#thread > .msg.user').map(u => META.get(u)?.text).filter(Boolean) : store.get(HIST_KEY, []);
+  return [...sent.filter(t => !waiting.has(t)).slice(-HIST_MAX).map(text => ({ text })), ...queued];
 }
+/** The queued message the box shows now (walked to with Up), when it still waits; else null. */
+function recalledQueued() {
+  const e = S.hist && S.hist.shown === $('#input').value ? S.hist.list[S.hist.i] : null;
+  return e && e.q != null && (S.queueItems || []).some(q => q.id === e.q) ? e.q : null;
+}
+function markRecalled() { const id = recalledQueued(); for (const el of $$('#queueRow [data-q]')) el.classList.toggle('recalled', id != null && Number(el.dataset.q) === id); }
 function showHistory(i) {
   const h = S.hist.list, inp = $('#input');
   S.hist.i = i; S.hist.applying = true;
-  loadComposer(h[i]);
+  loadComposer(h[i].text);
   S.hist.applying = false; S.hist.shown = inp.value; S.lastTyped = { text: inp.value, att: ATT.list.slice() };
   inp.setSelectionRange(0, 0); // so Up keeps walking back
+  markRecalled();
 }
 function queueKey(e) {
   const inp = $('#input'), items = S.queueItems || [];
@@ -3394,7 +4080,6 @@ function queueKey(e) {
   if (!plain || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return false;
   const browsing = !!(S.hist && S.hist.shown === inp.value);
   if (e.key === 'ArrowUp') {
-    if (!inp.value && items.length) { e.preventDefault(); unqueue(items[items.length - 1].id); return true; }
     if (browsing ? inp.selectionStart !== 0 || inp.selectionEnd !== 0 : !!inp.value) return false;
     const list = browsing ? S.hist.list : historyList();
     const i = browsing ? S.hist.i - 1 : list.length - 1;
@@ -3407,7 +4092,7 @@ function queueKey(e) {
     if (inp.selectionStart !== inp.value.length && inp.selectionStart !== 0) return false;
     e.preventDefault();
     if (S.hist.i + 1 < S.hist.list.length) showHistory(S.hist.i + 1);
-    else { S.hist = null; clearAttachments(); inp.value = ''; autosize(); validateSend(); }
+    else { S.hist = null; clearAttachments(); inp.value = ''; autosize(); validateSend(); markRecalled(); }
     return true;
   }
   if (!inp.value && S.cleared) {
@@ -3425,7 +4110,7 @@ S.lastTyped = { text: '', att: [] };
 function noteCleared() {
   const v = $('#input').value;
   if (!v && S.lastTyped.text.trim()) S.cleared = { text: S.lastTyped.text, att: S.lastTyped.att };
-  if (S.hist && S.hist.shown !== v) S.hist = null; // edited a recalled prompt: it's a new message now
+  if (S.hist && S.hist.shown !== v) { S.hist = null; markRecalled(); } // edited a recalled prompt: it's a new message now
   S.lastTyped = { text: v, att: ATT.list.slice() };
 }
 // ---------- lists in the message box ----------
@@ -3569,7 +4254,11 @@ $('#thread').addEventListener('pointerdown', e => {
 });
 $('#sendBtn').onclick = send;
 $('#stopBtn').onclick = stop;
-function stop() { if (S.runId) { S.stopIntent = S.stopIntent || 'stop'; postJSON('/api/stop/' + S.runId).catch(() => {}); toast(S.queueItems.length ? 'Stopping... queued messages wait until you send one' : 'Stopping...'); } }
+// A chat an agent started from a shell command is working in has no turn of ours to stop: its
+// process is stopped instead.
+const extLive = () => !!(S.current && !S.runId && S.ext && S.ext.id === S.current && S.ext.live);
+function stopExternal() { postJSON(`/api/session/${S.current}/stop`).then(() => toast('Stopping the agent...'), e => toast(e.message)); }
+function stop() { if (extLive()) return stopExternal(); if (S.runId) { S.stopIntent = S.stopIntent || 'stop'; postJSON('/api/stop/' + S.runId).catch(() => {}); toast(S.queueItems.length ? 'Stopping... queued messages wait until you send one' : 'Stopping...'); } }
 function autosize() { const t = $('#input'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, innerHeight * 0.4) + 'px'; }
 $('#input').addEventListener('input', () => { noteCleared(); syncAttachments(); autosize(); validateSend(); updateSlash(true); updateAt(); saveDraftSoon(); });
 $('#input').addEventListener('click', () => updateAt());
@@ -3691,8 +4380,11 @@ $('#input').addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && noSel) {
     const k = e.key.toLowerCase();
     if (k === 'c' && S.runId) { e.preventDefault(); stop(); return; }
-    if (k === 'x') { e.preventDefault(); sendNow(); return; }
+    // Ctrl+X sends now; Ctrl+X and then F (Ctrl held or not) sends faster. Send now waits a
+    // moment for the F.
+    if (k === 'x') { e.preventDefault(); clearTimeout(S.chordX); S.chordX = setTimeout(() => { S.chordX = null; sendNow('now'); }, 450); return; }
   }
+  if (S.chordX && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f') { e.preventDefault(); e.stopPropagation(); clearTimeout(S.chordX); S.chordX = null; sendNow('faster'); return; }
   if (queueKey(e)) return;
   if (slashKey(e)) return;
   if (listKey(e)) return;
@@ -3755,7 +4447,7 @@ function ensureXterm() {
   S.xterm = t; S.fit = fit;
   return t;
 }
-async function openTerminal({ kind = 'claude', label, then, provider, install, onExit } = {}) {
+async function openTerminal({ kind = 'claude', label, then, provider, install, onExit, fromSettings } = {}) {
   // kind 'claude' is the agent CLI itself (of whichever provider); 'install' installs a tool
   // (installTool); others are a provider's sign-in commands.
   const tp = provider ? { id: provider } : PROV();
@@ -3775,7 +4467,7 @@ async function openTerminal({ kind = 'claude', label, then, provider, install, o
   let data;
   try { data = await postJSON('/api/term', { ...extra, kind, sessionId, cwd, cols: t.cols, rows: t.rows, ...(kind === 'install' ? { tool: install.tool, method: install.method } : kind === 'claude' ? {} : { provider: tp.id }) }); }
   catch (e) { t.write(`\r\n\x1b[31m${e.message}\x1b[0m\r\n`); return; }
-  const term = { id: data.termId, kind, sessionId, cwd: data.cwd || cwd, done: false, gotOutput: false, queued: then || null, install: install || null, onExit: onExit || null };
+  const term = { id: data.termId, kind, sessionId, cwd: data.cwd || cwd, done: false, gotOutput: false, queued: then || null, install: install || null, onExit: onExit || null, fromSettings: !!fromSettings };
   if (kind === 'install') { label = `${data.label}  ${GL.dot}  ${data.command}`; t.write(`\x1b[2m$ ${data.command}\x1b[0m\r\n`); }
   S.term = term;
   if (sessionId) { CFG.instrApplied[sessionId] = curInstr(); saveCfg(); }
@@ -3794,12 +4486,37 @@ async function openTerminal({ kind = 'claude', label, then, provider, install, o
     if (m.exit !== undefined) {
       term.done = true; es.close();
       t.write(`\r\n\x1b[2m[process exited${m.exit ? ' with code ' + m.exit : ''} ${GL.dot} Restart to run again]\x1b[0m\r\n`);
-      if (kind !== 'claude') { loadAuth(); loadCatalog(true); loadModels(); }
+      if (kind !== 'claude' && kind !== 'install') afterAuth(tp.id, kind, m.exit);
+      else if (kind !== 'claude') { loadAuth(); loadCatalog(true); loadModels(); }
       loadSessions();
       if (term.onExit) term.onExit(m.exit);
     }
   };
   t.focus();
+}
+// A sign-in / sign-out terminal ended. Everything tied to the account (sidebar usage, plan
+// windows, Settings > Providers) is reloaded; when it worked, the terminal closes and the view
+// it was opened from comes back.
+async function afterAuth(prov, kind, code) {
+  if (window.ProvidersUI) ProvidersUI.forget(prov);
+  S.plan = null; store.set('prompter.planCache', null);
+  if (prov === 'claude') S.limits = null;
+  S.usage = (S.usage || []).filter(u => u.id !== prov); store.set('prompter.usageCache', S.usage);
+  renderLimits();
+  loadAuth(); loadCatalog(true); loadModels(); loadPlan(true); loadUsage(true);
+  if (code) return;
+  const term = S.term;
+  setTimeout(() => {
+    if (S.term !== term || S.view !== 'term') return; // another terminal or view since
+    setView('chat');
+    if (term.fromSettings) openSettings(prov);
+  }, 1200);
+  const name = (window.ProvidersUI && (ProvidersUI.list().find(p => p.id === prov) || {}).displayName) || 'the provider';
+  if (kind === 'login') {
+    let email = null;
+    try { const a = await getJSON(`/api/providers/${encodeURIComponent(prov)}/status`); email = a.auth?.json?.email; } catch {}
+    toast(email ? `Signed in to ${name} as ${email}` : `Signed in to ${name}`);
+  } else if (kind === 'logout') toast(`Signed out of ${name}`);
 }
 function sendToTerm(text) {
   if (!S.term || S.term.done) return;
@@ -3825,7 +4542,7 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && !inTerm) {
     if ($$('.modal.on').length) { $$('.modal.on').forEach(m => m.classList.remove('on')); return; }
     if ($$('.menu.on').length) { closeMenus(); return; }
-    if (S.runId) stop();
+    if (S.runId || extLive()) stop();
   }
   const mod = e.ctrlKey || e.metaKey;
   if (mod && !inTerm && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'c' && S.runId && !String(window.getSelection()) && (e.target === document.body || e.target === $('#msgs'))) { e.preventDefault(); stop(); return; }
@@ -3847,14 +4564,22 @@ for (const type of ['dragover', 'drop']) {
   });
 }
 
+// Start-up marks (ms since the page began loading), reported once to the main process, which
+// keeps them in <data dir>/startup.json. tasks: main-thread tasks over 50 ms, [start, length].
+const BOOT = { marks: {}, tasks: [] };
+const bootMark = name => { if (!(name in BOOT.marks)) BOOT.marks[name] = Math.round(performance.now()); };
+try { new PerformanceObserver(l => { for (const e of l.getEntries()) if (BOOT.tasks.length < 40) BOOT.tasks.push([Math.round(e.startTime), Math.round(e.duration)]); }).observe({ type: 'longtask', buffered: true }); } catch {}
+if (!SPLIT) setTimeout(() => console.info('[startup] ' + JSON.stringify(BOOT)), 8000);
 (async function init() {
+  bootMark('init');
   try { APP = await getJSON('/api/app'); } catch {}
+  bootMark('app');
   lastProv = provId();
   applyProvider();
   // Draw with the last known model list and catalog so labels don't change once they load.
   S.models = store.get(provCache('modelsCache'), null);
   S.catalog = store.get(provCache('catalogCache'), null);
-  S.plan = store.get('prompter.planCache', null);
+  S.plan = store.get('prompter.planCache', null); S.usage = store.get('prompter.usageCache', []);
   syncPills(); renderLimits(); renderAccount();
   getJSON('/api/settings?provider=claude').then(st => { if (!S.settings) S.settings = st; }).catch(() => {}); // spinnerVerbs
   // Ask for the last chat before the session list, so its 200ms+ scan isn't in front of it.
@@ -3869,12 +4594,15 @@ for (const type of ['dragover', 'drop']) {
   if (first) openSession(first).then(ok => { if (ok === false && S.current === first) newSession(); });
   else if (SPLIT) newSession();
   S.noStash = false;
+  bootMark('drawn');
   const listed = SPLIT ? null : loadSessions();
+  if (listed) listed.then(() => bootMark('sessions'));
   if (!SPLIT && !first) { await listed; newSession(); }
   loadPrefs(); loadCatalog(); loadModels(); Promise.all([loadPrompts(), loadInstrSets()]).then(() => { syncInstr(); syncPills(); renderSetup(); }); loadPrintCmds(); loadLimits(); loadAuth();
   // The frame of a split view reads the main page's list instead of scanning again.
   setInterval(SPLIT ? () => { try { S.sessions = parent.Split.sessions(); } catch {} } : loadSessions, 5000);
   setInterval(() => { updateCache(); renderLimits(); }, 20000);
+  setInterval(() => { if (!document.hidden) loadUsage(); }, 90000);
 })();
 
 // Desktop shell commands (tray / app menu): New Session.

@@ -5,7 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const DEFAULTS = () => ({ rateLimit: null, pins: [], pinnedAt: {}, tops: [], topAt: {}, archived: [], modelStatus: {}, prefs: {}, trash: {} });
+const DEFAULTS = () => ({ rateLimit: null, pins: [], pinnedAt: {}, tops: [], topAt: {}, archived: [], modelStatus: {}, prefs: {}, trash: {}, subchats: {}, usage: {} });
 // theme: a colour theme id from src/web/theme.js (THEMES). mode: 'system' | 'dark' | 'light',
 // used by themes that have both variants. cacheWarn: what the cold-cache warning shows ('both' =
 // % of plan limit with $ in brackets, 'pct', 'usd', 'off'). confirmAboveTokens: ask for a second
@@ -21,8 +21,10 @@ const DEFAULTS = () => ({ rateLimit: null, pins: [], pinnedAt: {}, tops: [], top
 // sideWidth / rightWidth: dragged sidebar widths in CSS px (absent = default). rightOpen: the
 // right sidebar's last state; rightSidebar: 'last' (restore it), 'show' or 'hide' at startup.
 // defaultProvider: the provider new sessions start with (absent = the first one that is on).
+// autoCompact: compact an idle session shortly before its prompt cache expires (autocompact.js).
 // agentDelegation: sessions may hand work to agents of the other providers (agent_run tool).
-const DEFAULT_PREFS = { autoTitle: true, agentDelegation: true, mcpServer: true, unpinAfterHours: 24, autoTrust: true, theme: 'roelite', mode: 'system', cacheWarn: 'both', costShow: 'both', groupOrder: [], sessionOrder: {}, confirmAboveTokens: 50000, editorCommand: '', searchEngineUrl: 'https://duckduckgo.com/?q=', showDevItems: false, agentWindowControl: false, rightOpen: false, rightSidebar: 'last' };
+// statsOtherHomes: the lifetime stats also count the CLIs' chats in other user folders (statsImport.js).
+const DEFAULT_PREFS = { statsOtherHomes: true, autoCompact: true, autoTitle: true, agentDelegation: true, mcpServer: true, unpinAfterHours: 24, autoTrust: true, theme: 'roelite', mode: 'system', cacheWarn: 'both', costShow: 'both', groupOrder: [], sessionOrder: {}, confirmAboveTokens: 50000, editorCommand: '', searchEngineUrl: 'https://duckduckgo.com/?q=', showDevItems: false, agentWindowControl: false, rightOpen: false, rightSidebar: 'last' };
 
 function createStore(dataDir) {
   const file = path.join(dataDir, 'state.json');

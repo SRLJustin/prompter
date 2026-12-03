@@ -32,10 +32,13 @@ const rpcError = (id, code, message) => ({ jsonrpc: '2.0', id: id === undefined 
 function createProtocol({ serverInfo, instructions, tools }) {
   const byName = new Map(tools.map(t => [t.name, t]));
 
+  // A grant can be limited to some tools (grant.only): a delegated agent gets the approve tool
+  // and nothing else, so it can ask the user but cannot delegate further or drive the app.
+  const allowed = (t, ctx) => (!t.visible || t.visible(ctx)) && !(ctx && ctx.grant && Array.isArray(ctx.grant.only) && !ctx.grant.only.includes(t.name));
   async function callTool(params, ctx) {
     if (!isObj(params) || typeof params.name !== 'string') return { error: [ERR.INVALID_PARAMS, 'params.name must be a tool name'] };
     const tool = byName.get(params.name);
-    if (!tool) return { error: [ERR.INVALID_PARAMS, `unknown tool: ${params.name.slice(0, 80)}`] };
+    if (!tool || (ctx && ctx.grant && Array.isArray(ctx.grant.only) && !ctx.grant.only.includes(tool.name))) return { error: [ERR.INVALID_PARAMS, `unknown tool: ${params.name.slice(0, 80)}`] };
     const args = params.arguments == null ? {} : params.arguments;
     if (!isObj(args)) return { error: [ERR.INVALID_PARAMS, 'params.arguments must be an object'] };
     try {
@@ -80,7 +83,7 @@ function createProtocol({ serverInfo, instructions, tools }) {
       case 'ping':
         return ok({});
       case 'tools/list':
-        return ok({ tools: tools.filter(t => !t.visible || t.visible(ctx)).map(t => ({ name: t.name, description: t.description, inputSchema: t.inputSchema, ...(t.annotations ? { annotations: t.annotations } : {}) })) });
+        return ok({ tools: tools.filter(t => allowed(t, ctx)).map(t => ({ name: t.name, description: t.description, inputSchema: t.inputSchema, ...(t.annotations ? { annotations: t.annotations } : {}) })) });
       case 'tools/call': {
         const r = await callTool(params, ctx);
         return r.error ? fail(r.error[0], r.error[1]) : ok(r.result);

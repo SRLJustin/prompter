@@ -7,6 +7,7 @@
 // a malformed line. Recent CLIs may compress old rollouts to .jsonl.zst; those are read when this
 // Node has zstd (22.15+), otherwise left out of the list. (Unverified against a real compressed file.)
 
+const { dayOf } = require('../../stats');
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
@@ -209,4 +210,35 @@ function restoreSession(id, from, to, trashRoot) {
   return to;
 }
 
-module.exports = { ID_RE, FILE_RE, idOf, parseLines, readText, readRecords, sessionMeta, forget, listSessionFiles, findSessionFile, listSessions, loadTranscript, trashSession, restoreSession, isNoise };
+/**
+ * What a session used, per model, for the lifetime stats. The CLI writes a token_count event after
+ * each call to the model, with the session's running total; the growth from one to the next goes
+ * to the model in use then (turn_context). Its input figure includes the cached part. No prices
+ * are known for the CLI, so nothing is priced.
+ */
+function usageOf(recs) {
+  const byModel = {}, byDay = {}, n = v => (Number.isFinite(Number(v)) ? Number(v) : 0);
+  const blank = () => ({ usd: 0, replies: 0, inp: 0, out: 0, cr: 0, cw: 0, priced: false });
+  let model = 'codex', prev = { input: 0, cached: 0, output: 0 };
+  for (const r of Array.isArray(recs) ? recs : []) {
+    const p = r && r.payload && typeof r.payload === 'object' ? r.payload : null; if (!p) continue;
+    if (r.type === 'turn_context') { if (typeof p.model === 'string' && p.model) model = p.model; continue; }
+    if (r.type !== 'event_msg' || p.type !== 'token_count') continue;
+    const t = p.info && typeof p.info === 'object' ? p.info.total_token_usage : null; if (!t || typeof t !== 'object') continue;
+    const cur = { input: n(t.input_tokens), cached: n(t.cached_input_tokens), output: n(t.output_tokens) };
+    // A total that went down is a new count (the CLI started over): all of it is new.
+    const base = cur.input < prev.input || cur.output < prev.output ? { input: 0, cached: 0, output: 0 } : prev;
+    const d = { input: cur.input - base.input, cached: Math.max(0, cur.cached - base.cached), output: cur.output - base.output };
+    prev = cur;
+    if (!d.input && !d.output) continue; // the same total again (the CLI repeats it with rate limits)
+    const at = Date.parse(r.timestamp), dk = at ? dayOf(at) : '?', day = byDay[dk] || (byDay[dk] = {});
+    for (const b of [byModel[model] || (byModel[model] = blank()), day[model] || (day[model] = blank())]) {
+      b.replies++; b.inp += Math.max(0, d.input - d.cached); b.cr += Math.min(d.cached, d.input); b.out += d.output;
+    }
+  }
+  return { byModel, byDay };
+}
+const usageByModel = recs => usageOf(recs).byModel;
+const sessionUsage = file => usageOf(readRecords(file));
+
+module.exports = { usageByModel, sessionUsage, ID_RE, FILE_RE, idOf, parseLines, readText, readRecords, sessionMeta, forget, listSessionFiles, findSessionFile, listSessions, loadTranscript, trashSession, restoreSession, isNoise };
