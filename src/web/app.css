@@ -32,7 +32,7 @@ kbd { font: 10.5px var(--sans); color: var(--muted); border: 1px solid var(--bor
 .chip:hover { background: var(--active); color: var(--text); }
 .note { font-size: 11.5px; color: var(--muted); line-height: 1.45; }
 .note.warn { color: var(--accentText); }
-.spin { display: inline-block; vertical-align: middle; width: 12px; height: 12px; border: 2px solid var(--border2); border-top-color: var(--accent); border-radius: 50%; animation: rot .8s linear infinite; flex: none; box-sizing: border-box; will-change: transform; }
+.spin { display: inline-block; vertical-align: middle; width: 12px; height: 12px; border: 2px solid var(--border2); border-top-color: var(--accent); border-radius: 50%; animation: rot .8s steps(16) infinite; flex: none; box-sizing: border-box; will-change: transform; }
 @keyframes rot { to { transform: rotate(360deg); } }
 .seg { display: flex; border: 1px solid var(--border); border-radius: var(--pr-radius-sm); padding: 2px; gap: 2px; background: var(--inset); }
 .seg button { flex: 1; padding: 5px 0; border-radius: 7px; font-size: 12px; color: var(--text2); display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
@@ -79,7 +79,10 @@ body.collapsed #side { margin-left: calc(-1 * var(--sideW, 216px)); }
 .item .subtog .chev { width: 11px; height: 11px; stroke-width: 2.2; transition: transform .12s; }
 .item .subtog.open .chev { transform: rotate(90deg); }
 /* At work: a light moves back and forth over the title, in place of a spinner beside it. */
-.item.busy .t { color: transparent; background: linear-gradient(90deg, var(--muted) 0 38%, var(--text) 50%, var(--muted) 62% 100%) 0 0 / 300% 100%; -webkit-background-clip: text; background-clip: text; animation: tflash 1.8s ease-in-out infinite alternate; }
+/* Every animation that runs for as long as a chat works moves in steps (about 20 a second), never
+   smoothly: a smooth one redraws the window at the screen's rate (240 a second on a fast monitor)
+   for hours, which costs a fifth of a processor core here and as much again in the desktop's compositor. */
+.item.busy .t { color: transparent; background: linear-gradient(90deg, var(--muted) 0 38%, var(--text) 50%, var(--muted) 62% 100%) 0 0 / 300% 100%; -webkit-background-clip: text; background-clip: text; animation: tflash 1.8s steps(36) infinite alternate; }
 @keyframes tflash { from { background-position: 100% 0; } to { background-position: 0 0; } }
 @media (prefers-reduced-motion: reduce) { .item.busy .t { animation: none; background: none; color: var(--accentText); } }
 .item .subtog.busy, .item .subtog.new { color: var(--accentText); }
@@ -215,7 +218,7 @@ body.collapsed .floatbtn { display: inline-grid; }
 .turnmeta { font-size: 12px; color: var(--muted); margin: 6px 0 20px; }
 .errbox { border: 1px solid var(--err); color: var(--err); background: color-mix(in srgb, var(--err) 8%, transparent); border-radius: var(--pr-radius); padding: 10px 12px; font: 12.5px var(--mono); white-space: pre-wrap; margin: 10px 0; }
 .working { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 13px; margin: 14px 0; }
-.working svg { width: 18px; height: 18px; color: var(--accentText); animation: rot 2.4s linear infinite; }
+.working svg { width: 18px; height: 18px; color: var(--accentText); animation: rot 2.4s steps(48) infinite; }
 
 #hero { display: none; flex-direction: column; align-items: center; padding: 0 24px 22px; text-align: center; }
 body.home #hero { display: flex; }
@@ -663,7 +666,7 @@ body.home #composer .wrap { max-width: calc(900px + 2 * var(--gutter)); }
 .thinking.open .chev { transform: rotate(90deg); }
 .thinking > .body { display: none; margin: 0; padding: 0 14px 9px 34px; border: 0; white-space: pre-wrap; font: 14px/1.6 var(--sans); color: var(--text2); max-height: 420px; overflow-y: auto; font-style: normal; }
 .thinking.open > .body { display: block; }
-.thinking.live .tico svg { animation: rot 2.4s linear infinite; }
+.thinking.live .tico svg { animation: rot 2.4s steps(48) infinite; }
 .thinking.live .tlabel::after { content: '...'; }
 
 /* ---------- side panes: terminal (bottom) and browser (right, desktop app) ---------- */
@@ -1220,7 +1223,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { box-shadow: 
 /* "Run in terminal" status under a command block. */
 .termrun { display: flex; align-items: center; gap: 8px; margin: -4px 0 10px; padding: 6px 8px 6px 12px; border: 1px solid var(--border); border-top: 0; border-radius: 0 0 var(--pr-radius-sm) var(--pr-radius-sm); background: var(--inset); font-size: 12.5px; color: var(--text2); min-width: 0; }
 .termrun .tr-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex: none; }
-.termrun.running .tr-dot { background: var(--accent); animation: trpulse 1.2s ease-in-out infinite; }
+.termrun.running .tr-dot { background: var(--accent); animation: trpulse 1.2s steps(6) infinite; }
 .termrun.done .tr-dot { background: var(--ok); }
 .termrun.failed .tr-dot { background: var(--err); }
 .termrun .tr-line { font-family: var(--mono); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
@@ -1405,7 +1408,7 @@ body.split #side, body.split #right, body.split #dock, body.split #dockResizer, 
 .stcount .stcbar span { display: block; height: 100%; background: var(--accent); border-radius: 3px; transition: width .4s; }
 .stcount .spin { width: 10px; height: 10px; margin-right: 4px; }
 #statsBtn { position: relative; }
-#statsBtn.counting::after { content: ""; position: absolute; top: 3px; right: 3px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: trpulse 1.2s ease-in-out infinite; }
+#statsBtn.counting::after { content: ""; position: absolute; top: 3px; right: 3px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: trpulse 1.2s steps(6) infinite; }
 @media (prefers-reduced-motion: reduce) { #statsBtn.counting::after { animation: none; } }
 /* Instant tooltips (app.js: TIP_SCOPE). */
 #tip { position: fixed; z-index: 2000; display: none; max-width: min(420px, 60vw); padding: 7px 10px; border: 1px solid var(--border2); border-radius: 8px; background: var(--surface); box-shadow: var(--shadow-lg); color: var(--text2); font-size: 12px; line-height: 1.45; pointer-events: none; overflow-wrap: anywhere; }

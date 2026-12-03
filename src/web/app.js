@@ -2178,10 +2178,23 @@ function onDelta(ev) {
   const c = lastAssistant();
   if (ev.kind === 'text') { if (!S.live.textEl) { settleSteps(c); settleThinking(S.live.thinkEl); S.live.textEl = document.createElement('div'); S.live.textEl.className = 'md caret'; c.appendChild(S.live.textEl); } }
   else if (ev.kind === 'thinking') { if (!S.live.thinkEl) S.live.thinkEl = addThinking(c, '', true); }
-  if (!rafPending) { rafPending = true; requestAnimationFrame(flushLive); }
+  if (!rafPending) {
+    rafPending = true;
+    const wait = Math.max(LIVE_MS, 4 * flushCost) - (performance.now() - flushedAt);
+    if (wait > 4) setTimeout(() => requestAnimationFrame(flushLive), wait); else requestAnimationFrame(flushLive);
+  }
 }
+// The text of the reply being written is drawn again as a whole each time (its markdown can change
+// anywhere), so not on every frame: at most every LIVE_MS, and no more than a quarter of the time
+// when one drawing takes long (a long reply), or the window spends a whole processor core on it.
+const LIVE_MS = 50;
+let flushedAt = 0, flushCost = 0;
 function flushLive() {
   rafPending = false; if (!S.live) return;
+  const t0 = performance.now();
+  try { drawLive(); } finally { flushedAt = performance.now(); flushCost = flushedAt - t0; }
+}
+function drawLive() {
   const stick = nearBottom();
   if (S.live.textEl) { S.live.textEl.innerHTML = md(S.live.text).innerHTML; MDSRC.set(S.live.textEl, S.live.text); }
   if (S.live.thinkEl) setThinking(S.live.thinkEl, S.live.thinking);
@@ -3969,7 +3982,9 @@ async function queueAct(e) {
     if (b.dataset.qa === 'del') {
       const r = await postJSON(`/api/queue/${sid}/remove`, { id });
       if (S.current !== sid) return;
-      S.queueItems = r.items; renderQueue();
+      S.queueItems = r.items;
+      if (r.item) dropped(id, r.item.text);
+      renderQueue();
       return;
     }
     if (b.dataset.qa === 'now' || b.dataset.qa === 'faster') await sendQueued(id, b.dataset.qa);
@@ -4039,14 +4054,38 @@ async function unqueue(id) {
     saveDraft(); inp.focus();
   } catch (err) { toast(err.message); }
 }
+// Typing in a queued message that Up put in the box takes it out of the queue: what is in the box
+// is that message now, not a second one beside it.
+async function pullQueued(id) {
+  const sid = S.current; if (!sid) return;
+  try {
+    const r = await postJSON(`/api/queue/${sid}/remove`, { id });
+    if (S.current !== sid) return;
+    S.queueItems = r.items; renderQueue();
+    if (!r.item) toast('That message was already sent: this is a new one');
+  } catch (err) { toast(err.message); }
+}
+// A message removed from the queue was never sent, so nothing else holds its text: Up finds it
+// again in this chat, and with an empty box Down brings it straight back.
+S.dropped = {};
+function dropped(id, text) {
+  (S.dropped[S.current] = S.dropped[S.current] || []).push(text);
+  const inp = $('#input'), e = S.hist && S.hist.shown === inp.value ? S.hist.list[S.hist.i] : null;
+  if (e && e.q === id) { S.hist = null; saveDraft(); return; } // it is in the box: an ordinary message now
+  if (inp.value || ATT.list.length) { toast('Removed from the queue. Up finds it again'); return; }
+  const { body, files } = splitAttachments(text || '');
+  S.cleared = { text: body, att: files.map(f => ({ kind: f.kind, label: f.label, name: f.name, path: f.path, url: null })) };
+  toast('Removed from the queue. Down brings it back');
+}
 // ---------- prompt history (Up/Down) and restoring a cleared message ----------
 // In a chat, the prompts sent in that chat; in a new session, your last 100 sent prompts across
 // all chats, in the order they were sent (localStorage). Messages waiting in the queue count as
 // sent: they come last, as the newest. Up in an empty box shows the newest, Up again older ones
 // (the queued messages first, then the history); Down goes newer and, past the newest, back to
 // the empty box. Looking at a queued message leaves it in the queue (its row is marked); the
-// Edit button on its row is what takes it out. Typing in a recalled prompt makes it an ordinary
-// message. Down in an empty box brings back what you last cleared.
+// Edit button on its row takes it out, and so does typing in it (pullQueued). Typing in a
+// recalled prompt makes it an ordinary message. A message removed from the queue stays in this
+// list. Down in an empty box brings back what you last cleared or removed from the queue.
 const HIST_KEY = 'prompter.history', HIST_MAX = 100;
 function remember(text) {
   const t = String(text || ''); if (!t.trim()) return;
@@ -4058,7 +4097,8 @@ function historyList() {
   const queued = S.current ? (S.queueItems || []).map(q => ({ text: q.text, q: q.id })) : [];
   const waiting = new Set(queued.map(x => x.text));
   const sent = S.current ? $$('#thread > .msg.user').map(u => META.get(u)?.text).filter(Boolean) : store.get(HIST_KEY, []);
-  return [...sent.filter(t => !waiting.has(t)).slice(-HIST_MAX).map(text => ({ text })), ...queued];
+  const gone = S.current ? (S.dropped[S.current] || []).filter(t => !sent.includes(t)) : [];
+  return [...[...sent, ...new Set(gone)].filter(t => !waiting.has(t)).slice(-HIST_MAX).map(text => ({ text })), ...queued];
 }
 /** The queued message the box shows now (walked to with Up), when it still waits; else null. */
 function recalledQueued() {
@@ -4110,7 +4150,10 @@ S.lastTyped = { text: '', att: [] };
 function noteCleared() {
   const v = $('#input').value;
   if (!v && S.lastTyped.text.trim()) S.cleared = { text: S.lastTyped.text, att: S.lastTyped.att };
-  if (S.hist && S.hist.shown !== v) { S.hist = null; markRecalled(); } // edited a recalled prompt: it's a new message now
+  if (S.hist && S.hist.shown !== v) { // edited a recalled prompt: it's a new message now
+    const e = S.hist.list[S.hist.i]; S.hist = null;
+    if (e && e.q != null && (S.queueItems || []).some(q => q.id === e.q)) pullQueued(e.q); else markRecalled();
+  }
   S.lastTyped = { text: v, att: ATT.list.slice() };
 }
 // ---------- lists in the message box ----------

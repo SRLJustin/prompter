@@ -37,7 +37,7 @@ body.gitmode #main, body.gitmode #list, body.gitmode #side .sidetop, body.gitmod
 .gcfiles > .gload { height: 100%; min-height: 0; padding: 16px 8px; }
 .gpop-list > .gload { min-height: 120px; padding: 20px 12px; gap: 10px; }
 .gpop-list > .gload .gspin { width: 16px; height: 16px; }
-.gspin { display: inline-block; flex: none; width: 14px; height: 14px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--muted) 30%, transparent); border-top-color: var(--accent); animation: gspin .7s linear infinite; }
+.gspin { display: inline-block; flex: none; width: 14px; height: 14px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--muted) 30%, transparent); border-top-color: var(--accent); animation: gspin .7s steps(14) infinite; }
 .gspin.sm { width: 9px; height: 9px; border-width: 1.5px; vertical-align: -1px; }
 .gcount:has(.gspin) { background: none; padding: 0 2px; }
 .gtoolbar { display: flex; align-items: stretch; border-bottom: 1px solid var(--border); background: var(--side); min-height: 52px; padding-right: 8px; gap: 0; }
@@ -46,7 +46,7 @@ body.gitmode #main, body.gitmode #list, body.gitmode #side .sidetop, body.gitmod
 .gtb:hover:not(:disabled) { background: var(--hover); }
 .gtb:disabled { cursor: default; }
 .gtb > svg.i:first-child { width: 17px; height: 17px; color: var(--text2); }
-.gtb.busy > svg.i:first-child { animation: gspin 1s linear infinite; }
+.gtb.busy > svg.i:first-child { animation: gspin 1s steps(20) infinite; }
 .gtbt { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; }
 .gtbt small { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .gtbt b { font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -166,7 +166,7 @@ svg.i.big { width: 40px; height: 40px; color: var(--muted); stroke-width: 1.4; }
 .gstate { display: inline-grid; place-items: center; flex: none; }
 .gstate svg { width: 16px; height: 16px; }
 .gs-ok { color: var(--ok); } .gs-err { color: var(--err); } .gs-warn { color: var(--warn); } .gs-dim { color: var(--muted); }
-.gs-run { color: var(--warn); } .gs-run svg { animation: gspin 1.6s linear infinite; }
+.gs-run { color: var(--warn); } .gs-run svg { animation: gspin 1.6s steps(32) infinite; }
 .gjobs { padding: 8px 14px 24px; }
 .gjob { border: 1px solid var(--border); border-radius: var(--pr-radius-sm); margin: 8px 0; background: var(--surface); }
 .gjob summary { display: flex; align-items: center; gap: 8px; padding: 8px 10px; cursor: pointer; font-size: 13px; list-style: none; }

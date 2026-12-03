@@ -4,6 +4,14 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.8]
+
+### Fixed
+
+- Typing in a queued message that Up put in the message box now takes it out of the queue, so the edit changes that message instead of leaving the old one queued beside a new one.
+- A message removed from the queue with the X on its row is no longer lost: Up finds it again in that chat, and with an empty message box Down brings it straight back.
+- Prompter no longer keeps the processor busy for as long as a chat is at work: the moving light on a working chat's title and the spinners redrew the whole window at the screen's refresh rate (up to 240 times a second on a fast monitor), and they now move about 20 times a second. A long reply is also drawn at most 20 times a second while it is written.
+
 ## [0.1.7]
 
 ### Added
@@ -246,7 +254,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.7...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.8...HEAD
+[0.1.8]: https://github.com/roe69/prompter/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/roe69/prompter/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/roe69/prompter/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/roe69/prompter/compare/v0.1.4...v0.1.5
