@@ -35,6 +35,11 @@ function isNoise(text) {
   return !text || /^\s*<(local-command|command-|system-reminder|bash-)/.test(text) || text.startsWith('Caveat:');
 }
 
+/** The lifetime a reply wrote its prompt cache with, or null when it wrote nothing. */
+function writeTtl(usage) {
+  const cc = usage && usage.cache_creation;
+  return cc ? (cc.ephemeral_1h_input_tokens > 0 ? 3600e3 : cc.ephemeral_5m_input_tokens > 0 ? 300e3 : null) : null;
+}
 const metaCache = new Map();
 function sessionMeta(file) {
   const st = fs.statSync(file);
@@ -42,9 +47,17 @@ function sessionMeta(file) {
   if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) return cached.meta;
   const CHUNK = 256 * 1024;
   const head = parseLines(readSlice(file, 0, Math.min(CHUNK, st.size)), false, st.size > CHUNK);
-  const tailStart = Math.max(0, st.size - CHUNK);
-  const tail = tailStart > 0 ? parseLines(readSlice(file, tailStart, st.size - tailStart), true, false) : head;
-  let cwd = null, firstPrompt = null, title = null, aiTitle = null, lastPrompt = null, entrypoint = null, model = null, lastUsage = null, lastApiAt = null, lastActive = null;
+  // The end of the file, far enough back to hold the last reply: the CLI's own bookkeeping after
+  // it (request records, attachments) can be larger than one chunk, and without that reply the
+  // session would look idle since whatever reply the head holds.
+  const isReply = r => r.type === 'assistant' && !r.isSidechain && r.message && r.message.usage && r.message.model !== '<synthetic>';
+  let tail = head;
+  for (let len = CHUNK; st.size > CHUNK; len *= 4) {
+    const tailStart = Math.max(0, st.size - len);
+    tail = parseLines(readSlice(file, tailStart, st.size - tailStart), tailStart > 0, false);
+    if (tailStart === 0 || len >= 16 * CHUNK || tail.some(isReply)) break;
+  }
+  let cwd = null, firstPrompt = null, title = null, aiTitle = null, lastPrompt = null, entrypoint = null, model = null, lastUsage = null, lastApiAt = null, lastActive = null, cacheTtlMs = null;
   for (const r of head) {
     if (!cwd && r.cwd) cwd = r.cwd;
     if (!entrypoint && r.entrypoint) entrypoint = r.entrypoint;
@@ -56,7 +69,7 @@ function sessionMeta(file) {
     if (r.type === 'summary' && r.summary && !aiTitle) aiTitle = r.summary;
     if (r.type === 'last-prompt' && r.lastPrompt) lastPrompt = r.lastPrompt;
     if (!cwd && r.cwd) cwd = r.cwd;
-    if (r.type === 'assistant' && !r.isSidechain && r.message && r.message.usage && r.message.model !== '<synthetic>') { lastUsage = r.message.usage; model = r.message.model || model; lastApiAt = Date.parse(r.timestamp) || lastApiAt; }
+    if (isReply(r)) { lastUsage = r.message.usage; model = r.message.model || model; lastApiAt = Date.parse(r.timestamp) || lastApiAt; cacheTtlMs = writeTtl(lastUsage) || cacheTtlMs; }
     // Last activity: the newest message of the conversation itself. The CLI also appends
     // bookkeeping records (session-owner, mode, tools-used...) whenever a session is merely
     // resumed, e.g. for a context-usage check, which would make an untouched chat look new.
@@ -64,10 +77,9 @@ function sessionMeta(file) {
   }
   let contextTokens = null;
   if (lastUsage) contextTokens = (lastUsage.input_tokens || 0) + (lastUsage.cache_read_input_tokens || 0) + (lastUsage.cache_creation_input_tokens || 0) + (lastUsage.output_tokens || 0);
-  // Which prompt-cache lifetime the session writes with (1h or 5m), from the last reply's usage.
-  let cacheTtlMs = null;
-  const cc = lastUsage && lastUsage.cache_creation;
-  if (cc) cacheTtlMs = cc.ephemeral_1h_input_tokens > 0 ? 3600e3 : cc.ephemeral_5m_input_tokens > 0 ? 300e3 : null;
+  // cacheTtlMs: which prompt-cache lifetime the session writes with (1h or 5m), from the newest
+  // reply that wrote to the cache. A reply that only read it (nothing new to write) says nothing
+  // about the lifetime, and reading keeps the cache alive, so the earlier lifetime still holds.
   if (!cacheTtlMs && lastUsage && (lastUsage.cache_read_input_tokens || lastUsage.cache_creation_input_tokens)) cacheTtlMs = 300e3;
   const meta = {
     id: path.basename(file, '.jsonl'), cwd, entrypoint, model, contextTokens, lastApiAt, cacheTtlMs,

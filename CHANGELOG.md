@@ -4,6 +4,13 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.6]
+
+### Fixed
+
+- A conversation was shown as "no longer cached" (and left the sidebar's Active group) five minutes after a reply whose last message had only read the prompt cache and written nothing new to it, although the session's cache lasts an hour and the next reply still used it. The lifetime now comes from the newest reply that wrote to the cache.
+- A session whose transcript ends in more than 256 KB of the CLI's own records after the last reply no longer loses its cache status or counts as idle since an early reply.
+
 ## [0.1.5]
 
 ### Added
@@ -145,6 +152,7 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
 [Unreleased]: https://github.com/roe69/prompter/compare/v0.1.4...HEAD
+[0.1.6]: https://github.com/roe69/prompter/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/roe69/prompter/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/roe69/prompter/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/roe69/prompter/compare/v0.1.2...v0.1.3

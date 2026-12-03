@@ -72,6 +72,25 @@ test('a saved session carries edit patches and its subagents\' activity', () => 
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('a reply that only read the prompt cache keeps the lifetime of the last one that wrote it', () => {
+  const fs = require('fs'), os = require('os'), path = require('path');
+  const { sessionMeta } = require('../src/server/providers/claude/transcripts');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-ttl-'));
+  try {
+    const reply = (ts, usage) => JSON.stringify({ type: 'assistant', timestamp: ts, message: { role: 'assistant', model: 'm', content: [{ type: 'text', text: 'x' }], usage } }) + '\n';
+    const wrote1h = { cache_creation_input_tokens: 600, cache_read_input_tokens: 1000, cache_creation: { ephemeral_1h_input_tokens: 600, ephemeral_5m_input_tokens: 0 } };
+    const readOnly = { cache_creation_input_tokens: 0, cache_read_input_tokens: 1600, cache_creation: { ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 0 } };
+    const a = path.join(dir, 'a.jsonl'), b = path.join(dir, 'b.jsonl');
+    fs.writeFileSync(a, reply('2026-12-03T08:23:18.000Z', wrote1h) + reply('2026-12-03T08:26:47.000Z', readOnly));
+    const m = sessionMeta(a);
+    assert.strictEqual(m.cacheTtlMs, 3600e3);
+    assert.strictEqual(m.lastApiAt, Date.parse('2026-12-03T08:26:47.000Z'));
+    // no reply in sight wrote to the cache: the short lifetime is assumed
+    fs.writeFileSync(b, reply('2026-12-03T08:26:47.000Z', readOnly));
+    assert.strictEqual(sessionMeta(b).cacheTtlMs, 300e3);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('help parser finds flags and marks managed ones', () => {
   const help = 'Usage: claude\n\nOptions:\n  -d, --debug [filter]   Enable debug\n  --model <model>        Model\n  --add-dir <dirs...>    Extra dirs\n\nCommands:\n  auth\n';
   const flags = parseHelp(help);
