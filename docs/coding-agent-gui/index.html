@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Desktop GUI for coding agent CLIs (Claude Code, Codex CLI, Gemini CLI) on Windows, Linux and Mac</title>
+<meta name="description" content="Prompter is a free, open source desktop GUI for terminal coding agents such as Claude Code, Codex CLI and Gemini CLI: a chat window, a session sidebar, diffs, costs and a Git view. Windows, Linux and macOS.">
+<link rel="canonical" href="https://roe69.github.io/prompter/coding-agent-gui/">
+<link rel="icon" type="image/png" href="../icon.png">
+<link rel="stylesheet" href="../style.css?v=1">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Prompter">
+<meta property="og:title" content="Desktop GUI for coding agent CLIs on Windows, Linux and Mac">
+<meta property="og:description" content="A free desktop app around terminal coding agents: chat window, session sidebar, diffs, costs and a Git view.">
+<meta property="og:url" content="https://roe69.github.io/prompter/coding-agent-gui/">
+<meta property="og:image" content="https://roe69.github.io/prompter/social-preview.png">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "Is there a GUI for coding agent CLIs like Claude Code, Codex CLI and Gemini CLI?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Yes. Prompter is a free desktop app that drives the vendor's own CLI. You get a chat window, a session list, diffs and cost tracking while keeping everything the CLI does: your settings, instruction files, MCP servers, plugins and hooks." }
+    },
+    {
+      "@type": "Question",
+      "name": "Is there a desktop app for coding agents on Linux?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Prompter runs on Linux, x64 and ARM, as an AppImage, a .deb, an .rpm or a tar.gz for a home-folder install. It also runs on Windows and macOS." }
+    },
+    {
+      "@type": "Question",
+      "name": "Do I still need the agent's CLI?",
+      "acceptedAnswer": { "@type": "Answer", "text": "For the CLI providers, yes. Prompter runs your own, unmodified CLI and uses it for everything. If it is not installed, Prompter has an Install button for it. You can keep using the CLI in a terminal; both see the same sessions. API and local models need no CLI." }
+    }
+  ]
+}
+</script>
+</head>
+<body>
+<header class="site">
+	<div class="wrap">
+		<a class="brand" href="../"><img src="../icon.png" alt="" width="30" height="30">Prompter</a>
+		<nav>
+			<a href="../ai-coding-agents/">Providers</a>
+			<a href="./" aria-current="page">Desktop GUI</a>
+			<a href="../system-prompt/">System prompt</a>
+			<a href="../conversation-cost/">Cost</a>
+			<a href="../git-view/">Git</a>
+			<a href="https://github.com/roe69/prompter">GitHub</a>
+		</nav>
+	</div>
+</header>
+
+<main class="wrap">
+	<h1>A desktop GUI for terminal coding agents</h1>
+	<p class="lead">Coding agents such as Claude Code, Codex CLI and Gemini CLI run in a terminal.
+	Prompter puts a desktop app around them: a chat window, every session in a sidebar, edits shown
+	as diffs and a Git view, while the vendor's own CLI still does all the work.</p>
+
+	<div class="downloads" data-download>
+		<a class="btn primary" href="https://github.com/roe69/prompter/releases/latest/download/PrompterInstaller.exe">Download for Windows<small>Windows 10 and 11</small></a>
+		<a class="btn" href="https://github.com/roe69/prompter/releases/latest/download/PrompterInstaller-arm64.dmg">Download for Mac<small>Apple silicon .dmg</small></a>
+		<a class="btn" href="https://github.com/roe69/prompter/releases/latest/download/PrompterInstaller.AppImage">Download for Linux<small>x64 AppImage</small></a>
+	</div>
+	<p class="note">Free and open source. <a href="https://github.com/roe69/prompter#download">See all downloads</a>.</p>
+
+	<img class="shot" src="../screenshot.png" width="1320" height="823" alt="Prompter, a desktop GUI for coding agents: sessions sidebar on the left, a chat with a file edit shown as a diff, cost and plan usage at the bottom">
+
+	<h2>What the app adds to a CLI</h2>
+	<div class="scroll">
+	<table>
+		<tr><th></th><th>An agent in a terminal</th><th>With Prompter</th></tr>
+		<tr><td>Talking to the agent</td><td>Terminal text</td><td>A chat window, or the same terminal view (Ctrl+` switches)</td></tr>
+		<tr><td>Sessions</td><td>One per terminal, resumed by command</td><td>All in one sidebar, grouped by folder, with pin and search</td></tr>
+		<tr><td>Edits</td><td>Printed in the terminal</td><td>A diff for every change the agent makes</td></tr>
+		<tr><td>Cost and limits</td><td>On request</td><td>Always shown</td></tr>
+		<tr><td>System prompt</td><td>Command line flags or files</td><td>A picker under the message box, per session</td></tr>
+		<tr><td>Git</td><td>A separate tool</td><td>A built-in Git view that updates live</td></tr>
+		<tr><td>Other agents</td><td>Another terminal, another tool</td><td>Every provider in the same window</td></tr>
+	</table>
+	</div>
+
+	<h2>It is still the vendor's own CLI</h2>
+	<p>Prompter does not bundle, patch or replace an agent's CLI. It runs your own copy, with your
+	login, on your computer. Your settings, instruction files, MCP servers, plugins and hooks keep
+	working, and sessions you start in a terminal show up in Prompter and the other way round.</p>
+	<p>Prompter never reads a CLI's credentials or tokens. Signing in and out runs the CLI's own
+	commands.</p>
+
+	<h2>Linux, Windows and Mac</h2>
+	<ul>
+		<li><strong>Linux:</strong> x64 and ARM, as an AppImage, a .deb, an .rpm or a .tar.gz you unpack in your home folder.</li>
+		<li><strong>Windows:</strong> Windows 10 and 11, x64 and ARM. The installer needs no admin rights.</li>
+		<li><strong>Mac:</strong> Apple silicon and Intel. The app is not notarized, so the first time right-click Prompter and choose Open, or use the Terminal command from the download button.</li>
+	</ul>
+
+	<h2>Questions</h2>
+	<h3>Do I still need the CLI?</h3>
+	<p>For the CLI providers, yes. If it is not installed, Prompter says so above the message box
+	and has an Install button there. API and local models need no CLI.</p>
+	<h3>Which agents does it run?</h3>
+	<p>Claude Code, Codex CLI, Gemini CLI, API providers and local models (Ollama, LM Studio). See
+	<a href="../ai-coding-agents/">every provider</a>.</p>
+	<h3>Can the agent use the app?</h3>
+	<p>Yes. Prompter has a browser pane and a terminal pane next to the chat and a built-in MCP
+	server, so the agent can open pages on your dev server and run commands you can watch.</p>
+
+	<p><a href="../">Back to Prompter</a></p>
+</main>
+
+<footer class="site">
+	<div class="wrap">Prompter is free and open source (MIT).
+	<a href="https://github.com/roe69/prompter">Source on GitHub</a> |
+	<a href="https://github.com/roe69/prompter/blob/main/docs/GUIDE.md">Guide</a> |
+	<a href="https://github.com/roe69/prompter/releases/latest">Latest release</a>
+	<br>Prompter is an independent project, not affiliated with any AI provider. Product names are trademarks of their owners.</div>
+</footer>
+<script src="../download.js?v=1" defer></script>
+</body>
+</html>

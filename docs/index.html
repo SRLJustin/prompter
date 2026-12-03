@@ -39,18 +39,18 @@
   "mainEntity": [
     {
       "@type": "Question",
-      "name": "Is there a Claude Code GUI?",
-      "acceptedAnswer": { "@type": "Answer", "text": "Yes, Prompter is one. It is a desktop app that drives the official Claude Code CLI, so you get a chat window, a session list and cost tracking while keeping everything the CLI does: your settings, CLAUDE.md, MCP servers, plugins and hooks." }
+      "name": "Is there a desktop GUI for coding agent CLIs like Claude Code, Codex CLI and Gemini CLI?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Yes, Prompter is one. It is a desktop app that drives the vendor's own CLI, so you get a chat window, a session list and cost tracking while keeping everything the CLI does: your settings, instruction files, MCP servers, plugins and hooks." }
     },
     {
       "@type": "Question",
-      "name": "Is there a Claude Code desktop app for Linux?",
+      "name": "Is there a desktop app for coding agents on Linux?",
       "acceptedAnswer": { "@type": "Answer", "text": "Prompter runs on Linux (x64 and ARM) as an AppImage, a .deb, an .rpm or a tar.gz for a home-folder install, as well as on Windows and macOS." }
     },
     {
       "@type": "Question",
-      "name": "Does Prompter replace the Claude Code CLI?",
-      "acceptedAnswer": { "@type": "Answer", "text": "No. For Claude Code, Codex and Gemini, Prompter needs the CLI and uses it for everything. You can keep using claude in your terminal; both see the same sessions." }
+      "name": "Does Prompter replace the agent CLIs?",
+      "acceptedAnswer": { "@type": "Answer", "text": "No. For the CLI providers (Claude Code, Codex CLI, Gemini CLI), Prompter needs the CLI and uses it for everything. You can keep using it in your terminal; both see the same sessions." }
     },
     {
       "@type": "Question",
@@ -72,10 +72,10 @@
 		<a class="brand" href="./"><img src="icon.png" alt="" width="30" height="30">Prompter</a>
 		<nav>
 			<a href="ai-coding-agents/">Providers</a>
-			<a href="claude-code-gui/">Claude Code GUI</a>
-			<a href="claude-code-system-prompt/">System prompt</a>
-			<a href="claude-code-cost/">Cost</a>
-			<a href="claude-code-git/">Git</a>
+			<a href="coding-agent-gui/">Desktop GUI</a>
+			<a href="system-prompt/">System prompt</a>
+			<a href="conversation-cost/">Cost</a>
+			<a href="git-view/">Git</a>
 			<a href="https://github.com/roe69/prompter">GitHub</a>
 		</nav>
 	</div>
@@ -113,10 +113,10 @@
 	<p>The Instructions picker under the message box sets the system prompt a session runs with,
 	under every provider. Keep the CLI's default, pick one of the sets that come with Prompter (autonomous,
 	collaborative, plan first, code review, debugging and others), reuse a prompt captured from
-	another Claude app, or write your own. It works in the chat and the terminal view and can change
+	your own sessions, or write your own. It works in the chat and the terminal view and can change
 	in the middle of a session.</p>
 	<img class="shot" src="screenshot-instructions.png" width="1320" height="823" alt="The Instructions menu open under the message box, listing the CLI default, captured prompts, Custom and extra instructions">
-	<p><a href="claude-code-system-prompt/">How to change Claude Code's system prompt</a></p>
+	<p><a href="system-prompt/">How to change your coding agent's system prompt</a></p>
 
 	<h2>Prompting and Git in one app</h2>
 	<p>Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>G</kbd> to switch to the Git view: your
@@ -124,13 +124,13 @@
 	requests and GitHub Actions runs. It updates while an agent or a terminal changes the
 	repository.</p>
 	<img class="shot" src="screenshot-git.png" width="1320" height="823" alt="The Git view: repository list with favourites, changed files, a diff and the commit box">
-	<p><a href="claude-code-git/">Review and commit what Claude Code changed</a></p>
+	<p><a href="git-view/">Review and commit what your agent changed</a></p>
 
 	<h2>Your choice of provider</h2>
 	<div class="scroll">
 	<table>
 		<tr><th>Provider</th><th>How it runs</th></tr>
-		<tr><td>Claude Code</td><td>The official CLI, with your Claude plan or API key. The default</td></tr>
+		<tr><td>Claude Code</td><td>Anthropic's own CLI, with a Claude plan or an API key</td></tr>
 		<tr><td>Codex CLI</td><td>OpenAI's own CLI, with a ChatGPT plan or an OpenAI API key</td></tr>
 		<tr><td>Gemini CLI</td><td>Google's own CLI, with a Google account</td></tr>
 		<tr><td>API providers</td><td>OpenAI, DeepSeek, OpenRouter, Google AI Studio, xAI, Mistral, Groq or any OpenAI-compatible endpoint, with your own key</td></tr>
@@ -143,33 +143,33 @@
 	<h2>How to start</h2>
 	<ol>
 		<li>Download Prompter for your computer and open it.</li>
-		<li>If the agent tool you want (Claude Code by default) is not installed yet, click Install above the message box, then sign in once.</li>
+		<li>If the agent tool you want is not installed yet, click Install above the message box, then sign in once.</li>
 		<li>Click New Session, pick a folder and type what you want done.</li>
 	</ol>
 
 	<h2>More</h2>
 	<div class="cards">
 		<a class="card" href="ai-coding-agents/"><h3>Every provider</h3><p>Claude Code, Codex CLI, Gemini CLI, API keys and local models in one app.</p></a>
-		<a class="card" href="claude-code-gui/"><h3>A GUI for Claude Code</h3><p>What a desktop app adds to the CLI on Windows, Linux and Mac.</p></a>
-		<a class="card" href="claude-code-system-prompt/"><h3>Change the system prompt</h3><p>Run Claude Code with instructions you choose, per session.</p></a>
-		<a class="card" href="claude-code-cost/"><h3>Cost and plan usage</h3><p>See what a conversation cost and how close you are to your limits.</p></a>
-		<a class="card" href="claude-code-git/"><h3>Git view</h3><p>Review, commit and push the agent's work without leaving the app.</p></a>
+		<a class="card" href="coding-agent-gui/"><h3>A GUI for agent CLIs</h3><p>What a desktop app adds to a terminal agent on Windows, Linux and Mac.</p></a>
+		<a class="card" href="system-prompt/"><h3>Change the system prompt</h3><p>Run any agent with instructions you choose, per session.</p></a>
+		<a class="card" href="conversation-cost/"><h3>Cost and plan usage</h3><p>See what a conversation cost and how close you are to your limits.</p></a>
+		<a class="card" href="git-view/"><h3>Git view</h3><p>Review, commit and push the agent's work without leaving the app.</p></a>
 	</div>
 
 	<h2>Questions</h2>
 	<h3>Does it replace the CLIs?</h3>
 	<p>No. For Claude Code, Codex and Gemini, Prompter runs your own, unmodified CLI and uses it for
-	everything. You can keep using <code>claude</code> in a terminal; both see the same sessions, settings, <code>CLAUDE.md</code>,
+	everything. You can keep using the CLI in a terminal; both see the same sessions, settings, instruction files,
 	MCP servers, plugins and hooks.</p>
 	<h3>Is it private?</h3>
-	<p>Prompter never reads your Claude credentials or tokens and never calls a model API for
+	<p>Prompter never reads a CLI's credentials or tokens and never calls a model API for
 	the CLI providers: every request comes from the CLI itself. API keys you add are kept on your
 	computer and sent only to that provider. It is one self-contained app with no local
 	web server and no network port. Details are in the
 	<a href="https://github.com/roe69/prompter/blob/main/docs/FAQ.md">FAQ</a>.</p>
-	<h3>Does Claude Code work with an API key, Bedrock or Vertex?</h3>
-	<p>Yes, whatever the CLI is set up to use. Plan limits only show for Claude plan logins; costs
-	show for every setup.</p>
+	<h3>Does it work with a subscription or an API key?</h3>
+	<p>Both. A CLI provider uses whatever its CLI is signed in with, a plan or a key. API providers
+	use a key you paste in, and local models need neither.</p>
 	<h3>Is it free?</h3>
 	<p>Yes. MIT licensed and open source. The source code is on
 	<a href="https://github.com/roe69/prompter">GitHub</a>.</p>
@@ -181,7 +181,7 @@
 	<a href="https://github.com/roe69/prompter/blob/main/docs/GUIDE.md">Guide</a> |
 	<a href="https://github.com/roe69/prompter/releases/latest">Latest release</a> |
 	<a href="https://github.com/roe69/prompter/issues/new/choose">Report a problem</a>
-	<br>Prompter is an independent project, not affiliated with Anthropic. "Claude" and "Claude Code" are trademarks of Anthropic.</div>
+	<br>Prompter is an independent project, not affiliated with any AI provider. Product names are trademarks of their owners.</div>
 </footer>
 <script src="download.js?v=1" defer></script>
 </body>

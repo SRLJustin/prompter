@@ -2,8 +2,8 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 	<url><loc>https://roe69.github.io/prompter/</loc></url>
 	<url><loc>https://roe69.github.io/prompter/ai-coding-agents/</loc></url>
-	<url><loc>https://roe69.github.io/prompter/claude-code-gui/</loc></url>
-	<url><loc>https://roe69.github.io/prompter/claude-code-system-prompt/</loc></url>
-	<url><loc>https://roe69.github.io/prompter/claude-code-cost/</loc></url>
-	<url><loc>https://roe69.github.io/prompter/claude-code-git/</loc></url>
+	<url><loc>https://roe69.github.io/prompter/coding-agent-gui/</loc></url>
+	<url><loc>https://roe69.github.io/prompter/system-prompt/</loc></url>
+	<url><loc>https://roe69.github.io/prompter/conversation-cost/</loc></url>
+	<url><loc>https://roe69.github.io/prompter/git-view/</loc></url>
 </urlset>
