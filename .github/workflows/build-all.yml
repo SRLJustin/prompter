@@ -339,16 +339,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # GitHub's images by default. With PROMPTER_SELFHOSTED_ARM=1 both legs build on our Apple
+          # GitHub's images by default. With PROMPTER_SELFHOSTED_MAC=1 both legs build on our Apple
           # silicon Mac mini (two `mac-arm-build` runners registered to this repository, so they
-          # run side by side); the x64 app is packaged there and smoke-tested under Rosetta 2.
+          # run side by side, x64 under Rosetta 2). Left unset today: those runners have no
+          # display, so the smoke test's browser_screenshot fails there (docs/BUILDING.md).
           # node-pty ships per-arch darwin prebuilds, so nothing is compiled for either.
           - arch: x64
-            runner: ${{ vars.PROMPTER_SELFHOSTED_ARM == '1' && vars.PROMPTER_HOSTED_RUNNERS != '1' && '["self-hosted", "mac-arm-build"]' || '"macos-15-intel"' }}
-            selfhosted: ${{ vars.PROMPTER_SELFHOSTED_ARM == '1' && vars.PROMPTER_HOSTED_RUNNERS != '1' }}
+            runner: ${{ vars.PROMPTER_SELFHOSTED_MAC == '1' && vars.PROMPTER_HOSTED_RUNNERS != '1' && '["self-hosted", "mac-arm-build"]' || '"macos-15-intel"' }}
+            selfhosted: ${{ vars.PROMPTER_SELFHOSTED_MAC == '1' && vars.PROMPTER_HOSTED_RUNNERS != '1' }}
           - arch: arm64
-            runner: ${{ vars.PROMPTER_SELFHOSTED_ARM == '1' && vars.PROMPTER_HOSTED_RUNNERS != '1' && '["self-hosted", "mac-arm-build"]' || '"macos-15"' }}
-            selfhosted: ${{ vars.PROMPTER_SELFHOSTED_ARM == '1' && vars.PROMPTER_HOSTED_RUNNERS != '1' }}
+            runner: ${{ vars.PROMPTER_SELFHOSTED_MAC == '1' && vars.PROMPTER_HOSTED_RUNNERS != '1' && '["self-hosted", "mac-arm-build"]' || '"macos-15"' }}
+            selfhosted: ${{ vars.PROMPTER_SELFHOSTED_MAC == '1' && vars.PROMPTER_HOSTED_RUNNERS != '1' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
@@ -449,8 +450,8 @@ jobs:
             suffix: ''
           - arch: arm64
             electron_arch: arm64
-            runner: ${{ vars.PROMPTER_SELFHOSTED_ARM == '1' && vars.PROMPTER_HOSTED_RUNNERS != '1' && '["self-hosted", "linux-build-arm"]' || '"ubuntu-24.04-arm"' }}
-            selfhosted: ${{ vars.PROMPTER_SELFHOSTED_ARM == '1' && vars.PROMPTER_HOSTED_RUNNERS != '1' }}
+            runner: ${{ vars.PROMPTER_SELFHOSTED_LINUX_ARM == '1' && vars.PROMPTER_HOSTED_RUNNERS != '1' && '["self-hosted", "linux-build-arm"]' || '"ubuntu-24.04-arm"' }}
+            selfhosted: ${{ vars.PROMPTER_SELFHOSTED_LINUX_ARM == '1' && vars.PROMPTER_HOSTED_RUNNERS != '1' }}
             suffix: '-arm64'
     steps:
       - name: Checkout code

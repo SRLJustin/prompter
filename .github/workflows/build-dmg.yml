@@ -17,11 +17,11 @@ jobs:
       matrix:
         include:
           - arch: x64
-            # GitHub's images unless PROMPTER_SELFHOSTED_ARM=1: then both legs build on our Apple
+            # GitHub's images unless PROMPTER_SELFHOSTED_MAC=1: then both legs build on our Apple
             # silicon Mac mini's `mac-arm-build` runners.
-            runner: ${{ vars.PROMPTER_SELFHOSTED_ARM == '1' && vars.PROMPTER_HOSTED_RUNNERS != '1' && '["self-hosted", "mac-arm-build"]' || '"macos-15-intel"' }}
+            runner: ${{ vars.PROMPTER_SELFHOSTED_MAC == '1' && vars.PROMPTER_HOSTED_RUNNERS != '1' && '["self-hosted", "mac-arm-build"]' || '"macos-15-intel"' }}
           - arch: arm64
-            runner: ${{ vars.PROMPTER_SELFHOSTED_ARM == '1' && vars.PROMPTER_HOSTED_RUNNERS != '1' && '["self-hosted", "mac-arm-build"]' || '"macos-15"' }}
+            runner: ${{ vars.PROMPTER_SELFHOSTED_MAC == '1' && vars.PROMPTER_HOSTED_RUNNERS != '1' && '["self-hosted", "mac-arm-build"]' || '"macos-15"' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
