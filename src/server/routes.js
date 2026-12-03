@@ -648,6 +648,9 @@ function createRouter(ctx) {
     // the one the server offered with the prompt, never one from the request.
     if (req.method === 'POST' && seg[1] === 'api' && seg[2] === 'run' && seg[3] && seg[4] === 'permission' && !seg[5]) {
       const b = await readBody(req);
+      const gone = { error: 'that permission prompt is not waiting for an answer (already answered, or the turn ended)' };
+      // { id, hold: true }: do not allow it by itself (Bypass permissions mode); it waits for an answer.
+      if (typeof b.id === 'string' && /^[0-9a-f-]{36}$/.test(b.id) && b.hold === true && b.allow == null) return runs.hold(seg[3], b.id) ? json(res, 200, { ok: true }) : json(res, 404, gone);
       if (typeof b.id !== 'string' || !/^[0-9a-f-]{36}$/.test(b.id) || typeof b.allow !== 'boolean') return json(res, 400, { error: 'id and allow (true or false) are required' });
       if (b.message != null && typeof b.message !== 'string') return json(res, 400, { error: 'message must be text' });
       const reason = String(b.message || '').replace(/[\0-\x1f\x7f]+/g, ' ').trim().slice(0, 500);
@@ -663,7 +666,7 @@ function createRouter(ctx) {
         }
       }
       const ok = runs.answer(seg[3], b.id, { allow: b.allow, always: b.always === true, answers, message: reason ? `The user denied this action and said: ${reason}` : null });
-      return ok ? json(res, 200, { ok: true }) : json(res, 404, { error: 'that permission prompt is not waiting for an answer (already answered, or the turn ended)' });
+      return ok ? json(res, 200, { ok: true }) : json(res, 404, gone);
     }
     if (req.method === 'POST' && seg[1] === 'api' && seg[2] === 'stop' && seg[3]) { runs.stop(seg[3]); return json(res, 200, { ok: true }); }
 

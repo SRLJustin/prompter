@@ -150,6 +150,24 @@ test('repository commit identity is set per repository', { skip }, async () => {
   await assert.rejects(svc.setIdentity(repo, { scope: 'global', clear: true }), /only a repository/);
 });
 
+test('fetch and push answer with where the branch stands, for the toolbar', { skip }, async () => {
+  const { root, repo, g, svc, write } = scratch();
+  execFileSync('git', ['init', '-q', '--bare', path.join(root, 'remote.git')]);
+  g('remote', 'add', 'origin', path.join(root, 'remote.git'));
+  write('a.txt', 'a\n');
+  await svc.commit(repo, { summary: 'one', files: [{ path: 'a.txt' }] });
+  const published = await svc.push(repo);
+  assert.deepStrictEqual({ ...published, fetchedAt: 0 }, { branch: 'main', detached: false, ahead: 0, behind: 0, upstream: true, fetchedAt: 0 });
+  write('a.txt', 'b\n');
+  await svc.commit(repo, { summary: 'two', files: [{ path: 'a.txt' }] });
+  assert.deepStrictEqual((await svc.log(repo)).commits.map(c => c.unpushed), [true, false]);
+  const fetched = await svc.fetch(repo);
+  assert.strictEqual(fetched.ahead, 1);
+  assert.strictEqual(fetched.fetchedAt, (await svc.status(repo)).fetchedAt);
+  assert.ok(fetched.fetchedAt > 0);
+  assert.strictEqual((await svc.push(repo)).ahead, 0);
+});
+
 test('routes: reads are GET, changes are POST, errors become JSON', { skip }, async () => {
   const { repo, svc } = scratch();
   const sent = [];

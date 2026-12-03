@@ -56,7 +56,7 @@ function killPid(pid, signal) {
 /**
  * @param {{ store: object, activeBySession: Map<string,string>, dataDir?: string, providerFor?: (id: string) => object }} deps
  */
-function createRuns({ store, activeBySession, dataDir = null, providerFor = null }) {
+function createRuns({ store, activeBySession, dataDir = null, providerFor = null, autoAllowMs = 30000 }) {
   const runs = new Map();
   let lastCommands = [];
   // Called when a turn ends, before 'end' goes out: (info) -> Promise<{ runId, text } | null>.
@@ -102,6 +102,7 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
         broadcast(run, { type: 'ratelimit', info: store.state.rateLimit });
       }
       for (const ev of r.events) {
+        if (ev.type === 'init' && ev.permissionMode) run.permissionMode = ev.permissionMode;
         if (ev.type === 'result' && ev.modelUsage) noteModelLimits(ev.modelUsage);
         if (ev.type === 'result' && run.interrupted) ev.interrupted = true; // stopped on purpose, not a failure
         broadcast(run, ev);
@@ -132,14 +133,22 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
    * connection is gone). `rule` is the text of the rule "Always allow" would add, or null.
    * kind 'question': the call is the agent asking the user something (AskUserQuestion); the card
    * collects answers instead of a yes or no, and the result carries them: { ..., answers }.
+   *
+   * In the "Bypass permissions" mode the CLI still asks about the few calls its own safety checks
+   * hold back. The user chose not to be asked, so such a prompt is allowed by itself after
+   * `autoAllowMs` (the event's `autoAt` says when): time to deny it, or to hold it and decide
+   * later (hold()). Questions always wait for an answer.
    */
   function ask(runId, { tool, input, rule = null, kind = null }, signal = null) {
     const run = runs.get(runId);
     if (!run || run.done || run.finishing) return Promise.resolve({ allow: false, always: false, message: DENIED.end });
     const id = crypto.randomUUID();
     return new Promise(resolve => {
-      (run.asks = run.asks || new Map()).set(id, { resolve, rule, kind });
-      broadcast(run, { type: 'permission', id, tool, input, rule, ...(kind ? { kind } : {}) });
+      const a = { resolve, rule, kind, timer: null };
+      (run.asks = run.asks || new Map()).set(id, a);
+      const auto = run.permissionMode === 'bypassPermissions' && kind !== 'question' && autoAllowMs > 0;
+      if (auto) a.timer = setTimeout(() => settle(run, id, { allow: true, auto: true }), autoAllowMs);
+      broadcast(run, { type: 'permission', id, tool, input, rule, ...(kind ? { kind } : {}), ...(auto ? { autoAt: Date.now() + autoAllowMs } : {}) });
       if (signal) {
         if (signal.aborted) settle(run, id, { allow: false, message: DENIED.lost });
         else signal.addEventListener('abort', () => settle(run, id, { allow: false, message: DENIED.lost }), { once: true });
@@ -149,16 +158,23 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
   function settle(run, id, d) {
     const a = run.asks && run.asks.get(id);
     if (!a) return false;
-    run.asks.delete(id);
+    run.asks.delete(id); clearTimeout(a.timer);
     const out = { allow: !!d.allow, always: !!(d.allow && d.always && a.rule), message: d.allow ? null : String(d.message || DENIED.user) };
     if (a.kind === 'question') { out.answers = out.allow && d.answers && typeof d.answers === 'object' ? d.answers : null; out.skipped = !out.allow && !d.message; }
-    broadcast(run, { type: 'permission_result', id, behavior: out.allow ? 'allow' : 'deny', ...(out.always ? { always: true } : {}), ...(out.message ? { message: out.message } : {}), ...(out.answers ? { answers: out.answers } : {}), ...(out.skipped ? { skipped: true } : {}) });
+    broadcast(run, { type: 'permission_result', id, behavior: out.allow ? 'allow' : 'deny', ...(out.always ? { always: true } : {}), ...(d.allow && d.auto ? { auto: true } : {}), ...(out.message ? { message: out.message } : {}), ...(out.answers ? { answers: out.answers } : {}), ...(out.skipped ? { skipped: true } : {}) });
     a.resolve(out);
     return true;
   }
   function denyAll(run, message) { for (const id of run.asks ? [...run.asks.keys()] : []) settle(run, id, { allow: false, message }); }
   /** The user's answer to a pending prompt of a running turn. False when there is no such prompt. */
   function answer(runId, id, d) { const run = runs.get(runId); return !!run && !run.done && settle(run, String(id), d); }
+  /** Keep a prompt that would be allowed by itself waiting for the user's answer instead. */
+  function hold(runId, id) {
+    const run = runs.get(runId), a = run && !run.done && run.asks && run.asks.get(String(id));
+    if (!a) return false;
+    if (a.timer) { clearTimeout(a.timer); a.timer = null; broadcast(run, { type: 'permission_hold', id: String(id) }); }
+    return true;
+  }
   /** How many prompts of a run wait for an answer. */
   function asking(runId) { const run = runs.get(runId); return run && run.asks ? run.asks.size : 0; }
 
@@ -337,7 +353,7 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
 
   /** The session a run belongs to, once known. */
   const sessionOf = runId => { const r = runs.get(runId); return (r && r.sessionId) || null; };
-  return { sessionOf, start, attach, stop, stopAll, detachAll, recover, forSession, resumeAfterStop, wait, ask, answer, asking, onEnd: fn => { endHook = fn; }, commands: () => lastCommands };
+  return { sessionOf, start, attach, stop, stopAll, detachAll, recover, forSession, resumeAfterStop, wait, ask, answer, hold, asking, onEnd: fn => { endHook = fn; }, commands: () => lastCommands };
 }
 
 module.exports = { createRuns };

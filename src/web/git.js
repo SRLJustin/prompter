@@ -129,7 +129,7 @@ const GIT = (() => {
   const seg = document.createElement('div');
   seg.className = 'seg modeseg'; seg.id = 'modeSeg'; seg.setAttribute('role', 'group'); seg.setAttribute('aria-label', 'Mode');
   seg.title = 'Prompting or Git (Ctrl+Shift+G)';
-  seg.innerHTML = `<button data-m="prompt" title="Prompting" aria-label="Prompting">${icon('spark')}<span class="lbl">Prompting</span></button><button data-m="git" title="Git (Ctrl+Shift+G)" aria-label="Git">${icon('branch')}<span class="lbl">Git</span></button>`;
+  seg.innerHTML = `<button data-m="prompt" title="Prompting: back to the session (Ctrl+Shift+G)" aria-label="Prompting">${icon('spark')}<span class="lbl">Prompting</span></button><button data-m="git" title="Git: the open session's repository (Ctrl+Shift+G)" aria-label="Git">${icon('branch')}<span class="lbl">Git</span></button>`;
   // Prompting / Git is always the footer's first control; Chat / Terminal sits to its right.
   $('#sidefoot').prepend(seg);
 
@@ -192,12 +192,16 @@ const GIT = (() => {
     } else document.title = S.meta?.title ? `${S.meta.title} ${GL.dot} Prompter` : 'Prompter';
     syncOpenBtn(); syncWatch();
   }
-  seg.addEventListener('click', e => { const b = e.target.closest('button[data-m]'); if (b) setMode(b.dataset.m); });
+  // From a session: straight to that session's repository. Back again: the session is still open.
+  function switchMode(m) {
+    if (m === G.mode) return;
+    if (m === 'git' && S.current && repoForCwd(S.cwd)) openSessionRepo(); else setMode(m);
+  }
+  seg.addEventListener('click', e => { const b = e.target.closest('button[data-m]'); if (b) switchMode(b.dataset.m); });
   document.addEventListener('keydown', e => {
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'g') {
       e.preventDefault();
-      // From a session: straight to that session's repository. Back again: the session is still open.
-      if (G.mode !== 'git' && S.current && repoForCwd(S.cwd)) openSessionRepo(); else setMode(G.mode === 'git' ? 'prompt' : 'git');
+      switchMode(G.mode === 'git' ? 'prompt' : 'git');
     }
     if (e.key === 'Escape' && pop.classList.contains('on')) { e.stopPropagation(); closePop(); }
   }, true);
@@ -220,7 +224,10 @@ const GIT = (() => {
     const q = G.query.trim().toLowerCase();
     const hit = r => !q || [r.name, r.owner, fullName(r), r.path].some(x => String(x || '').toLowerCase().includes(q));
     const byName = (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
-    const list = G.repos.filter(hit), out = [];
+    const act = activeRepos(), out = [];
+    const live = G.repos.filter(r => act.has(r.path) && hit(r)).sort((a, b) => act.get(b.path).running - act.get(a.path).running || act.get(b.path).at - act.get(a.path).at);
+    if (live.length) out.push({ key: '__active', name: 'Active', repos: live });
+    const list = G.repos.filter(r => !act.has(r.path) && hit(r));
     const favs = list.filter(r => r.favourite).sort((a, b) => fullName(a).localeCompare(fullName(b), undefined, { sensitivity: 'base' }));
     if (favs.length) out.push({ key: '__fav', name: 'Favourites', repos: favs });
     const owners = new Map();
@@ -229,6 +236,23 @@ const GIT = (() => {
       .forEach(k => out.push({ key: k || '__other', name: k || 'Other', repos: owners.get(k).sort(byName) }));
     return out;
   }
+  // Active, as in the session list: repositories with a session whose agent is running or whose
+  // prompt cache is still warm. They sit on top, out of their usual group, until that ends.
+  // path -> { running, count, at }
+  function activeRepos() {
+    const out = new Map();
+    for (const x of S.sessions || []) {
+      if (x.archived || !isActive(x)) continue;
+      const r = repoForCwd(x.cwd); if (!r) continue;
+      const a = out.get(r.path) || { running: 0, count: 0, at: 0 };
+      a.count++; if (x.running) a.running++; a.at = Math.max(a.at, x.lastApiAt || x.mtime || 0);
+      out.set(r.path, a);
+    }
+    return out;
+  }
+  const activeSig = () => [...activeRepos()].map(([p, a]) => `${p}:${a.running}:${a.count}`).sort().join('|');
+  let sideSig = '';
+  setInterval(() => { if (G.mode === 'git' && G.loaded && !document.hidden && activeSig() !== sideSig) renderSide(); }, 1500);
   /** owner/repo for a GitHub (or other host) remote, else the folder name. */
   const fullName = r => (r.owner ? `${r.owner}/${r.remoteName || r.name}` : r.name);
   async function toggleFavourite(p) {
@@ -242,15 +266,17 @@ const GIT = (() => {
   function renderSide() {
     const el = $('#gitRepoList');
     if (!G.loaded) { el.innerHTML = '<div class="gempty-side">Looking for repositories...</div>'; return; }
-    const gs = groups();
+    const gs = groups(), act = activeRepos();
+    sideSig = activeSig();
+    const agents = r => { const a = act.get(r.path); return a ? `<span class="gagents" title="${a.running ? `${a.running} agent${a.running === 1 ? '' : 's'} running` : 'No agent running'}, ${a.count} active session${a.count === 1 ? '' : 's'}">${a.running ? spinHtml() : ''}${a.count > 1 ? a.count : ''}</span>` : ''; };
     if (!gs.length) {
       el.innerHTML = `<div class="gempty-side">${G.query ? 'No repositories match.' : `No repositories found in ${G.roots.map(r => esc(tilde(r))).join(', ') || 'the scanned folders'}.`}<br><button class="chip" data-gact="add">Add existing repository...</button> <button class="chip" data-gact="scan">Scan a folder...</button> <button class="chip" data-gact="clone">Clone...</button></div>`;
       return;
     }
     el.innerHTML = gs.map(g => `<div class="group${G.closed.has(g.key) && !G.query ? ' closed' : ''}" data-key="${esc(g.key)}">
-      <div class="ghead" data-gtoggle="${esc(g.key)}">${icon('chev', 'i chev')}<span class="name">${g.key === '__fav' ? icon('star', 'i gstar') : ''}${esc(g.name)}</span><span class="count">${g.repos.length}</span></div>
-      <div class="gitems">${g.repos.map(r => { const fav = g.key === '__fav'; return `<div class="item grepo${r.path === G.repo ? ' active' : ''}${r.favourite ? ' isfav' : ''}" role="option" tabindex="-1" aria-selected="${r.path === G.repo}" data-path="${esc(r.path)}" title="${esc(tilde(r.path))}">
-        <button class="gicon" data-gfav title="${r.favourite ? 'Remove from favourites' : 'Add to favourites'}" aria-pressed="${!!r.favourite}">${icon('repo', 'i grepo-ic')}</button><span class="t"><span class="gname">${fav && r.owner ? `<span class="gown">${esc(r.owner)}/</span>${esc(r.remoteName || r.name)}` : esc(r.name)}</span>${r.branch ? `<span class="gbranch" title="Branch ${esc(r.branch)}">${esc(r.branch)}</span>` : ''}</span><span class="gend"><button class="more" data-gmore title="Repository actions" aria-haspopup="menu">${icon('more')}</button>${abBadges(r)}</span></div>`; }).join('')}</div></div>`).join('');
+      <div class="ghead" data-gtoggle="${esc(g.key)}"${g.key === '__active' ? ' title="Repositories with an agent running, or a chat whose prompt cache is still warm"' : ''}>${icon('chev', 'i chev')}${g.key === '__active' ? icon('bolt', 'i') : ''}<span class="name">${g.key === '__fav' ? icon('star', 'i gstar') : ''}${esc(g.name)}</span><span class="count">${g.repos.length}</span></div>
+      <div class="gitems">${g.repos.map(r => { const fav = g.key === '__fav' || (g.key === '__active' && r.favourite); return `<div class="item grepo${r.path === G.repo ? ' active' : ''}${r.favourite ? ' isfav' : ''}" role="option" tabindex="-1" aria-selected="${r.path === G.repo}" data-path="${esc(r.path)}" title="${esc(tilde(r.path))}">
+        <button class="gicon" data-gfav title="${r.favourite ? 'Remove from favourites' : 'Add to favourites'}" aria-pressed="${!!r.favourite}">${icon('repo', 'i grepo-ic')}</button><span class="t"><span class="gname">${fav && r.owner ? `<span class="gown">${esc(r.owner)}/</span>${esc(r.remoteName || r.name)}` : esc(r.name)}</span>${r.branch ? `<span class="gbranch" title="Branch ${esc(r.branch)}">${esc(r.branch)}</span>` : ''}</span><span class="gend"><button class="more" data-gmore title="Repository actions" aria-haspopup="menu">${icon('more')}</button>${agents(r)}${abBadges(r)}</span></div>`; }).join('')}</div></div>`).join('');
   }
   $('#gitRepoList').addEventListener('click', e => {
     const t = e.target.closest('[data-gtoggle]');
@@ -543,9 +569,26 @@ const GIT = (() => {
   async function remoteOp(op) {
     const repo = G.repo;
     G.busy = op === 'fetch' ? 'Fetching...' : op === 'pull' ? 'Pulling...' : 'Pushing...'; renderToolbar();
-    try { await post(op, { repo }); toast(op === 'fetch' ? 'Fetched' : op === 'pull' ? 'Pulled' : 'Pushed'); }
-    catch (e) { fail(e); }
-    finally { G.busy = null; if (G.repo === repo) { G.hist.commits = []; await refreshRepo(); if (G.tab === 'history') loadHistory(); } }
+    let r = null, err = null;
+    try { r = await post(op, { repo }); } catch (e) { err = e; }
+    G.busy = null;
+    if (G.repo === repo) {
+      // The answer says where the branch stands now: the button, the counts and the pushed
+      // commits change first, then the notice shows. Status and history catch up behind them.
+      if (r) applySynced(r, op);
+      renderToolbar();
+      if (G.tab === 'history') loadHistory(); else G.hist.stale = true;
+      refreshRepo();
+    }
+    if (err) fail(err); else toast(op === 'fetch' ? 'Fetched' : op === 'pull' ? 'Pulled' : 'Pushed');
+  }
+  function applySynced(r, op) {
+    const b = G.status && G.status.branch;
+    if (b) Object.assign(b, { ahead: r.ahead, behind: r.behind, upstream: r.upstream ? b.upstream || true : null });
+    if (r.fetchedAt) G.fetchedAt = r.fetchedAt;
+    const c = cur();
+    if (c) { Object.assign(c, { ahead: r.ahead, behind: r.behind, upstream: r.upstream }); renderSide(); }
+    if (op === 'push' && !r.ahead && G.hist.commits.some(x => x.unpushed)) { for (const x of G.hist.commits) x.unpushed = false; renderHistory(); }
   }
   function startSession(p) { setMode('prompt'); if (typeof setView === 'function' && S.view === 'term') setView('chat'); newSession(p); toast(`New session in ${tilde(p)}`); }
 
@@ -1219,7 +1262,7 @@ const GIT = (() => {
     });
     CM.register('git-modeseg', { priority: 50, match: t => t.closest('#modeSeg'), label: 'Mode', build: () => [
       { id: 'prompt', type: 'radio', label: 'Prompting', checked: G.mode === 'prompt', run: () => setMode('prompt') },
-      { id: 'git', type: 'radio', label: 'Git', checked: G.mode === 'git', accel: 'Mod+Shift+G', run: () => setMode('git') },
+      { id: 'git', type: 'radio', label: 'Git', checked: G.mode === 'git', accel: 'Mod+Shift+G', run: () => switchMode('git') },
     ] });
   }
 

@@ -231,10 +231,10 @@ agents**.
 
 ## Git view
 
-Press Ctrl+Shift+G, or click **Git** at the top of the sidebar footer, to
-switch between prompting and Git. In a session whose folder is a repository,
-the **Git** button in the message box (and Ctrl+Shift+G) opens that repository;
-**Back to session** in the Git toolbar returns to the session.
+Press Ctrl+Shift+G, or use the Prompting / Git switch in the sidebar footer,
+to switch between prompting and Git. In a session whose folder is a
+repository, both open that repository (so does the **Git** button in the
+message box), and the same switch or shortcut returns to the session.
 
 When a session commits, its reply shows a **Committed** line with a **View
 diff** link that opens the commit in History, also for repositories nested

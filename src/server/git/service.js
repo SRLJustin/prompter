@@ -547,9 +547,12 @@ function createGitService({ dataDir, sessionFolders = () => [] }) {
     if (!remotes.length) throw bad('this repository has no remote');
     return remotes.includes('origin') ? 'origin' : remotes[0];
   }
+  // What fetch, pull and push answer with: where the branch stands now, so the page can show it
+  // at once instead of waiting for its next status.
+  const synced = async repo => ({ ...(await summary(repo)), fetchedAt: await lastFetched(repo) });
   async function fetchRepo(repoPath) {
     const repo = known(repoPath);
-    return exclusive(repo, async () => { await git(repo, ['fetch', '--prune', await upstreamRemote(repo)], { timeout: NET_TIMEOUT }); return summary(repo); });
+    return exclusive(repo, async () => { await git(repo, ['fetch', '--prune', await upstreamRemote(repo)], { timeout: NET_TIMEOUT }); return synced(repo); });
   }
   async function pull(repoPath) {
     const repo = known(repoPath);
@@ -558,7 +561,7 @@ function createGitService({ dataDir, sessionFolders = () => [] }) {
       if (!s.upstream) throw bad('this branch has no upstream branch to pull from (publish it first)');
       const rebase = (await git(repo, ['config', '--get', 'pull.rebase'], { okCodes: [0, 1] })).stdout.trim();
       await git(repo, rebase ? ['pull'] : ['pull', '--no-rebase', '--no-edit'], { timeout: NET_TIMEOUT });
-      return summary(repo);
+      return synced(repo);
     });
   }
   async function push(repoPath) {
@@ -568,7 +571,7 @@ function createGitService({ dataDir, sessionFolders = () => [] }) {
       if (s.detached) throw bad('check out a branch before pushing');
       if (s.upstream) await git(repo, ['push'], { timeout: NET_TIMEOUT });
       else await git(repo, ['push', '--set-upstream', await upstreamRemote(repo), s.branch], { timeout: NET_TIMEOUT });
-      return summary(repo);
+      return synced(repo);
     });
   }
   async function lastFetched(repoPath) {

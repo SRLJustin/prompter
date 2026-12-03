@@ -4,6 +4,22 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.4]
+
+### Changed
+
+- When a reply ends but its agent keeps running because it is waiting for background work (a command it started in the background, a background agent), the status line under the reply now stays and says what it is waiting for and for how long, where before only the sidebar spinner showed that anything was going on. It goes back to the normal status when the task reports in.
+- Prompter's instruction sets now tell the agent to be economical: read only the part of a file it needs, keep command output short, run the narrow check while iterating, write densely without repeating what you can already see, do the work itself when it is a handful of steps, and ask before starting more than two or three sub-agents, a multi-agent workflow or anything else that multiplies the cost. The Autonomous, Code review, Minimal and General assistant sets carry the same limits.
+- The instructions viewer shows the one prompt you opened, named in its header, without the row of other prompts next to the title.
+- Git view: after a fetch, pull or push the toolbar button, the ahead and behind counts and the "not pushed" marks in History change at once, before the "Pushed" notice shows. Before, the button kept saying "Pushing..." until the next status had run, and History went blank while it reloaded.
+- The Prompting / Git switch in the sidebar footer is the same two icon buttons in the same corner in both views. From a session, its Git button opens that session's repository (as Ctrl+Shift+G does), and its Prompting button goes back to the session.
+- Git view: the repository list has an **Active** group on top, like the session list: repositories with a session whose agent is running or whose prompt cache is still warm, with a spinner while an agent runs and the number of active sessions.
+- In the Bypass permissions mode, a permission prompt the CLI still raises (its own safety checks) no longer blocks the turn until you answer: the card counts down and the call runs by itself after 30 seconds. Deny stops it; "Wait for me", or typing a reason, keeps it waiting for you. Questions from the agent always wait.
+
+### Fixed
+
+- The Prompting / Git switch no longer shows cut-off labels in the Git view.
+
 ## [0.1.3]
 
 ### Added
@@ -112,7 +128,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.4...HEAD
+[0.1.4]: https://github.com/roe69/prompter/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/roe69/prompter/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/roe69/prompter/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/roe69/prompter/compare/v0.1.0...v0.1.1

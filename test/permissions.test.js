@@ -29,11 +29,12 @@ async function until(fn, what) {
 
 // Real runs (piped: no data dir) with a process that just waits, the real MCP module behind its
 // real socket, and a turn's grant bound to that run, as routes.js does for a chat turn.
-async function setup() {
+async function setup({ mode = null, autoAllowMs = 150 } = {}) {
   const activeBySession = new Map();
-  const runs = createRuns({ store: { state: { prefs: {} }, save() {} }, activeBySession });
-  const provider = { id: 'p', createTurnParser: () => () => ({ events: [] }) };
-  const startRun = () => runs.start(provider, { sessionId: 'sess-1', cwd: os.tmpdir() }, { command: { file: process.execPath, args: ['-e', 'setTimeout(() => {}, 60000)'] }, cwd: os.tmpdir(), env: process.env, input: '' });
+  const runs = createRuns({ store: { state: { prefs: {} }, save() {} }, activeBySession, autoAllowMs });
+  // The process prints one line; the parser turns it into the CLI's init event with the turn's mode.
+  const provider = { id: 'p', createTurnParser: () => () => ({ events: mode ? [{ type: 'init', sessionId: 'sess-1', permissionMode: mode }] : [] }) };
+  const startRun = () => runs.start(provider, { sessionId: 'sess-1', cwd: os.tmpdir() }, { command: { file: process.execPath, args: ['-e', 'console.log("{}"); setTimeout(() => {}, 60000)'] }, cwd: os.tmpdir(), env: process.env, input: '' });
   const uiEvents = [];
   const mcp = createMcp({
     matchesAppToken: t => t === TOKEN, hooks: () => ({}), terms: { get: () => null }, startShell: () => { throw new Error('no shell'); },
@@ -182,6 +183,56 @@ test('approve only works through the grant of the turn it asks in', async () => 
     const bad = await approve(c, { tool_name: '', input: {} });
     assert.strictEqual(bad.result.isError, true);
     assert.strictEqual(s.runs.asking(runId), 0);
+  } finally { await s.close(); }
+});
+
+test('Bypass permissions: a prompt is allowed by itself after the wait, unless denied or held; questions wait', async () => {
+  const s = await setup({ mode: 'bypassPermissions' });
+  try {
+    const t = await s.turn();
+    const events = s.watch(t.runId);
+    await until(() => events.find(e => e.type === 'init'), 'the init event');
+    // Nobody answers: allowed, and the outcome says it was automatic.
+    let a = answerOf(await approve(t.c, { tool_name: 'Bash', input: { command: 'ls' } }));
+    assert.strictEqual(a.behavior, 'allow');
+    assert.ok(events.find(e => e.type === 'permission').autoAt > Date.now() - 5000);
+    assert.strictEqual(events.find(e => e.type === 'permission_result').auto, true);
+    // Denied in time.
+    let call = approve(t.c, { tool_name: 'Bash', input: { command: 'rm x' } });
+    let ask = await until(() => events.filter(e => e.type === 'permission')[1], 'the second prompt');
+    assert.ok(s.runs.answer(t.runId, ask.id, { allow: false }));
+    assert.strictEqual(answerOf(await call).behavior, 'deny');
+    // Held: it waits past the deadline, then takes the user's answer.
+    call = approve(t.c, { tool_name: 'Bash', input: { command: 'rm y' } });
+    ask = await until(() => events.filter(e => e.type === 'permission')[2], 'the third prompt');
+    assert.ok(s.runs.hold(t.runId, ask.id));
+    await tick(300);
+    assert.strictEqual(s.runs.asking(t.runId), 1);
+    assert.ok(events.some(e => e.type === 'permission_hold' && e.id === ask.id));
+    assert.ok(s.runs.answer(t.runId, ask.id, { allow: true }));
+    assert.strictEqual(events.filter(e => e.type === 'permission_result')[2].auto, undefined);
+    await call;
+    // A question is never answered by itself.
+    approve(t.c, { tool_name: 'AskUserQuestion', input: { questions: [{ question: 'Which?', options: [{ label: 'A' }, { label: 'B' }] }] } });
+    ask = await until(() => events.filter(e => e.type === 'permission')[3], 'the question');
+    assert.strictEqual(ask.autoAt, undefined);
+    await tick(300);
+    assert.strictEqual(s.runs.asking(t.runId), 1);
+    assert.ok(!s.runs.hold(t.runId, 'nope'));
+  } finally { await s.close(); }
+});
+
+test('other modes wait for the answer as long as it takes', async () => {
+  const s = await setup({ mode: 'acceptEdits' });
+  try {
+    const t = await s.turn();
+    const events = s.watch(t.runId);
+    await until(() => events.find(e => e.type === 'init'), 'the init event');
+    approve(t.c, { tool_name: 'Bash', input: { command: 'ls' } });
+    const ask = await until(() => events.find(e => e.type === 'permission'), 'the prompt');
+    assert.strictEqual(ask.autoAt, undefined);
+    await tick(300);
+    assert.strictEqual(s.runs.asking(t.runId), 1);
   } finally { await s.close(); }
 });
 

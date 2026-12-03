@@ -1307,6 +1307,21 @@ function addPermission(ev, runId) {
     + (ev.rule ? `<div class="note">Always allow adds the rule <code>${esc(ev.rule)}</code> to this folder's .claude/settings.local.json.</div>` : '');
   const head = d.querySelector('.head'); head.onclick = () => head.parentElement.classList.toggle('open');
   const reason = d.querySelector('input');
+  // Bypass permissions: the server allows it by itself at ev.autoAt unless you deny or hold it.
+  let hold = () => {};
+  if (ev.autoAt > Date.now()) {
+    const bar = document.createElement('div'); bar.className = 'note permauto';
+    bar.innerHTML = '<span></span><button class="linkbtn" type="button">Wait for me</button>';
+    d.appendChild(bar);
+    const tick = () => {
+      if (!d.isConnected || !bar.isConnected) return clearInterval(timer);
+      bar.firstChild.textContent = `Bypass permissions is on: this runs by itself in ${Math.max(0, Math.ceil((ev.autoAt - Date.now()) / 1000))}s unless you deny it.`;
+    };
+    const timer = setInterval(tick, 500); setTimeout(tick, 0);
+    hold = () => { if (bar.isConnected) { bar.remove(); postJSON(`/api/run/${runId}/permission`, { id: ev.id, hold: true }).catch(() => {}); } };
+    bar.querySelector('button').onclick = hold;
+    reason.addEventListener('input', hold);
+  }
   const send = async pa => {
     const btns = [...d.querySelectorAll('[data-pa]')];
     btns.forEach(b => { b.disabled = true; });
@@ -1333,7 +1348,7 @@ function settlePermission(ev) {
   } else {
   const text = allow ? (ev.always && p.rule ? p.rule : p.arg) : String(ev.message || '');
   n.className = 'sysnote inreply';
-  n.innerHTML = `<span class="dot ${allow ? 'ok' : 'bad'}"></span><span class="st">${allow ? (ev.always ? 'Always allowed' : 'Allowed') : 'Denied'} ${esc(p.tool)}</span><span class="sm" title="${esc(text)}">${esc(text.slice(0, 300))}</span>`;
+  n.innerHTML = `<span class="dot ${allow ? 'ok' : 'bad'}"></span><span class="st">${allow ? (ev.always ? 'Always allowed' : ev.auto ? 'Allowed by itself (Bypass permissions)' : 'Allowed') : 'Denied'} ${esc(p.tool)}</span><span class="sm" title="${esc(text)}">${esc(text.slice(0, 300))}</span>`;
   }
   p.el.replaceWith(n); p.el = n;
   if (!S.replaying && ![...S.perms.values()].some(x => x.el.classList.contains('permask'))) setWork(p.work || 'Thinking');
@@ -1651,8 +1666,51 @@ function spinnerVerb() {
   return list[Math.floor(Math.random() * list.length)];
 }
 function setWork(label) { if (S.work === label) return; S.work = label; renderWork(); }
+// ---------- waiting on background work ----------
+// A reply can end while the agent's process stays alive: it started something in the background
+// (a command with run_in_background, a background agent) and is woken when that finishes. The
+// status line then says what it is waiting for and for how long, instead of disappearing.
+// S.bg: tool call id -> { label, at } for background calls of this run that have not reported back.
+S.bg = new Map(); S.waiting = null;
+function trackBackground(ev) {
+  const c = ev.message && ev.message.content;
+  if (ev.type === 'assistant' && Array.isArray(c)) {
+    for (const b of c) if (b.type === 'tool_use' && b.input && b.input.run_in_background === true) {
+      const label = String(b.input.description || toolInfo(b.name, b.input).arg || b.name || 'background task').split('\n')[0].slice(0, 120);
+      S.bg.set(b.id, { label, at: ev.ts ? Date.parse(ev.ts) || Date.now() : Date.now() });
+    }
+  } else if (ev.type === 'user') {
+    const text = typeof c === 'string' ? c : Array.isArray(c) ? c.map(b => (b.type === 'text' ? b.text : '')).join('\n') : '';
+    for (const m of text.matchAll(/<task-notification>[\s\S]*?<tool-use-id>([^<]+)<\/tool-use-id>/g)) S.bg.delete(m[1].trim());
+    // The call itself failed: nothing was started.
+    if (Array.isArray(c)) for (const b of c) if (b.type === 'tool_result' && b.is_error) S.bg.delete(b.tool_use_id);
+  }
+}
+function waitingText() {
+  const list = [...S.bg.values()], since = list.length ? Math.min(...list.map(x => x.at)) : S.waiting;
+  const secs = Math.max(0, Math.round((Date.now() - since) / 1000));
+  const dur = secs < 60 ? `${secs}s` : secs < 3600 ? `${Math.floor(secs / 60)}m ${secs % 60}s` : `${Math.floor(secs / 3600)}h ${Math.floor((secs % 3600) / 60)}m`;
+  if (!list.length) return `Still running in the background ${GL.dot} ${dur}`;
+  return `Waiting for ${list.length === 1 ? 'a background task' : list.length + ' background tasks'}: ${list.map(x => x.label).join(', ')} ${GL.dot} ${dur}`;
+}
+// The reply's text is done but the run goes on: show what it waits for.
+function showWaiting() {
+  if (!S.runId) return;
+  S.waiting = S.waiting || Date.now();
+  hideWorking();
+  const w = document.createElement('div'); w.className = 'working waiting'; w.id = 'working';
+  w.innerHTML = `${icon('clock')}<span id="workText"></span><small>The reply continues by itself when it finishes. Stop ends the wait.</small>`;
+  thread().appendChild(w); renderWork(); scrollDown();
+}
+// Something arrived after the wait (the background task reported back): a normal reply again.
+function endWaiting() {
+  if (!S.afterResult) return;
+  S.afterResult = false; S.waiting = null; clearTimeout(S.waitTimer);
+  S.startedAt = Date.now(); S.work = 'Thinking'; resetTokens(); showWorking();
+}
 function renderWork() {
   const t = $('#workText'); if (!t) return;
+  if (S.waiting && $('#working')?.classList.contains('waiting')) { t.textContent = waitingText(); t.title = [...S.bg.values()].map(x => x.label).join('\n'); return; }
   const secs = S.startedAt ? Math.round((Date.now() - S.startedAt) / 1000) : 0;
   const w = !S.work || S.work === 'Thinking' ? (S.verb || 'Thinking') : S.work;
   const n = liveTokens();
@@ -2583,19 +2641,14 @@ $('#setModal').addEventListener('click', async e => {
 async function openViewer(which) {
   await loadPrompts();
   $('#viewModal').classList.add('on');
-  const tabs = [];
-  if (S.current) tabs.push({ id: 'session', label: 'This session' });
+  // One prompt per viewer, named in the header: the rest of the window is its text.
   const names = { cli: 'Claude Code CLI', 'claude-desktop': 'Claude desktop app', 'sdk-cli': 'CLI print mode' };
-  // One of Prompter's own sets: its tab, next to whatever was captured from the CLI.
-  if (String(which).startsWith('set:')) { const s = (await loadInstrSets()).find(x => 'set:' + x.id === which); if (s) tabs.push({ id: which, label: s.name }); }
-  for (const p of S.prompts) tabs.push({ id: p.entrypoint, label: names[p.entrypoint] || p.label });
-  const active = tabs.some(t => t.id === which) ? which : tabs[0]?.id;
-  $('#viewTabs').innerHTML = tabs.map(t => `<button data-tab="${t.id}">${esc(t.label)}</button>`).join('');
-  showPrompt(active);
+  let label = which === 'session' ? 'This session' : names[which] || S.prompts.find(p => p.entrypoint === which)?.label || '';
+  if (String(which).startsWith('set:')) label = (await loadInstrSets()).find(x => 'set:' + x.id === which)?.name || '';
+  $('#viewName').textContent = label;
+  showPrompt(which);
 }
-$('#viewTabs').addEventListener('click', e => { const b = e.target.closest('[data-tab]'); if (b) showPrompt(b.dataset.tab); });
 async function showPrompt(id) {
-  $$('#viewTabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === id));
   const body = $('#viewBody'); body.innerHTML = '<div class="note" style="padding-top:12px">Loading...</div>';
   if (String(id || '').startsWith('set:')) {
     const s = await getJSON(`/api/instructions/${encodeURIComponent(id.slice(4))}`).catch(() => null);
@@ -2846,24 +2899,30 @@ function closeStream() { if (S.es) { S.es.close(); S.es = null; } S.runId = null
 function attachRun(runId, fromHistory) {
   closeStream();
   S.runId = runId; S.replaying = !!fromHistory; S.live = null; S.perms = new Map();
+  S.bg = new Map(); S.waiting = null; S.afterResult = false; clearTimeout(S.waitTimer);
   setBusy(true); showWorking();
   const es = openStream('/api/run/' + runId); S.es = es;
   es.onmessage = e => {
     const ev = JSON.parse(e.data);
     switch (ev.type) {
-      case 'replayed': S.replaying = false; return;
+      case 'replayed': S.replaying = false; if (S.waiting) showWaiting(); return;
       case 'init':
         S.runModel = ev.model;
         if (!S.current && ev.sessionId) { S.pendingProv = provId(); S.current = ev.sessionId; S.cwd = ev.cwd; CFG.lastSession = ev.sessionId; stashRunOpts(); saveCfg(); loadSessions(); syncPills(); flushEarlyQueue(); }
         return;
-      case 'delta': onDelta(ev); return;
+      case 'delta': endWaiting(); onDelta(ev); return;
       case 'sub': addSubagentMessage(ev); return;
       case 'ratelimit': S.limits = ev.info; renderLimits(); return;
       case 'permission': { const w = $('#working'); addPermission(ev, runId); if (w && !S.replaying) thread().appendChild(w); return; }
       case 'permission_result': settlePermission(ev); return;
-      case 'assistant': case 'user': { const w = $('#working'); addMessage(ev); if (w && !S.replaying) thread().appendChild(w); scrollDown(); return; }
+      case 'permission_hold': S.perms.get(ev.id)?.el.querySelector('.permauto')?.remove(); return;
+      case 'assistant': case 'user': { trackBackground(ev); endWaiting(); const w = $('#working'); addMessage(ev); if (w && !S.replaying) thread().appendChild(w); scrollDown(); return; }
       case 'result': {
         const empty = closeAssistant() === false; hideWorking();
+        // The run normally ends right after its result. If it does not, the agent is waiting for
+        // background work: say so (in a replay, once the replay is through).
+        S.afterResult = !ev.isError;
+        if (!ev.isError) { if (S.replaying) S.waiting = Date.now(); else { clearTimeout(S.waitTimer); S.waitTimer = setTimeout(() => { if (S.runId === runId) showWaiting(); }, 1200); } }
         if (S.replaying) return;
         if (ev.isError && (ev.interrupted || S.stopIntent)) {
           // Stopped on purpose (Stop, Ctrl+C, Send now): a quiet line, not an error.
@@ -2876,7 +2935,7 @@ function attachRun(runId, fromHistory) {
       case 'error': if (S.stopIntent) return; thread().insertAdjacentHTML('beforeend', `<div class="errbox">${esc(ev.text)}</div>`); scrollDown(); checkModelError(ev.text); return;
       case 'end':
         es.close(); S.es = null; S.runId = null; S.replaying = false; S.live = null;
-        S.stopIntent = null;
+        S.stopIntent = null; S.waiting = null; S.afterResult = false; clearTimeout(S.waitTimer); S.bg = new Map();
         $$('#thread .pending').forEach(p => p.remove()); $$('#thread .caret').forEach(c => c.classList.remove('caret'));
         setBusy(false); closeAssistant();
         if (ev.sessionId) S.current = ev.sessionId;

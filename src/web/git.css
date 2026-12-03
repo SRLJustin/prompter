@@ -292,6 +292,9 @@ body.gitmode .gtoolbar { padding-right: 12px; } /* the pane toggles are hidden i
 #gitRepoList .grepo .gbranch { flex: 0 1 auto; min-width: min(56px, max-content); max-width: 50%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 11px; }
 #gitRepoList .grepo .gend { flex: none; position: relative; display: inline-flex; align-items: center; gap: 4px; }
 #gitRepoList .grepo .gab { visibility: visible; display: inline-flex; }
+#gitRepoList .grepo .gagents { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--accentText); font-variant-numeric: tabular-nums; }
+#gitRepoList .grepo .gagents:empty { display: none; }
+#gitRepoList .grepo .gagents .spin { width: 10px; height: 10px; }
 #gitRepoList .grepo .more { position: absolute; right: calc(100% + 2px); top: 50%; transform: translateY(-50%); width: 24px; height: 22px; display: grid; place-items: center;
   border-radius: 6px; color: var(--text2); background: var(--raised); box-shadow: -10px 0 8px -2px var(--raised); opacity: 0; pointer-events: none; transition: opacity .1s; }
 #gitRepoList .grepo .more svg { color: inherit; }
@@ -321,8 +324,9 @@ body.gitmode .gtoolbar { padding-right: 12px; } /* the pane toggles are hidden i
 .gtb-split .gtb-more:disabled { opacity: .5; }
 .gtb-split .gtb-more .chev { width: 12px; height: 12px; transform: rotate(90deg); }
 
-/* ---------- sidebar footer: comfortable mode and view switches; plan usage is a Prompting
-   thing, so the Git view leaves that space to labelled mode buttons. ---------- */
+/* ---------- sidebar footer: the mode switch is the same two icon buttons in the same corner in
+   both modes, so going to a session's repository and back is a click in one place. Plan usage
+   is a Prompting thing and is hidden in the Git view. ---------- */
 #sidefoot .viewseg button, #sidefoot .modeseg button { flex: none; width: 30px; height: 30px; padding: 0; }
 /* The usage bars share the row with two switches: they get the room that's left, never more. */
 #sidefoot .limwrap { overflow: hidden; }
@@ -332,9 +336,6 @@ body.gitmode .gtoolbar { padding-right: 12px; } /* the pane toggles are hidden i
 #sidefoot .viewseg svg, #sidefoot .modeseg svg { width: 16px; height: 16px; }
 #sidefoot .modeseg { flex: none; padding: 2px; gap: 2px; }
 body.gitmode .limwrap { display: none; }
-body.gitmode #sidefoot .modeseg { flex: 1; }
-body.gitmode #sidefoot .modeseg button { flex: 1; width: auto; gap: 7px; font-size: 12.5px; }
-body.gitmode #sidefoot .modeseg button .lbl { display: inline; }
 
 /* Repository rows: separated by a small gap, and the open repository is tinted rather than
    marked with a side bar, so a hovered row next to it never merges with it and the whole row
