@@ -21,7 +21,7 @@ jobs:
             suffix: ''
           - arch: arm64
             electron_arch: arm64
-            runner: '"ubuntu-24.04-arm"'
+            runner: ${{ vars.PROMPTER_SELFHOSTED_LINUX_ARM == '1' && vars.PROMPTER_HOSTED_RUNNERS != '1' && '["self-hosted", "linux-build-arm"]' || '"ubuntu-24.04-arm"' }}
             suffix: '-arm64'
     steps:
       - name: Checkout code
