@@ -34,7 +34,7 @@ const GIT = (() => {
   const PER_REPO_KEYS = Object.keys(perRepo());
   const repoCache = new Map();
   const G = {
-    mode: store.get('prompter.mode', 'prompt'), repos: [], favs: [], roots: [], customRoots: false, loaded: false,
+    mode: window.SPLIT ? 'prompt' : store.get('prompter.mode', 'prompt'), repos: [], favs: [], roots: [], customRoots: false, loaded: false,
     repo: store.get('prompter.git.repo', null), tab: store.get('prompter.git.tab', 'changes'), query: '',
     ...perRepo(), accounts: null, busy: null, closed: new Set(store.get('prompter.git.closed', [])),
   };
@@ -180,6 +180,8 @@ const GIT = (() => {
 
   // ================================================================ mode
   function setMode(m) {
+    // The second chat of a split view has no Git view: the window's own opens instead.
+    if (window.SPLIT) { if (m === 'git') parent.Split.git(G.repo); return; }
     G.mode = m === 'git' ? 'git' : 'prompt';
     store.set('prompter.mode', G.mode);
     document.body.classList.toggle('gitmode', G.mode === 'git');

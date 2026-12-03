@@ -55,6 +55,17 @@ an **Install** button there (see [Installing tools](#installing-tools)).
 - **Sessions sidebar**: every Claude Code session from `~/.claude/projects`,
   grouped by folder, with pinned and archived groups, search, drag to reorder,
   rename, export and delete (to a trash folder you can restore from).
+- **Split view**: two chats side by side. Drag a chat from the sidebar onto
+  the right half of the chat (or right-click it, **Open to the side**). Each
+  half has its own message box, model and running reply; the terminal,
+  browser and Git views stay the window's. Drag the divider to resize.
+  The pair is a group in the sidebar, below Active (rows L and R), named
+  **Side by side** until you rename it with the pencil on its header. You
+  can have several such groups; one is on screen at a time. Click a row to
+  show its pair, any other chat to show that chat alone. Drop a chat on a
+  row, or on a half, to replace the chat there, and drag a row out to
+  anywhere else in the list to take that chat out of its group; the
+  header's buttons swap the sides or ungroup the two chats.
 - **Model picker**: the models your account offers, favourites, effort, fast
   mode and the 1M context window, plus advanced options for every other CLI
   flag with a live command preview.

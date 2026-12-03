@@ -103,6 +103,17 @@
 </section>
 </div>
 
+<!-- Split view: a second chat next to the first (split.js). Its frame is this same page. -->
+<section id="splitPane" aria-label="Second chat">
+  <div class="sizer" id="splitSizer" role="separator" aria-orientation="vertical" aria-label="Resize the two chats" aria-valuemin="0" aria-valuemax="100" tabindex="0" title="Drag to resize, double-click for equal halves"></div>
+  <div id="splitBtns">
+    <button class="iconbtn" id="splitNew" title="New session in this half"><svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+    <button class="iconbtn" id="splitClose" title="Close the second chat"><svg class="i" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+  </div>
+</section>
+<div class="splitdrop" data-side="main" aria-hidden="true"><span>Replace the left chat</span></div>
+<div class="splitdrop" data-side="side" aria-hidden="true"><span></span></div>
+
 <!-- Right sidebar: the browser pane (desktop app only; the page itself is a native view placed
      over #browserHost) or, when no pane is open, the session details panel. -->
 <aside id="right" aria-label="Right sidebar">
@@ -145,6 +156,7 @@
 <script src="/contextmenu/actions.js"></script>
 <script src="/panes.js"></script>
 <script src="/resize.js"></script>
+<script src="/split.js"></script>
 <script src="/contextmenu/sidebar.js"></script>
 <script src="/contextmenu/thread.js"></script>
 <script src="/contextmenu/composer.js"></script>

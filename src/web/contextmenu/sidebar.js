@@ -67,7 +67,8 @@
     const termBusyHint = running ? 'Replying in chat' : '';
     return [
       { type: 'header', label: CMA.short(s.title, 40), sub: s.cwd ? tilde(s.cwd) : '' },
-      { id: 'open', label: 'Open', icon: 'open', accel: 'Enter', visible: !isCur, run: () => openSession(s.id) },
+      { id: 'open', label: 'Open', icon: 'open', accel: 'Enter', visible: !isCur, run: () => openChat(s.id) },
+      { id: 'beside', label: 'Open to the side', icon: 'open', visible: !Split.visible(), run: () => Split.create(s.id) },
       { id: 'terminal', label: 'Open in terminal', icon: 'terminal', visible: caps().terminal !== false, enabled: !running, hint: termBusyHint, run: async () => { await openSession(s.id); openTerminal(); } },
       { id: 'stop', label: 'Stop reply', icon: 'dot', visible: running, run: () => { postJSON('/api/stop/' + s.running).catch(() => {}); toast('Stopping...'); } },
       CM.sep(),
@@ -79,7 +80,7 @@
       { id: 'archive', label: s.archived ? 'Unarchive' : 'Archive', icon: 'archive', accel: 'Mod+Shift+A', run: () => setArchived([s.id], !s.archived) },
       CM.sep(),
       { id: 'fork', label: 'Fork session', icon: 'plus', visible: !!caps().fork, enabled: !s.running, hint: 'Session is busy', run: () => CMA.fork(s.id, null) },
-      { id: 'newhere', label: 'New session in this folder', icon: 'plus', visible: realFolder(s.cwd), run: () => newSession(s.cwd) },
+      { id: 'newhere', label: 'New session in this folder', icon: 'plus', visible: realFolder(s.cwd), run: () => newChat(s.cwd) },
       { id: 'openfolder', label: 'Open folder', icon: 'folder', visible: realFolder(s.cwd), run: () => postJSON(`/api/session/${s.id}/open-folder`) },
       { id: 'export', label: 'Export transcript', icon: 'file', visible: !!caps().export, submenu: [
         { id: 'md', label: 'Markdown (.md)...', run: () => CMA.exportSession(s.id, 'md') },
@@ -166,9 +167,9 @@
     return [...head,
       { id: 'showall', label: S.showAllGroups.has(key) ? 'Show fewer' : `Show all ${all.length}`, visible: more, run: () => { if (S.showAllGroups.has(key)) S.showAllGroups.delete(key); else S.showAllGroups.add(key); renderList(); } },
       CM.sep(),
-      { id: 'new', label: 'New session in this folder', icon: 'plus', visible: real, run: () => newSession(key) },
+      { id: 'new', label: 'New session in this folder', icon: 'plus', visible: real, run: () => newChat(key) },
       { id: 'shell', label: 'Open terminal here', icon: 'terminal', visible: real && !!window.Panes, run: () => Panes.dock.newShell(key) },
-      { id: 'claude', label: `Open ${PROV().cliName} in terminal here`, icon: 'terminal', visible: real && caps().terminal !== false, run: () => { newSession(key); openTerminal(); } },
+      { id: 'claude', label: `Open ${PROV().cliName} in terminal here`, icon: 'terminal', visible: real && caps().terminal !== false, run: () => { newChat(key); openTerminal(); } },
       { id: 'folder', label: 'Open folder', icon: 'folder', visible: real, run: () => CMA.openPath(key, 'default') },
       { id: 'copy', label: 'Copy folder path', icon: 'copy', visible: real, run: () => copyText(key, 'path') },
       CM.sep(), markRead,
@@ -177,6 +178,22 @@
         run: () => setArchived(all.map(s => s.id), true) },
     ];
   }
+  // A split view's pair (split.js): its group is not a folder.
+  CM.register('pair', {
+    priority: 58, match: t => t.closest('#list .splitgroup .ghead'), label: el => 'Side by side: ' + el.textContent.trim(),
+    build: ctx => {
+      const g = ctx.el.closest('.splitgroup'), key = g.dataset.pair;
+      return [
+        { type: 'header', label: CMA.short(ctx.el.textContent.trim(), 40), sub: 'Two chats side by side' },
+        { id: 'show', label: 'Show', icon: 'open', visible: !g.classList.contains('shown'), run: () => Split.show(key, 'main') },
+        { id: 'rename', label: 'Rename...', icon: 'rename', run: () => { S.renaming = '__pair:' + key; renderList(); } },
+        { id: 'swap', label: 'Swap sides', icon: 'refresh', run: () => Split.swap(key) },
+        CM.sep(),
+        { id: 'remove', label: 'Ungroup', icon: 'list', hint: 'The chats go back to their folders', run: () => Split.remove(key) },
+        { id: 'collapse', label: g.classList.contains('closed') ? 'Expand group' : 'Collapse group', run: () => ctx.el.click() },
+      ];
+    },
+  });
   CM.register('group', { priority: 55, match: t => t.closest('#list .ghead'), label: el => 'Folder: ' + el.textContent.trim(), build: ctx => groupItems(ctx.el.parentElement) });
   CM.register('showmore', {
     priority: 55, match: t => t.closest('#list .showmore[data-showall]'),
@@ -197,9 +214,9 @@
   }
   async function chooseFolder() {
     const [dir] = await window.prompter.dialog.openFolder({ defaultPath: S.cwd || CFG.newCwd || undefined });
-    if (dir) newSession(dir);
+    if (dir) newChat(dir);
   }
-  const newInFolderMenu = () => [...recentFolders().map(c => ({ id: c, label: base(c), sub: tilde(c), icon: 'folder', run: () => newSession(c) })),
+  const newInFolderMenu = () => [...recentFolders().map(c => ({ id: c, label: base(c), sub: tilde(c), icon: 'folder', run: () => newChat(c) })),
     CM.sep(), { id: 'choose', label: 'Choose folder...', icon: 'folder', electronOnly: true, run: chooseFolder }];
   const archivedOpen = () => CFG.closedGroups.includes('open:__archived');
   CM.register('sidebar', {
@@ -207,7 +224,7 @@
     match: t => t.closest('#side') && !t.closest('#sidefoot, .search, #newBtn') ? t.closest('#side') : null,
     label: 'Sidebar',
     build: () => [
-      { id: 'new', label: 'New session', icon: 'plus', accel: 'Mod+K', run: () => newSession() },
+      { id: 'new', label: 'New session', icon: 'plus', accel: 'Mod+K', run: () => newChat() },
       { id: 'newin', label: 'New session in folder', icon: 'folder', submenu: newInFolderMenu },
       CM.sep(),
       { id: 'refresh', label: 'Refresh', icon: 'refresh', run: () => loadSessions() },
@@ -294,7 +311,7 @@
     else if (k === 'ArrowUp') { e.preventDefault(); focusItem(list[Math.max(i - 1, 0)]); }
     else if (k === 'Home') { e.preventDefault(); focusItem(list[0]); }
     else if (k === 'End') { e.preventDefault(); focusItem(list[list.length - 1]); }
-    else if (k === 'Enter' && !mod) { e.preventDefault(); openSession(s.id); }
+    else if (k === 'Enter' && !mod) { e.preventDefault(); if (it.dataset.side) Split.show(it.closest('.splitgroup').dataset.pair, it.dataset.side); else openChat(s.id); }
     else if (k === 'F2') { e.preventDefault(); S.renaming = s.id; renderList(); }
     else if (k === 'Delete' && !s.running) { e.preventDefault(); if (await confirmDialog(trashConfirm([s.id]))) run(() => trash([s.id])); }
     else if (mod && e.shiftKey && k.toLowerCase() === 'p' && !s.archived && !s.pinned) run(() => setTop([s.id], !s.top));
