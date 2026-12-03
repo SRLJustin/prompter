@@ -29,6 +29,12 @@ const themes = require('../src/web/theme');
 const APP_ID = 'com.roe69.prompter';
 const ROOT = path.join(__dirname, '..');
 const SMOKE = process.argv.includes('--smoke') || process.env.PROMPTER_SMOKE === '1';
+// The smoke test must not depend on the macOS keychain. A CI runner's service user has no
+// unlocked login keychain, so Chromium's first write to it (the safe-storage key) makes macOS
+// try to show an unlock dialog and the main thread waits in SecItemAdd until the test times
+// out (seen on the x64 build after the runner VM restarted). The mock keychain keeps that key
+// in memory instead.
+if (SMOKE && process.platform === 'darwin') app.commandLine.appendSwitch('use-mock-keychain');
 const MCP_STDIO = process.argv.includes('--mcp');
 // `prompter --agent-turn`: one chat turn of the built-in agent (API providers), no window.
 const AGENT_TURN = process.argv.includes('--agent-turn');
