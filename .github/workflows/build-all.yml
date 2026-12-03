@@ -227,7 +227,7 @@ jobs:
       - name: Clear anything a previous run left (self-hosted only)
         if: ${{ matrix.selfhosted }}
         shell: pwsh
-        run: Remove-Item -Recurse -Force -ErrorAction SilentlyContinue out, staging, gha-creds-*.json
+        run: Remove-Item -Recurse -Force -ErrorAction SilentlyContinue out, staging, lan-staging, gha-creds-*.json
 
       - name: Setup Node.js
         uses: actions/setup-node@v6
@@ -316,11 +316,24 @@ jobs:
           for pkg in "$src"/*.nupkg; do cp "$pkg" "staging/squirrel-${{ matrix.arch }}-$(basename "$pkg")"; done
           ls -l staging
 
+      # Self-hosted legs hand their files to the package job over the LAN and send GitHub only a
+      # sha256 manifest (scripts/ci/lan-artifact.sh). Only when the package job is on our LAN too.
+      # If the store is unreachable the step reports handed=false and the full upload below
+      # happens exactly as it always did.
+      - name: Hand the artifact over on the LAN
+        id: lan
+        if: ${{ matrix.selfhosted && vars.LAN_ARTIFACT_URL != '' && vars.PROMPTER_SELFHOSTED_LINUX == '1' }}
+        shell: bash
+        env:
+          LAN_ARTIFACT_URL: ${{ vars.LAN_ARTIFACT_URL }}
+          LAN_ARTIFACT_TOKEN: ${{ secrets.LAN_ARTIFACT_TOKEN }}
+        run: bash scripts/ci/lan-artifact.sh put "build-${{ matrix.artifact_name }}" staging
+
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
           name: build-${{ matrix.artifact_name }}
-          path: staging/*
+          path: ${{ steps.lan.outputs.handed == 'true' && 'lan-staging/*' || 'staging/*' }}
           # Already-compressed installers: the default level-6 zip pass spends time to save nothing.
           compression-level: 0
           if-no-files-found: error
@@ -330,7 +343,7 @@ jobs:
       - name: Free the build output (self-hosted only)
         if: ${{ always() && matrix.selfhosted }}
         shell: pwsh
-        run: Remove-Item -Recurse -Force -ErrorAction SilentlyContinue out, staging, gha-creds-*.json
+        run: Remove-Item -Recurse -Force -ErrorAction SilentlyContinue out, staging, lan-staging, gha-creds-*.json
 
   build-macos:
     needs: [lint, preflight]
@@ -361,7 +374,7 @@ jobs:
 
       - name: Clear anything a previous run left (self-hosted only)
         if: ${{ matrix.selfhosted }}
-        run: rm -rf out dist staging
+        run: rm -rf out dist staging lan-staging
 
       - name: Setup Node.js
         uses: actions/setup-node@v6
@@ -428,18 +441,27 @@ jobs:
             hdiutil detach mnt >/dev/null
           done
 
+      # See the Windows leg: LAN handoff, GitHub upload as the fallback.
+      - name: Hand the artifact over on the LAN
+        id: lan
+        if: ${{ matrix.selfhosted && vars.LAN_ARTIFACT_URL != '' && vars.PROMPTER_SELFHOSTED_LINUX == '1' }}
+        env:
+          LAN_ARTIFACT_URL: ${{ vars.LAN_ARTIFACT_URL }}
+          LAN_ARTIFACT_TOKEN: ${{ secrets.LAN_ARTIFACT_TOKEN }}
+        run: bash scripts/ci/lan-artifact.sh put "build-macOS-DMG-${{ matrix.arch }}" staging
+
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
           name: build-macOS-DMG-${{ matrix.arch }}
-          path: staging/*
+          path: ${{ steps.lan.outputs.handed == 'true' && 'lan-staging/*' || 'staging/*' }}
           compression-level: 0
           if-no-files-found: error
           retention-days: 1
 
       - name: Free the build output (self-hosted only)
         if: ${{ always() && matrix.selfhosted }}
-        run: rm -rf out dist staging
+        run: rm -rf out dist staging lan-staging
 
   build-linux:
     needs: [lint, preflight]
@@ -470,7 +492,7 @@ jobs:
 
       - name: Clear anything a previous run left (self-hosted only)
         if: ${{ matrix.selfhosted }}
-        run: rm -rf dist dist-AppImage dist-deb dist-rpm staging
+        run: rm -rf dist dist-AppImage dist-deb dist-rpm staging lan-staging
 
       - name: Setup Node.js
         uses: actions/setup-node@v6
@@ -604,18 +626,27 @@ jobs:
           echo "=== Staged Linux artifacts ==="
           ls -lh staging/
 
+      # See the Windows leg: LAN handoff, GitHub upload as the fallback.
+      - name: Hand the artifact over on the LAN
+        id: lan
+        if: ${{ matrix.selfhosted && vars.LAN_ARTIFACT_URL != '' && vars.PROMPTER_SELFHOSTED_LINUX == '1' }}
+        env:
+          LAN_ARTIFACT_URL: ${{ vars.LAN_ARTIFACT_URL }}
+          LAN_ARTIFACT_TOKEN: ${{ secrets.LAN_ARTIFACT_TOKEN }}
+        run: bash scripts/ci/lan-artifact.sh put "build-linux-${{ matrix.arch }}" staging
+
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
           name: build-linux-${{ matrix.arch }}
-          path: staging/*
+          path: ${{ steps.lan.outputs.handed == 'true' && 'lan-staging/*' || 'staging/*' }}
           compression-level: 0
           if-no-files-found: error
           retention-days: 1
 
       - name: Free the build output (self-hosted only)
         if: ${{ always() && matrix.selfhosted }}
-        run: rm -rf dist dist-AppImage dist-deb dist-rpm staging
+        run: rm -rf dist dist-AppImage dist-deb dist-rpm staging lan-staging
 
   package:
     # All-or-nothing: the download links resolve one exact asset name per platform/arch, so a
@@ -627,11 +658,28 @@ jobs:
     permissions:
       contents: write
     steps:
+      # Only for scripts/ci/lan-artifact.sh; before the download, so the checkout cannot clean it.
+      - name: Checkout the CI scripts
+        if: ${{ vars.LAN_ARTIFACT_URL != '' && vars.PROMPTER_SELFHOSTED_LINUX == '1' }}
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci
+
       - name: Download all artifacts
         uses: actions/download-artifact@v7
         with:
           pattern: build-*
           path: installers
+
+      # A leg that handed its files over on the LAN sent only a manifest through GitHub: fetch the
+      # files it names and refuse any whose hash differs.
+      - name: Fetch the artifacts handed over on the LAN
+        if: ${{ vars.LAN_ARTIFACT_URL != '' && vars.PROMPTER_SELFHOSTED_LINUX == '1' }}
+        env:
+          LAN_ARTIFACT_URL: ${{ vars.LAN_ARTIFACT_URL }}
+          LAN_ARTIFACT_TOKEN: ${{ secrets.LAN_ARTIFACT_TOKEN }}
+        run: bash scripts/ci/lan-artifact.sh get installers
 
       - name: Collect all installers
         run: |
@@ -863,3 +911,11 @@ jobs:
         with:
           name: build-*
           failOnError: false
+
+      # Best effort: the store sweeps anything older than a day on its own.
+      - name: Delete this run's files from the LAN store
+        if: ${{ vars.LAN_ARTIFACT_URL != '' && vars.PROMPTER_SELFHOSTED_LINUX == '1' }}
+        env:
+          LAN_ARTIFACT_URL: ${{ vars.LAN_ARTIFACT_URL }}
+          LAN_ARTIFACT_TOKEN: ${{ secrets.LAN_ARTIFACT_TOKEN }}
+        run: curl --silent --connect-timeout 5 -u "ci:$LAN_ARTIFACT_TOKEN" -X DELETE "${LAN_ARTIFACT_URL%/}/${GITHUB_REPOSITORY##*/}-${GITHUB_RUN_ID}" > /dev/null || true
