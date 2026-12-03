@@ -66,10 +66,17 @@ the Windows x64 build, which EV-signs on our self-hosted signer:
 `PROMPTER_HOSTED_RUNNERS=1` overrides `PROMPTER_SELFHOSTED_MAC` and `PROMPTER_SELFHOSTED_LINUX_ARM`
 and puts those three back on GitHub's images.
 
-`PROMPTER_SELFHOSTED_MAC` is left unset: the Mac mini's runners are background services of a
-non-admin user with no display, so `build-all.yml`'s packaged-app smoke test fails there on
-`browser_screenshot` ("Current display surface not available for capture") while every other
-check passes. `build-dmg.yml`, which has no smoke test, builds both DMGs on them.
+`PROMPTER_SELFHOSTED_MAC=1` moves both macOS legs to the Mac mini. Its runners are background
+services of a non-admin user with no window server, so the packaged-app smoke test cannot take a
+screenshot there ("Current display surface not available for capture"). Running the app in the
+VM's logged-in session instead does not work either: the app blocks on a modal Keychain dialog
+for the runner user, and macOS adds screen-recording prompts. So on those legs only,
+`build-all.yml` sets `PROMPTER_SMOKE_NO_DISPLAY=1` and `scripts/smoke-packaged.js` lets the two
+screenshot checks (`browser_screenshot`, `app_screenshot`) fail with exactly that display error.
+Every other check still runs and must pass (the screenshot failure no longer aborts the MCP
+sequence, so the terminal, notify, `app_state`, `app_dom` and stdio-bridge checks are covered).
+Any other screenshot error still fails. Screenshots stay fully tested on GitHub's macOS images
+and on Linux (xvfb) and Windows. `build-dmg.yml`, which has no smoke test, also builds on them.
 
 **Self-hosted runners and a public repository.** No workflow has a `pull_request` or
 `pull_request_target` trigger, so a fork's pull request runs nothing here. `build-all.yml` starts

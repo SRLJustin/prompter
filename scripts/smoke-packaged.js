@@ -7,7 +7,7 @@
 // `prompter --mcp` stdio bridge process. Used by CI on every platform after packaging.
 //
 // Usage: node scripts/smoke-packaged.js <path to the app executable>
-// On Linux CI run it under xvfb-run. Uses a throwaway profile (the app's smoke mode does that).
+// On Linux CI run it under xvfb-run. PROMPTER_SMOKE_NO_DISPLAY=1: see noDisplay below. Uses a throwaway profile (the app's smoke mode does that).
 
 const { spawn } = require('child_process');
 
@@ -31,6 +31,12 @@ child.on('close', code => {
   const r = JSON.parse(m[1]);
   const ui = r.ui || {};
   const mcp = ui.mcp || {};
+  // PROMPTER_SMOKE_NO_DISPLAY=1 (the self-hosted macOS runners: a LaunchDaemon session has no
+  // window server) lets a screenshot fail, but only with Chromium's own "no display" error. Any
+  // other screenshot failure, and every other check, still fails the run.
+  const noDisplay = process.env.PROMPTER_SMOKE_NO_DISPLAY === '1';
+  const shotOk = t => !!t && (t.screenshot === true || (noDisplay && /display surface not available/i.test(String(t.screenshotError))));
+  if (noDisplay && mcp.browser && !mcp.browser.screenshot) console.log('[smoke] note: no display, screenshot checks accept the display error (' + mcp.browser.screenshotError + ')');
   const checks = {
     'UI loaded from app://': ui.title === 'Prompter' && /^app:\/\/prompter\//.test(String(ui.url)),
     'desktop bridge': ui.bridge === true,
@@ -40,13 +46,14 @@ child.on('close', code => {
     'pty backend is node-pty': !!ui.app && ui.app.backend === 'node-pty',
     'terminal printed output': !!ui.terminal && ui.terminal.text === true,
     'browser pane opened': !!ui.browser && ui.browser.open === true && ui.browser.tabs.length > 0,
-    'MCP over the socket': mcp.tools > 20 && !!mcp.browser && mcp.browser.readOk === true && mcp.browser.screenshot === true && !!mcp.terminal && mcp.terminal.ranOk === true,
-    'MCP app_* tools': !!mcp.app && mcp.app.title === 'Prompter' && mcp.app.dom === true && mcp.app.screenshot === true,
+    'MCP over the socket': mcp.tools > 20 && !!mcp.browser && mcp.browser.readOk === true && shotOk(mcp.browser) && !!mcp.terminal && mcp.terminal.ranOk === true,
+    'MCP app_* tools': !!mcp.app && mcp.app.title === 'Prompter' && mcp.app.dom === true && shotOk(mcp.app),
     'prompter --mcp bridge': !!ui.mcpStdio && ui.mcpStdio.tools === mcp.tools && !ui.mcpStdio.error,
     'no page errors': Array.isArray(r.errors) && r.errors.length === 0,
   };
   let failed = 0;
   for (const [name, ok] of Object.entries(checks)) { console.log(`[smoke] ${ok ? 'ok  ' : 'FAIL'} ${name}`); if (!ok) failed++; }
+  if (noDisplay && !(mcp.browser && mcp.browser.screenshotError)) console.log('[smoke] note: PROMPTER_SMOKE_NO_DISPLAY is set but screenshots worked, so they were fully checked');
   if (r.errors && r.errors.length) console.log(`[smoke] errors: ${JSON.stringify(r.errors)}`);
   process.exit(failed ? 1 : 0);
 });

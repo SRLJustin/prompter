@@ -673,7 +673,10 @@ async function smokeMcp({ socket, token, pageUrl, cwd }) {
     const tools = (await c.rpc('tools/list')).result.tools.length;
     const opened = JSON.parse((await c.call('browser_open', { url: pageUrl }))[0].text);
     const read = (await c.call('browser_read', { tabId: opened.tabId }))[0].text;
-    const shot = (await c.call('browser_screenshot', { tabId: opened.tabId }))[0];
+    // A screenshot needs a display. On a headless runner it fails with a clear error: record it
+    // and carry on, so the checks after it still run (smoke-packaged.js decides if that is ok).
+    const shotOf = (name, args) => c.call(name, args).then(r => r[0], e => ({ type: 'error', error: (e && e.message) || String(e) }));
+    const shot = await shotOf('browser_screenshot', { tabId: opened.tabId });
     const term = JSON.parse((await c.call('terminal_open', { cwd }))[0].text);
     await new Promise(r => setTimeout(r, 1000)); // let the shell print its prompt
     const ran = (await c.call('terminal_run', { id: term.id, command: 'echo prompter-mcp-$((40+2))', waitMs: 3000 }))[0].text;
@@ -681,13 +684,13 @@ async function smokeMcp({ socket, token, pageUrl, cwd }) {
     const notified = (await c.call('notify', { title: 'Smoke test', body: 'MCP notify works' }))[0].text;
     const state = JSON.parse((await c.call('app_state'))[0].text);
     const dom = (await c.call('app_dom', { selector: '#side', maxChars: 4000 }))[0].text;
-    const appShot = (await c.call('app_screenshot', { maxWidth: 800 }))[0];
+    const appShot = await shotOf('app_screenshot', { maxWidth: 800 });
     return {
       protocolVersion: init.result.protocolVersion, tools,
-      browser: { tabId: opened.tabId, title: opened.title, readOk: /\n\nok\s*$/.test(read), screenshot: shot.type === 'image' && shot.data.length > 100 },
+      browser: { tabId: opened.tabId, title: opened.title, readOk: /\n\nok\s*$/.test(read), screenshot: shot.type === 'image' && shot.data.length > 100, screenshotError: shot.error },
       terminal: { ranOk: /prompter-mcp-42/.test(ran), readOk: /prompter-mcp-42/.test(tail) },
       notify: notified,
-      app: { title: state.ui && state.ui.title, view: state.ui && state.ui.view, dom: /#newBtn/.test(dom), screenshot: appShot.type === 'image' && appShot.data.length > 100 },
+      app: { title: state.ui && state.ui.title, view: state.ui && state.ui.view, dom: /#newBtn/.test(dom), screenshot: appShot.type === 'image' && appShot.data.length > 100, screenshotError: appShot.error },
     };
   } finally { c.close(); }
 }

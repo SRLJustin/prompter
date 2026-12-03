@@ -341,8 +341,8 @@ jobs:
         include:
           # GitHub's images by default. With PROMPTER_SELFHOSTED_MAC=1 both legs build on our Apple
           # silicon Mac mini (two `mac-arm-build` runners registered to this repository, so they
-          # run side by side, x64 under Rosetta 2). Left unset today: those runners have no
-          # display, so the smoke test's browser_screenshot fails there (docs/BUILDING.md).
+          # run side by side, x64 under Rosetta 2). They have no display, so the smoke test's two
+          # screenshot checks accept the "no display" error there (see the smoke step).
           # node-pty ships per-arch darwin prebuilds, so nothing is compiled for either.
           - arch: x64
             runner: ${{ vars.PROMPTER_SELFHOSTED_MAC == '1' && vars.PROMPTER_HOSTED_RUNNERS != '1' && '["self-hosted", "mac-arm-build"]' || '"macos-15-intel"' }}
@@ -395,8 +395,14 @@ jobs:
       - name: Verify package contents
         run: node scripts/verify-package.js out --platform darwin --arch ${{ matrix.arch }}
 
+      # The self-hosted Mac mini runners are LaunchDaemons with no window server, so a screenshot
+      # cannot be taken there (macOS blocks a GUI session for them on a Keychain dialog). On those
+      # legs only, the two screenshot checks accept Chromium's "no display" error; everything else
+      # in the smoke test is checked as everywhere. GitHub's macOS images do take screenshots.
       - name: Smoke-test the packaged app
         continue-on-error: ${{ vars.PROMPTER_SMOKE_OPTIONAL == '1' }}
+        env:
+          PROMPTER_SMOKE_NO_DISPLAY: ${{ vars.PROMPTER_SELFHOSTED_MAC == '1' && vars.PROMPTER_HOSTED_RUNNERS != '1' && '1' || '' }}
         run: node scripts/smoke-packaged.js "out/Prompter-darwin-${{ matrix.arch }}/Prompter.app/Contents/MacOS/Prompter"
 
       - name: Stage artifacts
