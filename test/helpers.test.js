@@ -89,6 +89,16 @@ test('parseApplyPatch: files, kinds, moves and hunks of a Codex patch', () => {
   assert.deepStrictEqual(H.parseApplyPatch('not a patch'), []);
 });
 
+test('ghRun: the workflow run a command watches', () => {
+  assert.deepStrictEqual(H.ghRun('gh run watch 19283746501 --exit-status'), { id: '19283746501', slug: null });
+  assert.deepStrictEqual(H.ghRun('sleep 30 && gh run view -R roe/app --json status 19283746501'), { id: '19283746501', slug: 'roe/app' });
+  assert.deepStrictEqual(H.ghRun('gh run watch --interval 30000 "$RUN"; echo done'), { id: null, slug: null });
+  assert.deepStrictEqual(H.ghRun('gh run view --job 55555555555'), { id: null, slug: null });
+  assert.deepStrictEqual(H.ghRun('curl -s https://github.com/roe/app/actions/runs/123456789/job/5'), { id: '123456789', slug: 'roe/app' });
+  assert.strictEqual(H.ghRun('gh run list -L 5'), null);
+  assert.strictEqual(H.ghRun('npm test'), null);
+});
+
 test('sleepSeconds: the time a command spends waiting, when the text says it', () => {
   assert.strictEqual(H.sleepSeconds("sleep 580; timeout 60 ssh -o BatchMode=yes mac-arm 'date'"), 580);
   assert.strictEqual(H.sleepSeconds('sleep 30 && gh run view 1'), 30);

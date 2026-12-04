@@ -666,6 +666,28 @@ function createGitService({ dataDir, sessionFolders = () => [] }) {
     const r = JSON.parse((await gh(repo, ['run', 'view', runId(id), '--json', RUN_FIELDS + ',jobs'], { timeout: 30000 })).stdout);
     return { run: P.normalizeRun(r), jobs: P.normalizeJobs(r.jobs) };
   }
+  /**
+   * The workflow run a command in a session's folder waits for (the chat's status line): the one
+   * with this id, or without an id the newest one still going (else the newest). The folder is a
+   * repository of the Git view or inside one, unless `slug` (owner/name) names the repository.
+   */
+  async function sessionRun(cwd, { id = null, slug = null } = {}) {
+    if (slug != null && !/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(slug)) throw bad('bad repository');
+    if (typeof cwd !== 'string' || !path.isAbsolute(cwd) || cwd.length > 4096) throw bad('cwd must be an absolute path');
+    const at = real(cwd) || cwd;
+    const repo = [...repos().keys()].filter(r => at === r || at.startsWith(r + path.sep)).sort((a, b) => b.length - a.length)[0] || null;
+    if (!repo && !slug) throw bad('no GitHub repository for this folder');
+    const R = slug ? ['-R', slug] : [];
+    let guessed = false;
+    if (id == null) {
+      const list = JSON.parse((await gh(repo, ['run', 'list', '-L', '10', '--json', 'databaseId,status', ...R], { timeout: 30000 })).stdout || '[]');
+      const pick = list.find(r => r.status !== 'completed') || list[0];
+      if (!pick) throw bad('no workflow runs');
+      id = pick.databaseId; guessed = true;
+    }
+    const r = JSON.parse((await gh(repo, ['run', 'view', runId(id), '--json', RUN_FIELDS + ',jobs', ...R], { timeout: 30000 })).stdout);
+    return { run: P.normalizeRun(r), jobs: P.normalizeJobs(r.jobs), guessed };
+  }
   async function jobLog(repoPath, jobId, { failed = false, tail = 3000 } = {}) {
     const repo = known(repoPath);
     const big = { timeout: 60000, maxBuffer: 32 * 1024 * 1024 };
@@ -787,7 +809,7 @@ function createGitService({ dataDir, sessionFolders = () => [] }) {
     branches, checkout, createBranch, deleteBranch, merge,
     fetch: fetchRepo, pull, push, lastFetched,
     identity, setIdentity, accounts, switchAccount, emails, avatar,
-    runs, runDetail, jobLog, rerun, cancelRun, prs, checkoutPr, remoteOwners, remoteRepos, clone,
+    runs, runDetail, sessionRun, jobLog, rerun, cancelRun, prs, checkoutPr, remoteOwners, remoteRepos, clone,
     _state: () => state,
   };
 }

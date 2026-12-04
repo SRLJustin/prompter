@@ -268,7 +268,8 @@ function isUnread(s) {
   if (s.id === S.current || s.id === splitId()) return false;
   if (CFG.unread.includes(s.id)) return true;
   const seen = CFG.lastSeen[s.id];
-  return !!seen && s.mtime > seen + 3000;
+  // What a compaction wrote is not a new message (s.quiet, from the session list).
+  return !!seen && (s.quiet ? s.quiet.from : s.mtime) > seen + 3000;
 }
 function markSeen(id) {
   if (!id) return;
@@ -2251,7 +2252,7 @@ function trackBackground(ev) {
   if (ev.type === 'assistant' && Array.isArray(c)) {
     for (const b of c) if (b.type === 'tool_use' && b.input && b.input.run_in_background === true) {
       const label = String(b.input.description || toolInfo(b.name, b.input).arg || b.name || 'background task').split('\n')[0].slice(0, 120);
-      S.bg.set(b.id, { label, at: ev.ts ? Date.parse(ev.ts) || Date.now() : Date.now(), secs: typeof b.input.command === 'string' ? PWait.sleepSeconds(b.input.command) : 0 });
+      S.bg.set(b.id, { label, at: ev.ts ? Date.parse(ev.ts) || Date.now() : Date.now(), secs: typeof b.input.command === 'string' ? PWait.sleepSeconds(b.input.command) : 0, run: typeof b.input.command === 'string' ? PWait.ghRun(b.input.command) : null });
     }
   } else if (ev.type === 'user') {
     const text = typeof c === 'string' ? c : Array.isArray(c) ? c.map(b => (b.type === 'text' ? b.text : '')).join('\n') : '';
@@ -2274,7 +2275,7 @@ function showWaiting() {
   S.waiting = S.waiting || Date.now();
   hideWorking();
   const w = document.createElement('div'); w.className = 'working waiting'; w.id = 'working';
-  w.innerHTML = `${icon('clock')}<span id="workText"></span><small>The reply continues by itself when it finishes. Stop ends the wait.</small>`;
+  w.innerHTML = `${icon('clock')}<span id="workText"></span><span id="workRuns"></span><small>The reply continues by itself when it finishes. Stop ends the wait.</small>`;
   thread().appendChild(w); renderWork(); scrollDown();
 }
 // Something arrived after the wait (the background task reported back): a normal reply again.
@@ -2283,6 +2284,60 @@ function endWaiting(ev) {
   S.afterResult = false; S.waiting = null; clearTimeout(S.waitTimer);
   S.startedAt = ev?.at || (S.replaying && S.lastAt) || Date.now(); S.phased = true; S.work = 'Thinking'; resetTokens(); showWorking();
 }
+// ---------- the GitHub run a wait is for ----------
+// A background command or a wake-up that watches a workflow run (`gh run watch ...`, PWait.ghRun)
+// gets a chip beside it: the run's state and name. A click opens the run on GitHub, the pointer on
+// it lists the jobs. Asked from /api/git/session-run, again every 15 s while the run goes on.
+// S.ghRuns: key -> { cwd, slug, id, d: { run, jobs, guessed }, at, busy }.
+S.ghRuns = new Map();
+const RUN_IC = { success: ['okcircle', 'gs-ok'], failure: ['xcircle', 'gs-err'], cancelled: ['skip', 'gs-dim'], skipped: ['skip', 'gs-dim'], running: ['sync', 'gs-run'], queued: ['clock', 'gs-warn'], neutral: ['dot', 'gs-dim'] };
+const runIcon = s => { const [ic, cls] = RUN_IC[s] || RUN_IC.neutral; return `<span class="gstate ${cls}">${icon(ic)}</span>`; };
+const runActive = r => r.state === 'running' || r.state === 'queued';
+function runChip(ref) {
+  if (!ref || !S.cwd) return '';
+  const key = `${S.cwd}|${ref.slug || ''}|${ref.id || ''}`;
+  let e = S.ghRuns.get(key);
+  if (!e) { if (S.ghRuns.size > 50) S.ghRuns.clear(); S.ghRuns.set(key, e = { cwd: S.cwd, slug: ref.slug, id: ref.id, d: null, at: 0, busy: false }); }
+  if (!e.busy && Date.now() - e.at > 15000 && (!e.d || runActive(e.d.run)) && !document.hidden) loadRunChip(key, e);
+  const r = e.d?.run; if (!r || !r.url) return '';
+  return `<button type="button" class="runchip" data-ghrun="${esc(key)}">${runIcon(r.state)}<span>${esc(r.workflow || r.title || 'Workflow run')}${r.number ? ` #${r.number}` : ''}</span>${icon('open')}</button>`;
+}
+async function loadRunChip(key, e) {
+  e.busy = true; e.at = Date.now();
+  try {
+    const q = Object.entries({ cwd: e.cwd, id: e.id, slug: e.slug }).filter(([, v]) => v).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
+    e.d = await getJSON('/api/git/session-run?' + q);
+    e.id = e.d.run.id || e.id; // a run found by "the newest" stays the one shown
+  } catch { /* no gh, not signed in, no such run: no chip */ }
+  e.busy = false;
+  if (S.replaying) return;
+  renderWork(); if (S.wakes.length) renderWakes();
+  if (runPop.dataset.key === key && runPop.classList.contains('on')) fillRunPop(key);
+}
+const runPop = document.createElement('div'); runPop.id = 'runPop'; document.body.appendChild(runPop);
+function fillRunPop(key) {
+  const d = S.ghRuns.get(key)?.d; if (!d) return false;
+  const r = d.run, ms = v => PWait.duration(v / 1000);
+  runPop.innerHTML = `<b>${runIcon(r.state)}<span>${esc(r.title || r.workflow)}</span></b>
+    <small>${esc([r.workflow + (r.number ? ` #${r.number}` : ''), r.branch, r.event, r.conclusion || r.status.replace(/_/g, ' '), r.duration != null ? ms(r.duration) : ''].filter(Boolean).join(` ${GL.dot} `))}</small>
+    ${d.jobs.map(j => { const step = j.state === 'running' && j.steps.find(x => x.state === 'running'); return `<div class="rj">${runIcon(j.state)}<span>${esc(j.name)}${step ? `<i>${esc(step.name)}</i>` : ''}</span><em>${j.duration != null ? ms(j.duration) : ''}</em></div>`; }).join('')}
+    <small>${d.guessed ? `The newest run in this repository ${GL.dot} ` : ''}Click to open on GitHub</small>`;
+  return true;
+}
+document.addEventListener('mouseover', e => {
+  const c = e.target.closest?.('[data-ghrun]');
+  if (!c || !fillRunPop(c.dataset.ghrun)) { runPop.classList.remove('on'); return; }
+  runPop.dataset.key = c.dataset.ghrun; runPop.classList.add('on');
+  const r = c.getBoundingClientRect(), w = runPop.offsetWidth, h = runPop.offsetHeight, pad = 8;
+  runPop.style.left = Math.round(Math.max(pad, Math.min(r.left, innerWidth - w - pad))) + 'px';
+  runPop.style.top = Math.round(Math.max(pad, Math.min(r.top - h - 6 < pad ? r.bottom + 6 : r.top - h - 6, innerHeight - h - pad))) + 'px';
+});
+document.addEventListener('mouseleave', () => runPop.classList.remove('on'));
+document.addEventListener('click', e => {
+  const c = e.target.closest?.('[data-ghrun]'); if (!c) return;
+  const url = S.ghRuns.get(c.dataset.ghrun)?.d?.run.url;
+  if (url) CMA.openUrl(url, { external: true });
+});
 // ---------- running agents ----------
 // The subagents (and other tasks the CLI reports) running in this session, above the message
 // box: what each was asked, what it is doing now, its tool uses, tokens and time. The status line
@@ -2456,7 +2511,7 @@ function renderWork() {
   if (S.tasks.size) renderTasks();
   const t = $('#workText'); if (!t) return;
   $('#working').hidden = workIsAgents();
-  if (S.waiting && $('#working')?.classList.contains('waiting')) { t.textContent = waitingText(); t.title = [...S.bg.values()].map(x => x.label).join('\n'); return; }
+  if (S.waiting && $('#working')?.classList.contains('waiting')) { t.textContent = waitingText(); t.title = [...S.bg.values()].map(x => x.label).join('\n'); const box = $('#workRuns'), h = [...new Set([...S.bg.values()].map(x => runChip(x.run)))].join(''); if (box && box._h !== h) { box._h = h; box.innerHTML = h; } return; }
   const secs = S.startedAt ? Math.round((Date.now() - S.startedAt) / 1000) : 0;
   const left = sleepLeft();
   const w = left ? `Waiting (${PWait.duration(left)} left)` : !S.work || S.work === 'Thinking' ? (S.verb || 'Thinking') : S.work;
@@ -3934,7 +3989,7 @@ function renderWakes() {
   const now = Date.now();
   row.innerHTML = S.wakes.map(w => {
     const detail = w.kind === 'timer' ? `wakes at ${clockTime(w.due)} ${GL.dot} in ${span(w.due - now)}` : `running for ${span(now - w.startedAt)} ${GL.dot} gives up at ${clockTime(w.timeoutAt)}`;
-    return `<div class="witem" data-w="${esc(w.id)}">${w.kind === 'timer' ? icon('clock', 'i wic') : spinHtml()}<span class="wt"><b>Waiting:</b> ${esc(w.reason)}</span><span class="wd" title="${esc(w.kind === 'command' ? w.command : '')}">${w.kind === 'command' ? `<code>${esc(w.command.split('\n')[0].slice(0, 60))}</code> ${GL.dot} ` : ''}${esc(detail)}</span><button class="qb" data-wcancel="1" title="Cancel: the session is not woken for this">${icon('x')}</button></div>`;
+    return `<div class="witem" data-w="${esc(w.id)}">${w.kind === 'timer' ? icon('clock', 'i wic') : spinHtml()}<span class="wt"><b>Waiting:</b> ${esc(w.reason)}</span><span class="wd" title="${esc(w.kind === 'command' ? w.command : '')}">${w.kind === 'command' ? `<code>${esc(w.command.split('\n')[0].slice(0, 60))}</code> ${GL.dot} ` : ''}${esc(detail)}</span>${w.kind === 'command' ? runChip(PWait.ghRun(w.command)) : ''}<button class="qb" data-wcancel="1" title="Cancel: the session is not woken for this">${icon('x')}</button></div>`;
   }).join('');
 }
 async function loadWakes() {

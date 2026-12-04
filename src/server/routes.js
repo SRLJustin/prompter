@@ -117,6 +117,7 @@ function createRouter(ctx) {
     if (g.attach) g.attach(runId);
     rememberOpts(runId, body);
     autoCompact.turnStarted(runId, provider, body, auto);
+    if (body.sessionId && (auto || /^\/compact\b/.test(String(body.text || '').trim()))) quietStart.set(runId, sessMtime(provider, body.sessionId));
     turnStart.set(runId, { at: Date.now(), providerId: provider.id });
     return { runId, args: spec.displayArgs, provider: provider.id };
   }
@@ -162,6 +163,26 @@ function createRouter(ctx) {
     const run = () => sweepLocal().then(sweepOther);
     setTimeout(run, 20e3).unref();
     setInterval(run, 3600e3).unref();
+  }
+  // A compaction (automatic, or a /compact typed) writes to the transcript without saying anything
+  // new: the session list reports what it wrote as `quiet` { from, to } (the session's time before
+  // and after), so the window does not mark the chat as having a new message. Kept in the settings
+  // file, so a restart does not turn every compacted chat unread.
+  const quietStart = new Map(); // runId -> the session's time when its compaction started
+  const sessMtime = (p, sid) => { try { const h = p.findSession(sid); return (h && p.sessionMeta(h).mtime) || 0; } catch { return 0; } };
+  function quietEnd(ev) {
+    const from = quietStart.get(ev.runId);
+    quietStart.delete(ev.runId);
+    if (!from || !ev.sessionId) return;
+    const p = sessionProv(ev.sessionId), to = p ? sessMtime(p, ev.sessionId) : 0;
+    if (!to) return;
+    const q = store.state.quiet = store.state.quiet && typeof store.state.quiet === 'object' ? store.state.quiet : {};
+    const prev = q[ev.sessionId];
+    // One right after another (nothing else written in between) hides both.
+    q[ev.sessionId] = [prev && from <= prev[1] + 3000 ? prev[0] : from, to];
+    const keys = Object.keys(q);
+    if (keys.length > 300) for (const k of keys.sort((a, b) => q[a][1] - q[b][1]).slice(0, keys.length - 300)) delete q[k];
+    store.save();
   }
   // Idle sessions are compacted shortly before their prompt cache expires (./autocompact.js).
   // The window follows the turn the way it follows a wake-up's.
@@ -209,7 +230,7 @@ function createRouter(ctx) {
   const queue = createQueue({ startTurn: body => startTurn(turnProvider(body), body), file: dataDir ? path.join(dataDir, 'queue.json') : null });
   if (typeof runs.onIdle === 'function') runs.onIdle(ev => { sendWhileWaiting(ev.sessionId); });
   if (typeof runs.onEnd === 'function') {
-    runs.onEnd(ev => { if (ev.sessionId) ownEnd.set(ev.sessionId, Date.now()); try { requeueUnsent(ev); } catch {} autoCompact.turnEnded(ev); try { countTurn(ev); } catch {} if (mcp && mcp.revokeTurn) mcp.revokeTurn(ev.runId); return ev.stopped ? null : queue.drain(ev.sessionId); });
+    runs.onEnd(ev => { if (ev.sessionId) ownEnd.set(ev.sessionId, Date.now()); try { requeueUnsent(ev); } catch {} autoCompact.turnEnded(ev); try { quietEnd(ev); } catch {} try { countTurn(ev); } catch {} if (mcp && mcp.revokeTurn) mcp.revokeTurn(ev.runId); return ev.stopped ? null : queue.drain(ev.sessionId); });
     // Turns left running (or finished) while Prompter was closed, then queues that can go on.
     if (typeof runs.recover === 'function') setImmediate(() => { let found = []; try { found = runs.recover() || []; } catch {} if (mcp && mcp.keepTurns) mcp.keepTurns(found); queue.resumeIdle(sid => !activeBySession.has(sid)); });
   }
@@ -751,8 +772,8 @@ function createRouter(ctx) {
       }
       if (enabledList().length > 1) list = list.sort((a, b) => (b.mtime || 0) - (a.mtime || 0)).slice(0, limit);
       // Favourites stay until you remove them (they used to expire as "pins").
-      const pins = new Set(store.state.pins), tops = new Set(store.state.tops), arch = new Set(store.state.archived);
-      for (const s of list) { s.running = activeBySession.get(s.id) || null; s.asking = !!(s.running && runs.asking && runs.asking(s.running)); s.queued = queue.list(s.id).length; s.waiting = wakes.count(s.id); s.pinned = pins.has(s.id); if (s.pinned) s.pinnedAt = store.state.pinnedAt[s.id] || null; s.top = tops.has(s.id); if (s.top) s.topAt = store.state.topAt[s.id] || null; s.archived = arch.has(s.id); }
+      const quiet = store.state.quiet || {}, pins = new Set(store.state.pins), tops = new Set(store.state.tops), arch = new Set(store.state.archived);
+      for (const s of list) { s.running = activeBySession.get(s.id) || null; s.asking = !!(s.running && runs.asking && runs.asking(s.running)); s.queued = queue.list(s.id).length; s.waiting = wakes.count(s.id); s.pinned = pins.has(s.id); if (s.pinned) s.pinnedAt = store.state.pinnedAt[s.id] || null; s.top = tops.has(s.id); if (s.top) s.topAt = store.state.topAt[s.id] || null; s.archived = arch.has(s.id); const qt = quiet[s.id]; if (Array.isArray(qt) && s.mtime <= qt[1] + 3000) s.quiet = { from: qt[0], to: qt[1] }; }
       for (const s of list) { const par = parentOfSession(s.id, s.running); if (par) s.parent = par; s.external = !s.running && !!shellAgents.running(s.id); }
       return json(res, 200, list);
     }

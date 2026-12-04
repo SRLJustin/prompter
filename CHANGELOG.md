@@ -4,6 +4,16 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.10]
+
+### Added
+
+- **The workflow run a chat waits for.** When the agent waits for a GitHub Actions run (a background `gh run watch`, or a wake-up on one), the waiting line shows the run with its state. Click it to open the run on GitHub; hold the pointer on it for its jobs, the step each is at and how long they took.
+
+### Fixed
+
+- A chat that was compacted (by itself before its cache expires, or with `/compact`) is no longer marked as having a new message.
+
 ## [0.1.9]
 
 ### Added
@@ -267,7 +277,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.9...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.10...HEAD
+[0.1.10]: https://github.com/roe69/prompter/compare/v0.1.9...v0.1.10
 [0.1.9]: https://github.com/roe69/prompter/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/roe69/prompter/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/roe69/prompter/compare/v0.1.6...v0.1.7

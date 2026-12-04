@@ -168,6 +168,23 @@ const PWait = (() => {
     secs = Math.max(0, Math.round(secs));
     return secs < 60 ? `${secs}s` : secs < 3600 ? `${Math.floor(secs / 60)}m ${secs % 60}s` : `${Math.floor(secs / 3600)}h ${Math.floor((secs % 3600) / 60)}m`;
   }
-  return { sleepSeconds, duration };
+  /**
+   * The GitHub Actions run a command watches or reads (`gh run watch`, `gh run view`, a run's URL):
+   * { id, slug }, each null when the text does not say it (an id from a variable, the folder's own
+   * repository). null for a command that is not about a run.
+   */
+  function ghRun(command) {
+    const cmd = String(command || '');
+    const url = cmd.match(/github\.com\/([\w.-]+\/[\w.-]+)\/actions\/runs\/(\d+)/);
+    if (url) return { id: url[2], slug: url[1] };
+    const m = cmd.match(/\bgh\s+run\s+(?:watch|view)\b([^\n;&|]*)/);
+    if (!m) return null;
+    const slug = (m[1].match(/(?:-R|--repo)[ =]+["']?([\w.-]+\/[\w.-]+)/) || cmd.match(/\bGH_REPO=["']?([\w.-]+\/[\w.-]+)/) || [])[1] || null;
+    // Numbers that belong to a flag are not the run.
+    const rest = m[1].replace(/(?:--job|--interval|--attempt|-i|-a|-j)[ =]+\S+/g, ' ');
+    const id = (rest.match(/(?:^|\s)["']?(\d{5,20})["']?(?=\s|$)/) || [])[1] || null;
+    return { id, slug };
+  }
+  return { sleepSeconds, duration, ghRun };
 })();
 if (typeof module !== 'undefined') module.exports = Object.assign(PLogic, PDiff, PWait);
