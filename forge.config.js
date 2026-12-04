@@ -154,6 +154,8 @@ module.exports = {
       const pristine = path.join(vendor, 'Squirrel.pristine.exe');
       if (!fs.existsSync(pristine)) fs.copyFileSync(squirrel, pristine);
       fs.copyFileSync(pristine, squirrel);
+      // A workspace from before this hook holds a signed "pristine" copy.
+      require('./scripts/codesign/strip-signature')(squirrel);
       require('child_process').execFileSync(path.join(vendor, 'rcedit.exe'), [squirrel, '--set-icon', SETUP_ICON]);
       for (const dir of outputPaths) {
         const files = [...sign.filesToSign(dir), squirrel];
