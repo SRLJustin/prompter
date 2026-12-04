@@ -67,6 +67,8 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
   // Queued messages use it to start the session's next turn; the 'end' event carries that run as
   // `next` so a UI watching the session can follow it (src/server/queue.js).
   let endHook = null;
+  // Called when a reply has ended and its turn only waits for background work: ({ runId, sessionId }).
+  let idleHook = null;
   const dir = dataDir ? path.join(dataDir, 'runs') : null;
   const files = runId => ({ meta: path.join(dir, `${runId}.json`), input: path.join(dir, `${runId}.in`), out: path.join(dir, `${runId}.out`), err: path.join(dir, `${runId}.err`), fifo: path.join(dir, `${runId}.fifo`) });
 
@@ -139,7 +141,12 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
     settleLive(run);
   }
   // Not while a recovered run's output is read again from the start: only its last state counts.
-  function settleLive(run) { const L = run.live; if (L && !L.closed && !run.replaying && L.idle && !L.pending.length && !L.bg) closeLive(run); }
+  function settleLive(run) {
+    const L = run.live; if (!L || L.closed || run.replaying || !L.idle || L.pending.length) return;
+    if (!L.bg) return closeLive(run);
+    // Only background work goes on: the session's agent is free, a queued message can go in.
+    if (idleHook && run.sessionId) { try { idleHook({ runId: run.id, sessionId: run.sessionId }); } catch {} }
+  }
   function closeLive(run) {
     const L = run.live; if (!L || L.closed) return;
     L.closed = true;
@@ -175,9 +182,12 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
   /** Whether a message sent into this run is still waiting to be taken up. */
   function unsent(runId, text) { const run = runs.get(runId); return !!(run && !run.done && run.live && run.live.pending.includes(String(text))); }
   function canPush(runId) { const run = runs.get(runId); return !!(run && !run.done && !run.stopped && run.live && !run.live.closed); }
+  /** Whether the run's reply has ended and it only waits for its background tasks. */
+  function waiting(runId) { const L = canPush(runId) && runs.get(runId).live; return !!(L && L.idle && !L.pending.length && L.bg > 0); }
   /**
-   * Send a message into a running turn. `now`: taken up at once (what the agent is writing is cut
-   * short); otherwise at the agent's next step. False when the run cannot take it.
+   * Send a message into a running turn. `now`: what the agent is writing is cut short; otherwise
+   * it is taken up at the agent's next step. Either way a tool call in progress ends first, and
+   * a reply that only waits for background work takes it at once. False when the run cannot take it.
    */
   function push(runId, text, now) {
     if (!canPush(runId)) return false;
@@ -469,7 +479,7 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
 
   /** The session a run belongs to, once known. */
   const sessionOf = runId => { const r = runs.get(runId); return (r && r.sessionId) || null; };
-  return { sessionOf, start, attach, stop, stopAll, canPush, push, unsent,
+  return { sessionOf, start, attach, stop, stopAll, canPush, push, unsent, waiting, onIdle: fn => { idleHook = fn; },
     /** The turns running now: [{ runId, pid, sessionId }]. */
     active: () => [...runs.values()].filter(r => !r.done && r.pid).map(r => ({ runId: r.id, pid: r.pid, sessionId: r.sessionId || null })), detachAll, recover, forSession, resumeAfterStop, wait, ask, answer, hold, setMode, asking, onEnd: fn => { endHook = fn; }, commands: () => lastCommands };
 }

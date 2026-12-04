@@ -102,3 +102,70 @@ test('prefs validate and clear sidebar widths and the right sidebar state', asyn
   assert.ok(!('sideWidth' in r.json));
   assert.strictEqual(r.json.rightWidth, 500);
 });
+
+test('queued messages go into a reply that only waits for background work, and only Stop and send stops it', async () => {
+  const fs = require('fs');
+  const provider = minimalProvider(), sid = 'abcdefgh-1', log = [];
+  // A stand-in for runs.js: one live turn whose state the test sets.
+  const run = { waiting: false, live: true, pending: [] };
+  let idle = null;
+  const runs = {
+    forSession: () => 'run1', canPush: () => run.live, waiting: () => run.live && run.waiting && !run.pending.length,
+    push(id, text, now) { if (!run.live) return false; run.pending.push(text); log.push(`push:${text}${now ? ':now' : ''}`); return true; },
+    stop: id => log.push('stop'), resumeAfterStop: id => log.push('resume'), onIdle: fn => { idle = fn; },
+  };
+  const route = createRouter({
+    providers: { default: () => provider, list: [provider] },
+    store: { state: { pins: [], archived: [], prefs: {} }, setListFlag() {}, expirePins() {}, save() {} },
+    runs, terms: {}, activeBySession: new Map([[sid, 'run1']]), dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-routes-')), platformHooks: {},
+    webRoot: path.join(__dirname, '..', 'src', 'web'), app: { name: 'Prompter', version: 'test' },
+  });
+  const post = async (url, body) => {
+    const req = { method: 'POST', headers: {}, on(ev, fn) { if (ev === 'data') fn(JSON.stringify(body)); if (ev === 'end') fn(); return this; } };
+    const res = { body: '', writeHead() {}, end(s) { this.body = s || ''; } };
+    await route(req, res, new URL(url, 'http://localhost'));
+    return JSON.parse(res.body);
+  };
+  const texts = r => r.items.map(q => q.text);
+
+  // The agent is at work: the message waits in the queue.
+  let r = await post(`/api/queue/${sid}`, { text: 'one' });
+  assert.deepStrictEqual([texts(r), log], [['one'], []]);
+  const slash = (await post(`/api/queue/${sid}`, { text: '/compact' })).queued;
+  const two = (await post(`/api/queue/${sid}`, { text: 'two' })).queued;
+  // Its reply ends, background work goes on: the first one goes in, one per reply.
+  run.waiting = true; idle({ runId: 'run1', sessionId: sid });
+  assert.deepStrictEqual(log, ['push:one']);
+  idle({ runId: 'run1', sessionId: sid });
+  assert.deepStrictEqual(log, ['push:one'], 'not while one is on its way');
+  // A slash command is a turn of its own: it and what is behind it wait for the turn to end.
+  run.pending = []; idle({ runId: 'run1', sessionId: sid });
+  assert.deepStrictEqual(log, ['push:one']);
+  r = await post(`/api/queue/${sid}/remove`, { id: slash });
+  assert.deepStrictEqual(texts(r), ['two']);
+  await post(`/api/queue/${sid}/remove`, { id: two });
+  // Typed during the wait: sent at once, and no longer in the queue to send ahead.
+  r = await post(`/api/queue/${sid}`, { text: 'three' });
+  assert.deepStrictEqual([texts(r), r.queued, log], [[], null, ['push:one', 'push:three']]);
+
+  // Send faster and Send now go into the reply and never stop it, however long it takes.
+  run.waiting = false; run.pending = [];
+  r = await post(`/api/queue/${sid}`, { text: 'four' });
+  r = await post(`/api/queue/${sid}/now`, { id: r.queued, mode: 'faster' });
+  assert.strictEqual(r.pushed, true);
+  r = await post(`/api/queue/${sid}`, { text: 'five' });
+  r = await post(`/api/queue/${sid}/now`, { id: r.queued, mode: 'now' });
+  assert.deepStrictEqual(log.slice(2), ['push:four', 'push:five:now']);
+  // Stop and send, for the messages on their way.
+  r = await post(`/api/queue/${sid}/now`, { mode: 'stop' });
+  assert.deepStrictEqual([r.stopping, log.slice(4)], ['run1', ['stop', 'resume']]);
+
+  // A reply that cannot take messages: Send faster keeps it queued, Send now stops the reply to send.
+  run.live = false; log.length = 0;
+  r = await post(`/api/queue/${sid}`, { text: 'six' });
+  const id = r.queued;
+  r = await post(`/api/queue/${sid}/now`, { id, mode: 'faster' });
+  assert.deepStrictEqual([r.kept, texts(r), log], [true, ['six'], []]);
+  r = await post(`/api/queue/${sid}/now`, { id, mode: 'now' });
+  assert.deepStrictEqual([r.stopping, texts(r), log], ['run1', ['six'], ['stop', 'resume']]);
+});

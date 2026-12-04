@@ -173,10 +173,22 @@ function createRouter(ctx) {
     started: ev => { if (mcp && mcp.ui) mcp.ui.emit({ type: 'wake', sessionId: ev.sessionId, delivered: true, started: { runId: ev.runId, text: ev.text } }); },
   });
   autoCompact.start();
-  // Messages sent into a running turn (Send now, Send faster), by run: when the turn ends
-  // without having taken one up, it goes back to the front of the queue with its options.
+  // Messages sent into a running turn, by run: when the turn ends without having taken one up,
+  // it goes back to the front of the queue with its options.
   const pushedByRun = new Map(); // runId -> [body]
-  const sendNowGraceMs = Number(ctx.sendNowGraceMs) >= 0 ? Number(ctx.sendNowGraceMs) : 6000;
+  // A reply that has ended and only waits for its background work (agents, commands) takes the
+  // next queued message: the session's agent is free to read it, and nothing is stopped. Not a
+  // slash command, which is a turn's whole input (buildTurn).
+  function sendWhileWaiting(sid) {
+    const cur = runs.forSession(sid);
+    if (!cur || typeof runs.waiting !== 'function' || !runs.waiting(cur)) return false;
+    const first = queue.list(sid)[0];
+    if (!first || /^\s*\//.test(first.text)) return false;
+    const item = queue.take(sid, first.id);
+    if (runs.push(cur, item.body.text)) { notePushed(cur, item.body); return true; }
+    queue.front(sid, queue.add(sid, item.body).id);
+    return false;
+  }
   function notePushed(runId, body) { const l = pushedByRun.get(runId) || []; l.push(body); pushedByRun.set(runId, l); }
   function requeueUnsent(ev) {
     const bodies = pushedByRun.get(ev.runId) || [];
@@ -195,6 +207,7 @@ function createRouter(ctx) {
     try { const m = fs.statSync(h).mtimeMs; return Date.now() - m < 15 * 60e3 && m > (ownEnd.get(id) || 0) + 5000; } catch { return false; }
   };
   const queue = createQueue({ startTurn: body => startTurn(turnProvider(body), body), file: dataDir ? path.join(dataDir, 'queue.json') : null });
+  if (typeof runs.onIdle === 'function') runs.onIdle(ev => { sendWhileWaiting(ev.sessionId); });
   if (typeof runs.onEnd === 'function') {
     runs.onEnd(ev => { if (ev.sessionId) ownEnd.set(ev.sessionId, Date.now()); try { requeueUnsent(ev); } catch {} autoCompact.turnEnded(ev); try { countTurn(ev); } catch {} if (mcp && mcp.revokeTurn) mcp.revokeTurn(ev.runId); return ev.stopped ? null : queue.drain(ev.sessionId); });
     // Turns left running (or finished) while Prompter was closed, then queues that can go on.
@@ -220,6 +233,7 @@ function createRouter(ctx) {
       if (!w.sessionId || !validSessionId(w.sessionId)) return;
       queue.add(w.sessionId, { ...(w.body || {}), sessionId: w.sessionId, text });
       const started = activeBySession.has(w.sessionId) ? null : await queue.drain(w.sessionId);
+      if (!started) sendWhileWaiting(w.sessionId);
       if (mcp && mcp.ui) mcp.ui.emit({ type: 'wake', sessionId: w.sessionId, id: w.id, delivered: true, started: started ? { runId: started.runId, text: started.text } : null });
     },
   });
@@ -605,7 +619,8 @@ function createRouter(ctx) {
     // "@" mentions in the message box: files and folders matching what was typed (names only).
     if (req.method === 'GET' && p === '/api/files/search') {
       const q = String(url.searchParams.get('q') || '').slice(0, 1000), cwd = url.searchParams.get('cwd') || '';
-      try { return json(res, 200, { items: await fileSearch.search(cwd, q) }); } catch (e) { return json(res, 400, { error: e.message }); }
+      // more: an index is being built or files are still being checked on disk, the window asks again.
+      try { const items = await fileSearch.search(cwd, q); return json(res, 200, { items, more: fileSearch.busy() }); } catch (e) { return json(res, 400, { error: e.message }); }
     }
     if (req.method === 'POST' && p === '/api/paths/stat') {
       const b = await readBody(req);
@@ -800,7 +815,10 @@ function createRouter(ctx) {
           const item = queue.add(sid, { ...b, sessionId: sid });
           // Nothing running any more (it ended while this was on its way): send it now.
           const started = activeBySession.has(sid) ? null : await queue.drain(sid);
-          return json(res, 200, { items: queue.list(sid), queued: item.id, started });
+          // Its reply has ended and only background work runs: into that turn at once.
+          if (!started) sendWhileWaiting(sid);
+          const items = queue.list(sid);
+          return json(res, 200, { items, queued: items.some(q => q.id === item.id) ? item.id : null, started });
         }
         if (seg[4] === 'edit') {
           if (typeof b.text !== 'string' || !b.text.trim()) return json(res, 400, { error: 'text required' });
@@ -809,28 +827,29 @@ function createRouter(ctx) {
         }
         if (seg[4] === 'remove') { const item = queue.take(sid, Number(b.id)); return json(res, 200, { items: queue.list(sid), item: item ? queue.view(item) : null }); }
         if (seg[4] === 'now') {
-          // mode 'now' (Send now) or 'faster' (Send faster). A reply that takes messages while it
-          // runs gets this one sent into it: nothing is stopped (runs.js push).
-          const cur0 = runs.forSession(sid), faster = b.mode === 'faster';
-          if (cur0 && runs.canPush(cur0)) {
+          // mode 'now' (Send now: interrupts what the agent is writing), 'faster' (Send faster: at
+          // its next step) or 'stop' (Stop and send). A reply that takes messages while it runs
+          // gets the first two sent into it, and nothing is stopped (runs.js push): a message that
+          // waits behind a long tool call waits, it never ends the reply and its background
+          // agents by itself. Only 'stop' does, and says so.
+          const cur0 = runs.forSession(sid), mode = b.mode === 'faster' || b.mode === 'stop' ? b.mode : 'now';
+          // Stop and send without an id: for the messages on their way into the reply. They go
+          // back to the front of the queue as the turn ends, and the queue sends them.
+          if (mode === 'stop' && b.id == null) {
+            if (!cur0) return json(res, 200, { items: queue.list(sid), started: activeBySession.has(sid) ? null : await queue.drain(sid) });
+            runs.stop(cur0); runs.resumeAfterStop(cur0);
+            return json(res, 200, { items: queue.list(sid), stopping: cur0 });
+          }
+          if (mode !== 'stop' && cur0 && runs.canPush(cur0)) {
             const item = queue.take(sid, Number(b.id));
             if (!item) return json(res, 404, { error: 'not queued' });
-            if (runs.push(cur0, item.body.text, !faster)) {
-              notePushed(cur0, item.body);
-              // Send now means now. The agent takes a message up between two steps, so one sent
-              // while a long step runs (a build, a wait) would sit there until that step is over.
-              // When it was not taken up after a moment, the reply is stopped and the message
-              // goes out as the next turn (it is put back at the front of the queue as the turn ends).
-              if (!faster && typeof runs.unsent === 'function') {
-                setTimeout(() => { if (runs.unsent(cur0, item.body.text)) { runs.stop(cur0); runs.resumeAfterStop(cur0); } }, sendNowGraceMs).unref();
-              }
-              return json(res, 200, { items: queue.list(sid), pushed: true });
-            }
+            if (runs.push(cur0, item.body.text, mode === 'now')) { notePushed(cur0, item.body); return json(res, 200, { items: queue.list(sid), pushed: true }); }
             queue.add(sid, item.body); // the reply ended meanwhile: back in the queue, which sends it
             return json(res, 200, { items: queue.list(sid), pushed: false });
           }
-          // Send faster never stops a reply: one that cannot take the message keeps it queued.
-          if (cur0 && faster) return json(res, 200, { items: queue.list(sid), pushed: false, kept: true });
+          // A reply that cannot take messages while it runs (another provider, a slash command)
+          // keeps a Send faster message queued; Send now can only stop it to send.
+          if (cur0 && mode === 'faster') return json(res, 200, { items: queue.list(sid), pushed: false, kept: true });
           if (!queue.front(sid, Number(b.id))) return json(res, 404, { error: 'not queued' });
           const cur = runs.forSession(sid);
           if (cur) { runs.stop(cur); runs.resumeAfterStop(cur); return json(res, 200, { items: queue.list(sid), stopping: cur }); }

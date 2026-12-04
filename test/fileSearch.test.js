@@ -2,7 +2,10 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs'), os = require('os'), path = require('path');
-const { search, score } = require('../src/server/fileSearch');
+const fileSearch = require('../src/server/fileSearch'), { score } = fileSearch;
+// The first answer in a folder may come from the quick index (tracked files only), with the
+// full one built behind it: the window asks again, the tests wait for it.
+async function search(cwd, q) { await fileSearch.search(cwd, q); await fileSearch.settled(); return fileSearch.search(cwd, q); }
 
 function tree() {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-at-'));
@@ -25,8 +28,10 @@ test('search: files and folders in the session folder, skipping dependencies and
   assert.deepStrictEqual(r.map(x => x.path), ['src/routes.js', 'test/routes.test.js']);
   assert.ok((await search(d, 'src')).some(x => x.path === 'src' && x.dir));
   assert.deepStrictEqual(await search(d, 'index'), [], 'node_modules is not searched');
-  // An empty @ lists the folder as it is on disk (folders first, hidden ones left out).
-  assert.deepStrictEqual((await search(d, '')).map(x => x.path + (x.dir ? '/' : '')), ['docs/', 'node_modules/', 'src/', 'test/']);
+  // An empty @ lists the folder (folders first; hidden and dependency folders left out until typed).
+  assert.deepStrictEqual((await search(d, '')).map(x => x.path + (x.dir ? '/' : '')), ['docs/', 'src/', 'test/']);
+  assert.deepStrictEqual((await search(d, 'node_modules/')).map(x => x.path), ['node_modules/x'], 'still reachable by name');
+  assert.deepStrictEqual((await search(d, d + '/no')).map(x => x.path), [d + '/node_modules']);
   assert.deepStrictEqual((await search(d, 'src/')).map(x => x.path), ['src/app.js', 'src/routes.js']);
   assert.ok((await search(d, 'notes')).some(x => x.path === 'docs/My Notes.md'));
 });
@@ -45,7 +50,7 @@ test('search: ../ searches the folder above, not just its top level', async () =
   assert.deepStrictEqual((await search(from, '../routes')).map(x => x.path), ['../src/routes.js', '../test/routes.test.js']);
   assert.ok((await search(from, '../notes')).some(x => x.path === '../docs/My Notes.md'));
   assert.strictEqual((await search(from, '../test/rout'))[0].path, '../test/routes.test.js');
-  assert.deepStrictEqual((await search(from, '../')).map(x => x.path), ['../docs', '../node_modules', '../src', '../test']);
+  assert.deepStrictEqual((await search(from, '../')).map(x => x.path), ['../docs', '../src', '../test']);
   assert.deepStrictEqual(await search(from, '../index'), [], 'node_modules is not searched');
 });
 
@@ -89,4 +94,46 @@ test('search: everything inside nested repositories is found, by name or by path
   assert.deepStrictEqual((await search(d, 'pluginmanager')).slice(0, 3).map(x => x.kind), [undefined, 'test', 'resources'], 'test and resources rows say what they are');
   assert.strictEqual((await search(d, 'test/pluginmanager'))[0].path, 'plugins/osrs/src/test/pluginmanager', 'asking for tests finds them first');
   assert.ok((await search(d, 'AccountManagerPlugin')).some(x => x.path === 'plugins/osrs/accountmanager/src/AccountManagerPlugin.java'));
+});
+
+test('search: a deleted file is not shown, a longer query narrows the last one', async () => {
+  const d = tree();
+  assert.deepStrictEqual((await search(d, 'r')).map(x => x.path).filter(x => /routes/.test(x)), ['src/routes.js', 'test/routes.test.js']);
+  fs.rmSync(path.join(d, 'src/routes.js')); // the index still has it
+  assert.deepStrictEqual((await search(d, 'ro')).map(x => x.path), ['test/routes.test.js']);
+  assert.deepStrictEqual((await search(d, 'routes')).map(x => x.path), ['test/routes.test.js']);
+  assert.deepStrictEqual((await search(d, 'rx')).map(x => x.path), []);
+  assert.ok((await search(d, 'ap')).some(x => x.path === 'src/app.js'), 'a query that is no extension of the last one starts over');
+});
+
+test('search: a folder of repositories lists each by its own git, without what they ignore', async () => {
+  const { execFileSync } = require('child_process');
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-at4-'));
+  const w = (f, text = '') => { fs.mkdirSync(path.dirname(path.join(d, f)), { recursive: true }); fs.writeFileSync(path.join(d, f), text); };
+  w('notes.txt'); w('loose/Main.java'); w('loose/Main.class');
+  execFileSync('git', ['init', '-q', path.join(d, 'one')]);
+  w('one/.gitignore', 'gen/\n*.log\n'); w('one/src/widget.js'); w('one/gen/widget.out.js'); w('one/widget.log');
+  execFileSync('git', ['init', '-q', path.join(d, 'group/deep/two')]); // further down than a quick look goes
+  w('group/deep/two/lib/widget.rs');
+  execFileSync('git', ['init', '-q', path.join(d, 'one/inner')]); // a repository in a repository
+  w('one/inner/widget.md');
+  const r = (await search(d, 'widget')).map(x => x.path).sort();
+  assert.deepStrictEqual(r, ['group/deep/two/lib/widget.rs', 'one/inner/widget.md', 'one/src/widget.js']);
+  assert.deepStrictEqual((await search(d, 'main')).map(x => x.path), ['loose/Main.java'], 'compiled leftovers are left out of a walk');
+  assert.ok((await search(d, 'two')).some(x => x.path === 'group/deep/two' && x.dir));
+});
+
+test('search: the first answer comes from what git tracks, the full list follows', async () => {
+  const { execFileSync } = require('child_process');
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-at5-'));
+  const w = f => { fs.mkdirSync(path.dirname(path.join(d, f)), { recursive: true }); fs.writeFileSync(path.join(d, f), ''); };
+  execFileSync('git', ['init', '-q', d]);
+  w('src/gadget.js'); w('node_modules/gadget/index.js'); w('lib/__pycache__/gadget.pyc');
+  execFileSync('git', ['-C', d, 'add', '-A']);
+  w('src/gadget-new.js'); // not added yet
+  assert.deepStrictEqual((await fileSearch.search(d, 'gadget')).map(x => x.path), ['src/gadget.js'], 'checked-in dependencies are left out');
+  assert.strictEqual(fileSearch.busy(), true, 'the answer says more is coming');
+  await fileSearch.settled();
+  assert.deepStrictEqual((await fileSearch.search(d, 'gadget')).map(x => x.path), ['src/gadget.js', 'src/gadget-new.js']);
+  assert.strictEqual(fileSearch.busy(), false);
 });

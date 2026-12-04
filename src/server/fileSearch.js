@@ -1,8 +1,9 @@
 'use strict';
 // "@" file references in the message box: find files and folders to mention, like the CLI.
 // Inside a session folder: every file git knows (tracked + untracked, .gitignore respected),
-// including the files of repositories nested in it (each listed by its own git),
-// else a bounded walk that skips dependency/build folders; cached for a short while per folder.
+// including the files of repositories nested in it (each listed by its own git); a folder that
+// is no repository is walked (dependency/build folders skipped) and the repositories in it are
+// listed by git as well. Indexed per folder for a short while; what is shown is checked on disk.
 // A query that is a path ("../", "/", "~/") browses the folder typed so far and searches inside
 // the repository on that path (pathSearch).
 // Only names are returned, never file contents.
@@ -12,38 +13,52 @@ const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 
-const SKIP = new Set(['node_modules', '.git', 'dist', 'out', 'build', 'target', 'vendor', '__pycache__', '.venv', 'venv', '.next', '.cache', 'coverage']);
-const TTL = 20000, MAX_FILES = 200000, WALK_MAX = 60000, LIMIT = 40;
+const SKIP = new Set(['node_modules', '.git', 'dist', 'out', 'build', 'target', 'vendor', '__pycache__', '.venv', 'venv', '.next', '.cache', 'coverage', 'obj', 'bower_components', 'site-packages', 'Pods', 'DerivedData', '$RECYCLE.BIN', 'System Volume Information']);
+// Compiled and system leftovers a walk (a folder git does not list) leaves out.
+// Left out of every listing, also when a repository has them checked in: nobody mentions them.
+const JUNK_DIR = /(^|\/)(node_modules|bower_components|__pycache__|site-packages|\.venv|venv)\//;
+const JUNK_FILE = /\.(class|pyc|pyo|o|pdb|ilk|tlog|lastbuildstate)$|(^|\/)(\.DS_Store|Thumbs\.db|desktop\.ini)$/i;
+const MIN_TTL = 5000, CHECK_MS = 25, MAX_FILES = 200000, WALK_MAX = 60000, MAX_REPOS = 300, LIMIT = 40;
 const SIDE_DIR = /(^|\/)(tests?|__tests__|specs?|resources?|testfixtures|fixtures|testdata|test-data|__mocks__|mocks)(\/|$)/i;
 const SIDE_WORD = /test|spec|resource|fixture|mock/;
-const cache = new Map(); // cwd -> { at, files: [rel], dirs: [rel] }
+const cache = new Map(); // cwd -> index (see build)
 
-function gitFiles(cwd) {
+// What git knows in a folder: tracked + untracked files, .gitignore respected, without checked-in
+// dependencies and compiled leftovers. null = not a repository. An untracked repository inside
+// comes back as "dir/" (subs). quick: tracked files only, which git answers from its index
+// without reading the folders (a big repository takes a second or two to look for new files).
+function gitFiles(cwd, quick) {
   return new Promise(resolve => {
-    execFile('git', ['ls-files', '-co', '--exclude-standard', '-z'], { cwd, maxBuffer: 64 * 1024 * 1024, timeout: 8000, windowsHide: true }, (err, out) => {
+    execFile('git', quick ? ['ls-files', '-c', '-z'] : ['ls-files', '-co', '--exclude-standard', '-z'], { cwd, maxBuffer: 64 * 1024 * 1024, timeout: 8000, windowsHide: true }, (err, out) => {
       if (err) return resolve(null);
-      resolve(String(out).split('\0').filter(Boolean).slice(0, MAX_FILES));
+      const files = [], subs = [];
+      for (const f of String(out).split('\0')) { if (!f) continue; if (f.endsWith('/')) subs.push(f.slice(0, -1)); else if (files.length < MAX_FILES && !JUNK_DIR.test(f) && !JUNK_FILE.test(f)) files.push(f); }
+      resolve({ files, subs });
     });
   });
 }
+// A folder git does not list: its files, skipping dependency, build and hidden folders. A
+// repository met on the way is not walked: it goes to `repos`, to be listed by its own git.
 async function walk(cwd) {
-  const files = [];
+  const files = [], dirs = [], repos = [];
   let queue = [''];
   while (queue.length && files.length < WALK_MAX) {
     const next = [];
     await Promise.all(queue.splice(0, 64).map(async rel => {
       let ents; try { ents = await fs.promises.readdir(path.join(cwd, rel), { withFileTypes: true }); } catch { return; }
+      if (rel && ents.some(e => e.name === '.git')) { repos.push(rel); return; }
+      if (rel) dirs.push(rel);
       for (const e of ents) {
         const r = rel ? rel + '/' + e.name : e.name;
         if (e.isDirectory()) { if (!e.name.startsWith('.') && !SKIP.has(e.name) && r.split('/').length < 10) next.push(r); }
-        else if (e.isFile()) files.push(r);
+        else if (e.isFile() && !JUNK_FILE.test(e.name)) files.push(r);
       }
     }));
     queue = queue.concat(next);
   }
-  return files;
+  return { files, dirs, repos };
 }
-// Repositories inside the folder, up to two levels down (a workspace of separate clones, each
+// Repositories inside a folder, up to two levels down (a workspace of separate clones, each
 // usually ignored by the outer repository, so its listing has nothing from inside them).
 async function nestedRepos(cwd) {
   const found = [];
@@ -61,54 +76,92 @@ async function nestedRepos(cwd) {
 }
 const building = new Map(); // cwd -> the index being built
 function index(cwd) {
-  const c = cache.get(cwd);
-  if (c && Date.now() - c.at < TTL) return Promise.resolve(c);
+  const c = cache.get(cwd), age = c ? Date.now() - c.at : Infinity;
+  if (c && age < c.ttl) return Promise.resolve(c);
   let b = building.get(cwd);
-  if (!b) { b = build(cwd).finally(() => building.delete(cwd)); building.set(cwd, b); b.catch(() => {}); }
-  // A recent index answers at once while the new one is built (big workspaces take a moment).
-  return c && Date.now() - c.at < 15 * 60000 ? Promise.resolve(c) : b;
+  if (!b) {
+    // Nothing yet: a quick index first (tracked files), so the first letters are answered at
+    // once, and the full one right behind it.
+    b = build(cwd, !c).finally(() => building.delete(cwd)); building.set(cwd, b);
+    b.then(e => { if (e.quick) index(cwd); }, () => {});
+  }
+  // The index there is answers at once while the new one is built (a big workspace takes a
+  // moment): what it shows is checked on disk, and busy() tells the window to ask again.
+  return c ? Promise.resolve(c) : b;
 }
-async function build(cwd) {
-  let files = await gitFiles(cwd);
-  if (files) {
-    files = files.filter(f => !f.endsWith('/')); // an untracked nested repository is listed as "dir/"
-    const have = new Set(files);
-    for (const sub of await Promise.all((await nestedRepos(cwd)).slice(0, 60).map(async r => ({ r, list: await gitFiles(path.join(cwd, r)) })))) {
-      for (const f of sub.list || []) { if (files.length >= MAX_FILES) break; const p = sub.r + '/' + f; if (!f.endsWith('/') && !have.has(p)) { have.add(p); files.push(p); } }
+const busy = () => building.size > 0 || late > 0;
+/** Resolves when no index is being built and no file looked at any more (the tests wait for the full list). */
+async function settled() { while (building.size || checking.size) await Promise.allSettled([...building.values(), ...checking.values()]); }
+// Everything to search in a folder, each file listed by the git of the repository it is in:
+// the folder's own repository (or a walk when it has none), then every repository found inside
+// (untracked ones git names, ignored ones two levels down, the ones a walk meets), and theirs.
+async function collect(cwd, quick) {
+  const files = [], dirs = new Set(), have = new Set(), seenRepo = new Set();
+  const add = p => { if (files.length < MAX_FILES && !have.has(p)) { have.add(p); files.push(p); } };
+  let level = [];
+  const root = await gitFiles(cwd, quick);
+  const found = (base, subs, near) => { // repositories inside the one (or the folder) at base
+    for (const s of subs.concat(near)) { const r = base ? base + '/' + s : s; if (!seenRepo.has(r) && seenRepo.size < MAX_REPOS) { seenRepo.add(r); level.push(r); } }
+  };
+  if (root) { for (const f of root.files) add(f); found('', root.subs, await nestedRepos(cwd)); }
+  else {
+    const w = await walk(cwd);
+    for (const f of w.files) add(f);
+    for (const d of w.dirs) dirs.add(d);
+    found('', w.repos, []);
+  }
+  while (level.length) {
+    const now = level; level = [];
+    const lists = await Promise.all(now.map(async r => { const [g, near] = await Promise.all([gitFiles(path.join(cwd, r), quick), nestedRepos(path.join(cwd, r))]); return { r, g, near }; }));
+    for (const { r, g, near } of lists) {
+      dirs.add(r); // shown even when empty: it is a place to go into
+      for (const f of g ? g.files : []) add(r + '/' + f);
+      found(r, g ? g.subs : [], near);
     }
-  } else files = await walk(cwd);
-  // Folders right in the session folder (and one level down) from disk: git lists nothing inside
-  // nested repositories (e.g. RoeLite/plugins is its own repo), so they'd otherwise never show.
-  const near = new Set(), seen = new Set(files);
-  try {
-    for (const e of await fs.promises.readdir(cwd, { withFileTypes: true })) {
-      if (e.name.startsWith('.') || SKIP.has(e.name)) continue;
-      if (e.isDirectory()) {
-        near.add(e.name);
-        try { for (const c of await fs.promises.readdir(path.join(cwd, e.name), { withFileTypes: true })) if (!c.name.startsWith('.') && !SKIP.has(c.name)) { const r = e.name + '/' + c.name; if (c.isDirectory()) near.add(r); else if (!seen.has(r)) files.push(r); } } catch {}
-      } else if (e.isFile() && !seen.has(e.name)) files.push(e.name);
-    }
-  } catch {}
-  const dirs = new Set(near);
+  }
   for (const f of files) { let i = f.lastIndexOf('/'); while (i > 0) { const d = f.slice(0, i); if (dirs.has(d)) break; dirs.add(d); i = d.lastIndexOf('/'); } }
-  const entry = { at: Date.now(), files, dirs: [...dirs] };
+  for (const d of [...dirs]) { let i = d.lastIndexOf('/'); while (i > 0) { const up = d.slice(0, i); if (dirs.has(up)) break; dirs.add(up); i = up.lastIndexOf('/'); } }
+  return { files, dirs: [...dirs] };
+}
+// The index: one row per file and folder with everything a keystroke needs worked out once
+// (lower-cased path, where the name starts, the cost of its place), so a search is one pass of
+// string compares. `narrow` keeps the rows that matched the last few queries: a longer query
+// only looks at the rows its prefix matched. `gone`: rows found deleted when about to be shown.
+async function build(cwd, quick) {
+  const t0 = Date.now();
+  const { files, dirs } = await collect(cwd, quick);
+  const rows = [];
+  const row = (p, dir) => {
+    const l = p.toLowerCase();
+    rows.push({ p, l, n: l.lastIndexOf('/') + 1, dir, hid: /(^|\/)\./.test(p) ? 10 : 0, side: SIDE_DIR.test(p), deep: Math.min(2, (p.split('/').length - 1) * 0.4) });
+  };
+  for (const d of dirs) row(d, true);
+  for (const f of files) row(f, false);
+  const took = Date.now() - t0;
+  // Fresh for 5 s after a quick listing, longer after a slow one (a rebuild is never most of the time).
+  const entry = { at: Date.now(), ttl: quick ? 0 : Math.max(MIN_TTL, took * 20), quick: !!quick, rows, narrow: new Map(), gone: new Set() };
   cache.set(cwd, entry);
   if (cache.size > 20) cache.delete(cache.keys().next().value);
   return entry;
 }
 
 // Lower is better; null = no match. Name matches beat path matches; contiguous beats scattered.
-function score(rel, q) {
-  const p = rel.toLowerCase(), name = p.slice(p.lastIndexOf('/') + 1);
-  if (name === q) return 0;
-  if (name.replace(/\.[^.]*$/, '') === q) return 0.5; // "routes" -> routes.js before routes.test.js
-  if (name.startsWith(q)) return 1;
-  if (name.includes(q)) return 2;
-  if (p.startsWith(q)) return 3;
-  if (p.includes(q)) return 4;
-  let i = 0; for (const ch of p) if (ch === q[i]) i++;
-  return i === q.length ? 6 : null;
+// l: the lower-cased path, n: where its name starts, from: where the part to match starts.
+function rate(l, n, q, from) {
+  const at = l.indexOf(q, n);
+  if (at === n) {
+    const end = n + q.length;
+    if (end === l.length) return 0;
+    if (l.lastIndexOf('.') === end) return 0.5; // "routes" -> routes.js before routes.test.js
+    return 1;
+  }
+  if (at > n) return 2;
+  if (l.startsWith(q, from)) return 3;
+  if (l.indexOf(q, from) >= 0) return 4;
+  for (let i = 0, k = from; i < q.length; i++) { k = l.indexOf(q[i], k) + 1; if (!k) return null; }
+  return 6;
 }
+function score(rel, q) { const l = rel.toLowerCase(); return rate(l, l.lastIndexOf('/') + 1, q, 0); }
 
 /** Browse a folder given as an absolute, ~ or ../ path: its entries matching the typed prefix. */
 async function browse(q, cwd) {
@@ -119,9 +172,10 @@ async function browse(q, cwd) {
   const dir = endsSlash ? raw : path.dirname(raw), prefix = endsSlash ? '' : path.basename(raw).toLowerCase();
   return listDir(dir, prefix, q.replace(/[^\\/]*$/, '')); // shown: what was typed up to the last separator
 }
+// Dependency and build folders (node_modules, dist...) show once their name is being typed.
 async function listDir(dir, prefix, shown) {
   let ents; try { ents = await fs.promises.readdir(dir, { withFileTypes: true }); } catch { return []; }
-  return ents.filter(e => e.name.toLowerCase().startsWith(prefix) && (prefix.startsWith('.') || !e.name.startsWith('.')))
+  return ents.filter(e => e.name.toLowerCase().startsWith(prefix) && (prefix.startsWith('.') || !e.name.startsWith('.')) && (prefix || !(SKIP.has(e.name) && e.isDirectory())))
     .map(e => ({ path: shown + e.name, dir: e.isDirectory() }))
     .sort((a, b) => b.dir - a.dir || a.path.localeCompare(b.path))
     .slice(0, LIMIT);
@@ -129,17 +183,11 @@ async function listDir(dir, prefix, shown) {
 
 /** Ranked matches for q anywhere under base; paths come back with `shown` in front. */
 async function ranked(base, q, shown = '') {
-  const { files, dirs } = await index(base);
-  const lq = q.toLowerCase(), hits = [];
+  const ix = await index(base), { rows, narrow, gone } = ix;
+  const lq = q.toLowerCase();
   // "dir/sub/term": whatever matches "term" anywhere under dir/sub comes before the rest, so a
   // folder narrows the search instead of having to be the exact parent.
   const cut = lq.lastIndexOf('/'), under = cut > 0 ? lq.slice(0, cut + 1) : '', term = under ? lq.slice(cut + 1) : '';
-  const rate = p => {
-    if (term && p.length > under.length && p.toLowerCase().startsWith(under)) { const s = score(p.slice(under.length), term); if (s != null) return s - 20; }
-    return score(p, lq);
-  };
-  for (const d of dirs) { const s = rate(d); if (s != null) hits.push({ path: d, dir: true, s: s - 0.05 }); } // a folder before a file that matches as well
-  for (const f of files) { const s = rate(f); if (s != null) hits.push({ path: f, dir: false, s }); }
   // Shallow and visible first: anything under a hidden folder (.claude, .github...) goes last,
   // each folder level down costs a little (up to a point: a deep exact name still beats a
   // shallow loose match).
@@ -147,9 +195,52 @@ async function ranked(base, q, shown = '') {
   // matches as well, however deep that one is (it gets a little more than the largest depth
   // cost), unless the query asks for one of those folders.
   const side = !SIDE_WORD.test(lq);
-  for (const h of hits) h.s += (/(^|\/)\./.test(h.path) ? 10 : 0) + (side && SIDE_DIR.test(h.path) ? 2.45 : Math.min(2, (h.path.split('/').length - 1) * 0.4));
-  hits.sort((a, b) => a.s - b.s || a.path.length - b.path.length || a.path.localeCompare(b.path));
-  return hits.slice(0, LIMIT).map(({ path: p, dir }) => ({ path: shown + p, dir }));
+  // A row matches when the query's letters are in its path in order, so the rows a shorter
+  // query matched hold every match of a longer one: start from the longest one remembered.
+  let from = null;
+  for (let k = lq.length; k > 0 && !from; k--) from = narrow.get(lq.slice(0, k));
+  const n = from ? from.length : rows.length, matched = [];
+  const before = (a, b) => a.s - b.s || a.r.p.length - b.r.p.length || a.r.p.localeCompare(b.r.p);
+  const KEEP = LIMIT + 24, top = []; let worst = Infinity; // the best KEEP, in order (some may turn out deleted)
+  for (let k = 0; k < n; k++) {
+    const i = from ? from[k] : k, r = rows[i];
+    let s = null;
+    if (term && r.l.length > under.length && r.l.startsWith(under)) { s = rate(r.l, r.n, term, under.length); if (s != null) s -= 20; }
+    if (s == null) s = rate(r.l, r.n, lq, 0);
+    if (s == null) continue;
+    matched.push(i);
+    s += r.hid + (side && r.side ? 2.45 : r.deep) - (r.dir ? 0.05 : 0); // a folder before a file that matches as well
+    if (s > worst || gone.has(r.p)) continue;
+    const h = { r, s };
+    if (top.length === KEEP && before(h, top[KEEP - 1]) >= 0) continue;
+    let lo = 0, hi = top.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (before(h, top[mid]) < 0) hi = mid; else lo = mid + 1; }
+    top.splice(lo, 0, h);
+    if (top.length > KEEP) top.pop();
+    if (top.length === KEEP) worst = top[KEEP - 1].s;
+  }
+  narrow.delete(lq); narrow.set(lq, Int32Array.from(matched));
+  if (narrow.size > 16) narrow.delete(narrow.keys().next().value);
+  const live = await present(ix, base, top.map(h => h.r));
+  return live.slice(0, LIMIT).map(r => ({ path: shown + r.p, dir: r.dir }));
+}
+// The rows that are still on disk (the index may be a little old: a deleted or renamed file
+// is not shown). The answer never waits long for the disk: on a busy one the list goes out as
+// it is after CHECK_MS, the checks finish behind it and busy() has the window ask again.
+let late = 0;
+const checking = new Map(); // absolute path -> its check, shared by the requests that want it
+async function present(ix, base, list) {
+  const all = Promise.all(list.map(r => {
+    const abs = path.join(base, r.p);
+    let c = checking.get(abs);
+    if (!c) { c = fs.promises.access(abs).then(() => {}, e => { if (e.code === 'ENOENT' || e.code === 'ENOTDIR') ix.gone.add(r.p); }).finally(() => checking.delete(abs)); checking.set(abs, c); }
+    return c;
+  }));
+  let timer, waited = false;
+  await Promise.race([all, new Promise(done => { timer = setTimeout(() => { waited = true; done(); }, CHECK_MS); })]);
+  clearTimeout(timer);
+  if (waited) { late++; all.finally(() => { late--; }); }
+  return list.filter(r => !ix.gone.has(r.p));
 }
 
 /**
@@ -186,6 +277,8 @@ function kindOf(p) {
   return m ? (/^resources?$/i.test(m[2]) ? 'resources' : 'test') : null;
 }
 async function search(cwd, q) {
+  // The menu just opened ("@" alone lists the folder): get the index ready for the first letter.
+  if (!q && typeof cwd === 'string' && path.isAbsolute(cwd) && fs.existsSync(cwd)) index(cwd).catch(() => {});
   const items = await find(cwd, q);
   for (const it of items) { const k = kindOf(it.path); if (k) it.kind = k; }
   return items;
@@ -203,4 +296,4 @@ async function find(cwd, q) {
   return direct.concat((await ranked(okCwd, q.replace(/\\/g, '/'))).filter(x => !seen.has(x.path))).slice(0, LIMIT);
 }
 
-module.exports = { search, score };
+module.exports = { search, score, busy, settled };

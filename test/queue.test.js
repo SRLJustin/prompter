@@ -80,13 +80,18 @@ test('live input: a message goes into the running turn, and the input closes whe
   const until = async f => { for (let i = 0; i < 200 && !f(); i++) await new Promise(r => setTimeout(r, 20)); assert.ok(f(), 'timed out'); };
   const runs = createRuns({ store, activeBySession: new Map(), dataDir, providerFor: () => provider });
   const spec = input => ({ command: { file: process.execPath, args: ['-e', script] }, cwd: process.cwd(), env: process.env, input, liveInput });
+  const idle = []; runs.onIdle(ev => idle.push(ev));
 
   // A background task is running after the first result: the turn stays open for messages.
   const id = runs.start(provider, { sessionId: 'sid', cwd: process.cwd() }, spec('first'));
   const seen = [], done = collect(runs, id).then(ev => seen.push(...ev));
   await new Promise(r => setTimeout(r, 400));
   assert.strictEqual(runs.canPush(id), true);
+  // Its reply has ended and only the background task runs: free for a queued message.
+  assert.strictEqual(runs.waiting(id), true);
+  assert.deepStrictEqual(idle, [{ runId: id, sessionId: 'sid' }]);
   assert.strictEqual(runs.push(id, 'second', true), true);
+  assert.strictEqual(runs.waiting(id), false, 'not while a message is on its way');
   await done; // the task ended -> input closed -> the stand-in exited
   const kinds = seen.filter(e => e.type !== 'replayed').map(e => e.type + (e.result ? ':' + e.result : e.text ? ':' + e.text : ''));
   assert.deepStrictEqual(kinds, ['bgtasks', 'result:first', 'pushing:second', 'user', 'result:second', 'bgtasks', 'line:eof', 'end']);

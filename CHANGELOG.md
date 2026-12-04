@@ -4,12 +4,17 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.9]
+
 ### Added
 
 - While an agent waits in a `sleep`, the status line counts down how long is left.
 
 ### Changed
 
+- **Messaging the session while its background agents work.** A queued message goes out when the session's own agent has ended its reply, no longer only when every background agent and command has ended too; typed while the agent only waits for them, it goes at once. The agents and commands carry on, and their rows above the message box stay.
+- **Send now no longer stops the reply by itself.** **Send now** (Ctrl+X) still interrupts: the agent leaves off what it is writing and reads the message, after a tool call in progress. **Send faster** (Ctrl+X, then F) has the agent read it as soon as it can, at its next step, with nothing interrupted. Before, a Send now that the agent had not taken up after six seconds (a long tool call, or a slow start of the answer) stopped the reply and with it every background agent. A message on its way now has **Stop and send** for that, which says what it ends.
+- The `@` file list answers as you type, with no delay, also in a folder that holds many repositories: each repository in it is listed by its own git, so build output and other ignored files no longer fill the list, and a big workspace is searched in a few milliseconds a letter. Checked-in `node_modules` and compiled leftovers are left out, a deleted or renamed file is never offered, and dependency and build folders show in a folder's listing once their name is typed.
 - Up in an empty message box takes the newest queued message back to edit, like the Edit button on its row, instead of showing it and leaving it queued.
 
 ## [0.1.8]
@@ -262,7 +267,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.8...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.9...HEAD
+[0.1.9]: https://github.com/roe69/prompter/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/roe69/prompter/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/roe69/prompter/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/roe69/prompter/compare/v0.1.5...v0.1.6

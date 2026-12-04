@@ -1,7 +1,7 @@
 {
   "name": "prompter",
   "productName": "Prompter",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "private": true,
   "description": "Desktop app for AI coding agents (Claude Code, Codex CLI, Gemini CLI, API and local models): your own system prompt per session, chat and terminal views, cost and plan-limit tracking, a live Git view and a built-in MCP server. Not affiliated with any AI provider.",
   "keywords": [

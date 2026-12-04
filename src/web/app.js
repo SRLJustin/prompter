@@ -2392,7 +2392,7 @@ function toggleTask(id) {
   }
   S.taskOpen.add(id); el.classList.add('open'); el.querySelector('.witem').setAttribute('aria-expanded', 'true');
   const p = document.createElement('div'); p.className = 'apanel';
-  p.innerHTML = `<div class="afeed" tabindex="0" aria-label="What this agent wrote and did"></div><div class="aqueue" aria-label="Messages queued for this agent"></div><form class="amsg"><input type="text" maxlength="4000" placeholder="Message this agent" aria-label="Message this agent"><button type="submit" class="pill primary">Send</button><button type="button" class="linkbtn" data-ashow title="Show this agent's step in the reply, with its tool results and diffs">Show in reply</button></form><div class="ahint">Queued like a message to the session, which passes it on to the agent: out when the reply ends, or sooner with Send faster or Send now. Neither stops the agents.</div>`;
+  p.innerHTML = `<div class="afeed" tabindex="0" aria-label="What this agent wrote and did"></div><div class="aqueue" aria-label="Messages queued for this agent"></div><form class="amsg"><input type="text" maxlength="4000" placeholder="Message this agent" aria-label="Message this agent"><button type="submit" class="pill primary">Send</button><button type="button" class="linkbtn" data-ashow title="Show this agent's step in the reply, with its tool results and diffs">Show in reply</button></form><div class="ahint">Queued like a message to the session, which passes it on to the agent: out when the session's reply ends, or sooner with Send faster or Send now. Neither stops the agents.</div>`;
   const box = p.firstElementChild, items = S.feeds.get(t.tool) || [];
   if (items.length) for (const it of items) box.appendChild(feedItemEl(it)); else box.innerHTML = '<div class="afempty">Nothing from this agent yet.</div>';
   el.appendChild(p);
@@ -2412,24 +2412,28 @@ function messageTask(id, text) {
   if (S.runId) enqueue(msg); else dispatch(msg);
   return true;
 }
-// The three ways a message typed while a reply runs goes out. Queued (the default): when the
-// whole reply has ended, background work included. Send faster: into the running reply, taken up
-// at the agent's next step, the way the CLI itself picks up a message typed meanwhile. Send now:
-// into the running reply at once, cutting short what the agent is writing. Neither stops a
-// running tool or a background agent. A reply that cannot take messages while it runs (another
-// provider, or one started before Prompter was restarted) keeps a Send faster message queued,
-// and Send now stops it to send, as it always did.
+// How a message typed while a reply runs goes out. Queued (the default): when the session's
+// agent has ended its reply, also while its background agents and commands still run (the back
+// end sends it into the waiting turn; typed during that wait it goes at once). Send faster: into
+// the running reply, taken up at the agent's next step, the way the CLI itself picks up a
+// message typed meanwhile. Send now: the same, and what the agent is writing is cut short.
+// Neither stops a tool call in progress, which ends first, or a background agent. Only Stop and
+// send ('stop'), on a message that is on its way, ends the reply and all it has running. A
+// reply that cannot take messages while it runs (another provider, a slash command) keeps a
+// Send faster message queued, and Send now stops it to send.
 const SEND_TIPS = {
-  now: 'Send now: the agent takes it up at once, leaving off what it is writing. Running tools and background agents carry on. (Ctrl+X)',
-  faster: 'Send faster: the agent takes it up at its next step, after the tool call or message in progress. Nothing is interrupted. (Ctrl+X, then F)',
+  now: 'Send now: interrupts the agent. It leaves off what it is writing and reads this; a tool call in progress ends first, background agents carry on. (Ctrl+X)',
+  faster: 'Send faster: the agent reads it as soon as it can, at its next step, after the tool call or message in progress. Nothing is interrupted. (Ctrl+X, then F)',
+  stop: 'Stop and send: ends the reply now, with its running tool and its background agents, and sends this as the next message.',
 };
 // A queued message's row: what it says and Send now, Send faster, take back, remove. The same in the queue
 // above the message box and in an agent's row (queueAct handles both).
 function queueItemHtml(q, body, extra = '') {
-  // On its way into the running reply (S.pushing): nothing to do with it but wait.
-  if (q.pushing) return `<div class="qitem pushing"><div class="qbubble">${body}${extra}</div><div class="qacts"><span class="qn">${q.pushing === 'now' ? 'Sending now' : 'Sending at the next step'}</span></div></div>`;
+  // On its way into the running reply (S.pushing): the agent takes it up by itself; the only
+  // thing to do with it is to stop the reply for it.
+  if (q.pushing) return `<div class="qitem pushing"><div class="qbubble">${body}${extra}</div><div class="qacts"><span class="qn" title="A tool call in progress ends first">${q.pushing === 'now' ? 'Sending now' : 'Sending at the next step'}</span><button class="qb qnow" data-qa="stop" title="${esc(SEND_TIPS.stop)}">Stop and send</button></div></div>`;
   const acts = q.early ? '' : `<button class="qb qnow" data-qa="now" title="${esc(SEND_TIPS.now)}">Send now</button><button class="qb qnow" data-qa="faster" title="${esc(SEND_TIPS.faster)}">Send faster</button><button class="qb" data-qa="edit" title="Take back to edit">${icon('edit')}</button><button class="qb" data-qa="del" title="Remove from queue">${icon('x')}</button>`;
-  return `<div class="qitem" data-q="${q.id}"><div class="qbubble" title="Queued: sends when the current reply finishes">${body}${extra}</div><div class="qacts"><span class="qn">Queued</span>${acts}</div></div>`;
+  return `<div class="qitem" data-q="${q.id}"><div class="qbubble" title="Queued: sends when the agent's reply ends, also while its background agents still run">${body}${extra}</div><div class="qacts"><span class="qn">Queued</span>${acts}</div></div>`;
 }
 document.addEventListener('click', e => {
   const show = e.target.closest?.('#agentRow [data-ashow]');
@@ -3824,7 +3828,7 @@ async function checkModelError(text) {
 }
 function validateSend() {
   $('#sendBtn').disabled = !$('#input').value.trim() || (!S.current && !CFG.newCwd) || ATT.list.some(a => !a.path);
-  $('#sendBtn').title = S.runId ? 'Queue: sends when the current reply finishes (Enter). Ctrl+X sends now, Ctrl+X then F sends faster' : 'Send (Enter)';
+  $('#sendBtn').title = S.runId ? 'Queue: sends when the agent\'s reply ends, also while its background agents still run (Enter). Ctrl+X sends now, Ctrl+X then F sends faster' : 'Send (Enter)';
 }
 async function send() {
   if (ATT.list.some(a => !a.path)) { toast('Still adding attachments...'); return; }
@@ -3873,17 +3877,19 @@ async function enqueue(text, mode = null) {
     S.queueItems = r.items;
     if (r.started) { followRun(r.started); return; }
     renderQueue();
-    // Send now / Send faster: queued first, then sent ahead (sendQueued).
+    // Send now / Send faster: queued first, then sent ahead (sendQueued). Not when the back end
+    // already sent it into a reply that only waits for background work (no r.queued).
     if (mode && r.queued) await sendQueued(r.queued, mode);
   } catch (e) { toast(e.message); $('#input').value ||= text; autosize(); validateSend(); }
 }
-// Send a queued message ahead of the queue: 'now' or 'faster' (SEND_TIPS). The back end sends it
-// into the running reply when that reply can take it; else Send now stops the reply to send it
-// and Send faster leaves it queued.
+// Send a queued message ahead of the queue: 'now', 'faster' or 'stop' (SEND_TIPS). The back
+// end sends it into the running reply when that reply can take it; else Send now stops the
+// reply to send it and Send faster leaves it queued. 'stop' with no id is for the messages already
+// on their way: the reply is stopped and they go out next.
 async function sendQueued(id, mode) {
   const sid = S.current; if (!sid) return;
   const hadRun = !!S.runId;
-  if (hadRun && mode === 'now') S.stopIntent = 'sendnow';
+  if (hadRun && mode !== 'faster') S.stopIntent = 'sendnow';
   try {
     const r = await postJSON(`/api/queue/${sid}/now`, { id, mode });
     if (S.current !== sid) return;
@@ -3895,8 +3901,8 @@ async function sendQueued(id, mode) {
     else if (r.kept) toast('This reply cannot take messages while it runs: the message stays queued');
   } catch (err) { if (S.stopIntent === 'sendnow') S.stopIntent = null; toast(err.message); }
 }
-// Send right away, even while a reply runs (Ctrl+X with nothing selected): what's typed, or with
-// an empty box the next queued message. The current reply stops; the rest of the queue follows.
+// Send into the running reply (Ctrl+X with nothing selected; Ctrl+X, then F for Send faster):
+// what's typed, or with an empty box the next queued message.
 function sendNow(mode = 'now') {
   if (!$('#input').value.trim() && !ATT.list.length) {
     const q = (S.queueItems || [])[0];
@@ -3981,6 +3987,7 @@ function renderQueue() {
 $('#queueRow').addEventListener('click', e => queueAct(e));
 async function queueAct(e) {
   const b = e.target.closest('[data-qa]'); if (!b || !S.current) return;
+  if (b.dataset.qa === 'stop') { sendQueued(null, 'stop'); return; } // a message on its way has no queue id
   const id = Number(b.closest('[data-q]').dataset.q), sid = S.current;
   try {
     // Taken back from an agent's row: what you wrote goes back into that row's field.
@@ -4195,7 +4202,7 @@ function listKey(e) {
 // folder, filtered as you type: Up/Down to move, Tab, Enter or a click to fill it in, Esc to
 // close. A folder fills "@folder/" and keeps the list open to go deeper. "@/", "@~/" and
 // "@../" browse the filesystem. Paths with spaces are quoted: @"my file.txt".
-S.at = { items: [], sel: 0, token: null, seq: 0 };
+S.at = { items: [], sel: 0, token: null };
 const atCwd = () => (S.current ? S.cwd : CFG.newCwd && CFG.newCwd !== NOFOLDER ? CFG.newCwd : null);
 function atToken() {
   const inp = $('#input'), a = inp.selectionStart;
@@ -4204,19 +4211,33 @@ function atToken() {
   const m = before.match(/(^|\s)@("?)([^\s"]*)$/);
   return m ? { start: a - m[3].length - m[2].length - 1, end: a, q: m[3] } : null;
 }
-function closeAt() { $('#atMenu').classList.remove('on'); S.at.token = null; }
-let atTimer = null;
+function closeAt() { $('#atMenu').classList.remove('on'); S.at.token = null; clearTimeout(atTimer); }
+// Asked on every keystroke, with no delay: one request at a time, and when it is back the one for
+// what is typed by then (letters typed meanwhile are never asked for one by one). An answer
+// with `more` came from a file index that is still being built: asked again a little later,
+// while the menu shows the same text.
+let atTimer = null, atBusy = false, atShown = null;
 function updateAt() {
   const t = atToken();
   if (!t) { closeAt(); return; }
   S.at.token = t;
+  atAsk(0);
+}
+async function atAsk(again) {
   clearTimeout(atTimer);
-  atTimer = setTimeout(async () => {
-    const seq = ++S.at.seq, q = t.q;
-    let r; try { r = await getJSON(`/api/files/search?cwd=${encodeURIComponent(atCwd() || '')}&q=${encodeURIComponent(q)}`); } catch { return; }
-    if (seq !== S.at.seq || !S.at.token || S.at.token.q !== q) return;
-    S.at.items = r.items || []; S.at.sel = 0; renderAt();
-  }, 60);
+  if (atBusy || !S.at.token) return;
+  const q = S.at.token.q, cwd = atCwd() || '', key = cwd + '\n' + q;
+  if (!again && key === atShown && $('#atMenu').classList.contains('on')) return; // the caret moved, the text did not
+  atBusy = true;
+  let r = null; try { r = await getJSON(`/api/files/search?cwd=${encodeURIComponent(cwd)}&q=${encodeURIComponent(q)}`); } catch {}
+  atBusy = false;
+  if (!S.at.token) return;
+  if (S.at.token.q !== q || (atCwd() || '') !== cwd) return atAsk(0);
+  if (!r) return;
+  const items = r.items || [], same = key === atShown && items.length === S.at.items.length && items.every((it, i) => it.path === S.at.items[i].path);
+  atShown = key;
+  if (!same || !$('#atMenu').classList.contains('on')) { S.at.items = items; S.at.sel = 0; renderAt(); } // an unchanged list keeps its selection
+  if (r.more && again < 6) atTimer = setTimeout(() => atAsk(again + 1), 200 << again);
 }
 // A long folder path keeps its start (where same-named results differ: plugins/osrs/... against
 // plugins/archive/...) and its last folder; the middle is what gets cut.
@@ -4237,6 +4258,12 @@ function renderAt() {
   el.classList.add('on');
   el.querySelector('.sel')?.scrollIntoView({ block: 'nearest' });
 }
+function moveAt(i) {
+  const rows = $('#atMenu').querySelectorAll('.mi');
+  for (const k of [S.at.sel, i]) { const el = rows[k]; if (el) { el.classList.toggle('sel', k === i); el.setAttribute('aria-selected', k === i); } }
+  S.at.sel = i;
+  rows[i]?.scrollIntoView({ block: 'nearest' });
+}
 function pickAt(i) {
   const it = S.at.items[i], t = S.at.token; if (!it || !t) return;
   const inp = $('#input'), v = inp.value;
@@ -4251,7 +4278,7 @@ function pickAt(i) {
 function atKey(e) {
   if (!$('#atMenu').classList.contains('on') || !S.at.token) return false;
   const n = S.at.items.length;
-  if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && n) { e.preventDefault(); S.at.sel = (S.at.sel + (e.key === 'ArrowDown' ? 1 : -1) + n) % n; renderAt(); return true; }
+  if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && n) { e.preventDefault(); moveAt((S.at.sel + (e.key === 'ArrowDown' ? 1 : -1) + n) % n); return true; }
   if ((e.key === 'Tab' || e.key === 'Enter') && !e.shiftKey && n) { e.preventDefault(); pickAt(S.at.sel); return true; }
   if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeAt(); return true; }
   return false;
