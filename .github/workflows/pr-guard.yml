@@ -1,0 +1,174 @@
+name: PR Guard
+
+# Alerts the owner when a pull request touches what could reach our build and signing runners or
+# leak a secret: .github/, hooks, package.json and the lockfile (install scripts and dependencies
+# run on the runners), the forge and build configuration, scripts/, credentials, or an added
+# runner label. Same guard as roe69/roesnip's (one sticky comment by github-actions[bot]);
+# advisory only - a human decides. The owner's own PRs (opened by roe69 from this repo, every
+# commit linked to roe69) get no new comment or @mention.
+#
+# WHY pull_request_target: the workflow file and this logic always come from the DEFAULT branch,
+# so a PR cannot edit or delete its own judge, and fork PRs get a token that can comment.
+# That trigger is only safe because this job EXECUTES NOTHING FROM THE PULL REQUEST:
+#   * no checkout at all (the job needs no repository files),
+#   * the diff is read through the API and handled as data by jq/grep,
+#   * nothing from github.event.pull_request.* is interpolated into a run: block; the PR number
+#     goes through env and is checked to be numeric.
+# Runs on our own `public-runner` (house docker/github-runner: a container of this repo's own with
+# no secret, no shared volume and no route to our network), never on the build or signing runners
+# (see build-all.yml), which must not see PR-triggered work. That runner is persistent, so nothing
+# that executes pull request content may ever be added to a job on it.
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "Pull request number to re-scan"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: pr-guard-${{ github.event.pull_request.number || inputs.pr }}
+  cancel-in-progress: true
+
+jobs:
+  scan:
+    name: scan
+    runs-on: [self-hosted, public-runner]
+    timeout-minutes: 10
+    steps:
+      - name: Scan the changed paths and added lines
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT_PR: ${{ github.event.pull_request.number }}
+          INPUT_PR: ${{ inputs.pr }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # Persistent runner, no checkout: work in a fresh directory and leave nothing behind.
+          work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT; cd "$work"
+          number="${EVENT_PR:-$INPUT_PR}"
+          case "$number" in ""|*[!0-9]*) echo "::error::not a pull request number"; exit 1 ;; esac
+
+          gh api --paginate "repos/$REPO/pulls/$number/files?per_page=100" | jq -s 'add // []' > files.json
+          total=$(jq length files.json)
+
+          # The owner's own PR: opened by roe69 from a branch of this repo (not a fork), and every commit
+          # linked to roe69's account (a commit with no linked account or another login counts as foreign).
+          # Its findings stay in the run summary and a warning; no new comment, no @mention.
+          gh api "repos/$REPO/pulls/$number" > pr.json
+          gh api --paginate "repos/$REPO/pulls/$number/commits?per_page=100" | jq -s 'add // []' > commits.json
+          owner_pr=0
+          if jq -e --arg repo "$REPO" '.user.login == "roe69" and .head.repo.full_name == $repo' pr.json > /dev/null \
+            && jq -e 'length > 0 and all(.[]; (.author.login // "") == "roe69")' commits.json > /dev/null; then
+            owner_pr=1
+          fi
+
+          # Paths: current AND previous name (a rename hides the real path in previous_filename).
+          jq -r '
+            def clean: gsub("[`\r\n]"; "?");
+            def path_rules:
+              [ [ "^\\.github/", "CI workflows and repository automation" ],
+                [ "^\\.githooks/", "git hooks (run on every commit and push)" ],
+                [ "(^|/)(package\\.json|package-lock\\.json|npm-shrinkwrap\\.json|\\.npmrc|yarn\\.lock|pnpm-lock\\.yaml)$", "npm manifest, lockfile or registry settings (install scripts and dependencies run on the runners)" ],
+                [ "^(forge\\.config\\.js|eslint\\.config\\.js|\\.prettierrc[^/]*)$", "build or lint configuration (loaded as code on the runners)" ],
+                [ "^(scripts|build|dev|jxa-helper)/", "build, packaging and signing scripts" ],
+                [ "\\.(sh|ps1|cmd|bat|gyp|gypi)$", "script or native build file" ],
+                [ "\\.(pfx|p12|pem|key|jks|snk|keystore)$|(^|/)\\.env", "credential or key material" ],
+                [ "^(CLAUDE|AGENTS)\\.md$|^\\.claude/", "agent instructions loaded by coding agents" ] ];
+            .[] | . as $f
+            | [ $f.filename, ($f.previous_filename // "") ] | map(select(. != "")) as $names
+            | path_rules[] as $r
+            | select($names | any(test($r[0]; "i")))
+            | "- `\($f.filename | clean)` (\($f.status)): \($r[1])"
+          ' files.json | sort -u > path-hits.txt
+
+          # Added lines only; matched against fixed rules, never echoed back.
+          jq -r '
+            def clean: gsub("[`\r\n]"; "?");
+            def line_rules:
+              [ [ "self-hosted|public-runner|win-build|linux-build|linux-release|mac-arm-build","adds a self-hosted runner label" ],
+                [ "id-token:\\s*write", "grants an OIDC token" ],
+                [ "pull_request_target", "adds a pull_request_target trigger" ],
+                [ "secrets\\.|google-github-actions/auth|workload_identity_provider", "references secrets or Google Cloud auth" ],
+                [ "BEGIN [A-Z ]*PRIVATE KEY|\"private_key\"", "contains a private key" ],
+                [ "gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{35}|AKIA[0-9A-Z]{16}|xox[baprs]-[0-9A-Za-z-]{10,}|ya29\\.[0-9A-Za-z_-]{20,}", "looks like an access token or API key" ] ];
+            .[] | . as $f
+            | ($f.patch // "") as $p
+            | ($p | split("\n") | map(select(startswith("+") and (startswith("+++") | not)))) as $added
+            | line_rules[] as $r
+            | select($added | any(test($r[0])))
+            | "- `\($f.filename | clean)`: \($r[1])"
+          ' files.json | sort -u > line-hits.txt
+
+          # Runner selection in workflow files: every job of ours runs on our own machines, so any added
+          # runs-on line is worth a read (which runner, and does the job belong there), as is a runner /
+          # labels value or a bare list item naming one of our labels or the default ones. Comment lines
+          # are skipped.
+          jq -r '
+            def clean: gsub("[`\r\n]"; "?");
+            def runner_rules:
+              [ [ "^\\+(?!\\s*#)\\s*(-\\s*)?runs-on\\s*:", "adds or changes a runs-on (which runner a job lands on)" ],
+                [ "^\\+(?!\\s*#)\\s*(-\\s*)?(runner|labels)\\s*:.*(?i:[\"\\[,\\s](self-hosted|windows|x64|arm64|linux|linux-[a-z0-9-]+|win-[a-z0-9-]+)[\"\\],\\s])", "names a self-hosted or default runner label" ],
+                [ "^\\+\\s*-\\s*[\"'"'"']?(?i:self-hosted|windows|x64|arm64|linux|linux-[a-z0-9-]+|win-[a-z0-9-]+)[\"'"'"']?\\s*(#.*)?$", "list item names a self-hosted or default runner label" ] ];
+            .[] | . as $f
+            | select($f.filename | test("^\\.github/"))
+            | ($f.patch // "") as $p
+            | ($p | split("\n") | map(select(startswith("+") and (startswith("+++") | not)))) as $added
+            | runner_rules[] as $r
+            | select($added | any(test($r[0])))
+            | "- `\($f.filename | clean)`: \($r[1])"
+          ' files.json | sort -u >> line-hits.txt
+
+          # A changed file under .github or a build file with no patch (too large / binary) cannot be read.
+          jq -r '.[] | select((.patch // "") == "" and .changes > 0) |"- `\(.filename | gsub("[`\r\n]"; "?"))`: no diff available (binary or too large) - read it by hand"' files.json | sort -u | head -20 > nopatch-hits.txt
+
+          marker='<!-- prompter-pr-guard -->'
+          mention='@roe69 '
+          if [ "$owner_pr" = 1 ]; then mention=''; fi
+          flagged=0
+          if [ -s path-hits.txt ] || [ -s line-hits.txt ]; then flagged=1; fi
+
+          {
+            echo "## PR Guard"
+            echo
+            if [ "$flagged" = 1 ]; then
+              echo "${mention}**Needs a human read before merge.** This pull request touches files that can run on our build or signing runners, or content that could leak a secret. Read these before merging:"
+              echo
+              if [ -s path-hits.txt ]; then echo "**Sensitive paths**"; echo; cat path-hits.txt; echo; fi
+              if [ -s line-hits.txt ]; then echo "**Added lines**"; echo; cat line-hits.txt; echo; fi
+            else
+              echo "No sensitive paths or risky added lines found in $total changed file(s). This is a path and pattern check only, not a code review."
+              echo
+            fi
+            if [ -s nopatch-hits.txt ]; then echo "**Unreadable diffs**"; echo; cat nopatch-hits.txt; echo; fi
+            echo "[Run]($RUN_URL)"
+            echo
+            echo "$marker"
+          } > comment.md
+
+          cat comment.md >> "$GITHUB_STEP_SUMMARY"
+          if [ "$flagged" = 1 ]; then echo "::warning::PR Guard: needs a human read"; fi
+
+          # The sticky comment is the bot's own comment carrying the marker. Replace it with a new
+          # one when something is flagged (a new comment notifies), edit it in place when clear.
+          old=$(gh api --paginate "repos/$REPO/issues/$number/comments?per_page=100" \
+            --jq "[.[] | select(.user.login == \"github-actions[bot]\" and (.body | contains(\"$marker\")))] | last | .id // empty" | tail -n1 || true)
+          if [ "$owner_pr" = 1 ]; then
+            echo "Owner's own pull request: findings are in this run's summary; no new comment."
+            [ -z "$old" ] || gh api -X PATCH "repos/$REPO/issues/comments/$old" -F body=@comment.md > /dev/null
+          elif [ "$flagged" = 1 ]; then
+            gh api -X POST "repos/$REPO/issues/$number/comments" -F body=@comment.md > /dev/null
+            [ -z "$old" ] || gh api -X DELETE "repos/$REPO/issues/comments/$old" > /dev/null || true
+          elif [ -n "$old" ]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$old" -F body=@comment.md > /dev/null
+          elif [ -s nopatch-hits.txt ]; then
+            gh api -X POST "repos/$REPO/issues/$number/comments" -F body=@comment.md > /dev/null
+          fi
