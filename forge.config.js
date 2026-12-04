@@ -141,8 +141,11 @@ module.exports = {
     postPackage: async (_forgeConfig, { platform, outputPaths }) => {
       if (platform !== 'win32' || !windowsSign) return;
       const sign = require(SIGN_HOOK);
+      // The Squirrel maker ships this file as Update.exe and signs it in a signer start of its
+      // own unless it is signed already, so it joins this batch.
+      const squirrel = path.join(path.dirname(require.resolve('electron-winstaller/package.json')), 'vendor', 'Squirrel.exe');
       for (const dir of outputPaths) {
-        const files = sign.filesToSign(dir);
+        const files = [...sign.filesToSign(dir), squirrel];
         console.log(`[codesign] signing ${files.length} file(s) in ${dir}`);
         await sign(files);
       }

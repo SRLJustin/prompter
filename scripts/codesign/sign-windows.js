@@ -30,6 +30,9 @@ const TSA = 'http://timestamp.globalsign.com/tsa/r6advanced1';
 module.exports = async function signWindows(files) {
   const list = Array.isArray(files) ? files : [files];
   if (!list.length) return;
+  // Squirrel asks for its Setup.exe to be signed, then forge's postMake hook patches that file and
+  // signs the result. The first signature is thrown away, so it is not made.
+  if (list.length === 1 && path.basename(list[0]).toLowerCase() === 'setup.exe') return;
   const file = list.join(', ');
   const { JSIGN_JAR, PROMPTER_PKCS11_CFG, JAVA_HOME } = process.env;
   if (!JSIGN_JAR || !PROMPTER_PKCS11_CFG) {
