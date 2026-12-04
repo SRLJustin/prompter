@@ -68,6 +68,11 @@ env:
   # Releases go into this public repository, published with the workflow's own GITHUB_TOKEN.
   # No secrets or personal tokens are needed.
   RELEASE_REPO: ${{ github.repository }}
+  # The smoke test's whole budget (scripts/smoke-packaged.js, 120 s by default). Our runners are
+  # shared: when other repositories build at the same moment the x64 app under Rosetta has taken
+  # 93 s just to start, and the run then failed on the clock rather than on a fault. A hang still
+  # ends the job, five minutes in.
+  PROMPTER_SMOKE_TIMEOUT_MS: 300000
 
 jobs:
   # Fail fast on syntax/test problems before spending runner time on six platform builds.
