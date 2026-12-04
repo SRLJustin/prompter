@@ -181,7 +181,7 @@ jobs:
           echo "Channel $channel, version $version, tag v$version (latest release: ${latest:-none})." | tee -a "$GITHUB_STEP_SUMMARY"
 
   build-windows:
-    needs: [lint, preflight]
+    needs: [preflight]
     # The x64 leg runs on our self-hosted signer. In a public repository only the owner's own
     # pushes, tags and dispatches may reach it (there is no pull_request trigger at all).
     if: ${{ github.repository_owner == 'roe69' && github.actor == 'roe69' && github.triggering_actor == 'roe69' }}
@@ -351,7 +351,7 @@ jobs:
         run: Remove-Item -Recurse -Force -ErrorAction SilentlyContinue out, staging, lan-staging, gha-creds-*.json
 
   build-macos:
-    needs: [lint, preflight]
+    needs: [preflight]
     runs-on: ${{ fromJSON(matrix.runner) }}
     # Bounds a wedged BUILD, not queue time: an offline runner leaves the job queued.
     timeout-minutes: 30
@@ -469,7 +469,7 @@ jobs:
         run: rm -rf out dist staging lan-staging
 
   build-linux:
-    needs: [lint, preflight]
+    needs: [preflight]
     runs-on: ${{ fromJSON(matrix.runner) }}
     timeout-minutes: 30
     strategy:
@@ -656,8 +656,8 @@ jobs:
   package:
     # All-or-nothing: the download links resolve one exact asset name per platform/arch, so a
     # release missing any platform's installer is a broken release.
-    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.build-windows.result == 'success' && needs.build-macos.result == 'success' && needs.build-linux.result == 'success' }}
-    needs: [preflight, build-windows, build-macos, build-linux]
+    if: ${{ !cancelled() && needs.lint.result == 'success' && needs.preflight.result == 'success' && needs.build-windows.result == 'success' && needs.build-macos.result == 'success' && needs.build-linux.result == 'success' }}
+    needs: [lint, preflight, build-windows, build-macos, build-linux]
     runs-on: ${{ fromJSON(vars.PROMPTER_SELFHOSTED_LINUX == '1' && '["self-hosted","linux-build"]' || '"ubuntu-24.04"') }}
     # contents: write lets GITHUB_TOKEN create the tag and publish the release.
     permissions:

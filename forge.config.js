@@ -16,6 +16,7 @@ const { pruneNativeModules, removeEmptyDirs } = require('./scripts/packaging/pru
 const { flipForgeFuses } = require('./scripts/packaging/fuses');
 
 const NAME = 'Prompter';
+const SETUP_ICON = './build/icons/icon.ico';
 const APP_ID = 'com.roe69.prompter';
 const COPYRIGHT = `Copyright (c) ${new Date().getFullYear()} roe69. Not affiliated with any AI provider.`;
 
@@ -105,7 +106,9 @@ module.exports = {
         copyright: COPYRIGHT,
         exe: `${NAME}.exe`,
         setupExe: arch === 'arm64' ? `${NAME}Installer-arm64.exe` : `${NAME}Installer.exe`,
-        setupIcon: './build/icons/icon.ico',
+        setupIcon: SETUP_ICON,
+        // Signed builds set the Update.exe icon in postPackage, before signing.
+        skipUpdateIcon: !!windowsSign,
         iconUrl: ICON_URL,
         noMsi: true,
         version,
@@ -142,8 +145,16 @@ module.exports = {
       if (platform !== 'win32' || !windowsSign) return;
       const sign = require(SIGN_HOOK);
       // The Squirrel maker ships this file as Update.exe and signs it in a signer start of its
-      // own unless it is signed already, so it joins this batch.
-      const squirrel = path.join(path.dirname(require.resolve('electron-winstaller/package.json')), 'vendor', 'Squirrel.exe');
+      // own unless it is signed already, so it joins this batch. The maker would set the icon
+      // on its copy after this hook, which drops the signature again: the icon is set here
+      // instead (skipUpdateIcon in the maker config), on a fresh copy of the untouched file.
+      const fs = require('fs');
+      const vendor = path.join(path.dirname(require.resolve('electron-winstaller/package.json')), 'vendor');
+      const squirrel = path.join(vendor, 'Squirrel.exe');
+      const pristine = path.join(vendor, 'Squirrel.pristine.exe');
+      if (!fs.existsSync(pristine)) fs.copyFileSync(squirrel, pristine);
+      fs.copyFileSync(pristine, squirrel);
+      require('child_process').execFileSync(path.join(vendor, 'rcedit.exe'), [squirrel, '--set-icon', SETUP_ICON]);
       for (const dir of outputPaths) {
         const files = [...sign.filesToSign(dir), squirrel];
         console.log(`[codesign] signing ${files.length} file(s) in ${dir}`);
