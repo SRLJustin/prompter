@@ -60,7 +60,7 @@ function killPid(pid, signal) {
 /**
  * @param {{ store: object, activeBySession: Map<string,string>, dataDir?: string, providerFor?: (id: string) => object }} deps
  */
-function createRuns({ store, activeBySession, dataDir = null, providerFor = null, autoAllowMs = 0 }) {
+function createRuns({ store, activeBySession, dataDir = null, providerFor = null, autoAllowMs = 0, bgGraceMs = 15000 }) {
   const runs = new Map();
   let lastCommands = [];
   // Called when a turn ends, before 'end' goes out: (info) -> Promise<{ runId, text } | null>.
@@ -125,12 +125,17 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
   // A turn whose provider can take them (spec.liveInput) gets its input over a pipe that stays
   // open. The CLI then lives until the pipe closes, so it is closed here once the turn has
   // nothing left to do: its reply ended (a result), no message sent in is still to be taken up,
-  // and no background task is running. Closing too early is harmless: the CLI finishes what it
-  // has (background tasks included) and exits, as a turn without live input always did; only
-  // the chance to send into it is gone.
+  // and no background task is running. Closing too early is not harmless: nothing can be sent
+  // into the turn any more, and a CLI whose input has ended stops the background tasks (agents,
+  // workflows, commands) that still run ten minutes after a reply (the claude provider sets
+  // CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 against that).
+  // The last background task ending is not the end: the CLI wakes the agent with its result
+  // (an init, then a reply that may start more background work). So the pipe is closed at a
+  // result with nothing running, and after a task's end only when no reply follows (bgGraceMs).
   function trackLive(run, ev) {
     const L = run.live; if (!L || L.closed) return;
     if (ev.type === 'bgtasks') L.bg = ev.count;
+    else if (ev.type === 'init') L.idle = false;
     else if (ev.type === 'result') L.idle = true;
     else if (ev.type === 'user' && ev.pushed) {
       const c = ev.message && ev.message.content, text = typeof c === 'string' ? c : Array.isArray(c) ? c.map(b => (b && b.type === 'text' ? b.text : '')).join('') : '';
@@ -138,18 +143,23 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
       L.idle = false;
     } else if (ev.type === 'assistant' || ev.type === 'delta') L.idle = false;
     else return;
-    settleLive(run);
+    settleLive(run, ev.type === 'bgtasks');
   }
   // Not while a recovered run's output is read again from the start: only its last state counts.
-  function settleLive(run) {
+  // `grace`: a background task just ended; the reply to its result has yet to start.
+  function settleLive(run, grace) {
     const L = run.live; if (!L || L.closed || run.replaying || !L.idle || L.pending.length) return;
-    if (!L.bg) return closeLive(run);
+    if (!L.bg) {
+      if (!grace) return closeLive(run);
+      clearTimeout(L.timer); L.timer = setTimeout(() => settleLive(run), bgGraceMs); if (L.timer.unref) L.timer.unref();
+      return;
+    }
     // Only background work goes on: the session's agent is free, a queued message can go in.
     if (idleHook && run.sessionId) { try { idleHook({ runId: run.id, sessionId: run.sessionId }); } catch {} }
   }
   function closeLive(run) {
     const L = run.live; if (!L || L.closed) return;
-    L.closed = true;
+    L.closed = true; clearTimeout(L.timer);
     try { L.stdin.end(); } catch {}
     // The keeper holds the pipe's other writing end (see openLive): the CLI sees the end of its
     // input only once that is gone too.
@@ -287,6 +297,7 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
     denyAll(run, DENIED.end);
     if (run.timer) { clearInterval(run.timer); run.timer = null; }
     if (run.cleanup) { try { run.cleanup(); } catch {} run.cleanup = null; }
+    if (run.live) clearTimeout(run.live.timer);
     if (run.live && run.live.holder && !run.live.closed) { run.live.closed = true; try { run.live.stdin.destroy(); } catch {} killPid(run.live.holder, 'SIGKILL'); }
     if (code !== 0 && run.stderr.trim() && !run.interrupted) broadcast(run, { type: 'error', text: run.stderr.trim().slice(-4000) });
     if (run.sessionId && activeBySession.get(run.sessionId) === run.id) activeBySession.delete(run.sessionId);

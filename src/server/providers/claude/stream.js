@@ -4,7 +4,8 @@
 // UI events: init, delta {kind: start|text|thinking|usage|tick|stop}, assistant, user (with `detail`:
 // what the CLI knows about a tool result beyond its text), sub (a subagent's message or its tool
 // results, with the Agent tool_use id it belongs to), divider, note (a hook that failed, an API
-// retry), task (a subagent or other background task started, got on, or ended), bgtasks (how many
+// retry, a reply the safeguards stopped), task (a subagent, a workflow (with `wf`: its phases and agents, and `calls`: tool
+// uses per agent) or other background task started, got on, or ended), bgtasks (how many
 // background tasks run now), result, ratelimit. A user event with `pushed` is a message that was
 // sent into the running turn, at the moment the CLI took it up.
 // The parser also reports the session id, the slash command list and rate-limit info so the
@@ -64,6 +65,19 @@ function toolDetail(r) {
 }
 const hasToolResult = m => Array.isArray(m && m.content) && m.content.some(b => b && b.type === 'tool_result');
 
+// A workflow task's progress (the Workflow tool: a script that runs many agents): its phases and
+// what each of its agents is at. The CLI sends the whole list each time; only what the window
+// shows is passed on.
+function workflowProgress(list) {
+  if (!Array.isArray(list)) return null;
+  const phases = [], agents = [], str = (v, n) => (typeof v === 'string' ? v.slice(0, n) : undefined), num = v => (Number.isFinite(v) ? v : undefined);
+  for (const x of list) {
+    if (!x || typeof x !== 'object' || !Number.isFinite(x.index)) continue;
+    if (x.type === 'workflow_phase') phases.push({ index: x.index, title: str(x.title, 200) || '' });
+    else if (x.type === 'workflow_agent') agents.push({ index: x.index, label: str(x.label, 200) || '', phase: num(x.phaseIndex), state: str(x.state, 40) || '', model: str(x.model, 80), tokens: num(x.tokens), tools: num(x.toolCalls), ms: num(x.durationMs), last: str(x.lastToolSummary, 200) || str(x.lastToolName, 80) });
+  }
+  return phases.length || agents.length ? { phases, agents } : null;
+}
 function createTurnParser() {
   let replays = 0; // user messages the CLI echoed (live input): the first is the turn's own prompt
   return function parseLine(line) {
@@ -111,7 +125,8 @@ function createTurnParser() {
       // status: started, progress, or how it ended (completed, failed, stopped...).
       const status = ev.subtype === 'task_started' ? 'started' : ev.subtype === 'task_progress' ? 'progress' : ev.status || (ev.patch && ev.patch.status);
       const u = ev.usage && typeof ev.usage === 'object' ? ev.usage : {};
-      if (typeof status === 'string' && status) out.events.push({ type: 'task', id: ev.task_id, status, tool: ev.tool_use_id, kind: ev.task_type, agent: ev.subagent_type, description: ev.description, background: ev.is_backgrounded, tokens: u.total_tokens, tools: u.tool_uses });
+      const wf = workflowProgress(ev.workflow_progress), calls = Array.isArray(ev.workflow_agent_tool_calls) ? ev.workflow_agent_tool_calls.filter(c => c && Number.isFinite(c.index)).map(c => ({ index: c.index, tools: Number(c.toolCalls) || 0 })) : null;
+      if (typeof status === 'string' && status) out.events.push({ type: 'task', id: ev.task_id, status, tool: ev.tool_use_id, kind: ev.task_type, agent: ev.subagent_type, description: ev.description, background: ev.is_backgrounded, tokens: u.total_tokens, tools: u.tool_uses, ...(wf ? { wf } : {}), ...(calls && calls.length ? { calls } : {}) });
     } else if (ev.type === 'system' && ev.subtype === 'background_tasks_changed' && Array.isArray(ev.tasks)) {
       // How many background tasks (agents, shell commands) the CLI has running now.
       out.events.push({ type: 'bgtasks', count: ev.tasks.length });
@@ -122,6 +137,11 @@ function createTurnParser() {
       out.events.push({ type: 'note', kind: 'hook', bad: true, title: `Hook ${ev.outcome}: ${ev.hook_name || ev.hook_event || 'hook'}`, text: text.trim().slice(0, 4000) });
     } else if (ev.type === 'system' && ev.subtype === 'api_retry') {
       out.events.push({ type: 'note', kind: 'retry', attempt: Number(ev.attempt) || 0, max: Number(ev.max_retries) || 0, text: typeof ev.error === 'string' ? ev.error : ev.error_status != null ? String(ev.error_status) : '' });
+    } else if (ev.type === 'system' && ev.subtype === 'model_refusal_fallback') {
+      // The API's safeguards cut a reply short (a tool call may be left half written and fail as
+      // unparsable) and the CLI answers the message again with another model, for the rest of the session.
+      const cat = typeof ev.api_refusal_category === 'string' && ev.api_refusal_category ? ` (${ev.api_refusal_category})` : '';
+      out.events.push({ type: 'note', kind: 'refusal', bad: true, title: `Reply stopped by the model's safeguards${cat}${ev.fallback_model ? `, retried with ${ev.fallback_model}` : ''}`, text: String(ev.content || ev.api_refusal_explanation || '').trim().slice(0, 4000) });
     } else if (ev.type === 'result') {
       out.events.push({ type: 'result', isError: ev.is_error, result: ev.result, cost: ev.total_cost_usd, durationMs: ev.duration_ms, subtype: ev.subtype, usage: ev.usage, modelUsage: ev.modelUsage });
     }

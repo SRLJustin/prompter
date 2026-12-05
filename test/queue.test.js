@@ -78,7 +78,7 @@ test('live input: a message goes into the running turn, and the input closes whe
   const liveInput = { line: (text, priority) => JSON.stringify({ text, priority }) + '\n' };
   const collect = (runs, id) => new Promise(resolve => { const out = []; runs.attach(id, { on() {} }, { writeHead() {}, write(d) { out.push(JSON.parse(d.slice(6))); }, end() { resolve(out); } }); });
   const until = async f => { for (let i = 0; i < 200 && !f(); i++) await new Promise(r => setTimeout(r, 20)); assert.ok(f(), 'timed out'); };
-  const runs = createRuns({ store, activeBySession: new Map(), dataDir, providerFor: () => provider });
+  const runs = createRuns({ store, activeBySession: new Map(), dataDir, providerFor: () => provider, bgGraceMs: 150 });
   const spec = input => ({ command: { file: process.execPath, args: ['-e', script] }, cwd: process.cwd(), env: process.env, input, liveInput });
   const idle = []; runs.onIdle(ev => idle.push(ev));
 
@@ -105,6 +105,29 @@ test('live input: a message goes into the running turn, and the input closes whe
   const ev2 = await collect(runs, id2);
   assert.deepStrictEqual(ev2.filter(e => e.type !== 'replayed').map(e => e.type), ['result', 'line', 'end']);
   await until(() => fs.readdirSync(path.join(dataDir, 'runs')).length === 0);
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+test('live input: the pipe stays open when a background task ends and the agent replies to its result', async () => {
+  const fs = require('fs'), os = require('os'), path = require('path');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-wake-'));
+  const store = { state: { pins: [] }, setListFlag() {}, save() {} };
+  // A stand-in CLI: a reply with a background task; the task ends, and the reply to its result
+  // (an init first) starts a second task. A message sent in then is still taken; with that task
+  // over and its reply ended, the input closes.
+  const script = "const o=(l,t)=>setTimeout(()=>console.log(l),t);let b='';process.stdin.on('data',d=>{b+=d;if(b.split('\\n').length===2){o('bg:1',0);o('result:one',10);o('bg:0',150);o('init:',160);o('bg:1',300);o('result:two',310)}else if(b.split('\\n').length===3){console.log('took:late');o('bg:0',50);o('init:',60);o('result:three',120)}}).on('end',()=>{console.log('eof');process.exit(0)})";
+  const provider = { id: 'p', createTurnParser: () => line => {
+    const [k, v] = line.split(/:(.*)/s);
+    return { events: k === 'bg' ? [{ type: 'bgtasks', count: Number(v) }] : k === 'init' ? [{ type: 'init' }] : k === 'took' ? [{ type: 'user', pushed: true, message: { content: v } }] : k === 'result' ? [{ type: 'result', result: v }] : [{ type: 'line', text: line }] };
+  } };
+  const runs = createRuns({ store, activeBySession: new Map(), dataDir, providerFor: () => provider, bgGraceMs: 100 });
+  const id = runs.start(provider, { sessionId: 'sid', cwd: process.cwd() }, { command: { file: process.execPath, args: ['-e', script] }, cwd: process.cwd(), env: process.env, input: 'first', liveInput: { line: t => JSON.stringify({ text: t }) + '\n' } });
+  const seen = [], done = new Promise(resolve => runs.attach(id, { on() {} }, { writeHead() {}, write(d) { seen.push(JSON.parse(d.slice(6))); }, end() { resolve(); } }));
+  await new Promise(r => setTimeout(r, 700)); // well past the grace after the first task's end
+  assert.strictEqual(runs.waiting(id), true, 'the second task runs and the turn can still take a message');
+  assert.strictEqual(runs.push(id, 'late'), true);
+  await done;
+  assert.deepStrictEqual(seen.filter(e => e.type === 'result' || e.type === 'line').map(e => e.result || e.text), ['one', 'two', 'three', 'eof']);
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
 

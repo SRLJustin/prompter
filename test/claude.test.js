@@ -58,6 +58,13 @@ test('stream parser passes on what an edit changed, subagent tool results and fa
   assert.deepStrictEqual(parse(JSON.stringify({ type: 'system', subtype: 'hook_response', hook_name: 'Stop', outcome: 'success', stdout: 'OK' })).events, []);
   const hook = parse(JSON.stringify({ type: 'system', subtype: 'hook_response', hook_name: 'PreToolUse:Bash', outcome: 'error', stderr: 'boom\n', exit_code: 2 })).events[0];
   assert.deepStrictEqual(hook, { type: 'note', kind: 'hook', bad: true, title: 'Hook error: PreToolUse:Bash', text: 'boom' });
+  // A reply the API's safeguards stopped, answered again by another model.
+  const refusal = parse(JSON.stringify({ type: 'system', subtype: 'model_refusal_fallback', original_model: 'claude-fable-5-2', fallback_model: 'claude-opus-4-8', api_refusal_category: 'cyber', content: 'Switched to Opus 4.8.' })).events[0];
+  assert.deepStrictEqual(refusal, { type: 'note', kind: 'refusal', bad: true, title: "Reply stopped by the model's safeguards (cyber), retried with claude-opus-4-8", text: 'Switched to Opus 4.8.' });
+  // A workflow's progress: its phases and agents, cut down to what the window shows.
+  const wf = parse(JSON.stringify({ type: 'system', subtype: 'task_progress', task_id: 'w1', tool_use_id: 'toolu_1', description: 'Map: read:a', usage: { total_tokens: 10, tool_uses: 1 }, workflow_progress: [{ type: 'workflow_phase', index: 1, title: 'Map' }, { type: 'workflow_agent', index: 1, label: 'read:a', phaseIndex: 1, state: 'progress', model: 'm', toolCalls: 2, lastToolName: 'Bash', promptPreview: 'long text' }], workflow_agent_tool_calls: [{ index: 1, toolCalls: 3 }] })).events[0];
+  assert.deepStrictEqual(wf.wf, { phases: [{ index: 1, title: 'Map' }], agents: [{ index: 1, label: 'read:a', phase: 1, state: 'progress', model: 'm', tokens: undefined, tools: 2, ms: undefined, last: 'Bash' }] });
+  assert.deepStrictEqual(wf.calls, [{ index: 1, tools: 3 }]);
 });
 
 test('a saved session carries edit patches and its subagents\' activity', () => {

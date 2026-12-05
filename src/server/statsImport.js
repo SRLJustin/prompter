@@ -130,7 +130,9 @@ function dropHomes(stats, providerIds) {
  * to a stats summary. That count has one figure per day and model, all tokens together, so the
  * split into input, cache and output, and the cost, are estimated from the model's all-time
  * split in the same file, at the prices of `priceTable` (USD per million tokens). Such days and
- * figures are marked `est`. Days with only a message count (the oldest) come without tokens.
+ * figures are marked `est`. The oldest days have only a message count: they share the tokens the
+ * all-time totals hold beyond the days that have tokens, by their message counts, with the same
+ * mix of models on each (`spread`).
  */
 function withOwnCounts(sum, priceTable = {}) {
   const have = new Set(sum.days.filter(d => d.models.some(m => m.provider === 'claude')).map(d => d.day));
@@ -147,14 +149,24 @@ function withOwnCounts(sum, priceTable = {}) {
       const p = priceTable[m];
       split[m] = { f: r.map(v => v / all), perToken: p ? (r[0] * p.inputTokens + r[1] * p.outputTokens + r[3] * (p.promptCacheWriteTokens || 0) + r[2] * (p.promptCacheReadTokens || 0)) / 1e6 / all : null };
     }
+    // What the all-time totals hold beyond the days with tokens belongs to the days without.
+    const left = {}; let bare = 0;
+    for (const [m, r] of Object.entries(x.models || {})) left[m] = r[0] + r[1] + r[2] + r[3];
+    for (const r of Object.values(x.days || {})) {
+      const t = Object.entries(r[3] || {}).filter(e => e[1]);
+      if (!t.length) bare += r[0];
+      for (const [m, v] of t) if (left[m] != null) left[m] -= v;
+    }
     for (const [day, r] of Object.entries(x.days || {})) {
       if (day >= firstOwn || have.has(day)) continue; // the chats of that day are counted themselves
+      let perModel = Object.entries(r[3] || {}).filter(e => e[1]), spread = false;
+      if (!perModel.length && bare && r[0]) { perModel = Object.entries(left).map(([m, v]) => [m, Math.round(v * r[0] / bare)]).filter(e => e[1] > 0); spread = perModel.length > 0; }
       let d = byDay.get(day);
       if (!d) { d = { day, ...blank(), models: [] }; byDay.set(day, d); }
       if (!d.est) { d.est = true; d.messages = 0; d.sessions = 0; est.days++; if (!est.from || day < est.from) est.from = day; if (!est.to || day > est.to) est.to = day; }
       d.messages += r[0]; d.sessions += r[1]; est.messages += r[0];
-      for (const [model, tokens] of Object.entries(r[3] || {})) {
-        if (!tokens) continue;
+      if (spread) d.spread = true;
+      for (const [model, tokens] of perModel) {
         const s = split[model] || { f: [0, 0, 1, 0], perToken: null };
         const part = { replies: 0, input: Math.round(tokens * s.f[0]), output: Math.round(tokens * s.f[1]), cacheRead: Math.round(tokens * s.f[2]), cacheWrite: Math.round(tokens * s.f[3]), tokens, usd: s.perToken == null ? 0 : tokens * s.perToken };
         if (s.perToken == null && !est.unpriced.includes(model)) est.unpriced.push(model);

@@ -152,7 +152,7 @@ const icon = (n, cls = 'i') => `<svg class="${cls}" viewBox="0 0 24 24">${IC[n] 
 
 // ============================================================ state
 const DEFAULT_CFG = {
-  provider: '', optsFor: '', model: '', ctx1m: false, favModels: [], customModel: '', effort: '', fast: '', perm: '', outputStyle: '', agent: '', fallback: [], budget: '', env: '', flags: {},
+  provider: '', optsFor: '', model: '', sentModel: '', ctx1m: false, favModels: [], customModel: '', effort: '', fast: '', perm: '', outputStyle: '', agent: '', fallback: [], budget: '', env: '', flags: {},
   instrModel: {}, instrSets: 0, instrSess: {}, instrApplied: {}, customText: '', append: '',
   closedGroups: [], lastSeen: {}, unread: [], inactive: {}, activeOrder: [], newCwd: '', collapsed: false, lastSession: null,
 };
@@ -163,7 +163,7 @@ const CFG = Object.assign(JSON.parse(JSON.stringify(DEFAULT_CFG)), store.get('pr
 // frame leaves them in storage as they are, and gets its own from runOpts and split.js.
 window.SPLIT = window.parent !== window && new URLSearchParams(location.search).has('split');
 if (SPLIT) document.body.classList.add('split');
-const PANE_KEYS = ['provider', 'optsFor', 'model', 'customModel', 'ctx1m', 'effort', 'fast', 'perm', 'newCwd', 'lastSession'];
+const PANE_KEYS = ['provider', 'optsFor', 'model', 'sentModel', 'customModel', 'ctx1m', 'effort', 'fast', 'perm', 'newCwd', 'lastSession'];
 const saveCfg = () => {
   if (!SPLIT) { store.set('prompter.v4', CFG); return; }
   const main = store.get('prompter.v4', {});
@@ -768,6 +768,15 @@ function renderLimitsPop() {
 // Lifetime usage (GET /api/stats): spend, tokens, replies, turns, every model, plan percent.
 const bigNum = n => n >= 1e9 ? (n / 1e9).toFixed(2) + 'B' : n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(Math.round(n || 0));
 const usd2 = n => '$' + (n >= 100 ? Math.round(n).toLocaleString() : (n || 0).toFixed(2));
+// A day key ('2026-06-03') as text: 'Wed 3 Jun 2026'; without the weekday and/or the year on request.
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'], WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+// A time (ms or ISO text) as its local day, the same way.
+const dateText = t => { const d = new Date(t); return isNaN(d) ? '?' : dayText(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`, { weekday: false }); };
+function dayText(key, { weekday = true, year = true } = {}) {
+  const x = /^(\d{4})-(\d\d)-(\d\d)$/.exec(key || ''); if (!x) return key || '';
+  const wd = WEEKDAYS[new Date(+x[1], +x[2] - 1, +x[3]).getDay()];
+  return `${weekday ? wd + ' ' : ''}${+x[3]} ${MONTHS[+x[2] - 1]}${year ? ' ' + x[1] : ''}`;
+}
 async function openStats(refresh, quiet) {
   closeMenus();
   $('#detailsTitle').textContent = 'Stats';
@@ -786,8 +795,8 @@ async function openStats(refresh, quiet) {
     ${tile('Replies', t.replies.toLocaleString(), `${st.chats.toLocaleString()} chats`)}
     ${tile('Turns', st.turns.toLocaleString(), st.seconds ? `${hrs >= 10 ? Math.round(hrs) : hrs.toFixed(1)}h of work` : '')}
     ${tile('Read from cache', hit + '%', `${bigNum(t.cacheRead)} of the input`)}
-    ${tile('Days in use', String(st.activeDays), st.busiest ? `most: ${usd2(st.busiest.usd)} on ${st.busiest.day.slice(5)}` : '')}
-  </div><div class="note">Spend is at API prices. On a plan it is what the same use would have cost, not what you paid. Counted from the chats on this computer; turns and time since ${new Date(st.since).toLocaleDateString()}.${es ? ` ${GL.approx}${usd2(es.usd)} and ${bigNum(es.tokens)} tokens of this are estimated: ${es.days} days from ${esc(es.from)} to ${esc(es.to)}, whose chats are no longer on disk, taken from Claude Code's own daily count (lighter bars).` : ''}</div></section>`;
+    ${tile('Days in use', String(st.activeDays), st.busiest ? `most: ${usd2(st.busiest.usd)} on ${dayText(st.busiest.day, { weekday: false, year: false })}` : '')}
+  </div><div class="note">Spend is at API prices. On a plan it is what the same use would have cost, not what you paid. Counted from the chats on this computer; turns and time since ${dateText(st.since)}.${es ? ` ${GL.approx}${usd2(es.usd)} and ${bigNum(es.tokens)} tokens of this are estimated: ${es.days} days from ${esc(dayText(es.from, { weekday: false }))} to ${esc(dayText(es.to, { weekday: false }))}, whose chats are no longer on disk, taken from Claude Code's own daily count (lighter bars).` : ''}</div></section>`;
   // Every day from the first one with use to today, days without use included, as bars (by spend,
   // or by tokens when nothing is priced) that scroll sideways, and as a table.
   const dayKey = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -797,19 +806,23 @@ async function openStats(refresh, quiet) {
     const end = new Date(points[points.length - 1].day + 'T12:00:00');
     for (const d = new Date(points[0].day + 'T12:00:00'); d <= end && out.length < 5000; d.setDate(d.getDate() + 1)) {
       const k = dayKey(d), x = by.get(k);
-      out.push(`<i class="${x && x.v ? '' : 'none'}${x && x.est ? ' est' : ''}${d.getDate() === 1 ? ' mo' : ''}" style="height:${x && x.v ? Math.max(3, Math.round(100 * x.v / max)) : 2}%" title="${esc(x ? x.tip : `${k}: nothing`)}"></i>`);
+      // The whole column takes the pointer, so a day with a low bar or none is as easy to hit.
+      const mo = d.getDate() === 1 || !out.length ? MONTHS[d.getMonth()] + (d.getMonth() === 0 || !out.length ? ' ' + d.getFullYear() : '') : '';
+      out.push(`<i class="${x && x.v ? '' : 'none'}${x && x.est ? ' est' : ''}${d.getDate() === 1 ? ' mo' : ''}"${mo ? ` data-mo="${mo}"` : ''} title="${esc(x ? x.tip : `${dayText(k)}\nNothing`)}"><b style="height:${x && x.v ? Math.max(3, Math.round(100 * x.v / max)) : 0}%"></b></i>`);
     }
-    return `<div class="stdays" data-stdays>${out.join('')}</div><div class="note">${esc(points[0].day)} to ${esc(points[points.length - 1].day)}, by ${unit}. Hover a bar for the day; a gap before a bar is the first of a month.</div>`;
+    return `<div class="stdays" data-stdays>${out.join('')}</div><div class="note">${esc(dayText(points[0].day, { weekday: false }))} to ${esc(dayText(points[points.length - 1].day, { weekday: false }))}, by ${unit}. Point at a day for its figures.</div>`;
   };
   if (st.days.length) {
     const priced = t.usd > 0;
-    const tip = d => `${d.day}: ${d.est ? GL.approx : ''}${usd2(d.usd)}, ${bigNum(d.tokens)} tokens, ${d.est ? `${(d.messages || 0).toLocaleString()} messages (estimated from Claude Code's own count)` : `${d.replies} replies`}` + d.models.slice(0, 6).map(m => `\n${m.model}: ${m.usd ? usd2(m.usd) + ', ' : ''}${bigNum(m.tokens)} tokens, ${m.replies} replies`).join('');
+    const tip = d => `${dayText(d.day)}\n${d.est ? GL.approx : ''}${usd2(d.usd)}, ${d.est ? GL.approx : ''}${bigNum(d.tokens)} tokens, ${d.est ? `${(d.messages || 0).toLocaleString()} messages` : `${d.replies.toLocaleString()} replies`}`
+      + (d.est ? `\n${d.spread ? 'Estimated: Claude Code kept only a message count for this day, so it has its share of the all-time tokens, by messages' : 'Estimated from Claude Code\'s own count of the day'}` : '')
+      + d.models.slice(0, 6).map(m => `\n${m.model}: ${m.usd ? (m.est ? GL.approx : '') + usd2(m.usd) + ', ' : ''}${bigNum(m.tokens)} tokens${m.est ? '' : `, ${m.replies.toLocaleString()} replies`}`).join('');
     html += `<section><h4>Per day <span>${st.activeDays} day${st.activeDays > 1 ? 's' : ''} with use</span></h4>${bars(st.days.map(d => ({ day: d.day, est: d.est, v: (priced ? d.usd : d.tokens) || (d.est ? 1e-9 : 0), tip: tip(d) })), priced ? 'spend' : 'tokens')}
-      <details class="stall"><summary>Every day</summary><div class="stscroll"><table class="sttable"><thead><tr><th>Day</th><th>Spend</th><th>Replies</th><th>Input</th><th>Cached</th><th>Output</th></tr></thead><tbody>${[...st.days].reverse().map(d => `<tr title="${esc(tip(d))}"><td><span class="stm">${esc(d.day)}</span><span class="stp">${esc(d.models.slice(0, 2).map(m => m.model).join(', '))}${d.models.length > 2 ? ` +${d.models.length - 2}` : ''}</span></td><td>${d.est ? GL.approx : ''}${usd2(d.usd)}</td><td>${d.est ? '' : d.replies.toLocaleString()}</td><td>${bigNum(d.input + d.cacheWrite)}</td><td>${bigNum(d.cacheRead)}</td><td>${bigNum(d.output)}</td></tr>`).join('')}</tbody></table></div></details></section>`;
+      <details class="stall"><summary>Every day</summary><div class="stscroll"><table class="sttable"><thead><tr><th>Day</th><th>Spend</th><th>Replies</th><th>Input</th><th>Cached</th><th>Output</th></tr></thead><tbody>${[...st.days].reverse().map(d => `<tr title="${esc(tip(d))}"><td><span class="stm">${esc(dayText(d.day))}</span><span class="stp">${esc(d.models.slice(0, 2).map(m => m.model).join(', '))}${d.models.length > 2 ? ` +${d.models.length - 2}` : ''}</span></td><td>${d.est ? GL.approx : ''}${usd2(d.usd)}</td><td>${d.est ? '' : d.replies.toLocaleString()}</td><td>${bigNum(d.input + d.cacheWrite)}</td><td>${bigNum(d.cacheRead)}</td><td>${bigNum(d.output)}</td></tr>`).join('')}</tbody></table></div></details></section>`;
   }
   const table = (rows, first) => `<table class="sttable"><thead><tr><th>${first}</th><th>Spend</th><th>Replies</th><th>Input</th><th>Cached</th><th>Output</th></tr></thead><tbody>${rows.join('')}</tbody></table>`;
   const cells = r => `<td>${usd2(r.usd)}<span class="stshare"><span style="width:${t.usd ? Math.round(100 * r.usd / t.usd) : 0}%"></span></span></td><td>${r.replies.toLocaleString()}</td><td>${bigNum(r.input + r.cacheWrite)}</td><td>${bigNum(r.cacheRead)}</td><td>${bigNum(r.output)}</td>`;
-  if (st.models.length) html += `<section><h4>Models</h4>${table(st.models.map(m => `<tr title="${esc(`${m.model}\nFirst use ${m.first}, last ${m.last}`)}"><td><span class="stm">${esc(m.model)}</span><span class="stp">${esc(m.providerName)}</span></td>${cells(m)}</tr>`), 'Model')}</section>`;
+  if (st.models.length) html += `<section><h4>Models</h4>${table(st.models.map(m => `<tr title="${esc(`${m.model}\nFirst use ${dayText(m.first, { weekday: false })}, last ${dayText(m.last, { weekday: false })}`)}"><td><span class="stm">${esc(m.model)}</span><span class="stp">${esc(m.providerName)}</span></td>${cells(m)}</tr>`), 'Model')}</section>`;
   if (st.providers.length > 1) html += `<section><h4>Providers</h4>${table(st.providers.map(p => `<tr><td><span class="stm">${esc(p.name)}</span><span class="stp">${p.turns.toLocaleString()} turn${p.turns === 1 ? '' : 's'}</span></td>${cells(p)}</tr>`), 'Provider')}</section>`;
   if (st.limits.length) html += `<section><h4>Plan limits <span>percent used, added up over every window seen</span></h4>${st.limits.map(l => `<div class="stlim"><span>${esc(l.providerName)} ${GL.dot} ${esc(l.label)}</span><b>${Math.round(l.percent).toLocaleString()}%</b><span class="stp">over ${l.windows} window${l.windows > 1 ? 's' : ''}, ${Math.round(l.current)}% now</span></div>`).join('')}</section>`;
   // Where the figures come from: each provider's own record of its chats on this computer.
@@ -820,9 +833,9 @@ async function openStats(refresh, quiet) {
   // Claude Code's own daily count, which reaches back past the transcripts it has deleted since.
   for (const x of st.extra || []) {
     if (x.kind !== 'claude-stats-cache') continue;
-    html += `<section><h4>Claude Code's own count <span>${esc(tilde(x.home))}${x.upTo ? `, up to ${esc(x.upTo)}` : ''}</span></h4><div class="sttiles">
-      ${tile('First session', x.first ? new Date(x.first).toLocaleDateString() : '?', '')}${tile('Sessions', x.sessions.toLocaleString(), '')}${tile('Messages', bigNum(x.messages), `${Object.keys(x.days).length} days`)}</div>
-      <div class="note">Kept by the CLI itself (its <code>/stats</code>), and it goes back further than the chats that are still on disk. Its days from before the chats that are still on disk are in the chart and totals above, as estimates: per day it has the tokens per model and a message count, but no cost and no split, so those come from each model's all-time split at today's prices. The first weeks have message counts only.</div></section>`;
+    html += `<section><h4>Claude Code's own count <span>${esc(tilde(x.home))}${x.upTo ? `, up to ${esc(dayText(x.upTo, { weekday: false }))}` : ''}</span></h4><div class="sttiles">
+      ${tile('First session', x.first ? dateText(x.first) : '?', '')}${tile('Sessions', x.sessions.toLocaleString(), '')}${tile('Messages', bigNum(x.messages), `${Object.keys(x.days).length} days`)}</div>
+      <div class="note">Kept by the CLI itself (its <code>/stats</code>), and it goes back further than the chats that are still on disk. Its days from before the chats that are still on disk are in the chart and totals above, as estimates: per day it has the tokens per model and a message count, but no cost and no split, so those come from each model's all-time split at today's prices. The first weeks have message counts only: they share the tokens its all-time totals hold beyond the later days, by their message counts.</div></section>`;
   }
   const o = st.other || {};
   if (src.length || o.homes?.length) html += `<section><h4>Counted from <span>the providers' own chat records</span></h4>${src.join('')}
@@ -1174,8 +1187,20 @@ function toolInfo(name, inp) {
     case 'AskUserQuestion': { const qs = Array.isArray(inp.questions) ? inp.questions : []; return { ic: 'help', verb: qs.length > 1 ? `Asked ${qs.length} questions` : 'Asked', arg: qs.map(q => q?.header || q?.question || '').filter(Boolean).join(', ') }; }
     case 'Task': case 'Agent': return { ic: 'bot', verb: 'Agent', arg: inp.description || inp.subagent_type };
     case 'Skill': return { ic: 'spark', verb: 'Skill', arg: inp.skill || inp.name };
+    case 'Workflow': { const m = wfMeta(inp); return { ic: 'bot', verb: inp.resumeFromRunId ? 'Resumed workflow' : 'Workflow', arg: [m.name, m.description].filter(Boolean).join(': ') }; }
     default: return { ic: name.startsWith('mcp__') ? 'plug' : 'tool', verb: short, arg: inp.command || inp.file_path || inp.path || inp.pattern || inp.url || inp.query || inp.description || inp.prompt || '' };
   }
+}
+// What a Workflow call's script says about itself (its `meta` block: name, description, phases).
+// A call that names a saved script has only the name.
+function wfMeta(inp) {
+  const s = String(inp.script || ''), at = s.indexOf('meta'), end = at < 0 ? -1 : s.indexOf('\n}', at);
+  const head = at < 0 ? '' : s.slice(at, end < 0 ? at + 6000 : end);
+  const Q = '([\'"`])((?:\\\\.|(?!\\1)[^\\\\])*)\\1', un = v => String(v || '').replace(/\\(.)/g, '$1');
+  const val = k => un((head.match(new RegExp('\\b' + k + ':\\s*' + Q)) || [])[2]);
+  const phases = [...head.matchAll(new RegExp('\\{\\s*title:\\s*' + Q + '(?:\\s*,\\s*detail:\\s*' + Q.replace(/1/g, '3') + ')?', 'g'))].map(m => ({ title: un(m[2]), detail: un(m[4]) }));
+  const file = String(inp.scriptPath || '').split('/').pop().replace(/(-wf_[\w-]+)?\.js$/, '');
+  return { name: val('name') || String(inp.name || '') || file, description: val('description'), phases };
 }
 function lineDiff(a, b) {
   const A = a.split('\n'), B = b.split('\n');
@@ -1266,6 +1291,14 @@ function toolBody(name, inp) {
     return { html: `<div class="qlog">${inp.questions.map(q => `<div class="qq"><div class="qt">${esc(q?.question || '')}</div><ul>${(Array.isArray(q?.options) ? q.options : []).map(o => `<li><b>${esc(o?.label || '')}</b>${o?.description ? ` <span>${esc(o.description)}</span>` : ''}</li>`).join('')}</ul>${typeof ans[q?.question] === 'string' ? `<div class="qa">Answer: <b>${esc(ans[q.question])}</b></div>` : ''}</div>`).join('')}</div>` };
   }
   if (name === 'Bash') return { html: `<pre class="term"><span class="cmd">$ ${esc(inp.command)}</span></pre>` };
+  if (name === 'Workflow') {
+    // What it is for and its plan; the agents of each phase come in as it runs (wfDraw). The
+    // script itself is folded away.
+    const m = wfMeta(inp), script = String(inp.script || '');
+    const facts = [inp.resumeFromRunId && `Carries on run ${inp.resumeFromRunId}`, inp.scriptPath && `Script: ${rel(inp.scriptPath)}`, inp.args != null && `Input: ${JSON.stringify(inp.args).slice(0, 300)}`].filter(Boolean);
+    return { html: `<div class="wfinfo">${m.description ? `<div class="wfdesc">${esc(m.description)}</div>` : ''}${m.phases.length ? `<ol class="wfplan">${m.phases.map(p => `<li><b>${esc(p.title)}</b>${p.detail ? ` <span>${esc(p.detail)}</span>` : ''}</li>`).join('')}</ol>` : ''}${facts.map(f => `<div class="wffact">${esc(f)}</div>`).join('')}<div class="wfprog" hidden></div></div>`
+      + (script ? `<details class="wfscript"><summary>Script <small>${script.split('\n').length} lines</small></summary><pre class="term">${esc(script)}</pre></details>` : '') };
+  }
   if (name === 'Task' || name === 'Agent') return { html: agentSplitHtml(inp) };
   if (isAgentRun(name)) return { html: agentSplitHtml({ prompt: inp.prompt, subagent_type: provName(inp.provider), model: inp.model }) };
   return { html: `<pre class="term">${esc(JSON.stringify(inp, null, 2))}</pre>` };
@@ -1279,6 +1312,7 @@ function makeTool(b) {
   TOOL.set(el, { id: b.id, name: b.name, input: b.input || {}, output: null, isError: false });
   el.innerHTML = `<div class="head" tabindex="0">${icon(info.ic, 'i ico')}<span class="verb">${esc(info.verb)}</span><span class="arg">${esc(String(info.arg || '').split('\n')[0])}</span><span class="stat"><span class="sv">${body.stat || ''}</span><span class="pending">${spinHtml()}</span></span>${icon('chev', 'i chev')}</div><div class="body">${body.html}</div>`;
   el.querySelector('.head').onclick = () => el.classList.toggle('open');
+  if (b.name === 'Workflow' && S.wf.has(b.id)) S.wf.get(b.id).drawn = null; // drawn into this row by the next wfDraw
   // An agent_run step keeps its waiting text: its agent's chat is looked up and read (pollSubchats).
   if (!S.runId || S.replaying) { el.querySelector('.pending').remove(); const w = el.querySelector('.as-empty'); if (w && !isAgentRun(b.name)) w.textContent = 'Nothing was recorded for this agent.'; }
   return el;
@@ -2346,7 +2380,54 @@ document.addEventListener('click', e => {
 // S.tasks: task id -> { title, agent, activity, tools, tokens, at, tool, done }.
 // S.feeds: Agent tool call id -> what that agent wrote and did, in order (see addSubagentMessage).
 S.tasks = new Map(); S.feeds = new Map(); S.taskOpen = new Set();
+// A workflow (the Workflow tool: a script that runs many agents, in phases) is one task. S.wf:
+// its tool call id -> { phases, agents: index -> what that agent is at, done }. Shown in its
+// step in the reply and in its open row above the message box.
+S.wf = new Map();
+function noteWorkflow(ev, ended) {
+  if (!ev.tool || !(ev.wf || ev.calls || ev.kind === 'local_workflow' || S.wf.has(ev.tool))) return;
+  let w = S.wf.get(ev.tool); if (!w) S.wf.set(ev.tool, w = { phases: [], agents: new Map(), done: null, drawn: null });
+  if (ev.wf) { if (ev.wf.phases.length) w.phases = ev.wf.phases; for (const a of ev.wf.agents) w.agents.set(a.index, { ...w.agents.get(a.index), ...a }); }
+  for (const c of ev.calls || []) { const a = w.agents.get(c.index); if (a) a.tools = c.tools; }
+  w.done = ended ? ev.status : null;
+}
+const wfState = (a, w) => a.state === 'done' ? 'ok' : /fail|error|cancel|stop/.test(a.state) ? 'err' : w.done ? 'off' : 'run';
+// "Write contract (2 of 4): 1 agent running, 7 done"
+function wfSummary(w) {
+  const all = [...w.agents.values()], run = all.filter(a => wfState(a, w) === 'run'), done = all.filter(a => a.state === 'done').length;
+  const at = Math.max(0, ...(run.length ? run : all).map(a => a.phase || 0)), ph = w.phases.find(p => p.index === at);
+  const where = ph ? `${ph.title}${w.phases.length > 1 ? ` (${w.phases.indexOf(ph) + 1} of ${w.phases.length})` : ''}: ` : '';
+  if (!all.length) return w.done ? '' : 'Starting';
+  if (w.done) { const bad = all.length - done; return `${done} of ${all.length} agents done${bad ? `, ${bad} not` : ''}${w.done === 'completed' ? '' : ` ${GL.dot} ${w.done}`}`; }
+  return where + [run.length && `${run.length} agent${run.length === 1 ? '' : 's'} running`, `${done} done`].filter(Boolean).join(', ');
+}
+function wfHtml(w) {
+  const all = [...w.agents.values()].sort((a, b) => a.index - b.index);
+  const agent = a => {
+    const st = wfState(a, w), nums = [a.tools ? `${a.tools} tool use${a.tools === 1 ? '' : 's'}` : '', a.tokens ? `${fmtK(a.tokens)} tokens` : '', st !== 'run' && a.ms ? span(a.ms) : ''].filter(Boolean).join(` ${GL.dot} `);
+    return `<div class="wfagent ${st}"><span class="afmark">${st === 'run' ? spinHtml() : ''}</span><span class="wl">${esc(a.label || `Agent ${a.index}`)}</span><span class="wx">${st === 'run' ? esc(a.last || '') : ''}</span><span class="wm">${esc(nums)}</span></div>`;
+  };
+  let html = '';
+  for (const p of w.phases) {
+    const mine = all.filter(a => a.phase === p.index), done = mine.filter(a => a.state === 'done').length;
+    html += `<div class="wfphase${mine.length ? '' : ' todo'}"><b>${esc(p.title)}</b><small>${mine.length ? `${done} of ${mine.length} done` : w.done ? 'not run' : 'not started'}</small></div>${mine.map(agent).join('')}`;
+  }
+  return html + all.filter(a => !w.phases.some(p => p.index === a.phase)).map(agent).join('');
+}
+// Into the workflow's step and its open row, only when something changed (this runs with renderTasks).
+function wfDraw() {
+  for (const [tool, w] of S.wf) {
+    const sig = JSON.stringify([w.done, w.phases.length, [...w.agents.values()].map(a => [a.index, a.state, a.tools, a.tokens, a.last])]);
+    const el = S.toolEls.get(tool), box = el?.querySelector('.wfprog'), pbox = feedBox(tool);
+    if (pbox && pbox.dataset.sig !== sig) { pbox.dataset.sig = sig; pbox.innerHTML = wfHtml(w) || '<div class="afempty">No agent has started yet.</div>'; }
+    if (!box || w.drawn === sig || !(w.phases.length || w.agents.size)) continue;
+    w.drawn = sig; box.hidden = false; box.innerHTML = wfHtml(w);
+    el.querySelector('.wfplan')?.remove();
+    const sv = el.querySelector('.head .sv'); if (sv) sv.textContent = wfSummary(w);
+  }
+}
 function onTask(ev) {
+  noteWorkflow(ev, /^(completed|failed|stopped|killed|cancell?ed|error|timed_?out)$/.test(ev.status));
   if (/^(completed|failed|stopped|killed|cancell?ed|error|timed_?out)$/.test(ev.status)) {
     // A background call that has ended is no longer waited for. The CLI says so here; the notice
     // in the conversation (see trackBackground) is not always part of the stream.
@@ -2365,13 +2446,15 @@ function onTask(ev) {
   let t = S.tasks.get(ev.id);
   if (!t) {
     // Shell commands in the background are tasks too: the waiting line names those.
-    if (ev.kind ? !/agent/i.test(ev.kind) : !ev.agent) return;
-    t = { title: '', agent: ev.agent || '', activity: '', tools: 0, tokens: 0, at: ev.at || Date.now(), tool: ev.tool || null, done: null };
+    const wf = ev.kind === 'local_workflow';
+    if (ev.kind ? !/agent/i.test(ev.kind) && !wf : !ev.agent) return;
+    t = { title: '', agent: wf ? 'Workflow' : ev.agent || '', wf, activity: '', tools: 0, tokens: 0, at: ev.at || Date.now(), tool: ev.tool || null, done: null };
     S.tasks.set(ev.id, t);
     if (!S.replaying && S.queueItems.length) renderQueue();
   }
   if (ev.status === 'started') t.title = String(ev.description || ev.agent || 'Agent').split('\n')[0];
   else if (ev.description) t.activity = String(ev.description).split('\n')[0];
+  if (t.wf && S.wf.has(t.tool)) t.activity = wfSummary(S.wf.get(t.tool)) || t.activity;
   if (ev.tools != null) t.tools = ev.tools;
   if (ev.tokens != null) t.tokens = ev.tokens;
   if (!S.replaying) renderTasks();
@@ -2415,6 +2498,7 @@ function feedResult(toolId, useId, isError) {
 // Rows are kept and their text updated (this runs every second for the times): a row replaced
 // under the pointer would lose the click, and an open one what is typed in it.
 function renderTasks() {
+  wfDraw();
   const row = $('#agentRow'); if (!row) return;
   row.classList.toggle('on', S.tasks.size > 0);
   for (const el of [...row.children]) if (!S.tasks.has(el.dataset.task)) { S.taskOpen.delete(el.dataset.task); el.remove(); }
@@ -2447,6 +2531,8 @@ function toggleTask(id) {
   }
   S.taskOpen.add(id); el.classList.add('open'); el.querySelector('.witem').setAttribute('aria-expanded', 'true');
   const p = document.createElement('div'); p.className = 'apanel';
+  // A workflow: its phases and agents (wfDraw). There is no one agent to message.
+  if (t.wf) { p.innerHTML = `<div class="afeed wfprog" tabindex="0" aria-label="The workflow's phases and agents"></div><div class="amsg"><button type="button" class="linkbtn" data-ashow title="Show this workflow's step in the reply, with its plan and script">Show in reply</button></div>`; el.appendChild(p); renderTasks(); return; }
   p.innerHTML = `<div class="afeed" tabindex="0" aria-label="What this agent wrote and did"></div><div class="aqueue" aria-label="Messages queued for this agent"></div><form class="amsg"><input type="text" maxlength="4000" placeholder="Message this agent" aria-label="Message this agent"><button type="submit" class="pill primary">Send</button><button type="button" class="linkbtn" data-ashow title="Show this agent's step in the reply, with its tool results and diffs">Show in reply</button></form><div class="ahint">Queued like a message to the session, which passes it on to the agent: out when the session's reply ends, or sooner with Send faster or Send now. Neither stops the agents.</div>`;
   const box = p.firstElementChild, items = S.feeds.get(t.tool) || [];
   if (items.length) for (const it of items) box.appendChild(feedItemEl(it)); else box.innerHTML = '<div class="afempty">Nothing from this agent yet.</div>';
@@ -2529,7 +2615,7 @@ async function openSession(id) {
   if (!SPLIT && window.Split && Split.intercept(id)) return;
   saveDraft(); stashRunOpts();
   closeStream();
-  S.pendingProv = null; S.current = id; browserScope(id); restoreDraft(); loadRunOpts(); syncProvider(); S.toolEls.clear(); S.feeds.clear(); S.commits = []; S.seen.clear(); S.live = null; S.ctx = null; S.coldArmed = 0;
+  S.pendingProv = null; S.current = id; browserScope(id); restoreDraft(); loadRunOpts(); syncProvider(); S.toolEls.clear(); S.feeds.clear(); S.wf.clear(); S.commits = []; S.seen.clear(); S.live = null; S.ctx = null; S.coldArmed = 0;
   S.cost = null; S.costMap = null; renderCost(); // never show the previous session's figure while this one loads
   document.body.classList.remove('home');
   markSeen(id); CFG.lastSession = id; saveCfg();
@@ -2562,6 +2648,7 @@ async function openSession(id) {
   if (K > 0) renderOlder(id, msgs.slice(0, K));
   if (data.running && !String(data.running).startsWith('term:')) attachRun(data.running, true); else setBusy(false);
   S.queueItems = []; S.earlyQueue = []; loadQueue();
+  if (!data.running) adoptSessionModel();
   syncPills(); updateCache();
   setCtx(data.meta.contextTokens ? { tokens: data.meta.contextTokens } : null);
   if (!data.running) loadContext(id);
@@ -2575,7 +2662,7 @@ async function openSession(id) {
 // rest). The new-session screen ("__new") keeps its own, the starting point for new chats.
 // provider: the one picked for a new session. optsFor: the provider the choices below were made under.
 const OPT_KEYS = ['model', 'customModel', 'ctx1m', 'effort', 'fast', 'perm'];
-const RUN_KEYS = ['provider', 'optsFor', ...OPT_KEYS];
+const RUN_KEYS = ['provider', 'optsFor', 'sentModel', ...OPT_KEYS]; // sentModel: what the chat's last message was sent with
 const runKey = () => S.current || '__new';
 function stashRunOpts() {
   if (S.noStash) return;
@@ -2596,7 +2683,7 @@ function loadRunOpts() {
     const used = sess?.model || '';
     const nb = CFG.runOpts.__new || {};
     const base = sess?.provider && sess.provider !== (nb.provider || APP?.defaultProvider) ? {} : nb;
-    o = { ...Object.fromEntries(RUN_KEYS.map(k => [k, base[k] ?? DEFAULT_CFG[k]])), model: used ? String(used).replace(/\[1m\]$/, '') : (base.model ?? ''), customModel: '', ctx1m: /\[1m\]$/.test(String(used || '')), optsFor: sess?.provider || base.optsFor || '' };
+    o = { ...Object.fromEntries(RUN_KEYS.map(k => [k, base[k] ?? DEFAULT_CFG[k]])), model: used ? String(used).replace(/\[1m\]$/, '') : (base.model ?? ''), customModel: '', sentModel: '', ctx1m: /\[1m\]$/.test(String(used || '')), optsFor: sess?.provider || base.optsFor || '' };
   }
   if (!o) return;
   for (const k of RUN_KEYS) CFG[k] = o[k] ?? DEFAULT_CFG[k];
@@ -2639,7 +2726,7 @@ function renderOlder(id, older) {
 function newSession(cwd) {
   saveDraft(); stashRunOpts();
   closeStream();
-  S.current = null; browserScope(''); S.pendingProv = null; restoreDraft(); loadRunOpts(); S.cwd = null; S.meta = null; if (!syncProvider()) sanitizeRunOpts(); S.cost = null; S.costMap = null; S.toolEls.clear(); S.feeds.clear(); S.commits = []; S.seen.clear(); S.live = null; S.ctx = null;
+  S.current = null; browserScope(''); S.pendingProv = null; restoreDraft(); loadRunOpts(); S.cwd = null; S.meta = null; if (!syncProvider()) sanitizeRunOpts(); S.cost = null; S.costMap = null; S.toolEls.clear(); S.feeds.clear(); S.wf.clear(); S.commits = []; S.seen.clear(); S.live = null; S.ctx = null;
   if (cwd) { CFG.newCwd = cwd; saveCfg(); }
   document.body.classList.add('home');
   document.title = 'Prompter';
@@ -2937,6 +3024,31 @@ function selModel() {
   const m = findModel(e.use);
   return e.use + (CFG.ctx1m && m?.window1m ? '[1m]' : '');
 }
+// The full ID the picker stands for right now ("" = the CLI's default, when that is not known).
+const pickedModelId = () => { const sel = selModel(); return String(modelMeta(sel)?.resolvedModel || sel || S.models?.defaultModel?.resolvedModel || '').replace(/\[1m\]$/, ''); };
+// Effort, permission mode and 1M context that the picked model does not have go back to default.
+function fitOptsToModel() {
+  const lv = modelMeta(CFG.model)?.supportedEffortLevels;
+  if (CFG.effort && lv && !lv.includes(CFG.effort)) CFG.effort = '';
+  const offNow = permUnavailable(findModel(CFG.model));
+  if (CFG.perm && offNow[CFG.perm]) { toast(`${offNow[CFG.perm]}; permission mode reset to your default`); CFG.perm = ''; }
+  if (!findModel(CFG.model)?.window1m) CFG.ctx1m = false;
+}
+// A chat whose last reply came from another model than the one it was sent with (a fallback
+// model took over, or the CLI moved the session) continues on that model: the picker follows it,
+// so the next message reuses the cache instead of switching back. A model you picked since the
+// message was sent stands.
+function adoptSessionModel() {
+  const used = S.meta?.model, sent = CFG.sentModel;
+  if (!S.current || !used || !sent || used === sent || pickedModelId() !== sent) return;
+  const m = findModel(used);
+  if (!m || (m.status && m.status.ok === false)) return;
+  CFG.model = m.id; CFG.customModel = ''; fitOptsToModel();
+  CFG.sentModel = pickedModelId();
+  saveCfg(); syncPills(); updateCache();
+  if (menuOpen('modelMenu')) RENDER.modelMenu(true);
+  toast(`The last reply came from ${m.label}, not ${prettyModel(sent)}: this chat continues with ${m.label}`);
+}
 const modelMeta = v => { const m = findModel(v || S.models?.settingsModel); return m?.catalog || null; };
 const price = p => p == null ? '' : '$' + (p < 1 ? String(p) : p % 1 ? p.toFixed(2) : p);
 function statusIcon(m) {
@@ -3089,11 +3201,7 @@ $('#modelMenu').addEventListener('click', e => {
       const sm = S.models?.settingsModel, smId = sm && findModel(sm)?.id;
       CFG.model = smId && b.dataset.model === smId && isUsable(sm) ? '' : b.dataset.model; CFG.customModel = '';
     }
-    const lv = modelMeta(CFG.model)?.supportedEffortLevels;
-    if (CFG.effort && lv && !lv.includes(CFG.effort)) CFG.effort = '';
-    const offNow = permUnavailable(findModel(CFG.model));
-    if (CFG.perm && offNow[CFG.perm]) { toast(`${offNow[CFG.perm]}; permission mode reset to your default`); CFG.perm = ''; }
-    if (!findModel(CFG.model)?.window1m) CFG.ctx1m = false;
+    fitOptsToModel();
     saveCfg(); syncPills(); updateCache(); RENDER.modelMenu(true); return;
   }
   const sb = e.target.closest('[data-seg] button');
@@ -3867,6 +3975,7 @@ async function afterTurn() {
   if (m) { S.meta = m; S.cwd = m.cwd; document.title = `${m.title} ${GL.dot} Prompter`; }
   if (m && m.contextTokens && !S.ctx?.context) setCtx({ tokens: m.contextTokens });
   markSeen(S.current);
+  adoptSessionModel();
   loadPrintCmds(); loadLimits(); updateCache(); syncPills();
   setTimeout(() => loadContext(S.current, true), 300);
   const id = S.current; // a late answer must not land on a session opened meanwhile
@@ -3911,6 +4020,7 @@ async function dispatch(text) {
   try { data = await postJSON('/api/send', body); } catch (e) { toast(e.message); return; }
   S.lastArgs = data.args;
   S.lastRequested = body.model || S.models?.settingsModel || null;
+  CFG.sentModel = pickedModelId(); saveCfg();
   if (S.current) { CFG.instrApplied[S.current] = curInstr(); saveCfg(); }
   if (!S.current) { document.body.classList.remove('home'); thread().innerHTML = ''; }
   closeAssistant(); thread().appendChild(userBubble(text)); scrollDown(true);
@@ -3928,6 +4038,7 @@ async function enqueue(text, mode = null) {
   const sid = S.current;
   try {
     let r = await postJSON(`/api/queue/${sid}`, body);
+    if (S.current === sid) { CFG.sentModel = pickedModelId(); saveCfg(); }
     if (S.current !== sid) return;
     S.queueItems = r.items;
     if (r.started) { followRun(r.started); return; }

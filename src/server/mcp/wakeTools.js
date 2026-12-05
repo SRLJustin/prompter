@@ -67,7 +67,7 @@ function createWakeTools({ wakes }) {
           command: { type: 'string', description: 'The command line, run by sh (PowerShell on Windows) in the session folder.' },
           reason: { type: 'string', description: 'A few words on what you are waiting for, shown to the user: "CI run 123456 on main".' },
           prompt: { type: 'string', description: 'A note to yourself, given back when you are woken: what to do with the result.' },
-          timeout_minutes: { type: 'number', description: 'Stop the command and wake up anyway after this long. Default 60, at most 1440.' },
+          timeout_minutes: { type: 'number', description: 'Stop the command and wake up anyway after this long. Set it close to how long the wait should really take, about twice that: 10 to 20 for another chat\'s reply or a build of a few minutes, 30 for a CI run of 15. When it passes you are woken, can look and wait again, so never pad it to hours for something that takes minutes. Default 60, at most 1440.' },
         },
         required: ['command', 'reason'], additionalProperties: false,
       },

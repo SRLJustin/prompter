@@ -155,3 +155,16 @@ test('stats: days only Claude Code\'s own count has are added as estimates', () 
   assert.ok(Math.abs(sum.total.usd - (5 + 2000 * perToken)) < 1e-9);
   assert.strictEqual(sum.models[0].first, '2026-08-01');
 });
+
+test('stats: days with only a message count share what the all-time totals hold beyond the other days', () => {
+  const { withOwnCounts } = require('../src/server/statsImport');
+  const s = createStats({});
+  s.record('claude', 'a', { m: by(5, 2, 10, 10) }, { byDay: { '2026-10-23': { m: by(5, 2, 10, 10) } } });
+  s.extra('f', { kind: 'claude-stats-cache', home: '/h', models: { m: [100, 100, 700, 100], n: [0, 0, 400, 0] },
+    days: { '2026-06-02': [30, 2, 7, {}], '2026-06-03': [10, 1, 1, {}], '2026-08-01': [50, 3, 9, { m: 600 }], '2026-11-01': [9, 1, 1, { n: 400 }] } });
+  const sum = withOwnCounts(s.summary({ claude: 'Claude Code' }), {});
+  // m: 1000 all-time, 600 on a day of its own, so 400 for the two bare days, 3 to 1; n has nothing left
+  assert.deepStrictEqual(sum.days.map(d => [d.day, d.tokens, !!d.spread]), [['2026-06-02', 300, true], ['2026-06-03', 100, true], ['2026-08-01', 600, false], ['2026-10-23', sum.days[3].tokens, false]]);
+  assert.deepStrictEqual(sum.days[0].models.map(m => [m.model, m.cacheRead]), [['m', 210]]);
+  assert.strictEqual(sum.estimated.tokens, 1000);
+});

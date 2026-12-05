@@ -4,6 +4,22 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Added
+
+- **Workflows you can follow.** A workflow the agent starts (a script that runs many agents in phases) now has a row above the message box like a background agent: its phase, how many agents run and are done, tool uses and tokens. Open it for every phase and agent, with what each is doing. Its step in the reply shows the workflow's name, what it is for and the same progress, in place of the bare word "Workflow" over the script as raw text.
+
+### Fixed
+
+- **Background agents and workflows stopped after ten minutes.** When a background task finished and the agent, replying to its result, started more background work (a second workflow, another agent), that work was stopped ten minutes after the reply ended, and no message could be sent into the turn any more. Prompter closed the turn's input too early, and Claude Code ends background work once nobody can reach it. The input now stays open across the agent's follow-up replies, and a chat's background work is never cut off by that time limit.
+
+- **Stats: days without tokens.** The oldest days in Claude Code's own count have only a message count, so the per-day chart showed them as 0 tokens and a hairline bar. They now get their share of the tokens Claude Code's all-time totals hold beyond the later days, by their message counts, marked as estimates.
+
+### Changed
+
+- **Stats per day are easier to read.** Each day's whole column takes the pointer, not just its bar, so a quiet day is as easy to point at as a busy one; months are labelled under the chart; and dates read "Wed 3 Jun 2026" in place of "2026-06-03" or the system's short date.
+- **Wake-ups give up sooner.** An agent waiting for a command is now told to set the time after which it gives up close to how long the wait should really take, so a wait for something that takes minutes no longer says it gives up hours later.
+- A reply whose turn still runs no longer has a rule with a lone Copy button under it; the button still appears when you point at the reply.
+
 ## [0.1.10]
 
 ### Added
