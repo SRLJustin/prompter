@@ -186,6 +186,9 @@ jobs:
     # pushes, tags and dispatches may reach it (there is no pull_request trigger at all).
     if: ${{ github.repository_owner == 'roe69' && github.actor == 'roe69' && github.triggering_actor == 'roe69' }}
     runs-on: ${{ fromJSON(matrix.runner) }}
+    # Bounds a wedged BUILD (a leg takes 3-5 min): without it a hung step holds the release for
+    # GitHub's 6 h default. Seen on the arm64 VM: a stuck Defender blocks every pwsh start.
+    timeout-minutes: 20
     # id-token: the OIDC token Google's workload identity pool trades for KMS sign rights. The
     # provider's attribute condition must accept roe69/prompter on the ref this runs from.
     permissions:
