@@ -12,10 +12,12 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 - **Background agents and workflows stopped after ten minutes.** When a background task finished and the agent, replying to its result, started more background work (a second workflow, another agent), that work was stopped ten minutes after the reply ended, and no message could be sent into the turn any more. Prompter closed the turn's input too early, and Claude Code ends background work once nobody can reach it. The input now stays open across the agent's follow-up replies, and a chat's background work is never cut off by that time limit.
 
+- **New chats ignored the default model.** A new chat started on whatever model was last picked on the new-chat screen, not on the model marked "default". New chats now always start on the default; a pick before the first message counts for that chat only. "Make default" in a model's options sets your own default for new chats.
 - **Stats: days without tokens.** The oldest days in Claude Code's own count have only a message count, so the per-day chart showed them as 0 tokens and a hairline bar. They now get their share of the tokens Claude Code's all-time totals hold beyond the later days, by their message counts, marked as estimates.
 
 ### Changed
 
+- **Hitting a model's limit.** "You've hit your Fable limit" now comes with buttons that continue the chat at once on another model (your default first, then the newest of each family the limit does not cover), and one that opens the model menu.
 - **Stats per day are easier to read.** Each day's whole column takes the pointer, not just its bar, so a quiet day is as easy to point at as a busy one; months are labelled under the chart; and dates read "Wed 3 Jun 2026" in place of "2026-06-03" or the system's short date.
 - **Wake-ups give up sooner.** An agent waiting for a command is now told to set the time after which it gives up close to how long the wait should really take, so a wait for something that takes minutes no longer says it gives up hours later.
 - A reply whose turn still runs no longer has a rule with a lone Copy button under it; the button still appears when you point at the reply.

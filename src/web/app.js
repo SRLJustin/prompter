@@ -152,7 +152,7 @@ const icon = (n, cls = 'i') => `<svg class="${cls}" viewBox="0 0 24 24">${IC[n] 
 
 // ============================================================ state
 const DEFAULT_CFG = {
-  provider: '', optsFor: '', model: '', sentModel: '', ctx1m: false, favModels: [], customModel: '', effort: '', fast: '', perm: '', outputStyle: '', agent: '', fallback: [], budget: '', env: '', flags: {},
+  provider: '', optsFor: '', model: '', sentModel: '', defaultModel: null, ctx1m: false, favModels: [], customModel: '', effort: '', fast: '', perm: '', outputStyle: '', agent: '', fallback: [], budget: '', env: '', flags: {},
   instrModel: {}, instrSets: 0, instrSess: {}, instrApplied: {}, customText: '', append: '',
   closedGroups: [], lastSeen: {}, unread: [], inactive: {}, activeOrder: [], newCwd: '', collapsed: false, lastSession: null,
 };
@@ -2726,7 +2726,7 @@ function renderOlder(id, older) {
 function newSession(cwd) {
   saveDraft(); stashRunOpts();
   closeStream();
-  S.current = null; browserScope(''); S.pendingProv = null; restoreDraft(); loadRunOpts(); S.cwd = null; S.meta = null; if (!syncProvider()) sanitizeRunOpts(); S.cost = null; S.costMap = null; S.toolEls.clear(); S.feeds.clear(); S.wf.clear(); S.commits = []; S.seen.clear(); S.live = null; S.ctx = null;
+  S.current = null; browserScope(''); S.pendingProv = null; restoreDraft(); loadRunOpts(); S.cwd = null; S.meta = null; if (!syncProvider()) sanitizeRunOpts(); startOnDefaultModel(); S.cost = null; S.costMap = null; S.toolEls.clear(); S.feeds.clear(); S.wf.clear(); S.commits = []; S.seen.clear(); S.live = null; S.ctx = null;
   if (cwd) { CFG.newCwd = cwd; saveCfg(); }
   document.body.classList.add('home');
   document.title = 'Prompter';
@@ -3012,6 +3012,21 @@ function latestUsable(pref) {
   if (def && ok.some(m => m.id === def)) return def;
   return (ok.find(m => m.latest) || ok[0])?.id || '';
 }
+// The default for new chats: the one picked with "Make default" (CFG.defaultModel, per provider),
+// else the CLI's own (settings.json, or its recommended model). A pick on the new-chat screen
+// lasts for that chat only: the next new chat starts on the default again.
+function defaultModelId() {
+  const d = CFG.defaultModel;
+  if (d && d.provider === provId() && findModel(d.model) && isUsable(d.model)) return findModel(d.model).id;
+  const sm = S.models?.settingsModel;
+  return findModel(sm && isUsable(sm) ? sm : (sm ? latestUsable(sm) : S.models?.defaultModel?.resolvedModel))?.id || '';
+}
+function startOnDefaultModel() {
+  const d = CFG.defaultModel;
+  CFG.model = d && d.provider === provId() ? d.model : ''; CFG.customModel = '';
+  if (S.models) fitOptsToModel();
+  saveCfg(); syncPills(); updateCache();
+}
 function effectiveModel() {
   const pref = CFG.model || S.models?.settingsModel || '';
   if (!pref || isUsable(pref)) return { pref, use: CFG.model, fellBack: false };
@@ -3062,7 +3077,7 @@ function modelRow(m, cur, isDefault) {
   const pr = m.pricing ? `${price(m.pricing.inputTokens)} / ${price(m.pricing.outputTokens)} per M` : '';
   const tip = [m.id, m.blurb, m.cutoff ? 'Knowledge cutoff ' + m.cutoff : '', m.pricing ? `${price(m.pricing.inputTokens)} in / ${price(m.pricing.outputTokens)} out per million tokens` : '', m.aliases.length ? 'Alias ' + m.aliases.join(', ') : ''].filter(Boolean).join('\n');
   const bad = m.status && !m.status.ok;
-  return `<div class="mi mrowm ${cur ? 'cur' : ''} ${bad ? 'bad' : ''}" data-model="${esc(m.id)}" title="${esc(tip)}">${icon('check', 'i check')}<span class="mt"><b>${esc(m.label)}${isDefault ? ' <em class="def" title="Your default model (settings.json, or the latest available if that isn\'t)">default</em>' : ''}${m.catalog && !m.catalog.description ? ' <em class="al" title="Your account offers this model in the CLI, but the desktop app does not list it">unlisted</em>' : ''}</b><small>${esc([m.contextWindow ? fmtWindow(m.contextWindow) + ' context' + (m.window1m ? `, ${fmtWindow(m.window1m)} available` : '') : m.window1m ? fmtWindow(m.window1m) + ' context' : '', m.maxOutputTokens ? fmtWindow(m.maxOutputTokens) + ' out' : '', pr].filter(Boolean).join(` ${GL.dot} `))}</small></span>${statusIcon(m)}<button class="star ${fav ? 'on' : ''}" data-fav="${esc(m.id)}" title="${fav ? 'Remove from favourites' : 'Add to favourites'}">${fav ? GL.starOn : GL.starOff}</button></div>`;
+  return `<div class="mi mrowm ${cur ? 'cur' : ''} ${bad ? 'bad' : ''}" data-model="${esc(m.id)}" title="${esc(tip)}">${icon('check', 'i check')}<span class="mt"><b>${esc(m.label)}${isDefault ? ' <em class="def" title="New chats start on this model">default</em>' : ''}${m.catalog && !m.catalog.description ? ' <em class="al" title="Your account offers this model in the CLI, but the desktop app does not list it">unlisted</em>' : ''}</b><small>${esc([m.contextWindow ? fmtWindow(m.contextWindow) + ' context' + (m.window1m ? `, ${fmtWindow(m.window1m)} available` : '') : m.window1m ? fmtWindow(m.window1m) + ' context' : '', m.maxOutputTokens ? fmtWindow(m.maxOutputTokens) + ' out' : '', pr].filter(Boolean).join(` ${GL.dot} `))}</small></span>${statusIcon(m)}<button class="star ${fav ? 'on' : ''}" data-fav="${esc(m.id)}" title="${fav ? 'Remove from favourites' : 'Add to favourites'}">${fav ? GL.starOn : GL.starOff}</button></div>`;
 }
 let modelPoll = null;
 async function loadModels(opts = {}) {
@@ -3126,7 +3141,7 @@ RENDER.modelMenu = (fromPoll) => {
   const favs = list.filter(m => CFG.favModels.includes(m.id) && hit(m));
   // The model in use: the explicit pick, else the default (settings.json, or its fallback).
   const inUse = cur && cur !== '__custom' ? cur : (findModel(effectiveModel().use || sm || S.models?.defaultModel?.resolvedModel)?.id || '');
-  const defId = findModel(sm && isUsable(sm) ? sm : (sm ? latestUsable(sm) : S.models?.defaultModel?.resolvedModel))?.id;
+  const defId = defaultModelId();
   // Sections fold: a click on the heading. Folded state is kept; the in-use model's family and
   // Favourites start open, others folded. Searching opens everything.
   CFG.modelFold = CFG.modelFold || {};
@@ -3170,6 +3185,10 @@ RENDER.modelMenu = (fromPoll) => {
     html += `<div class="mrow"><div class="lbl"><span>Fast mode</span><span>${fp ? `${price(fp.inputTokens)} / ${price(fp.outputTokens)} per M` : ''}${S.catalog?.fastModeDisabledReason ? ` ${GL.dot} may be unavailable` : ''}</span></div><div class="seg" data-seg="fast">${[['', 'Auto'], ['on', 'On'], ['off', 'Off']].map(([v, t]) => `<button data-v="${v}" class="${CFG.fast === v ? 'on' : ''}">${t}</button>`).join('')}</div></div>`;
   }
   if (sel?.window1m) html += `<div class="mrow"><div class="lbl"><span>Context window</span></div><div class="seg" data-seg="ctx1m">${[['', `Standard (${fmtWindow(sel.contextWindow || 200000)})`], ['1', `${fmtWindow(sel.window1m)} tokens`]].map(([v, t]) => `<button data-v="${v}" class="${(CFG.ctx1m ? '1' : '') === v ? 'on' : ''}">${t}</button>`).join('')}</div></div>`;
+  if (sel && findModel(sel.id)) {
+    const isDef = sel.id === defId;
+    html += `<div class="mrow"><div class="lbl"><span>New chats</span><span>${isDef ? `start on ${esc(sel.label)}` : `start on ${esc(prettyModel(defId) || 'the CLI default')}`}</span></div>${isDef ? '' : `<button class="pill" data-mkdef="${esc(sel.id)}">Make default</button>`}</div>`;
+  }
   const eff = effectiveModel();
   if (eff.fellBack) html += `<div class="mrow note warn">${esc(prettyModel(eff.pref))} isn't available right now${findModel(eff.pref)?.status?.error ? ` (${esc(findModel(eff.pref).status.error)})` : ''}. Replies use ${esc(prettyModel(eff.use))} instead.</div>`;
   html += permSectionHtml(sel);
@@ -3195,6 +3214,8 @@ $('#modelMenu').addEventListener('click', e => {
   if (fold) { const k = fold.dataset.fold; CFG.modelFold = CFG.modelFold || {}; CFG.modelFold[k] = fold.classList.contains('open'); saveCfg(); RENDER.modelMenu(true); return; }
   const star = e.target.closest('[data-fav]');
   if (star) { const id = star.dataset.fav; CFG.favModels = CFG.favModels.includes(id) ? CFG.favModels.filter(x => x !== id) : [...CFG.favModels, id]; saveCfg(); RENDER.modelMenu(true); return; }
+  const mk = e.target.closest('[data-mkdef]');
+  if (mk) { CFG.defaultModel = { provider: provId(), model: mk.dataset.mkdef }; saveCfg(); toast(`New chats start on ${prettyModel(mk.dataset.mkdef)}`); RENDER.modelMenu(true); return; }
   const b = e.target.closest('[data-model]');
   if (b) {
     if (b.dataset.model !== '__custom') {
@@ -3948,11 +3969,11 @@ function attachRun(runId, fromHistory) {
           // Stopped on purpose (Stop, Ctrl+C, Send now): a quiet line, not an error.
           const why = S.stopIntent === 'sendnow' ? 'Stopped to send your queued message' : 'Stopped';
           thread().insertAdjacentHTML('beforeend', `<div class="sysnote"><span class="dot"></span><span class="st">${why}</span></div>`);
-        } else if (ev.isError) { thread().insertAdjacentHTML('beforeend', `<div class="errbox">${esc(ev.result || ev.subtype || 'Error')}</div>`); checkModelError(ev.result); }
+        } else if (ev.isError) { thread().insertAdjacentHTML('beforeend', errBoxHtml(ev.result || ev.subtype || 'Error')); checkModelError(ev.result); }
         if (!empty) { const b = lastBubble(); if (b && ev.durationMs) b.dataset.dur = ev.durationMs; setTurnMeta(b ? turnFootHtml(b) : esc(exactModel(S.runModel))); }
         scrollDown(); return;
       }
-      case 'error': if (S.stopIntent) return; thread().insertAdjacentHTML('beforeend', `<div class="errbox">${esc(ev.text)}</div>`); scrollDown(); checkModelError(ev.text); return;
+      case 'error': if (S.stopIntent) return; thread().insertAdjacentHTML('beforeend', errBoxHtml(ev.text)); scrollDown(); checkModelError(ev.text); return;
       case 'end':
         es.close(); S.es = null; S.runId = null; S.replaying = false; S.live = null;
         S.stopIntent = null; S.waiting = null; S.afterResult = false; clearTimeout(S.waitTimer); S.bg = new Map(); S.sleeps = new Map(); S.tasks.clear(); renderTasks(); S.pushing = []; renderQueue();
@@ -3981,6 +4002,29 @@ async function afterTurn() {
   const id = S.current; // a late answer must not land on a session opened meanwhile
   if (id) getJSON(`/api/session/${id}/cost`).then(c => { if (S.current !== id) return; S.cost = c; S.costMap = c?.perReply || S.costMap; renderCost(); refreshTurnFoot(); }).catch(() => {});
 }
+// A failed reply's box. "You've hit your Fable limit ...": buttons that continue the chat on the
+// newest model of each other family (default first), and one for the full model menu.
+function errBoxHtml(text) {
+  const t = String(text || ''), hit = /hit your ([A-Za-z][\w.-]*(?: [\w.-]+)?) limit/i.exec(t);
+  let btns = '';
+  if (hit) {
+    // Fable and Mythos are one model under two names: a limit on either covers both.
+    const name = hit[1].toLowerCase(), fams = /^(fable|mythos)/.test(name) ? ['fable', 'mythos'] : [name.split(' ')[0]];
+    const limited = m => fams.includes(m.family) || m.label.toLowerCase().startsWith(name);
+    const ok = allModels().filter(m => !limited(m) && !(m.status && m.status.ok === false));
+    const def = findModel(defaultModelId()), picks = [];
+    for (const m of [def, ...ok.filter(m => CFG.favModels.includes(m.id)), ...ok.filter(m => m.latest)]) if (m && !limited(m) && !picks.includes(m) && picks.length < 3) picks.push(m);
+    btns = `<div class="errbtns">${picks.map(m => `<button class="pill" data-limitgo="${esc(m.id)}">Continue on ${esc(m.label)}</button>`).join('')}<button class="pill" data-limitmenu>Other model</button></div>`;
+  }
+  return `<div class="errbox${hit ? ' limit' : ''}">${esc(t)}${btns}</div>`;
+}
+$('#thread').addEventListener('click', e => {
+  if (e.target.closest('[data-limitmenu]')) { e.stopPropagation(); toggleMenu('modelMenu', true); return; }
+  const b = e.target.closest('[data-limitgo]'); if (!b) return;
+  CFG.model = b.dataset.limitgo; CFG.customModel = ''; fitOptsToModel(); saveCfg(); syncPills(); updateCache();
+  b.closest('.errbtns')?.remove();
+  if (S.runId) enqueue('continue'); else dispatch('continue');
+});
 // If a reply fails because the model isn't available, remember it so the next reply falls back.
 async function checkModelError(text) {
   const t = String(text || '');
