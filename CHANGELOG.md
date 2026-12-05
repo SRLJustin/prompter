@@ -4,6 +4,8 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.11]
+
 ### Added
 
 - **Workflows you can follow.** A workflow the agent starts (a script that runs many agents in phases) now has a row above the message box like a background agent: its phase, how many agents run and are done, tool uses and tokens. Open it for every phase and agent, with what each is doing. Its step in the reply shows the workflow's name, what it is for and the same progress, in place of the bare word "Workflow" over the script as raw text.
@@ -295,7 +297,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.10...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.11...HEAD
+[0.1.11]: https://github.com/roe69/prompter/compare/v0.1.10...v0.1.11
 [0.1.10]: https://github.com/roe69/prompter/compare/v0.1.9...v0.1.10
 [0.1.9]: https://github.com/roe69/prompter/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/roe69/prompter/compare/v0.1.7...v0.1.8
