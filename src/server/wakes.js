@@ -153,6 +153,14 @@ function createWakes({ file = null, deliver, changed = () => {}, resolveSession 
   }
   const list = who => [...items.values()].filter(w => owns(w, who)).map(view);
   const count = sessionId => { let n = 0; for (const w of items.values()) if (sessionOf(w) === sessionId) n++; return n; };
+  // For the sidebar: the timer due soonest, else the command waited on longest.
+  const next = sessionId => {
+    const mine = [...items.values()].filter(w => sessionOf(w) === sessionId).map(view);
+    const t = mine.filter(w => w.kind === 'timer').sort((a, b) => a.due - b.due)[0];
+    if (t) return { kind: 'timer', reason: t.reason, due: t.due };
+    const c = mine.sort((a, b) => a.startedAt - b.startedAt)[0];
+    return c ? { kind: 'command', reason: c.reason, startedAt: c.startedAt, timeoutAt: c.timeoutAt } : null;
+  };
 
   /** Startup: bring back what was waiting when Prompter last quit. */
   function restore() {
@@ -171,7 +179,7 @@ function createWakes({ file = null, deliver, changed = () => {}, resolveSession 
     live.clear();
   }
 
-  return { addTimer, addCommand, cancel, list, count, restore, close };
+  return { addTimer, addCommand, cancel, list, count, next, restore, close };
 }
 
 module.exports = { createWakes, wakeMessage, shellCommand, HEADER, MAX_PER_SESSION };

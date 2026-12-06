@@ -64,10 +64,11 @@ module.exports = {
     },
     extendInfo: {
       LSMinimumSystemVersion: '12.0',
-      // No Dock icon by default: every chat turn starts this same executable as `--mcp` (the
-      // built-in MCP server's stdio bridge), and macOS gave each one its own Dock icon before it
-      // could hide itself. The app window's process shows its icon at start (electron/main.js).
-      LSUIElement: true,
+      // Not LSUIElement: 0.1.12 tried that (so the `--mcp` bridges could never show in the Dock)
+      // with the window's process turning itself into a regular app, but the Dock then did not
+      // match that process to a pinned Prompter: a second Prompter icon appeared, and clicking the
+      // pinned one did not reach the running app. The bridges hide themselves instead
+      // (electron/mcp-stdio.js, electron/agent-turn.js).
       NSHumanReadableCopyright: COPYRIGHT,
     },
     // Ad-hoc ("-") only: no Developer ID, no hardened runtime, no notarization. An explicit '-'

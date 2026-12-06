@@ -4,6 +4,16 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed
+
+- **macOS asked for your login password every time Prompter opened.** The updater asked the keychain whether secure storage was available each time it reported its state, and the app is only ad-hoc signed, so macOS could not remember an "Always Allow" across versions. It no longer touches the keychain unless a saved GitHub token is actually read.
+- **Clicking Prompter did nothing while it ran in the background.** A window the tray icon had hidden did not come back from the Dock icon, and opening Prompter again (Finder, Spotlight) after its window was closed did nothing at all. Both now show the window, making a new one if needed.
+- **Two Prompter icons in the Dock, and the pinned one did not open the running app.** 0.1.12 marked the app as a background element that turned itself into a regular app at start; the Dock did not match that process to a pinned Prompter. The app is a regular app again. The per-turn `--mcp` bridges hide themselves before macOS registers them, so they still never show in the Dock.
+
+### Changed
+
+- **A waiting chat shows its wait in the sidebar.** A chat whose agent set a wake-up shows a clock in its time column: how long until a timer is due, or how long a command has been waited on (the reason and when it gives up are in the tooltip), in place of its prompt-cache countdown.
+
 ## [0.1.13]
 
 ### Changed

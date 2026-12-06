@@ -20,6 +20,10 @@ test('a command wake-up runs the command and delivers its exit code and output',
   assert.strictEqual(v.reason, 'CI run 12');
   assert.strictEqual(w.count(SID), 1);
   assert.deepStrictEqual(w.list(SID).map(x => x.id), [v.id]);
+  // The sidebar's summary: what it waits for and since when.
+  const nx = w.next(SID);
+  assert.strictEqual(nx.kind, 'command'); assert.strictEqual(nx.reason, 'CI run 12'); assert.ok(nx.startedAt > 0 && nx.timeoutAt > nx.startedAt);
+  assert.strictEqual(w.next('someone-else'), null);
   await until(() => sent.length, 'the wake-up');
   assert.strictEqual(w.count(SID), 0);
   const { wake, text } = sent[0];

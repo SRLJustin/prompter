@@ -90,7 +90,7 @@ function createUpdater({ app, dialog, shell, safeStorage, dataDir, send, getWind
       installed: state.installed,
       auto: state.auto,
       lastCheck: settings.lastCheck,
-      auth: { token: tokens.has(), tokenStorage: tokens.encryptionAvailable(), ghInstalled: gh.installed, ghSignedIn: gh.signedIn, lastSource: state.authSource, needed: state.needsAuth },
+      auth: { token: tokens.has(), tokenStorage: tokens.storageAvailable(), ghInstalled: gh.installed, ghSignedIn: gh.signedIn, lastSource: state.authSource, needed: state.needsAuth },
       install: installInfo ? { kind: installInfo.kind, selfInstall: install.canSelfInstall(installInfo.kind) } : null,
       phase: state.phase,
       available: state.available,

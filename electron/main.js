@@ -44,6 +44,7 @@ const APP_URL = APP_ORIGIN + '/';
 
 let core = null;       // the back end: { request, stream, appToken, mcpSocket, prefs, close } (src/server)
 let win = null;
+let desktopState = null; // window bounds etc. (./windowState.js), set once the app is ready
 let pane = null;
 let appMenus = null;   // native edit menus for the app window (contextMenu.attachAppMenus)
 let tray = null;       // status-area icon (electron/tray.js)
@@ -76,15 +77,23 @@ if (MCP_STDIO) {
 } else if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
-    if (!win) return;
-    if (win.isMinimized()) win.restore();
-    win.show();
-    win.focus();
-  });
+  // Prompter opened again (Finder, Spotlight, a second launch) while it runs: show the window, and
+  // make one if it was closed. It used to return when there was no window, so after closing it
+  // (macOS keeps the app running) opening Prompter did nothing.
+  app.on('second-instance', () => showWindow());
   // The UI's origin: a secure, standard scheme so storage, notifications and the clipboard work.
   protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: false, corsEnabled: false, stream: true } }]);
   main();
+}
+
+/** Show the main window: restore, unhide and focus it, or make a new one if it was closed. */
+function showWindow() {
+  if (!desktopState) return; // not ready yet: the window is on its way
+  if (!win || win.isDestroyed()) { createWindow(desktopState); return; }
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+  if (process.platform === 'darwin') app.focus({ steal: true });
 }
 
 function isAppUrl(u) {
@@ -593,18 +602,13 @@ function main() {
     website: 'https://github.com/roe69/prompter',
   });
   registerShutdown();
-  // The bundle is a UI element (LSUIElement, forge.config.js) so the headless `--mcp` and
-  // `--agent-turn` processes never get a Dock icon; the app window's process shows its own.
-  const showInDock = () => { if (app.dock && !app.dock.isVisible()) Promise.resolve(app.dock.show()).catch(() => {}); };
-  showInDock();
 
   app.whenReady().then(async () => {
     mark('ready');
-    showInDock();
     if (!SMOKE) registerLinuxDesktopEntry();
     await importLoginPath().catch(() => false);
     mark('loginPath');
-    const state = createDesktopState(app.getPath('userData'));
+    const state = desktopState = createDesktopState(app.getPath('userData'));
     registerAppProtocol();
     try { core = await startCore(); mark('core'); }
     catch (e) {
@@ -627,7 +631,8 @@ function main() {
     }));
     mark('beforeWindow');
     createWindow(state);
-    app.on('activate', () => { if (!win) createWindow(state); });
+    // A click on the Dock icon: also bring back a window the tray icon hid (it used to do nothing then).
+    app.on('activate', () => showWindow());
     if (!SMOKE) {
       tray = createTray({
         root: ROOT,

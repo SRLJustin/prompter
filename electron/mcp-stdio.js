@@ -122,7 +122,12 @@ function runFromElectron(app) {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-mcp-'));
   app.setPath('userData', scratch);
   app.setPath('sessionData', scratch);
-  if (app.dock) app.dock.hide();
+  // No Dock icon: as early as possible, and again just before macOS registers the process with
+  // the Dock (will-finish-launching), where a policy set earlier may not have taken yet.
+  if (process.platform === 'darwin') {
+    const hide = () => { try { app.setActivationPolicy('accessory'); } catch {} try { if (app.dock) app.dock.hide(); } catch {} };
+    hide(); app.once('will-finish-launching', hide);
+  }
   // No display and no GPU needed: keep Chromium from probing either.
   app.disableHardwareAcceleration();
   if (process.platform === 'linux') app.commandLine.appendSwitch('ozone-platform', 'headless');

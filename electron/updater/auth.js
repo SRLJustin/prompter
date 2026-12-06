@@ -28,12 +28,18 @@ function createTokenStore(dir, safeStorage) {
       return true;
     } catch { return false; }
   }
+  const has = () => { try { return fs.statSync(file).size > 0; } catch { return false; } };
   return {
     file,
     encryptionAvailable,
-    has() { try { return fs.statSync(file).size > 0; } catch { return false; } },
+    // For the Settings page. macOS and Windows always have the OS store; asking safeStorage there
+    // reads the keychain item, and the ad-hoc signed app (a new signature with every update) then
+    // made macOS ask for the login password at every start. Linux has to be asked (no prompt there).
+    storageAvailable: () => process.platform === 'linux' ? encryptionAvailable() : true,
+    has,
     load() {
-      if (!encryptionAvailable()) return null;
+      // No saved token: nothing to decrypt, so the keychain is not touched.
+      if (!has() || !encryptionAvailable()) return null;
       try {
         const t = safeStorage.decryptString(fs.readFileSync(file)).trim();
         return validToken(t) ? t : null;

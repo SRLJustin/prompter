@@ -773,7 +773,7 @@ function createRouter(ctx) {
       if (enabledList().length > 1) list = list.sort((a, b) => (b.mtime || 0) - (a.mtime || 0)).slice(0, limit);
       // Favourites stay until you remove them (they used to expire as "pins").
       const quiet = store.state.quiet || {}, pins = new Set(store.state.pins), tops = new Set(store.state.tops), arch = new Set(store.state.archived);
-      for (const s of list) { s.running = activeBySession.get(s.id) || null; s.asking = !!(s.running && runs.asking && runs.asking(s.running)); s.queued = queue.list(s.id).length; s.waiting = wakes.count(s.id); s.pinned = pins.has(s.id); if (s.pinned) s.pinnedAt = store.state.pinnedAt[s.id] || null; s.top = tops.has(s.id); if (s.top) s.topAt = store.state.topAt[s.id] || null; s.archived = arch.has(s.id); const qt = quiet[s.id]; if (Array.isArray(qt) && s.mtime <= qt[1] + 3000) s.quiet = { from: qt[0], to: qt[1] }; }
+      for (const s of list) { s.running = activeBySession.get(s.id) || null; s.asking = !!(s.running && runs.asking && runs.asking(s.running)); s.queued = queue.list(s.id).length; s.waiting = wakes.count(s.id); if (s.waiting) s.wake = wakes.next(s.id); s.pinned = pins.has(s.id); if (s.pinned) s.pinnedAt = store.state.pinnedAt[s.id] || null; s.top = tops.has(s.id); if (s.top) s.topAt = store.state.topAt[s.id] || null; s.archived = arch.has(s.id); const qt = quiet[s.id]; if (Array.isArray(qt) && s.mtime <= qt[1] + 3000) s.quiet = { from: qt[0], to: qt[1] }; }
       for (const s of list) { const par = parentOfSession(s.id, s.running); if (par) s.parent = par; s.external = !s.running && !!shellAgents.running(s.id); }
       return json(res, 200, list);
     }
