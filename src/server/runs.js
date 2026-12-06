@@ -60,7 +60,7 @@ function killPid(pid, signal) {
 /**
  * @param {{ store: object, activeBySession: Map<string,string>, dataDir?: string, providerFor?: (id: string) => object }} deps
  */
-function createRuns({ store, activeBySession, dataDir = null, providerFor = null, autoAllowMs = 0, bgGraceMs = 15000 }) {
+function createRuns({ store, activeBySession, dataDir = null, providerFor = null, autoAllowMs = 0, bgGraceMs = 15000, eofExitMs = 5000 }) {
   const runs = new Map();
   let lastCommands = [];
   // Called when a turn ends, before 'end' goes out: (info) -> Promise<{ runId, text } | null>.
@@ -163,7 +163,19 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
     try { L.stdin.end(); } catch {}
     // The keeper holds the pipe's other writing end (see openLive): the CLI sees the end of its
     // input only once that is gone too.
-    if (L.holder) { killPid(L.holder, 'SIGKILL'); saveMeta(run); }
+    if (L.holder) {
+      killPid(L.holder, 'SIGKILL'); saveMeta(run);
+      // On macOS 27 a program that reads a named pipe through kqueue (Node, Bun: the agent CLIs)
+      // is never told that its last writer closed it, so the CLI sat idle after its reply and the
+      // chat looked busy ("running in the background") until Stop. The turn has nothing left to
+      // do here (reply ended, nothing sent in waits, no background task), so a CLI still there
+      // after a short while is ended, and the turn counts as having ended normally.
+      L.exitTimer = setTimeout(() => {
+        if (run.done || run.finishing || !pidAlive(run.pid)) return;
+        run.endedIdle = true; killPid(run.pid, 'SIGTERM');
+      }, eofExitMs);
+      if (L.exitTimer.unref) L.exitTimer.unref();
+    }
   }
   // ---- an input pipe that outlives Prompter
   // A pipe from this process would close when Prompter quits or restarts: the turn carries on,
@@ -246,6 +258,12 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
     return new Promise(resolve => {
       const a = { resolve, rule, kind, timer: null };
       (run.asks = run.asks || new Map()).set(id, a);
+      // "Allow all this turn" was picked on an earlier prompt: allowed at once, like Bypass with no wait.
+      if (run.allowTurn && kind !== 'question') {
+        broadcast(run, { type: 'permission', id, tool, input, rule, ...(scope ? { scope } : {}) });
+        settle(run, id, { allow: true, turn: true });
+        return;
+      }
       const auto = run.permissionMode === 'bypassPermissions' && kind !== 'question';
       if (auto && autoAllowMs > 0) a.timer = setTimeout(() => settle(run, id, { allow: true, auto: true }), autoAllowMs);
       broadcast(run, { type: 'permission', id, tool, input, rule, ...(kind ? { kind } : {}), ...(scope ? { scope } : {}), ...(auto && autoAllowMs > 0 ? { autoAt: Date.now() + autoAllowMs } : {}) });
@@ -262,8 +280,13 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
     run.asks.delete(id); clearTimeout(a.timer);
     const out = { allow: !!d.allow, always: !!(d.allow && d.always && a.rule), message: d.allow ? null : String(d.message || DENIED.user) };
     if (a.kind === 'question') { out.answers = out.allow && d.answers && typeof d.answers === 'object' ? d.answers : null; out.skipped = !out.allow && !d.message; }
-    broadcast(run, { type: 'permission_result', id, behavior: out.allow ? 'allow' : 'deny', ...(out.always ? { always: true } : {}), ...(d.allow && d.auto ? { auto: true } : {}), ...(out.message ? { message: out.message } : {}), ...(out.answers ? { answers: out.answers } : {}), ...(out.skipped ? { skipped: true } : {}) });
+    broadcast(run, { type: 'permission_result', id, behavior: out.allow ? 'allow' : 'deny', ...(out.always ? { always: true } : {}), ...(d.allow && d.auto ? { auto: true } : {}), ...(d.allow && d.turn ? { turn: true } : {}), ...(out.message ? { message: out.message } : {}), ...(out.answers ? { answers: out.answers } : {}), ...(out.skipped ? { skipped: true } : {}) });
     a.resolve(out);
+    // "Allow all this turn": the other prompts waiting now go through too, and later ones by themselves.
+    if (out.allow && d.turn && a.kind !== 'question' && !run.allowTurn) {
+      run.allowTurn = true;
+      for (const [k, o] of [...run.asks]) if (o.kind !== 'question') settle(run, k, { allow: true, turn: true });
+    }
     return true;
   }
   function denyAll(run, message) { for (const id of run.asks ? [...run.asks.keys()] : []) settle(run, id, { allow: false, message }); }
@@ -297,7 +320,7 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
     denyAll(run, DENIED.end);
     if (run.timer) { clearInterval(run.timer); run.timer = null; }
     if (run.cleanup) { try { run.cleanup(); } catch {} run.cleanup = null; }
-    if (run.live) clearTimeout(run.live.timer);
+    if (run.live) { clearTimeout(run.live.timer); clearTimeout(run.live.exitTimer); }
     if (run.live && run.live.holder && !run.live.closed) { run.live.closed = true; try { run.live.stdin.destroy(); } catch {} killPid(run.live.holder, 'SIGKILL'); }
     if (code !== 0 && run.stderr.trim() && !run.interrupted) broadcast(run, { type: 'error', text: run.stderr.trim().slice(-4000) });
     if (run.sessionId && activeBySession.get(run.sessionId) === run.id) activeBySession.delete(run.sessionId);
@@ -350,7 +373,7 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
     const tick = () => {
       readNew();
       const gone = child ? exited === true : !(pidAlive(run.pid) && run.samePid !== false);
-      if (gone) { readNew(); run.replaying = false; finish(run, child ? exitCode : (run.stopped ? 130 : 0)); }
+      if (gone) { readNew(); run.replaying = false; finish(run, run.endedIdle ? 0 : child ? exitCode : (run.stopped ? 130 : 0)); }
     };
     run.replaying = !child;
     readNew(); run.replaying = false; settleLive(run);

@@ -4,6 +4,20 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Added
+
+- **Allow all this turn.** A permission card has a button that allows this tool call and every other one the agent asks about until the reply ends, so Ask mode no longer stops you at each command. Questions from the agent still wait for you, and the next reply asks again.
+- **Slash commands without sending a message.** `/model`, `/effort`, `/fast`, `/mode`, `/context`, `/cost`, `/usage`, `/stats`, `/config`, `/rename`, `/clear`, `/new` and `/help` now act in Prompter at once, also while a reply runs: nothing is sent to the agent and nothing is queued or interrupted. Commands that need the CLI's own screen open in a terminal while the reply carries on.
+
+### Changed
+
+- **Auto is the default permission mode** for Claude Code models that support it, when your settings leave the mode at Ask. Models without Auto, and a mode you pick, work as before.
+
+### Fixed
+
+- **macOS 27: chats stayed "running in the background" after every reply**, so a new message only went out after Stop. Prompter ends a turn by closing the agent CLI's input, a named pipe, and on macOS 27 programs like Claude Code never see a named pipe close. A CLI that is still there a few seconds after its turn has nothing left to do (reply ended, no message waiting to go in, no background task) is now ended by Prompter, and the turn counts as ended normally.
+- **macOS: a Dock icon for every reply.** Each chat turn starts Prompter's MCP bridge (`Prompter --mcp`), and macOS could give each one its own Prompter icon in the Dock. The app bundle is now marked as having no Dock icon, and only the app window's process shows one.
+
 ## [0.1.11]
 
 ### Added

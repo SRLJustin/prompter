@@ -47,6 +47,13 @@ an **Install** button there (see [Installing tools](#installing-tools)).
   hooks and login.
 - **Terminal view**: the interactive CLI in a real terminal, so every slash
   command (`/login`, `/model`, `/config`, ...) works. Switch with Ctrl+`.
+- **Slash commands in the chat** that Prompter can do itself run at once,
+  also while a reply runs, and send nothing to the agent: `/model [name]`,
+  `/effort [level]`, `/fast [on|off]`, `/mode [ask|auto|plan|edits|bypass]`,
+  `/context`, `/cost`, `/usage`, `/stats`, `/config`, `/rename [title]`,
+  `/clear` or `/new`, `/help` (tagged "app" in the list). Commands that need
+  the CLI's own screen open in a terminal, also while a reply runs, except
+  the ones that change the conversation (`/compact`, `/rewind`, ...).
 - **Cost per conversation**: what each conversation and each reply would cost
   at API prices, priced with the CLI's own price data and broken down by model.
 - **Plan usage limits in percent**: the 5-hour and weekly limits of your
@@ -82,7 +89,9 @@ an **Install** button there (see [Installing tools](#installing-tools)).
 - **Permission prompts**: when Claude Code wants to run something its
   permission mode does not allow by itself (a shell command in Ask or Accept
   edits, a web fetch), the reply shows a card with the command, file or URL
-  and **Allow once**, **Always allow in this folder** (adds the rule shown on
+  and **Allow once**, **Allow all this turn** (this and every other tool call
+  until the reply ends go through without asking; questions still wait),
+  **Always allow in this folder** (adds the rule shown on
   the card to the folder's `.claude/settings.local.json`) and **Deny**, with
   an optional reason for the model. The turn waits for your answer; a session
   that is not in view gets a toast and a dot in the sidebar. Needs Built-in

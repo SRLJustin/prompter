@@ -78,7 +78,7 @@ test('live input: a message goes into the running turn, and the input closes whe
   const liveInput = { line: (text, priority) => JSON.stringify({ text, priority }) + '\n' };
   const collect = (runs, id) => new Promise(resolve => { const out = []; runs.attach(id, { on() {} }, { writeHead() {}, write(d) { out.push(JSON.parse(d.slice(6))); }, end() { resolve(out); } }); });
   const until = async f => { for (let i = 0; i < 200 && !f(); i++) await new Promise(r => setTimeout(r, 20)); assert.ok(f(), 'timed out'); };
-  const runs = createRuns({ store, activeBySession: new Map(), dataDir, providerFor: () => provider, bgGraceMs: 150 });
+  const runs = createRuns({ store, activeBySession: new Map(), dataDir, providerFor: () => provider, bgGraceMs: 150, eofExitMs: 1000 });
   const spec = input => ({ command: { file: process.execPath, args: ['-e', script] }, cwd: process.cwd(), env: process.env, input, liveInput });
   const idle = []; runs.onIdle(ev => idle.push(ev));
 
@@ -94,7 +94,9 @@ test('live input: a message goes into the running turn, and the input closes whe
   assert.strictEqual(runs.waiting(id), false, 'not while a message is on its way');
   await done; // the task ended -> input closed -> the stand-in exited
   const kinds = seen.filter(e => e.type !== 'replayed').map(e => e.type + (e.result ? ':' + e.result : e.text ? ':' + e.text : ''));
-  assert.deepStrictEqual(kinds, ['bgtasks', 'result:first', 'pushing:second', 'user', 'result:second', 'bgtasks', 'line:eof', 'end']);
+  // 'eof': the stand-in saw its input close. On macOS 27 a Node program reading a named pipe never
+  // does, and the run ends it instead (eofExitMs): either way the turn ends once nothing is left.
+  assert.deepStrictEqual(kinds.filter(k => k !== 'line:eof'), ['bgtasks', 'result:first', 'pushing:second', 'user', 'result:second', 'bgtasks', 'end']);
   assert.strictEqual(seen.find(e => e.type === 'pushing').now, true);
   assert.strictEqual(runs.canPush(id), false);
   assert.strictEqual(runs.push(id, 'late'), false);
@@ -103,7 +105,7 @@ test('live input: a message goes into the running turn, and the input closes whe
   const quick = "let b='';process.stdin.on('data',d=>{b+=d;if(b.includes('\\n')){console.log('result:x')}}).on('end',()=>{console.log('eof');process.exit(0)})";
   const id2 = runs.start(provider, { sessionId: 'sid2', cwd: process.cwd() }, { ...spec('only'), command: { file: process.execPath, args: ['-e', quick] } });
   const ev2 = await collect(runs, id2);
-  assert.deepStrictEqual(ev2.filter(e => e.type !== 'replayed').map(e => e.type), ['result', 'line', 'end']);
+  assert.deepStrictEqual(ev2.filter(e => e.type !== 'replayed' && !(e.type === 'line' && e.text === 'eof')).map(e => e.type), ['result', 'end']);
   await until(() => fs.readdirSync(path.join(dataDir, 'runs')).length === 0);
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
@@ -120,14 +122,36 @@ test('live input: the pipe stays open when a background task ends and the agent 
     const [k, v] = line.split(/:(.*)/s);
     return { events: k === 'bg' ? [{ type: 'bgtasks', count: Number(v) }] : k === 'init' ? [{ type: 'init' }] : k === 'took' ? [{ type: 'user', pushed: true, message: { content: v } }] : k === 'result' ? [{ type: 'result', result: v }] : [{ type: 'line', text: line }] };
   } };
-  const runs = createRuns({ store, activeBySession: new Map(), dataDir, providerFor: () => provider, bgGraceMs: 100 });
+  const runs = createRuns({ store, activeBySession: new Map(), dataDir, providerFor: () => provider, bgGraceMs: 100, eofExitMs: 1000 });
   const id = runs.start(provider, { sessionId: 'sid', cwd: process.cwd() }, { command: { file: process.execPath, args: ['-e', script] }, cwd: process.cwd(), env: process.env, input: 'first', liveInput: { line: t => JSON.stringify({ text: t }) + '\n' } });
   const seen = [], done = new Promise(resolve => runs.attach(id, { on() {} }, { writeHead() {}, write(d) { seen.push(JSON.parse(d.slice(6))); }, end() { resolve(); } }));
   await new Promise(r => setTimeout(r, 700)); // well past the grace after the first task's end
   assert.strictEqual(runs.waiting(id), true, 'the second task runs and the turn can still take a message');
   assert.strictEqual(runs.push(id, 'late'), true);
   await done;
-  assert.deepStrictEqual(seen.filter(e => e.type === 'result' || e.type === 'line').map(e => e.result || e.text), ['one', 'two', 'three', 'eof']);
+  assert.deepStrictEqual(seen.filter(e => e.type === 'result' || (e.type === 'line' && e.text !== 'eof')).map(e => e.result || e.text), ['one', 'two', 'three']);
+  assert.strictEqual(seen[seen.length - 1].type, 'end');
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+test('live input: a finished turn ends even when the CLI never sees its input close', async () => {
+  const fs = require('fs'), os = require('os'), path = require('path');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-bgend-'));
+  const store = { state: { pins: [] }, setListFlag() {}, save() {} };
+  // A stand-in CLI that ignores the end of its input (as Node and Bun do with a named pipe on
+  // macOS 27): one background task starts and ends during the reply, then the reply ends.
+  const script = "const o=(l,t)=>setTimeout(()=>console.log(l),t);let b='';process.stdin.on('data',d=>{b+=d;if(b.includes('\\n')){o('bg:1',0);o('bg:0',50);o('result:one',100)}});setInterval(()=>{},1000)";
+  const provider = { id: 'p', createTurnParser: () => line => {
+    const [k, v] = line.split(/:(.*)/s);
+    return { events: k === 'bg' ? [{ type: 'bgtasks', count: Number(v) }] : k === 'result' ? [{ type: 'result', result: v }] : [{ type: 'line', text: line }] };
+  } };
+  const runs = createRuns({ store, activeBySession: new Map(), dataDir, providerFor: () => provider, bgGraceMs: 100, eofExitMs: 1000 });
+  const id = runs.start(provider, { sessionId: 'sid-bgend', cwd: process.cwd() }, { command: { file: process.execPath, args: ['-e', script] }, cwd: process.cwd(), env: process.env, input: 'first', liveInput: { line: t => JSON.stringify({ text: t }) + '\n' } });
+  const seen = [];
+  await new Promise(resolve => runs.attach(id, { on() {} }, { writeHead() {}, write(d) { seen.push(JSON.parse(d.slice(6))); }, end() { resolve(); } }));
+  assert.deepStrictEqual(seen.filter(e => e.type === 'result' || (e.type === 'line' && e.text !== 'eof')).map(e => e.result || e.text), ['one']);
+  const end = seen.find(e => e.type === 'end');
+  assert.strictEqual(end.code, 0, 'a turn ended for want of end-of-input still ended normally');
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
 

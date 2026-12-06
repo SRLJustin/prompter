@@ -64,6 +64,10 @@ module.exports = {
     },
     extendInfo: {
       LSMinimumSystemVersion: '12.0',
+      // No Dock icon by default: every chat turn starts this same executable as `--mcp` (the
+      // built-in MCP server's stdio bridge), and macOS gave each one its own Dock icon before it
+      // could hide itself. The app window's process shows its icon at start (electron/main.js).
+      LSUIElement: true,
       NSHumanReadableCopyright: COPYRIGHT,
     },
     // Ad-hoc ("-") only: no Developer ID, no hardened runtime, no notarization. An explicit '-'

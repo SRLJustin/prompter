@@ -219,6 +219,32 @@ test('switching to Bypass permissions while a turn runs allows what is waiting a
   } finally { await s.close(); }
 });
 
+test('"Allow all this turn" allows the prompts waiting and the ones that come, for this turn only', async () => {
+  const s = await setup({ mode: 'default', autoAllowMs: 0 });
+  try {
+    const t = await s.turn();
+    const events = s.watch(t.runId);
+    await until(() => events.find(e => e.type === 'init'), 'the init event');
+    const first = approve(t.c, { tool_name: 'Bash', input: { command: 'ls' } });
+    const second = approve(t.c, { tool_name: 'Bash', input: { command: 'pwd' } });
+    const asks = await until(() => { const a = events.filter(e => e.type === 'permission'); return a.length === 2 && a; }, 'both prompts');
+    assert.ok(s.runs.answer(t.runId, asks[0].id, { allow: true, turn: true }));
+    assert.strictEqual(answerOf(await first).behavior, 'allow');
+    assert.strictEqual(answerOf(await second).behavior, 'allow');
+    assert.strictEqual(answerOf(await approve(t.c, { tool_name: 'Bash', input: { command: 'whoami' } })).behavior, 'allow');
+    assert.strictEqual(events.filter(e => e.type === 'permission_result' && e.turn).length, 3);
+    assert.strictEqual(s.runs.asking(t.runId), 0);
+    // The next turn asks again.
+    const next = await s.turn();
+    const ev2 = s.watch(next.runId);
+    const call = approve(next.c, { tool_name: 'Bash', input: { command: 'ls' } });
+    await until(() => ev2.find(e => e.type === 'permission'), 'the next turn\'s prompt');
+    assert.strictEqual(s.runs.asking(next.runId), 1);
+    s.runs.stop(next.runId);
+    await call;
+  } finally { await s.close(); }
+});
+
 test('Bypass permissions: a prompt is allowed by itself after the wait, unless denied or held; questions wait', async () => {
   const s = await setup({ mode: 'bypassPermissions' });
   try {

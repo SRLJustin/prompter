@@ -593,9 +593,14 @@ function main() {
     website: 'https://github.com/roe69/prompter',
   });
   registerShutdown();
+  // The bundle is a UI element (LSUIElement, forge.config.js) so the headless `--mcp` and
+  // `--agent-turn` processes never get a Dock icon; the app window's process shows its own.
+  const showInDock = () => { if (app.dock && !app.dock.isVisible()) Promise.resolve(app.dock.show()).catch(() => {}); };
+  showInDock();
 
   app.whenReady().then(async () => {
     mark('ready');
+    showInDock();
     if (!SMOKE) registerLinuxDesktopEntry();
     await importLoginPath().catch(() => false);
     mark('loginPath');

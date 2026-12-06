@@ -912,7 +912,7 @@ function createRouter(ctx) {
           answers[q] = a.replace(/[\0-\x08\x0b-\x1f\x7f]+/g, ' ').trim().slice(0, 4000);
         }
       }
-      const ok = runs.answer(seg[3], b.id, { allow: b.allow, always: b.always === true, answers, message: reason ? `The user denied this action and said: ${reason}` : null });
+      const ok = runs.answer(seg[3], b.id, { allow: b.allow, always: b.always === true, turn: b.turn === true, answers, message: reason ? `The user denied this action and said: ${reason}` : null });
       return ok ? json(res, 200, { ok: true }) : json(res, 404, gone);
     }
     if (req.method === 'POST' && seg[1] === 'api' && seg[2] === 'stop' && seg[3]) { runs.stop(seg[3]); return json(res, 200, { ok: true }); }

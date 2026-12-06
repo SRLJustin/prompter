@@ -1848,7 +1848,7 @@ function addPermission(ev, runId) {
   d.setAttribute('role', 'group'); d.setAttribute('aria-label', `Permission request: ${tool}`);
   const body = tool !== 'Bash' && typeof inp.command === 'string' ? `<pre class="term"><span class="cmd">${esc(inp.command)}</span></pre>` : toolBody(tool, inp).html;
   d.innerHTML = `<div class="tool open"><div class="head" tabindex="0">${icon(toolInfo(tool, inp).ic, 'i ico')}<span class="verb">Allow ${esc(tool)}?</span><span class="arg">${esc(permArg(ev))}</span>${icon('chev', 'i chev')}</div><div class="body">${body}</div></div>`
-    + `<div class="permacts"><button class="pill primary" data-pa="once">Allow once</button>${!ev.rule ? '' : ev.scope === 'session' ? '<button class="pill" data-pa="always" title="Calls this rule matches are not asked about again in this session">Always allow in this session</button>' : '<button class="pill" data-pa="always" title="Adds this rule to .claude/settings.local.json in the session folder, so the CLI stops asking for calls it matches">Always allow in this folder</button>'}<input class="fi" maxlength="500" placeholder="Reason for denying (optional)" aria-label="Reason for denying (optional)"><button class="pill danger" data-pa="deny">Deny</button></div>`
+    + `<div class="permacts"><button class="pill primary" data-pa="once">Allow once</button><button class="pill" data-pa="turn" title="Allow this and every other tool call the agent asks about until this reply ends (questions still wait for you)">Allow all this turn</button>${!ev.rule ? '' : ev.scope === 'session' ? '<button class="pill" data-pa="always" title="Calls this rule matches are not asked about again in this session">Always allow in this session</button>' : '<button class="pill" data-pa="always" title="Adds this rule to .claude/settings.local.json in the session folder, so the CLI stops asking for calls it matches">Always allow in this folder</button>'}<input class="fi" maxlength="500" placeholder="Reason for denying (optional)" aria-label="Reason for denying (optional)"><button class="pill danger" data-pa="deny">Deny</button></div>`
     + (!ev.rule ? '' : ev.scope === 'session' ? `<div class="note">Always allow stops asking about <code>${esc(ev.rule)}</code> for the rest of this session.</div>` : `<div class="note">Always allow adds the rule <code>${esc(ev.rule)}</code> to this folder's .claude/settings.local.json.</div>`);
   const head = d.querySelector('.head'); head.onclick = () => head.parentElement.classList.toggle('open');
   const reason = d.querySelector('input');
@@ -1870,7 +1870,7 @@ function addPermission(ev, runId) {
   const send = async pa => {
     const btns = [...d.querySelectorAll('[data-pa]')];
     btns.forEach(b => { b.disabled = true; });
-    try { await postJSON(`/api/run/${runId}/permission`, { id: ev.id, allow: pa !== 'deny', always: pa === 'always', message: pa === 'deny' ? reason.value : '' }); }
+    try { await postJSON(`/api/run/${runId}/permission`, { id: ev.id, allow: pa !== 'deny', always: pa === 'always', turn: pa === 'turn', message: pa === 'deny' ? reason.value : '' }); }
     catch (err) { btns.forEach(b => { b.disabled = false; }); toast(err.message); }
   };
   d.onclick = e => { const b = e.target.closest('[data-pa]'); if (b) send(b.dataset.pa); };
@@ -1893,7 +1893,7 @@ function settlePermission(ev) {
   } else {
   const text = allow ? (ev.always && p.rule ? p.rule : p.arg) : String(ev.message || '');
   n.className = 'sysnote inreply';
-  n.innerHTML = `<span class="dot ${allow ? 'ok' : 'bad'}"></span><span class="st">${allow ? (ev.always ? 'Always allowed' : ev.auto ? 'Allowed by itself (Bypass permissions)' : 'Allowed') : 'Denied'} ${esc(p.tool)}</span><span class="sm" title="${esc(text)}">${esc(text.slice(0, 300))}</span>`;
+  n.innerHTML = `<span class="dot ${allow ? 'ok' : 'bad'}"></span><span class="st">${allow ? (ev.always ? 'Always allowed' : ev.auto ? 'Allowed by itself (Bypass permissions)' : ev.turn ? 'Allowed (all this turn)' : 'Allowed') : 'Denied'} ${esc(p.tool)}</span><span class="sm" title="${esc(text)}">${esc(text.slice(0, 300))}</span>`;
   }
   p.el.replaceWith(n); p.el = n;
   if (![...S.perms.values()].some(x => x.el.classList.contains('permask'))) setWork(p.work || 'Thinking');
@@ -2919,7 +2919,7 @@ $('#modelMenu').addEventListener('input', e => {
 
 // ---------- permission mode ----------
 const PERMS = [
-  ['', 'Settings default', 'Use the mode from your settings'],
+  ['', 'Settings default', 'Auto on models that support it when your settings say Ask, else the mode from your settings'],
   ['default', 'Ask', 'Asks you in the chat before actions that need approval'],
   ['acceptEdits', 'Accept edits', 'File edits go through; other actions ask you in the chat'],
   ['plan', 'Plan', 'Read-only: plan without changing anything'],
@@ -2934,11 +2934,19 @@ function permList() {
   const pm = PROV().permissionModes;
   return pm ? pm.map(m => [m.id, m.label, m.description || '', m.tiny || m.label, !!m.danger]) : PERMS.map(([v, t, d]) => [v, t, d, PERM_TINY[v], v === 'bypassPermissions']);
 }
+// Claude Code with nothing picked: where the settings leave it at Ask (or say nothing), a model
+// that supports Auto starts in Auto; otherwise '' leaves the mode to the CLI's settings.
+function claudeDefaultPerm() {
+  if (PROV().permissionModes) return '';
+  const d = S.catalog?.permissionMode;
+  if (d && d !== 'default') return '';
+  return findModel(pickedModelId())?.catalog?.supportsAutoMode === true ? 'auto' : '';
+}
 // The mode in effect: the pick, else the provider's default ('' = the CLI's own settings).
-const curPerm = () => CFG.perm || (PROV().permissionModes ? PROV().defaultPermissionMode || '' : '');
+const curPerm = () => CFG.perm || (PROV().permissionModes ? PROV().defaultPermissionMode || '' : claudeDefaultPerm());
 function permLabel() {
   if (PROV().permissionModes) return permList().find(x => x[0] === curPerm())?.[1] || 'Mode';
-  if (CFG.perm) return PERM_SHORT[CFG.perm];
+  if (curPerm()) return PERM_SHORT[curPerm()];
   const d = S.catalog?.permissionMode;
   return d ? `${PERM_SHORT[d] || d}` : 'Mode';
 }
@@ -2952,7 +2960,7 @@ const PERM_TINY = { '': 'Default', default: 'Ask', acceptEdits: 'Edits', plan: '
 function permSectionHtml(sel) {
   const d = S.catalog?.permissionMode, off = permUnavailable(sel);
   const own = !!PROV().permissionModes, list = permList(), cur = curPerm();
-  return `<div class="mrow"><div class="lbl"><span>Permission mode</span><span>${esc(list.find(p => p[0] === cur)?.[2] || '')}${!own && !CFG.perm && d ? ` (${esc(PERM_SHORT[d] || d)})` : ''}</span></div><div class="seg wrap perms">${list.map(([v, , desc, tiny, danger]) => `<button data-perm="${v}" class="${cur === v ? 'on' : ''} ${danger ? 'danger' : ''}" ${off[v] ? 'disabled' : ''} title="${esc(off[v] || desc)}">${esc(tiny)}</button>`).join('')}</div></div>`;
+  return `<div class="mrow"><div class="lbl"><span>Permission mode</span><span>${esc(list.find(p => p[0] === cur)?.[2] || '')}${!own && !cur && d ? ` (${esc(PERM_SHORT[d] || d)})` : ''}</span></div><div class="seg wrap perms">${list.map(([v, , desc, tiny, danger]) => `<button data-perm="${v}" class="${cur === v ? 'on' : ''} ${danger ? 'danger' : ''}" ${off[v] ? 'disabled' : ''} title="${esc(off[v] || desc)}">${esc(tiny)}</button>`).join('')}</div></div>`;
 }
 // Bypass runs every tool unasked: confirm once per session (and once for a new session).
 async function setPerm(v) {
@@ -3857,15 +3865,65 @@ const INTERACTIVE = new Set(['login', 'logout', 'config', 'settings', 'model', '
 function slashList() {
   const cmds = (S.catalog?.commands || []).map(c => ({ name: c.name, desc: c.description, hint: c.argumentHint }));
   const have = new Set(cmds.map(c => c.name));
-  for (const n of INTERACTIVE) if (!have.has(n)) cmds.push({ name: n, desc: 'Built-in CLI command', hint: '' });
+  for (const n of INTERACTIVE) if (!have.has(n)) { have.add(n); cmds.push({ name: n, desc: 'Built-in CLI command', hint: '' }); }
+  for (const [n, desc, hint] of NATIVE_DESC) if (!have.has(n)) cmds.push({ name: n, desc, hint });
   return cmds;
 }
 // The CLI says which commands it runs without its terminal UI (S.printCmds, from a turn's first
 // event); those go out as a normal message and their output is the reply. Before the first turn
 // since Prompter started there is no such list yet, so these few are known to be among them.
 const HEADLESS = new Set(['compact', 'context', 'usage']);
-// Commands Prompter does itself: headless /clear would move the session to a new conversation id.
-const NATIVE = { clear: () => newSession(S.cwd || CFG.newCwd) };
+// Commands Prompter does itself, at once and also while a reply runs: nothing is sent to the
+// agent and the reply is not interrupted. Each gets the text after the command and returns false
+// to leave the command to the agent instead (no session yet, nothing to show). Headless /clear
+// would move the session to a new conversation id.
+const nativeMenu = (id, shown = true) => { if (!shown) return false; setTimeout(() => toggleMenu(id, true), 0); return true; };
+const NATIVE = {
+  clear: () => { newSession(S.cwd || CFG.newCwd); return true; },
+  new: () => { newSession(S.cwd || CFG.newCwd); return true; },
+  model: arg => {
+    if (!arg) return nativeMenu('modelMenu');
+    const m = findModel(arg) || allModels().find(x => x.label.toLowerCase() === arg.toLowerCase());
+    if (!m) { toast(`No model "${arg}"; pick one in the menu`); return nativeMenu('modelMenu'); }
+    CFG.model = m.id; CFG.customModel = ''; fitOptsToModel(); saveCfg(); syncPills(); updateCache();
+    toast(`${S.runId ? 'Next reply uses' : 'Using'} ${m.label}`); return true;
+  },
+  effort: arg => {
+    if (!PROV().capabilities?.effort) return false;
+    if (!arg) return nativeMenu('modelMenu');
+    const v = arg.toLowerCase() === 'auto' ? '' : arg.toLowerCase(), ok = PROV().efforts || S.catalog?.efforts || [];
+    if (v && !ok.includes(v)) { toast(`Effort is one of: auto, ${ok.join(', ')}`); return true; }
+    CFG.effort = v; fitOptsToModel(); saveCfg(); syncPills(); toast(`Effort: ${v || 'auto'}`); return true;
+  },
+  fast: arg => {
+    if (!PROV().capabilities?.fastMode) return false;
+    const v = /^(on|off)$/i.test(arg) ? arg.toLowerCase() : CFG.fast === 'on' ? 'off' : 'on';
+    CFG.fast = v === 'on' ? 'on' : ''; saveCfg(); syncPills(); toast(`Fast mode ${v}`); return true;
+  },
+  mode: arg => {
+    if (!arg) return nativeMenu('modelMenu');
+    const a = arg.toLowerCase().replace(/[\s_-]+/g, ''), row = permList().find(([v, label, , tiny]) => [v, label, tiny].some(x => String(x).toLowerCase().replace(/[\s_'-]+/g, '') === a));
+    if (!row) { toast(`Mode is one of: ${permList().map(r => r[3]).join(', ')}`); return true; }
+    setPerm(row[0]).then(ok => ok && toast(`Permission mode: ${row[1]}`)); return true;
+  },
+  context: () => { if (S.current) loadContext(S.current, true); return nativeMenu('ctxMenu', !!S.current && $('#ctxBtn').style.display !== 'none'); },
+  cost: () => nativeMenu('ctxMenu', !!S.current && $('#ctxBtn').style.display !== 'none'),
+  usage: () => nativeMenu('limitsPop', !!$('#limits')?.offsetParent),
+  status: () => nativeMenu('limitsPop', !!$('#limits')?.offsetParent),
+  stats: () => { openStats(); return true; },
+  config: () => { openSettings(); return true; },
+  settings: () => { openSettings(); return true; },
+  rename: arg => {
+    if (!S.current || PROV().capabilities?.rename === false) return false;
+    if (arg) finishRename(S.current, arg); else { S.renaming = S.current; renderList(); }
+    return true;
+  },
+  help: () => { setTimeout(() => { $('#input').value = '/'; autosize(); updateSlash(true); $('#input').focus(); }, 0); return true; },
+};
+// In-app commands the CLI may not list itself: [name, description, argument hint].
+const NATIVE_DESC = [['new', 'Start a new chat in this folder', ''], ['mode', 'Set the permission mode', '[ask|auto|plan|edits|bypass]'], ['stats', 'Open usage stats', '']];
+// Running these in the terminal while a reply runs would touch the same conversation.
+const CONVERSATION_CMDS = new Set(['compact', 'rewind', 'checkpoint', 'branch', 'fork', 'resume', 'add-dir', 'exit', 'quit']);
 const needsTerminal = name => {
   if (NATIVE[name] || S.printCmds.includes(name)) return false;
   if (INTERACTIVE.has(name)) return S.printCmds.length > 0 || !HEADLESS.has(name);
@@ -3881,7 +3939,7 @@ function updateSlash(reset) {
   S.slash.items = items;
   if (!items.length) { el.classList.remove('on'); return; }
   S.slash.sel = Math.min(S.slash.sel, items.length - 1);
-  el.innerHTML = items.map((c, i) => `<div class="mi ${i === S.slash.sel ? 'sel' : ''}" data-i="${i}"><b>/${esc(c.name)}</b><small>${esc(c.hint ? c.hint + ' - ' : '')}${esc((c.desc || '').slice(0, 120))}</small>${needsTerminal(c.name) ? '<span class="tag">terminal</span>' : ''}</div>`).join('');
+  el.innerHTML = items.map((c, i) => `<div class="mi ${i === S.slash.sel ? 'sel' : ''}" data-i="${i}"><b>/${esc(c.name)}</b><small>${esc(c.hint ? c.hint + ' - ' : '')}${esc((c.desc || '').slice(0, 120))}</small>${NATIVE[c.name] ? '<span class="tag" title="Prompter does this itself, at once, also while a reply runs">app</span>' : needsTerminal(c.name) ? '<span class="tag">terminal</span>' : ''}</div>`).join('');
   el.classList.add('on');
   el.querySelector('.sel')?.scrollIntoView({ block: 'nearest' });
 }
@@ -3899,10 +3957,13 @@ function slashKey(e) {
   if (e.key === 'Escape') { $('#slash').classList.remove('on'); return true; }
   return false;
 }
+// A command Prompter handles here (NATIVE) or in a terminal: done at once, nothing goes to the
+// chat. While a reply runs, a terminal command that touches the conversation waits ('busy').
 function routeToTerminal(text) {
-  const m = text.trim().match(/^\/([\w:.-]+)/);
-  if (m && NATIVE[m[1]]) { NATIVE[m[1]](); return true; }
-  if (!m || !needsTerminal(m[1])) return false;
+  const m = text.trim().match(/^\/([\w:.-]+)(?:\s+([\s\S]*))?$/);
+  if (m && NATIVE[m[1]] && NATIVE[m[1]]((m[2] || '').trim())) return true;
+  if (!m || NATIVE[m[1]] || !needsTerminal(m[1])) return false;
+  if (S.runId && CONVERSATION_CMDS.has(m[1])) return 'busy';
   toast(`/${m[1]} runs in the terminal`);
   openTerminal({ then: text.trim() });
   return true;
@@ -4038,21 +4099,25 @@ function validateSend() {
   $('#sendBtn').disabled = !$('#input').value.trim() || (!S.current && !CFG.newCwd) || ATT.list.some(a => !a.path);
   $('#sendBtn').title = S.runId ? 'Queue: sends when the agent\'s reply ends, also while its background agents still run (Enter). Ctrl+X sends now, Ctrl+X then F sends faster' : 'Send (Enter)';
 }
-async function send() {
+// mode: how a message typed while a reply runs goes out (sendNow), else it is queued.
+async function send(mode = null) {
   if (ATT.list.some(a => !a.path)) { toast('Still adding attachments...'); return; }
   // A queued message looked at with Up is still in the queue: Enter must not queue it twice.
   const text = withAttachments($('#input').value);
   if (!text.trim()) return;
+  // Slash commands Prompter runs itself (or in a terminal) go at once, also while a reply runs.
+  const routed = /^\s*\//.test(text) && !ATT.list.length ? routeToTerminal(text) : false;
+  if (routed === 'busy') { toast('That command changes the conversation: send it when the reply has ended'); return; }
+  if (routed) { remember(text); S.hist = null; $('#input').value = ''; autosize(); validateSend(); dropDraft(); return; }
   if (!S.current && !CFG.newCwd) { toggleMenu('folderMenu', true); return; }
   // While a reply is running, the message waits in the queue and goes out when the turn ends.
   if (S.runId) {
     remember(text); S.hist = null; S.cleared = null; S.lastTyped = { text: '', att: [] };
     $('#input').value = ''; clearAttachments(); autosize(); validateSend(); dropDraft();
-    enqueue(text);
+    enqueue(text, typeof mode === 'string' ? mode : null);
     return;
   }
   if (S.current && !confirmSend()) return;
-  if (routeToTerminal(text)) { $('#input').value = ''; clearAttachments(); autosize(); validateSend(); return; }
   if (await dispatch(text)) { remember(text); S.hist = null; S.cleared = null; S.lastTyped = { text: '', att: [] }; $('#input').value = ''; clearAttachments(); autosize(); validateSend(); dropDraft(); }
 }
 // Start a turn with this text; false if the back end refused it (the text stays where it was).
@@ -4119,7 +4184,7 @@ function sendNow(mode = 'now') {
     if (q && S.current) sendQueued(q.id, mode);
     return;
   }
-  if (!S.runId) { send(); return; }
+  if (!S.runId || /^\s*\//.test($('#input').value)) { send(mode); return; }
   if (ATT.list.some(a => !a.path)) { toast('Still adding attachments...'); return; }
   const text = withAttachments($('#input').value);
   if (!text.trim()) return;
