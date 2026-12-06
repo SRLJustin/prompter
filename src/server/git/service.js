@@ -671,7 +671,7 @@ function createGitService({ dataDir, sessionFolders = () => [] }) {
    * with this id, or without an id the newest one still going (else the newest). The folder is a
    * repository of the Git view or inside one, unless `slug` (owner/name) names the repository.
    */
-  async function sessionRun(cwd, { id = null, slug = null } = {}) {
+  async function sessionRun(cwd, { id = null, slug = null, job = null } = {}) {
     if (slug != null && !/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(slug)) throw bad('bad repository');
     if (typeof cwd !== 'string' || !path.isAbsolute(cwd) || cwd.length > 4096) throw bad('cwd must be an absolute path');
     const at = real(cwd) || cwd;
@@ -679,6 +679,11 @@ function createGitService({ dataDir, sessionFolders = () => [] }) {
     if (!repo && !slug) throw bad('no GitHub repository for this folder');
     const R = slug ? ['-R', slug] : [];
     let guessed = false;
+    // A job (a wait on `gh api .../actions/jobs/<id>`): the run it belongs to.
+    if (id == null && job != null) {
+      const out = (await gh(repo, ['api', `repos/${slug || '{owner}/{repo}'}/actions/jobs/${runId(job)}`, '--jq', '.run_id'], { timeout: 30000 })).stdout.trim();
+      if (/^\d+$/.test(out)) id = out;
+    }
     if (id == null) {
       const list = JSON.parse((await gh(repo, ['run', 'list', '-L', '10', '--json', 'databaseId,status', ...R], { timeout: 30000 })).stdout || '[]');
       const pick = list.find(r => r.status !== 'completed') || list[0];

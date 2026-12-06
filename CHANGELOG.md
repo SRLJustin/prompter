@@ -4,6 +4,17 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Changed
+
+- **New chats remember what you pick for them.** A model, permission mode (Bypass too), effort or fast mode chosen on the new-chat screen, in the menu or with a slash command, is what the next new chats start with. A model picked there becomes the one marked "default". Choices made inside an existing chat still stay with that chat.
+
+### Fixed
+
+- **A sent message took up to 5 s to show in the sidebar.** The list only refreshed on its 5 s poll, and a new chat appeared only once its transcript existed. Now the chat moves to the top as working the moment you send, and a new chat gets its row at once, titled with your first line, until the real one replaces it.
+- **"Still running in the background" with nothing running.** After a reply, a chat said it was still running in the background, with no task named, whenever the agent CLI had not exited yet. The line now appears only while the CLI reports background tasks or a background call has not reported back.
+- **A wait on a GitHub job showed no run.** A wake-up or background command that polls `gh api repos/<owner>/<repo>/actions/jobs/<id>` (or `.../runs/<id>`, or `gh run view --job <id>`) now gets the run's badge with its state and name, like `gh run watch` already did; for a job, its run is looked up.
+- **Wake-ups showed in the wrong chat.** The "Waiting: ..." line above the message box stayed when you opened another chat (until it had loaded) or started a new one. It now only shows in the chat whose agent set the wake-up.
+
 ## [0.1.12]
 
 ### Added

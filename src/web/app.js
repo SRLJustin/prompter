@@ -199,7 +199,7 @@ const S = {
 };
 
 // ============================================================ data loading
-async function loadSessions() { if (SPLIT) { try { await parent.loadSessions(); S.sessions = parent.Split.sessions(); } catch {} return; } try { S.sessions = await getJSON('/api/sessions'); } catch { return; } if (!S.renaming && !S.drag && !(window.CM && CM.isOpen())) renderList(); if (!S.current && !$('#setup')?.matches(':hover')) renderSetup(); }
+async function loadSessions() { if (SPLIT) { try { await parent.loadSessions(); S.sessions = parent.Split.sessions(); } catch {} return; } try { S.sessions = await getJSON('/api/sessions'); } catch { return; } mergePending(); if (!S.renaming && !S.drag && !(window.CM && CM.isOpen())) renderList(); if (!S.current && !$('#setup')?.matches(':hover')) renderSetup(); }
 async function loadCatalog(refresh) { const id = provId(); try { const c = await getJSON(pq('/api/catalog' + (refresh ? '?refresh' : ''))); if (provId() !== id) return; S.catalog = c; store.set(provCache('catalogCache'), { ...S.catalog, commands: [] }); } catch {} syncPills(); renderAccount(); }
 async function loadPrompts() { if (!PROV().capabilities.capturedPrompts) { S.prompts = []; return S.prompts; } if (!S.prompts) { const id = provId(); let p; try { p = await getJSON(pq('/api/prompts')); } catch { p = []; } if (provId() === id) S.prompts = p; } return S.prompts || []; }
 // Prompter's own instruction sets (src/server/instructions): the same list for every provider.
@@ -615,6 +615,7 @@ $('#list').addEventListener('click', e => {
   const it = e.target.closest('.item');
   if (it && (e.ctrlKey || e.metaKey || e.shiftKey)) { toggleBulk(it.dataset.id, e.shiftKey); return; }
   if (it && it.dataset.side) { clearBulk(); Split.show(it.closest('.splitgroup').dataset.pair, it.dataset.side); return; }
+  if (it && it.dataset.id.startsWith('pending:')) return; // a new chat whose session id is not known yet
   if (it) { clearBulk(); openChat(it.dataset.id); document.body.classList.remove('sideopen'); return; }
   const so = e.target.closest('[data-subolder]');
   if (so) { const id = so.dataset.subolder; if (S.subOlder.has(id)) S.subOlder.delete(id); else S.subOlder.add(id); renderList(); return; }
@@ -2305,7 +2306,10 @@ function waitingText() {
 }
 // The reply's text is done but the run goes on: show what it waits for.
 function showWaiting() {
-  if (!S.runId) return;
+  // Only when something does run: the CLI's own count of its background tasks (bgtasks), or a
+  // background call that has not reported back. A CLI that is merely still exiting after its
+  // reply (or, before 0.1.12, one that never saw its input close) waits for nothing to show.
+  if (!S.runId || !(S.bgCount > 0 || S.bg.size)) return;
   S.waiting = S.waiting || Date.now();
   hideWorking();
   const w = document.createElement('div'); w.className = 'working waiting'; w.id = 'working';
@@ -2329,9 +2333,9 @@ const runIcon = s => { const [ic, cls] = RUN_IC[s] || RUN_IC.neutral; return `<s
 const runActive = r => r.state === 'running' || r.state === 'queued';
 function runChip(ref) {
   if (!ref || !S.cwd) return '';
-  const key = `${S.cwd}|${ref.slug || ''}|${ref.id || ''}`;
+  const key = `${S.cwd}|${ref.slug || ''}|${ref.id || ''}|${ref.job || ''}`;
   let e = S.ghRuns.get(key);
-  if (!e) { if (S.ghRuns.size > 50) S.ghRuns.clear(); S.ghRuns.set(key, e = { cwd: S.cwd, slug: ref.slug, id: ref.id, d: null, at: 0, busy: false }); }
+  if (!e) { if (S.ghRuns.size > 50) S.ghRuns.clear(); S.ghRuns.set(key, e = { cwd: S.cwd, slug: ref.slug, id: ref.id, job: ref.job || null, d: null, at: 0, busy: false }); }
   if (!e.busy && Date.now() - e.at > 15000 && (!e.d || runActive(e.d.run)) && !document.hidden) loadRunChip(key, e);
   const r = e.d?.run; if (!r || !r.url) return '';
   return `<button type="button" class="runchip" data-ghrun="${esc(key)}">${runIcon(r.state)}<span>${esc(r.workflow || r.title || 'Workflow run')}${r.number ? ` #${r.number}` : ''}</span>${icon('open')}</button>`;
@@ -2339,7 +2343,7 @@ function runChip(ref) {
 async function loadRunChip(key, e) {
   e.busy = true; e.at = Date.now();
   try {
-    const q = Object.entries({ cwd: e.cwd, id: e.id, slug: e.slug }).filter(([, v]) => v).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
+    const q = Object.entries({ cwd: e.cwd, id: e.id, slug: e.slug, job: e.id ? null : e.job }).filter(([, v]) => v).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
     e.d = await getJSON('/api/git/session-run?' + q);
     e.id = e.d.run.id || e.id; // a run found by "the newest" stays the one shown
   } catch { /* no gh, not signed in, no such run: no chip */ }
@@ -2617,6 +2621,7 @@ async function openSession(id) {
   closeStream();
   S.pendingProv = null; S.current = id; browserScope(id); restoreDraft(); loadRunOpts(); syncProvider(); S.toolEls.clear(); S.feeds.clear(); S.wf.clear(); S.commits = []; S.seen.clear(); S.live = null; S.ctx = null; S.coldArmed = 0;
   S.cost = null; S.costMap = null; renderCost(); // never show the previous session's figure while this one loads
+  S.wakes = []; renderWakes(); // nor what the previous session waits for (loadQueue loads this one's)
   document.body.classList.remove('home');
   markSeen(id); CFG.lastSession = id; saveCfg();
   renderList(); splitNotify();
@@ -2731,7 +2736,7 @@ function newSession(cwd) {
   document.body.classList.add('home');
   document.title = 'Prompter';
   thread().innerHTML = '';
-  renderList(); splitNotify(); setBusy(false); setCtx(null); renderCost(); syncPills(); updateCache(); S.queueItems = []; S.earlyQueue = []; renderQueue();
+  renderList(); splitNotify(); setBusy(false); setCtx(null); renderCost(); syncPills(); updateCache(); S.queueItems = []; S.earlyQueue = []; renderQueue(); S.wakes = []; renderWakes();
   if (S.view === 'term') setView('chat');
   $('#input').focus();
   renderSetup();
@@ -2971,7 +2976,7 @@ async function setPerm(v) {
     if (!ok) return false;
     (S.bypassOk = S.bypassOk || new Set()).add(S.current || '__new');
   }
-  CFG.perm = v; saveCfg(); syncPills();
+  CFG.perm = v; saveCfg(); syncPills(); rememberNewChoices();
   // A turn that is running takes the new mode for its prompts too (the next turn starts in it).
   if (S.runId) postJSON(`/api/run/${S.runId}/mode`, { mode: v || curPerm() }).catch(() => {});
   return true;
@@ -3028,6 +3033,15 @@ function defaultModelId() {
   if (d && d.provider === provId() && findModel(d.model) && isUsable(d.model)) return findModel(d.model).id;
   const sm = S.models?.settingsModel;
   return findModel(sm && isUsable(sm) ? sm : (sm ? latestUsable(sm) : S.models?.defaultModel?.resolvedModel))?.id || '';
+}
+// A choice made on the new-chat screen is kept for the next new chats too: the run options as the
+// screen's own (runOpts.__new), and the model as the one new chats start on (CFG.defaultModel).
+function rememberNewChoices() {
+  if (S.current) return;
+  stashRunOpts();
+  if (CFG.customModel.trim()) return;
+  CFG.defaultModel = CFG.model ? { provider: provId(), model: CFG.model } : (CFG.defaultModel?.provider === provId() ? null : CFG.defaultModel);
+  saveCfg();
 }
 function startOnDefaultModel() {
   const d = CFG.defaultModel;
@@ -3231,10 +3245,10 @@ $('#modelMenu').addEventListener('click', e => {
       CFG.model = smId && b.dataset.model === smId && isUsable(sm) ? '' : b.dataset.model; CFG.customModel = '';
     }
     fitOptsToModel();
-    saveCfg(); syncPills(); updateCache(); RENDER.modelMenu(true); return;
+    saveCfg(); rememberNewChoices(); syncPills(); updateCache(); RENDER.modelMenu(true); return;
   }
   const sb = e.target.closest('[data-seg] button');
-  if (sb && !sb.disabled) { const k = sb.parentElement.dataset.seg; CFG[k] = k === 'ctx1m' ? !!sb.dataset.v : sb.dataset.v; saveCfg(); syncPills(); updateCache(); RENDER.modelMenu(true); return; }
+  if (sb && !sb.disabled) { const k = sb.parentElement.dataset.seg; CFG[k] = k === 'ctx1m' ? !!sb.dataset.v : sb.dataset.v; saveCfg(); rememberNewChoices(); syncPills(); updateCache(); RENDER.modelMenu(true); return; }
   if (e.target.closest('[data-adv]')) { closeMenus(); openAdvanced(); return; }
   if (e.target.closest('[data-recheck]')) loadModels({ recheck: true });
 });
@@ -3885,7 +3899,7 @@ const NATIVE = {
     if (!arg) return nativeMenu('modelMenu');
     const m = findModel(arg) || allModels().find(x => x.label.toLowerCase() === arg.toLowerCase());
     if (!m) { toast(`No model "${arg}"; pick one in the menu`); return nativeMenu('modelMenu'); }
-    CFG.model = m.id; CFG.customModel = ''; fitOptsToModel(); saveCfg(); syncPills(); updateCache();
+    CFG.model = m.id; CFG.customModel = ''; fitOptsToModel(); saveCfg(); rememberNewChoices(); syncPills(); updateCache();
     toast(`${S.runId ? 'Next reply uses' : 'Using'} ${m.label}`); return true;
   },
   effort: arg => {
@@ -3893,12 +3907,12 @@ const NATIVE = {
     if (!arg) return nativeMenu('modelMenu');
     const v = arg.toLowerCase() === 'auto' ? '' : arg.toLowerCase(), ok = PROV().efforts || S.catalog?.efforts || [];
     if (v && !ok.includes(v)) { toast(`Effort is one of: auto, ${ok.join(', ')}`); return true; }
-    CFG.effort = v; fitOptsToModel(); saveCfg(); syncPills(); toast(`Effort: ${v || 'auto'}`); return true;
+    CFG.effort = v; fitOptsToModel(); saveCfg(); rememberNewChoices(); syncPills(); toast(`Effort: ${v || 'auto'}`); return true;
   },
   fast: arg => {
     if (!PROV().capabilities?.fastMode) return false;
     const v = /^(on|off)$/i.test(arg) ? arg.toLowerCase() : CFG.fast === 'on' ? 'off' : 'on';
-    CFG.fast = v === 'on' ? 'on' : ''; saveCfg(); syncPills(); toast(`Fast mode ${v}`); return true;
+    CFG.fast = v === 'on' ? 'on' : ''; saveCfg(); rememberNewChoices(); syncPills(); toast(`Fast mode ${v}`); return true;
   },
   mode: arg => {
     if (!arg) return nativeMenu('modelMenu');
@@ -3984,7 +3998,7 @@ function closeStream() { if (S.es) { S.es.close(); S.es = null; } S.runId = null
 function attachRun(runId, fromHistory) {
   closeStream();
   S.runId = runId; S.replaying = !!fromHistory; S.live = null; S.perms = new Map();
-  S.bg = new Map(); S.sleeps = new Map(); S.waiting = null; S.afterResult = false; clearTimeout(S.waitTimer);
+  S.bg = new Map(); S.bgCount = 0; S.sleeps = new Map(); S.waiting = null; S.afterResult = false; clearTimeout(S.waitTimer);
   setBusy(true); S.verb = spinnerVerb(runId); S.phased = false; S.lastAt = 0; S.mainDone = false; S.pushing = []; showWorking();
   const es = openStream('/api/run/' + runId); S.es = es;
   es.onmessage = e => {
@@ -3996,10 +4010,12 @@ function attachRun(runId, fromHistory) {
       case 'replayed': { bootMark('replayed'); S.replaying = false; const w = $('#working'); if (w && w !== thread().lastElementChild) thread().appendChild(w); } renderQueue(); if (!S.phased && ev.startedAt) S.startedAt = ev.startedAt; if (S.waiting) showWaiting(); else renderWork(); renderTasks(); scrollDown(); return;
       case 'init':
         S.runModel = ev.model;
+        if (!S.current && ev.sessionId && S.pendingRows.has(runId)) S.pendingRows.get(runId).id = ev.sessionId;
         if (!S.current && ev.sessionId) { browserScope(ev.sessionId, 'run:' + runId); browserScope(ev.sessionId, ''); S.pendingProv = provId(); S.current = ev.sessionId; S.cwd = ev.cwd; CFG.lastSession = ev.sessionId; stashRunOpts(); saveCfg(); splitNotify(); loadSessions(); syncPills(); flushEarlyQueue(); }
         return;
       case 'delta': endWaiting(); onDelta(ev); return;
       case 'task': onTask(ev); return;
+      case 'bgtasks': S.bgCount = ev.count; if (!S.replaying && S.afterResult && !S.waiting && ev.count > 0) showWaiting(); return;
       case 'pushing': S.pushing.push({ text: ev.text, now: ev.now }); if (!S.replaying) renderQueue(); return;
       case 'sub': addSubagentMessage(ev); return;
       case 'divider': case 'compact': if (!S.replaying) addMessage(ev); return;
@@ -4050,6 +4066,34 @@ function attachRun(runId, fromHistory) {
     }
   };
   es.onerror = () => { if (S.es === es && es.readyState === openStream.CLOSED) { S.es = null; S.runId = null; setBusy(false); } };
+}
+// ---------- a sent message shows in the sidebar at once ----------
+// The list comes from the server (/api/sessions) every 5 s and when a turn ends, so a message sent
+// to a chat showed there only at the next poll, and a new chat only once its transcript existed.
+// Now the sidebar changes as the message goes out: the chat moves to the top as working, and a new
+// chat has a row of its own (S.pendingRows, id "pending:<runId>" until its session id is known)
+// until the server's list has it.
+S.pendingRows = new Map();
+function showSent(runId, text) {
+  const now = Date.now();
+  if (S.current) {
+    const s = (S.sessions || []).find(x => x.id === S.current);
+    if (s) { s.running = runId; s.mtime = now; }
+  } else {
+    const title = String(text).split('\n').find(l => l.trim())?.trim().slice(0, 80) || 'New chat';
+    S.pendingRows.set(runId, { id: 'pending:' + runId, title, cwd: CFG.newCwd === NOFOLDER ? '' : CFG.newCwd, provider: provId(), mtime: now, running: runId, at: now });
+  }
+  mergePending();
+  if (!S.renaming && !S.drag) renderList();
+  loadSessions();
+}
+function mergePending() {
+  if (!S.pendingRows) return;
+  for (const [k, p] of S.pendingRows) {
+    // The server lists it now (by its session id), or it never got one: drop the stand-in.
+    if (Date.now() - p.at > 120000 || (!p.id.startsWith('pending:') && S.sessions.some(x => x.id === p.id && !x.stand))) { S.pendingRows.delete(k); continue; }
+    if (!S.sessions.some(x => x.id === p.id)) S.sessions.unshift({ ...p, stand: true });
+  }
 }
 async function afterTurn() {
   await loadSessions();
@@ -4133,6 +4177,7 @@ async function dispatch(text) {
   if (S.current) { CFG.instrApplied[S.current] = curInstr(); saveCfg(); }
   if (!S.current) { document.body.classList.remove('home'); thread().innerHTML = ''; }
   closeAssistant(); thread().appendChild(userBubble(text)); scrollDown(true);
+  showSent(data.runId, text);
   attachRun(data.runId, false);
   return true;
 }

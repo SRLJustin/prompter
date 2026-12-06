@@ -177,13 +177,18 @@ const PWait = (() => {
     const cmd = String(command || '');
     const url = cmd.match(/github\.com\/([\w.-]+\/[\w.-]+)\/actions\/runs\/(\d+)/);
     if (url) return { id: url[2], slug: url[1] };
+    // The REST API through gh: `gh api repos/<owner>/<repo>/actions/runs/<id>` or `.../jobs/<id>`
+    // (a job: the server finds its run).
+    const api = cmd.match(/\bgh\s+api\s+["']?\/?repos\/([\w.-]+\/[\w.-]+)\/actions\/(runs|jobs)\/(\d+)/);
+    if (api) return api[2] === 'runs' ? { id: api[3], slug: api[1] } : { id: null, slug: api[1], job: api[3] };
     const m = cmd.match(/\bgh\s+run\s+(?:watch|view)\b([^\n;&|]*)/);
     if (!m) return null;
+    const job = (m[1].match(/(?:--job|-j)[ =]+["']?(\d{5,20})/) || [])[1];
     const slug = (m[1].match(/(?:-R|--repo)[ =]+["']?([\w.-]+\/[\w.-]+)/) || cmd.match(/\bGH_REPO=["']?([\w.-]+\/[\w.-]+)/) || [])[1] || null;
     // Numbers that belong to a flag are not the run.
     const rest = m[1].replace(/(?:--job|--interval|--attempt|-i|-a|-j)[ =]+\S+/g, ' ');
     const id = (rest.match(/(?:^|\s)["']?(\d{5,20})["']?(?=\s|$)/) || [])[1] || null;
-    return { id, slug };
+    return job && !id ? { id, slug, job } : { id, slug };
   }
   return { sleepSeconds, duration, ghRun };
 })();

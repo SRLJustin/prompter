@@ -93,7 +93,10 @@ test('ghRun: the workflow run a command watches', () => {
   assert.deepStrictEqual(H.ghRun('gh run watch 19283746501 --exit-status'), { id: '19283746501', slug: null });
   assert.deepStrictEqual(H.ghRun('sleep 30 && gh run view -R roe/app --json status 19283746501'), { id: '19283746501', slug: 'roe/app' });
   assert.deepStrictEqual(H.ghRun('gh run watch --interval 30000 "$RUN"; echo done'), { id: null, slug: null });
-  assert.deepStrictEqual(H.ghRun('gh run view --job 55555555555'), { id: null, slug: null });
+  assert.deepStrictEqual(H.ghRun('gh run view --job 55555555555'), { id: null, slug: null, job: '55555555555' });
+  // The REST API through gh: a run, or a job (its run is looked up by the server).
+  assert.deepStrictEqual(H.ghRun('gh run watch 1 ; gh api repos/roe/app/actions/runs/47706705929 --jq .status'), { id: '47706705929', slug: 'roe/app' });
+  assert.deepStrictEqual(H.ghRun('until [ "$(gh api repos/roe69/prompter/actions/jobs/146262878782 --jq .status)" = completed ]; do sleep 20; done'), { id: null, slug: 'roe69/prompter', job: '146262878782' });
   assert.deepStrictEqual(H.ghRun('curl -s https://github.com/roe/app/actions/runs/123456789/job/5'), { id: '123456789', slug: 'roe/app' });
   assert.strictEqual(H.ghRun('gh run list -L 5'), null);
   assert.strictEqual(H.ghRun('npm test'), null);
