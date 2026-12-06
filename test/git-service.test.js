@@ -205,7 +205,9 @@ test('watch: edits, commits and branch switches are reported; ignored folders ar
   const until = async (pred, ms = 3000) => { const end = Date.now() + ms; while (Date.now() < end) { if (pred()) return true; await new Promise(r => setTimeout(r, 25)); } return false; };
   write('node_modules/x.js', 'x');
   await new Promise(r => setTimeout(r, 300));
-  assert.deepStrictEqual(evs, [], 'changes inside an ignored folder are not reported');
+  // Only what is inside the ignored folder must stay quiet: the .gitignore written just before
+  // the watch started can still be reported late by FSEvents on a busy machine.
+  assert.deepStrictEqual(evs.filter(e => !e.paths || e.paths.some(x => x.startsWith('node_modules'))), [], 'changes inside an ignored folder are not reported');
   write('a.txt', 'a\n');
   assert.ok(await until(() => evs.some(e => e.kinds.includes('worktree') && (!e.paths || e.paths.includes('a.txt')))));
   evs.length = 0;
