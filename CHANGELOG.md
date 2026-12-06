@@ -4,6 +4,8 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.15]
+
 ### Fixed
 
 - **A chat on Bypass still asked before commands.** A turn that a wake-up or a queued message started ran in the permission mode saved when it was queued, and the messages you sent into that turn kept it. Prompter now remembers each chat's current mode and starts its own turns in it; a turn the window attaches to takes the chat's mode; and a mode change during a turn reaches Claude Code itself (it is started able to switch to Bypass later), so it stops asking instead of each prompt being answered for it.
@@ -12,6 +14,7 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ### Changed
 
+- **The old app after a macOS update is kept for a day**, since chat turns that carried on through the restart run their bridges from it; it was deleted after a minute.
 - **macOS updates install automatically** when automatic installs are on: the new version is downloaded, verified and staged next to the installed app, and swapped in the next time Prompter quits or restarts.
 
 ## [0.1.14]
@@ -351,7 +354,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.14...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.15...HEAD
+[0.1.15]: https://github.com/roe69/prompter/compare/v0.1.14...v0.1.15
 [0.1.14]: https://github.com/roe69/prompter/compare/v0.1.13...v0.1.14
 [0.1.13]: https://github.com/roe69/prompter/compare/v0.1.12...v0.1.13
 [0.1.12]: https://github.com/roe69/prompter/compare/v0.1.11...v0.1.12

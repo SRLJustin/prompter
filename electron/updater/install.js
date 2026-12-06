@@ -13,7 +13,7 @@
 //   linux      anything else on Linux (an unpacked tree Prompter can't write): download link only.
 //   mac        an .app bundle: copy the app out of the DMG next to this one while Prompter runs,
 //              swap the two bundles with rename() as it quits, relaunch. The old bundle is kept
-//              until nothing runs from it (chat turns and their bridges carry on).
+//              for a day (chat turns and their bridges carry on running from it).
 //   mac-dmg    the bundle can't be replaced in place (read-only, translocated): open the DMG.
 
 // Inside Electron, 'fs' treats *.asar files as folders, so a check for resources/app.asar being
@@ -278,8 +278,7 @@ function removeLater(paths) {
 // the DMG, verify and copy it only after Prompter had quit: for tens of seconds there was no app,
 // or a half-replaced one, and opening Prompter then did nothing.) The old bundle is moved into the
 // updater folder instead of being deleted: chat turns keep running across the restart, and their
-// `Prompter --mcp` bridges run from it. removeOldMacBundles() deletes the ones nothing runs from
-// any more, at a later start.
+// `Prompter --mcp` bridges run from it. removeOldMacBundles() deletes it a day later.
 
 const LSREGISTER = '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister';
 const lastLine = r => (r.stderr || (r.error && r.error.message) || '').trim().split('\n').slice(-1)[0];
@@ -339,24 +338,26 @@ function swapMacBundleSync(bundle, staged, oldDir) {
 }
 
 /**
- * Delete old bundles (oldDir/*.app, <bundle>.old-*) that no running process was started from, and
- * staged copies (<bundle>.update-<pid>) whose Prompter is gone.
+ * Delete old bundles (oldDir/Prompter-<time>.app, <bundle>.old-*) moved aside over a day ago, and
+ * staged copies (<bundle>.update-<pid>) whose Prompter is gone. Not "nothing runs from it": a
+ * process keeps the path it was started with (ps shows /Applications/Prompter.app for a bridge
+ * that runs from the moved bundle), so that cannot be told; a chat turn lasts far less than a day.
  */
-async function removeOldMacBundles(oldDir, bundle) {
-  const ps = await run('/bin/ps', ['-axo', 'args='], { timeout: 10000 });
-  if (ps.code !== 0) return [];
-  const inUse = p => ps.stdout.includes(p + '/Contents/');
+async function removeOldMacBundles(oldDir, bundle, { maxAgeMs = 24 * 3600 * 1000, now = Date.now() } = {}) {
   const parent = path.dirname(bundle), base = path.basename(bundle);
   const list = [];
-  for (const n of await fs.promises.readdir(oldDir).catch(() => [])) if (n.endsWith('.app')) list.push(path.join(oldDir, n));
+  const old = async p => { const st = await fs.promises.lstat(p).catch(() => null); return !!st && now - st.mtimeMs > maxAgeMs; };
+  for (const n of await fs.promises.readdir(oldDir).catch(() => [])) {
+    const t = /^Prompter-(\d+)\.app$/.exec(n);
+    if (t ? now - Number(t[1]) > maxAgeMs : n.endsWith('.app') && await old(path.join(oldDir, n))) list.push(path.join(oldDir, n));
+  }
   for (const n of await fs.promises.readdir(parent).catch(() => [])) {
-    if (n.startsWith(base + '.old-')) list.push(path.join(parent, n));
+    if (n.startsWith(base + '.old-') && await old(path.join(parent, n))) list.push(path.join(parent, n));
     const m = n.startsWith(base + '.update-') && /^\d+$/.exec(n.slice(base.length + 8));
     if (m && Number(m[0]) !== process.pid) { let alive = false; try { process.kill(Number(m[0]), 0); alive = true; } catch (e) { alive = e.code === 'EPERM'; } if (!alive) list.push(path.join(parent, n)); }
   }
-  const gone = [];
-  for (const p of list) if (!inUse(p)) { await fs.promises.rm(p, { recursive: true, force: true }).catch(() => {}); gone.push(p); }
-  return gone;
+  for (const p of list) await fs.promises.rm(p, { recursive: true, force: true }).catch(() => {});
+  return list;
 }
 
 // ---------- Windows ----------

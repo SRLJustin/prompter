@@ -58,8 +58,8 @@ function createUpdater({ app, dialog, shell, safeStorage, dataDir, send, getWind
     install.removeLater([p.staged.staging, p.staged.old]);
   }
   if (!off) app.on('will-quit', () => { try { applyPendingSync(); } catch (e) { console.warn('[updater] could not apply the update:', e.message); } });
-  // Old bundles from earlier macOS updates, once nothing runs from them any more (chat turns that
-  // carried on through the restart keep theirs until they end).
+  // Old bundles from earlier macOS updates, a day after the update (chat turns that carried on
+  // through the restart run their bridges from them).
   if (!off && process.platform === 'darwin') {
     const bundle = install.macBundle(process.execPath);
     if (bundle) setTimeout(() => { install.removeOldMacBundles(path.join(dir, 'old'), bundle).catch(() => {}); }, 60000).unref();
