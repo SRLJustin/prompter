@@ -4,6 +4,16 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed
+
+- **A chat on Bypass still asked before commands.** A turn that a wake-up or a queued message started ran in the permission mode saved when it was queued, and the messages you sent into that turn kept it. Prompter now remembers each chat's current mode and starts its own turns in it; a turn the window attaches to takes the chat's mode; and a mode change during a turn reaches Claude Code itself (it is started able to switch to Bypass later), so it stops asking instead of each prompt being answered for it.
+- **Questions from the agent were sent on the first click.** A click now only picks an option; **Send answer** sends it (a double click picks and sends).
+- **Answered questions could not be read again.** The answered card now keeps each question's full text with your answer under it.
+
+### Changed
+
+- **macOS updates install automatically** when automatic installs are on: the new version is downloaded, verified and staged next to the installed app, and swapped in the next time Prompter quits or restarts.
+
 ## [0.1.14]
 
 ### Fixed

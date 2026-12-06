@@ -193,6 +193,10 @@ async function turnArgs(o, extras) {
   // Live input (index.js liveInput): messages go in as JSON lines, also while the turn runs, and
   // the CLI says on its output when it takes each one up.
   if (extras && extras.liveInput) base.push('--input-format', 'stream-json', '--replay-user-messages');
+  // A turn's permission mode can change while it runs (runs.setMode sends set_permission_mode on
+  // the live input). Bypass is refused then unless the CLI was started able to switch to it; this
+  // flag does only that (the mode stays the one given above), and only Prompter writes the input.
+  if (extras && extras.liveInput && o.permissionMode !== 'bypassPermissions') { try { if ((await getFlags()).some(f => f.flag === '--allow-dangerously-skip-permissions')) base.push('--allow-dangerously-skip-permissions'); } catch {} }
   // Thinking text: by default the CLI streams thinking blocks with no text (signature only);
   // --thinking-display summarized asks for summaries (the showThinkingSummaries setting is
   // ignored in print mode). Only when this CLI has the option.

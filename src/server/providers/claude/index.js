@@ -15,6 +15,9 @@ const { claudeControl, getCatalog, invalidateCatalog } = require('./control');
 const { getFlags } = require('./flags');
 // A CLI that reads messages while a turn runs and says when it takes each one up.
 // One message for a turn's live input, as the CLI reads it (--input-format stream-json).
+// A permission mode change for a running turn (runs.setMode), as a control request on its input.
+let modeReq = 0;
+const liveModeLine = mode => JSON.stringify({ type: 'control_request', request_id: `prompter-mode-${++modeReq}`, request: { subtype: 'set_permission_mode', mode: String(mode) } }) + '\n';
 const liveInputLine = (text, priority) => JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: String(text) }] }, ...(priority ? { priority } : {}) }) + '\n';
 async function liveInputSupported() {
   try { const f = await getFlags(); return ['--input-format', '--replay-user-messages'].every(x => f.some(y => y.flag === x)); } catch { return false; }
@@ -136,10 +139,11 @@ module.exports = {
         try { command = bin.commandFor(built.args); } catch (e) { removeTempFiles(built.tempFiles); throw e; }
         // The CLI stops background agents, workflows and commands ten minutes after a reply once its
         // input has ended (a turn without live input, or one whose pipe was closed). A chat's turn waits for them.
-        return { command, env: cleanEnv({ CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: '0', ...built.env }), cwd: opts.cwd || os.homedir(), input: opts.text, ...(live ? { liveInput: { line: liveInputLine } } : {}), displayArgs: shortArgs(built.args), cleanup: () => removeTempFiles(built.tempFiles) };
+        return { command, env: cleanEnv({ CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: '0', ...built.env }), cwd: opts.cwd || os.homedir(), input: opts.text, ...(live ? { liveInput: { line: liveInputLine, mode: liveModeLine } } : {}), displayArgs: shortArgs(built.args), cleanup: () => removeTempFiles(built.tempFiles) };
       },
       createTurnParser,
       liveInputLine,
+      liveModeLine,
 
       // ---- interactive terminal
       async buildTerminal({ kind, sessionId, opts, mcpServers }) {

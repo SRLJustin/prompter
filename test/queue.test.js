@@ -176,6 +176,25 @@ test('a recovered turn whose input was already closed, with its reply done, is e
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
 
+test('live input: a permission mode change reaches the running CLI', async () => {
+  const fs = require('fs'), os = require('os'), path = require('path');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-mode-'));
+  const store = { state: { pins: [] }, setListFlag() {}, save() {} };
+  // A stand-in CLI that prints every input line it gets.
+  const script = "let b='';process.stdin.on('data',d=>{b+=d;let i;while((i=b.indexOf('\\n'))>=0){console.log('got:'+b.slice(0,i));b=b.slice(i+1)}});setInterval(()=>{},1000)";
+  const provider = { id: 'p', createTurnParser: () => line => ({ events: [{ type: 'line', text: line }] }) };
+  const runs = createRuns({ store, activeBySession: new Map(), dataDir, providerFor: () => provider });
+  const id = runs.start(provider, { sessionId: 'sid-mode', cwd: process.cwd() }, { command: { file: process.execPath, args: ['-e', script] }, cwd: process.cwd(), env: process.env, input: 'first', liveInput: { line: t => t + '\n', mode: m => `mode:${m}\n` } });
+  const lines = [];
+  runs.attach(id, { on() {} }, { writeHead() {}, write(d) { const e = JSON.parse(d.slice(6)); if (e.type === 'line') lines.push(e.text); }, end() {} });
+  await new Promise(r => setTimeout(r, 300));
+  assert.ok(runs.setMode(id, 'bypassPermissions'));
+  for (let i = 0; i < 100 && !lines.includes('got:mode:bypassPermissions'); i++) await new Promise(r => setTimeout(r, 20));
+  assert.deepStrictEqual(lines, ['got:first', 'got:mode:bypassPermissions']);
+  runs.stop(id);
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
 test('live input: a message the turn never took up is reported when the turn ends', async () => {
   const store = { state: { pins: [] }, setListFlag() {}, save() {} };
   // A stand-in CLI that is busy with one long step: it reads its input and never answers.

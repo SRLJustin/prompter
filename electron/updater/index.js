@@ -25,7 +25,8 @@ const DEFAULTS = { channel: DEFAULT_CHANNEL, autoCheck: true, autoInstall: true,
 // Install kinds that update in the background with no prompt: the new version is downloaded,
 // verified and put in place while the app runs, and starts on the next launch (or Restart now).
 // Packages (pkexec) and macOS (replacing the bundle needs the app to quit) still ask.
-const AUTO_KINDS = ['squirrel', 'appimage', 'linux-dir'];
+// macOS too: the new bundle is staged next to the old one and swapped in when Prompter quits.
+const AUTO_KINDS = ['squirrel', 'appimage', 'linux-dir', 'mac'];
 
 function createUpdater({ app, dialog, shell, safeStorage, dataDir, send, getWindow, smoke = false }) {
   const dir = path.join(dataDir, 'updater');

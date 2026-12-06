@@ -91,6 +91,24 @@ function createRouter(ctx) {
   // the user turned it off. Returns the extras for buildTurn / buildTerminal and a revoke().
   // One chat turn from a send body (the UI's Send, or the next queued message): validated, built
   // and started. Returns { runId, args }; throws with .status for the HTTP answer.
+  // Each chat's permission mode as last picked in the window (a message sent or queued, a change
+  // while a turn runs, a pick while it is idle). Turns Prompter starts by itself (queued messages,
+  // wake-ups, auto-compact) use it, not the mode stored when they were queued: a chat switched to
+  // Bypass kept asking in a turn a wake-up had started with the old mode.
+  const sessionModes = () => (store.state.sessionModes = store.state.sessionModes || {});
+  function noteMode(sid, mode) {
+    if (!sid || !validSessionId(sid) || typeof mode !== 'string' || !/^[A-Za-z]{0,40}$/.test(mode)) return;
+    const m = sessionModes(); if (m[sid] === mode) return;
+    delete m[sid]; m[sid] = mode; // newest last
+    const keys = Object.keys(m); if (keys.length > 500) delete m[keys[0]];
+    store.save();
+  }
+  function currentMode(body) {
+    const m = body && body.sessionId ? sessionModes()[body.sessionId] : undefined;
+    if (m == null) return body;
+    const out = { ...body }; if (m) out.permissionMode = m; else delete out.permissionMode;
+    return out;
+  }
   async function startTurn(provider, body, { noMcp = false, askOnly = false, noPin = false, noShell = false, auto = false } = {}) {
     const fail = (status, msg) => Object.assign(new Error(msg), { status });
     if (body.sessionId && !validSessionId(body.sessionId)) throw fail(400, 'bad session id');
@@ -190,7 +208,7 @@ function createRouter(ctx) {
     enabled: () => store.state.prefs.autoCompact !== false,
     provider: id => getProv(id),
     busy: sid => activeBySession.has(sid) || queue.list(sid).length > 0 || !!shellAgents.running(sid),
-    start: (p, body) => startTurn(p, body, { auto: true }),
+    start: (p, body) => startTurn(p, currentMode(body), { auto: true }),
     started: ev => { if (mcp && mcp.ui) mcp.ui.emit({ type: 'wake', sessionId: ev.sessionId, delivered: true, started: { runId: ev.runId, text: ev.text } }); },
   });
   autoCompact.start();
@@ -227,7 +245,7 @@ function createRouter(ctx) {
     if (typeof h !== 'string') return false;
     try { const m = fs.statSync(h).mtimeMs; return Date.now() - m < 15 * 60e3 && m > (ownEnd.get(id) || 0) + 5000; } catch { return false; }
   };
-  const queue = createQueue({ startTurn: body => startTurn(turnProvider(body), body), file: dataDir ? path.join(dataDir, 'queue.json') : null });
+  const queue = createQueue({ startTurn: body => startTurn(turnProvider(body), currentMode(body)), file: dataDir ? path.join(dataDir, 'queue.json') : null });
   if (typeof runs.onIdle === 'function') runs.onIdle(ev => { sendWhileWaiting(ev.sessionId); });
   if (typeof runs.onEnd === 'function') {
     runs.onEnd(ev => { if (ev.sessionId) ownEnd.set(ev.sessionId, Date.now()); try { requeueUnsent(ev); } catch {} autoCompact.turnEnded(ev); try { quietEnd(ev); } catch {} try { countTurn(ev); } catch {} if (mcp && mcp.revokeTurn) mcp.revokeTurn(ev.runId); return ev.stopped ? null : queue.drain(ev.sessionId); });
@@ -819,7 +837,7 @@ function createRouter(ctx) {
       return json(res, 200, { ...provider.transcript(h), running: activeBySession.get(id) || null, external: !activeBySession.get(id) && !!shellAgents.running(id), provider: provider.id });
     }
     if (req.method === 'POST' && p === '/api/send') {
-      try { const body = await readBody(req); return json(res, 200, await startTurn(turnProvider(body), body)); }
+      try { const body = await readBody(req); if (body && body.sessionId) noteMode(body.sessionId, typeof body.permissionMode === 'string' ? body.permissionMode : ''); return json(res, 200, await startTurn(turnProvider(body), body)); }
       catch (e) { return json(res, e.status || 400, { error: e.message }); }
     }
     // Messages queued while a session's reply runs (src/server/queue.js): they are sent in order,
@@ -833,6 +851,7 @@ function createRouter(ctx) {
       try {
         if (!seg[4]) {
           if (!b.text || typeof b.text !== 'string') return json(res, 400, { error: 'text required' });
+          noteMode(sid, typeof b.permissionMode === 'string' ? b.permissionMode : '');
           const item = queue.add(sid, { ...b, sessionId: sid });
           // Nothing running any more (it ended while this was on its way): send it now.
           const started = activeBySession.has(sid) ? null : await queue.drain(sid);
@@ -888,7 +907,15 @@ function createRouter(ctx) {
     if (req.method === 'POST' && seg[1] === 'api' && seg[2] === 'run' && seg[3] && seg[4] === 'mode' && !seg[5]) {
       const b = await readBody(req);
       if (typeof b.mode !== 'string' || !/^[A-Za-z]{1,40}$/.test(b.mode)) return json(res, 400, { error: 'mode is required' });
+      noteMode(runs.sessionOf(seg[3]), b.mode);
       return runs.setMode(seg[3], b.mode) ? json(res, 200, { ok: true }) : json(res, 404, { error: 'no such running turn' });
+    }
+    // The permission mode picked for a chat while nothing runs in it: for the turns Prompter starts.
+    if (req.method === 'POST' && seg[1] === 'api' && seg[2] === 'session' && seg[3] && seg[4] === 'mode' && !seg[5]) {
+      const b = await readBody(req);
+      if (!validSessionId(seg[3]) || typeof b.mode !== 'string' || !/^[A-Za-z]{0,40}$/.test(b.mode)) return json(res, 400, { error: 'session id and mode are required' });
+      noteMode(seg[3], b.mode);
+      return json(res, 200, { ok: true });
     }
     // The user's answer to a permission prompt of a running turn (the card in the chat). Only a
     // prompt that is still waiting in that run can be answered; the rule "Always allow" adds is

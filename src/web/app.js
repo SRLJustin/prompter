@@ -1758,13 +1758,14 @@ const permArg = ev => { const inp = ev.input || {}; return String(typeof inp.com
 // A question from the agent (AskUserQuestion; the event's kind is 'question'): the same event and
 // answer route as a permission prompt, shown as what it is. A question lists its options to
 // click and a field for an answer of your own; an option's preview shows under the list while it
-// is picked or pointed at. One single-choice question is answered by the click. Several questions
-// are shown one at a time, with Previous and Next, and Send on the last one. Skip tells the agent
-// to carry on without an answer.
+// is picked or pointed at. A click picks an option and Send answer sends it (a double click picks
+// and sends), so a slip of the pointer is not an answer. Several questions are shown one at a time,
+// with Previous and Next, and Send on the last one. Skip tells the agent to carry on without an
+// answer. Once answered, the card shows every question with its answer and stays in the chat.
 function addQuestion(ev, runId, questions) {
   const d = document.createElement('div'); d.className = 'permask qask';
   d.setAttribute('role', 'group'); d.setAttribute('aria-label', 'Question from the agent');
-  const many = questions.length > 1, quick = !many && !questions[0].multiSelect;
+  const many = questions.length > 1;
   const optsOf = q => (Array.isArray(q.options) ? q.options : []).filter(o => o && typeof o.label === 'string' && o.label);
   d.innerHTML = questions.map((q, i) => {
     const opts = optsOf(q);
@@ -1825,8 +1826,9 @@ function addQuestion(ev, runId, questions) {
     const on = multi ? !o.classList.contains('on') : true;
     o.classList.toggle('on', on); o.setAttribute('aria-checked', String(on));
     showPreview(i); sync();
-    if (quick) send();
   };
+  // A double click on an option of a single-choice question picks it and answers (moves on).
+  d.ondblclick = e => { const o = e.target.closest('.qopt'); if (o && !questions[+o.closest('.qq').dataset.q].multiSelect) forward(); };
   d.oninput = e => {
     const inp = e.target.closest('.qother'); if (!inp) return;
     // Your own text replaces the pick of a single-choice question.
@@ -1899,7 +1901,7 @@ function settlePermission(ev) {
     // The questions with what you answered, one line each; or that it was skipped or lost.
     const ans = allow && ev.answers && typeof ev.answers === 'object' ? ev.answers : null;
     n.className = 'qdone';
-    n.innerHTML = ans ? p.questions.map(q => `<div class="sysnote inreply full"><span class="dot ok"></span><span class="st">${esc(q.header || 'Answered')}</span><span class="sm" title="${esc(q.question)}">${esc(String(ans[q.question] ?? '').slice(0, 600))}</span></div>`).join('')
+    n.innerHTML = ans ? p.questions.map(q => `<div class="qdq"><div class="qdt"><span class="dot ok"></span>${q.header ? `<em>${esc(q.header)}</em>` : ''}<span>${esc(q.question)}</span></div><div class="qda">${esc(String(ans[q.question] ?? '').slice(0, 2000))}</div></div>`).join('')
       : `<div class="sysnote inreply"><span class="dot"></span><span class="st">${ev.skipped ? 'Question skipped' : 'Question not answered'}</span><span class="sm">${ev.skipped ? '' : esc(String(ev.message || '').slice(0, 300))}</span></div>`;
   } else {
   const text = allow ? (ev.always && p.rule ? p.rule : p.arg) : String(ev.message || '');
@@ -2989,6 +2991,7 @@ async function setPerm(v) {
   CFG.perm = v; saveCfg(); syncPills(); rememberNewChoices();
   // A turn that is running takes the new mode for its prompts too (the next turn starts in it).
   if (S.runId) postJSON(`/api/run/${S.runId}/mode`, { mode: v || curPerm() }).catch(() => {});
+  else if (S.current) postJSON(`/api/session/${S.current}/mode`, { mode: curPerm() }).catch(() => {}); // for turns Prompter starts (queue, wake-ups)
   return true;
 }
 
@@ -4005,9 +4008,16 @@ function setBusy(b) {
 // which share the window's one pane).
 function browserScope(id, from) { if (!SPLIT && window.Panes && Panes.browser.scope) Panes.browser.scope(id, from); }
 function closeStream() { if (S.es) { S.es.close(); S.es = null; } S.runId = null; S.tasks.clear(); renderTasks(); S.pushing = []; }
+// The running turn takes the mode the chat shows (S.runMode: what its CLI last reported).
+function syncRunMode(runId) {
+  const want = curPerm();
+  if (!S.current || !want || !S.runMode || S.runMode === want || S.modeSynced === runId + want) return;
+  S.modeSynced = runId + want;
+  postJSON(`/api/run/${runId}/mode`, { mode: want }).catch(() => {});
+}
 function attachRun(runId, fromHistory) {
   closeStream();
-  S.runId = runId; S.replaying = !!fromHistory; S.live = null; S.perms = new Map();
+  S.runId = runId; S.replaying = !!fromHistory; S.live = null; S.perms = new Map(); S.runMode = null;
   S.bg = new Map(); S.bgCount = 0; S.sleeps = new Map(); S.waiting = null; S.afterResult = false; clearTimeout(S.waitTimer);
   setBusy(true); S.verb = spinnerVerb(runId); S.phased = false; S.lastAt = 0; S.mainDone = false; S.pushing = []; showWorking();
   const es = openStream('/api/run/' + runId); S.es = es;
@@ -4017,9 +4027,12 @@ function attachRun(runId, fromHistory) {
     switch (ev.type) {
       // The run's earlier events are through: the timer counts from when the run (or the part
       // of it after a wait) really started, not from when this page opened it.
-      case 'replayed': { bootMark('replayed'); S.replaying = false; const w = $('#working'); if (w && w !== thread().lastElementChild) thread().appendChild(w); } renderQueue(); if (!S.phased && ev.startedAt) S.startedAt = ev.startedAt; if (S.waiting) showWaiting(); else renderWork(); renderTasks(); scrollDown(); return;
+      case 'replayed': { bootMark('replayed'); syncRunMode(runId); S.replaying = false; const w = $('#working'); if (w && w !== thread().lastElementChild) thread().appendChild(w); } renderQueue(); if (!S.phased && ev.startedAt) S.startedAt = ev.startedAt; if (S.waiting) showWaiting(); else renderWork(); renderTasks(); scrollDown(); return;
       case 'init':
-        S.runModel = ev.model;
+        S.runModel = ev.model; if (ev.permissionMode) S.runMode = ev.permissionMode;
+        // A turn Prompter started by itself (a queued message, a wake-up) may run in another mode
+        // than the chat shows: it takes the chat's, so a chat on Bypass does not ask.
+        if (!S.replaying) syncRunMode(runId);
         if (!S.current && ev.sessionId && S.pendingRows.has(runId)) S.pendingRows.get(runId).id = ev.sessionId;
         if (!S.current && ev.sessionId) { browserScope(ev.sessionId, 'run:' + runId); browserScope(ev.sessionId, ''); S.pendingProv = provId(); S.current = ev.sessionId; S.cwd = ev.cwd; CFG.lastSession = ev.sessionId; stashRunOpts(); saveCfg(); splitNotify(); loadSessions(); syncPills(); flushEarlyQueue(); }
         return;

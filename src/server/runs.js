@@ -324,6 +324,10 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
     const run = runs.get(runId);
     if (!run || run.done || run.finishing) return false;
     run.permissionMode = String(mode || ''); run.modeSet = true;
+    // The CLI itself switches too where it can take that on its input (claude: set_permission_mode),
+    // so it stops asking at all instead of each prompt being answered here.
+    const L = run.live;
+    if (L && !L.closed && L.modeLine && run.permissionMode) { try { L.stdin.write(L.modeLine(run.permissionMode)); } catch {} }
     if (run.permissionMode === 'bypassPermissions') for (const [id, a] of run.asks ? [...run.asks] : []) if (a.kind !== 'question') settle(run, id, { allow: true, auto: true });
     return true;
   }
@@ -427,7 +431,7 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
     run.proc = child; run.cleanup = cleanup; run.onSession = spec.onSession || null; run.resumedSession = !!sessionId || noPin;
     child.on('error', err => broadcast(run, { type: 'error', text: String(err) }));
     if (spec.liveInput && (wfd != null || child.stdin)) {
-      run.live = { stdin: null, holder, line: spec.liveInput.line, pending: [], bg: 0, idle: false, closed: false };
+      run.live = { stdin: null, holder, line: spec.liveInput.line, modeLine: spec.liveInput.mode || null, pending: [], bg: 0, idle: false, closed: false };
       if (wfd != null) run.live.stdin = liveStream(run, wfd);
       else { run.live.stdin = child.stdin; child.stdin.on('error', () => { run.live.closed = true; }); }
       run.live.stdin.write(spec.liveInput.line(spec.input == null ? '' : String(spec.input)));
@@ -469,7 +473,7 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
       run.resumedSession = true; // never re-pin
       // Its input pipe is still there when its keeper is: messages can be sent into it again.
       if (run.samePid && provider.liveInputLine && keeperAlive(meta.holder, run.id)) {
-        try { run.live = { stdin: null, holder: meta.holder, line: provider.liveInputLine, pending: [], bg: 0, idle: false, closed: false }; run.live.stdin = liveStream(run, fs.openSync(files(run.id).fifo, 'r+')); }
+        try { run.live = { stdin: null, holder: meta.holder, line: provider.liveInputLine, modeLine: provider.liveModeLine || null, pending: [], bg: 0, idle: false, closed: false }; run.live.stdin = liveStream(run, fs.openSync(files(run.id).fifo, 'r+')); }
         catch { run.live = null; }
       }
       tail(run, null);
