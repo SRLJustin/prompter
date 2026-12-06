@@ -307,8 +307,29 @@ test('install: package commands, AppImage staging path, bundle path', () => {
   assert.strictEqual(install.macBundle('/Applications/Prompter.app/Contents/MacOS/Prompter'), '/Applications/Prompter.app');
   assert.strictEqual(install.macBundle('/usr/bin/prompter'), null);
   assert.ok(install.canSelfInstall('appimage') && !install.canSelfInstall('linux') && !install.canSelfInstall('source'));
-  // The macOS helper takes everything as positional arguments.
-  assert.ok(/PID="\$1"; DMG="\$2"; APP="\$3"; LOG="\$4"/.test(install.MAC_HELPER));
+  assert.strictEqual(install.macStagingPath('/Applications/Prompter.app', 42), '/Applications/Prompter.app.update-42');
+});
+
+test('install: a macOS update swaps whole bundles by rename, and old ones go once unused', async () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-mac-'));
+  const mk = (dir, v) => { fs.mkdirSync(path.join(dir, 'Contents', 'MacOS'), { recursive: true }); fs.writeFileSync(path.join(dir, 'Contents', 'MacOS', 'Prompter'), v); };
+  const bundle = path.join(d, 'Prompter.app'), staged = install.macStagingPath(bundle), oldDir = path.join(d, 'old');
+  try {
+    mk(bundle, 'v1'); mk(staged, 'v2');
+    const old = install.swapMacBundleSync(bundle, staged, oldDir);
+    // The new app is in place at once, the old one kept (bridges of running turns run from it).
+    assert.strictEqual(fs.readFileSync(path.join(bundle, 'Contents', 'MacOS', 'Prompter'), 'utf8'), 'v2');
+    assert.strictEqual(fs.readFileSync(path.join(old, 'Contents', 'MacOS', 'Prompter'), 'utf8'), 'v1');
+    assert.ok(!fs.existsSync(staged));
+    // A staged copy whose Prompter is gone, and the unused old bundle, are removed.
+    mk(path.join(d, 'Prompter.app.update-999999'), 'stale');
+    const gone = await install.removeOldMacBundles(oldDir, bundle);
+    assert.ok(gone.includes(old) && gone.includes(path.join(d, 'Prompter.app.update-999999')));
+    assert.ok(!fs.existsSync(old) && fs.existsSync(bundle));
+    // A failed second rename puts the old bundle back.
+    assert.throws(() => install.swapMacBundleSync(bundle, path.join(d, 'missing.app'), oldDir));
+    assert.strictEqual(fs.readFileSync(path.join(bundle, 'Contents', 'MacOS', 'Prompter'), 'utf8'), 'v2');
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
 });
 
 test('install: AppImage replacement is an atomic rename in the same folder', async () => {

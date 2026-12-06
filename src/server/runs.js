@@ -113,6 +113,10 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
         broadcast(run, { type: 'ratelimit', info: store.state.rateLimit });
       }
       for (const ev of r.events) {
+        // Whether the turn has nothing left to do as far as its output says (see endIfIdle).
+        if (ev.type === 'result') run.outIdle = true;
+        else if (ev.type === 'init' || ev.type === 'assistant' || ev.type === 'delta' || (ev.type === 'user' && ev.pushed)) run.outIdle = false;
+        if (ev.type === 'bgtasks') run.outBg = ev.count;
         if (ev.type === 'init' && ev.permissionMode && !run.modeSet) run.permissionMode = ev.permissionMode;
         if (ev.type === 'result' && ev.modelUsage) noteModelLimits(ev.modelUsage);
         if (ev.type === 'result' && run.interrupted) ev.interrupted = true; // stopped on purpose, not a failure
@@ -156,6 +160,18 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
     }
     // Only background work goes on: the session's agent is free, a queued message can go in.
     if (idleHook && run.sessionId) { try { idleHook({ runId: run.id, sessionId: run.sessionId }); } catch {} }
+  }
+  // A recovered turn (Prompter restarted, e.g. for an update) whose input was already closed by
+  // the Prompter before: its reply had ended, and a CLI still there is one that never saw its input
+  // close (macOS 27, see closeLive). Nothing can reach it any more, so it is ended like closeLive's
+  // would have been; before this, such a chat stayed "running in the background" until Stop.
+  function endIfIdle(run) {
+    if (run.live || !run.samePid || !run.outIdle || run.outBg > 0 || run.done) return;
+    const t = setTimeout(() => {
+      if (run.done || run.finishing || !pidAlive(run.pid) || !run.outIdle || run.outBg > 0) return;
+      run.endedIdle = true; killPid(run.pid, 'SIGTERM');
+    }, eofExitMs);
+    if (t.unref) t.unref();
   }
   function closeLive(run) {
     const L = run.live; if (!L || L.closed) return;
@@ -377,6 +393,7 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
     };
     run.replaying = !child;
     readNew(); run.replaying = false; settleLive(run);
+    if (!child) endIfIdle(run);
     run.timer = setInterval(tick, POLL_MS);
   }
 

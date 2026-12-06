@@ -11,9 +11,9 @@
 //              ~/.local/opt/Prompter (no root): unpack the release tarball next to it, swap the
 //              two folders with rename(), relaunch.
 //   linux      anything else on Linux (an unpacked tree Prompter can't write): download link only.
-//   mac        an .app bundle: a detached helper mounts the DMG, copies the app over this one
-//              with ditto once Prompter has quit, and opens it again. Falls back to opening
-//              the DMG for the user (drag to Applications) if it can't.
+//   mac        an .app bundle: copy the app out of the DMG next to this one while Prompter runs,
+//              swap the two bundles with rename() as it quits, relaunch. The old bundle is kept
+//              until nothing runs from it (chat turns and their bridges carry on).
 //   mac-dmg    the bundle can't be replaced in place (read-only, translocated): open the DMG.
 
 // Inside Electron, 'fs' treats *.asar files as folders, so a check for resources/app.asar being
@@ -272,47 +272,91 @@ function removeLater(paths) {
 }
 
 // ---------- macOS ----------
+// The new bundle is copied out of the verified DMG next to the installed one while Prompter still
+// runs (stageMacBundle); quitting swaps the two with rename() (swapMacBundleSync), which takes
+// milliseconds, so there is never a moment without a Prompter.app to open. (A helper used to mount
+// the DMG, verify and copy it only after Prompter had quit: for tens of seconds there was no app,
+// or a half-replaced one, and opening Prompter then did nothing.) The old bundle is moved into the
+// updater folder instead of being deleted: chat turns keep running across the restart, and their
+// `Prompter --mcp` bridges run from it. removeOldMacBundles() deletes the ones nothing runs from
+// any more, at a later start.
 
-// Run detached as: /bin/sh <script> <pid> <dmg> <bundle> <log>. All values are positional
-// arguments, never interpolated into the script.
-const MAC_HELPER = `#!/bin/sh
-# Prompter updater helper (written by electron/updater/install.js).
-PID="$1"; DMG="$2"; APP="$3"; LOG="$4"
-exec >>"$LOG" 2>&1
-echo "update helper: waiting for pid $PID"
-i=0
-while kill -0 "$PID" 2>/dev/null; do
-  i=$((i+1)); if [ "$i" -gt 600 ]; then echo "Prompter did not quit"; open "$DMG"; exit 1; fi
-  sleep 0.2
-done
-MNT=$(mktemp -d "\${TMPDIR:-/tmp}/prompter-update.XXXXXX") || { open "$DMG"; exit 1; }
-if ! hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$MNT" "$DMG"; then
-  echo "could not mount $DMG"; rmdir "$MNT"; open "$DMG"; exit 1
-fi
-NEW="$APP.update.$$"; OLD="$APP.old.$$"; ok=0
-rm -rf "$NEW"
-if [ -d "$MNT/Prompter.app" ] && ditto "$MNT/Prompter.app" "$NEW"; then
-  if mv "$APP" "$OLD"; then
-    if mv "$NEW" "$APP"; then ok=1; rm -rf "$OLD"; else mv "$OLD" "$APP"; fi
-  fi
-fi
-rm -rf "$NEW"
-hdiutil detach "$MNT" -quiet || hdiutil detach "$MNT" -force -quiet
-rmdir "$MNT" 2>/dev/null
-if [ "$ok" = 1 ]; then
-  xattr -dr com.apple.quarantine "$APP" 2>/dev/null
-  echo "replaced $APP"; open "$APP"
-else
-  echo "could not replace $APP; opening the disk image instead"; open "$DMG"; exit 1
-fi
-`;
+const LSREGISTER = '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister';
+const lastLine = r => (r.stderr || (r.error && r.error.message) || '').trim().split('\n').slice(-1)[0];
+const macStagingPath = (bundle, pid = process.pid) => `${bundle}.update-${pid}`;
 
-/** Start the helper detached; the caller quits the app right after. */
-function startMacHelper({ dir, dmg, bundle }) {
-  const script = path.join(dir, 'install-update.sh');
-  fs.writeFileSync(script, MAC_HELPER, { mode: 0o700 });
-  const child = spawn('/bin/sh', [script, String(process.pid), dmg, bundle, path.join(dir, 'install-update.log')], { detached: true, stdio: 'ignore' });
-  child.unref();
+/** Copy Prompter.app out of a verified DMG to <bundle>.update-<pid>. Resolves with { staged }. */
+async function stageMacBundle(dmg, bundle, { pid = process.pid } = {}) {
+  if (!path.isAbsolute(dmg) || !path.isAbsolute(bundle)) throw new Error('paths must be absolute');
+  const staged = macStagingPath(bundle, pid);
+  const mnt = await fs.promises.mkdtemp(path.join(require('os').tmpdir(), 'prompter-update-'));
+  let attached = false;
+  try {
+    await fs.promises.rm(staged, { recursive: true, force: true });
+    // The DMG's sha256 was checked against the release's checksums: no second check by hdiutil.
+    const a = await run('/usr/bin/hdiutil', ['attach', '-nobrowse', '-readonly', '-noautoopen', '-noverify', '-mountpoint', mnt, dmg], { timeout: 120000 });
+    if (a.code !== 0) throw new Error(`Could not open the update's disk image: ${lastLine(a)}`);
+    attached = true;
+    const src = path.join(mnt, 'Prompter.app');
+    if (!fs.existsSync(path.join(src, 'Contents', 'MacOS', 'Prompter'))) throw new Error('The update disk image has no Prompter.app. It was not installed.');
+    const c = await run('/usr/bin/ditto', [src, staged], { timeout: 300000 });
+    if (c.code !== 0) throw new Error(`Copying the update failed: ${lastLine(c)}`);
+    await run('/usr/bin/xattr', ['-dr', 'com.apple.quarantine', staged], { timeout: 60000 });
+    return { staged };
+  } catch (e) {
+    await fs.promises.rm(staged, { recursive: true, force: true }).catch(() => {});
+    throw writeError(e, path.dirname(bundle));
+  } finally {
+    if (attached) {
+      const d = await run('/usr/bin/hdiutil', ['detach', mnt, '-quiet'], { timeout: 60000 });
+      if (d.code !== 0) await run('/usr/bin/hdiutil', ['detach', mnt, '-force', '-quiet'], { timeout: 60000 });
+    }
+    await fs.promises.rmdir(mnt).catch(() => {});
+  }
+}
+
+/**
+ * Swap a staged bundle in while the app quits: bundle -> oldDir/Prompter-<time>.app, staged ->
+ * bundle (the old one is put back if that fails). The running process keeps its files. Returns
+ * where the old bundle went.
+ */
+function swapMacBundleSync(bundle, staged, oldDir) {
+  let old = path.join(oldDir, `Prompter-${Date.now()}.app`);
+  try {
+    fs.mkdirSync(oldDir, { recursive: true });
+    try { fs.renameSync(bundle, old); }
+    catch (e) {
+      if (e.code !== 'EXDEV') throw e;
+      old = `${bundle}.old-${process.pid}`; // the updater folder is on another volume: keep it beside
+      fs.renameSync(bundle, old);
+    }
+    try { fs.renameSync(staged, bundle); }
+    catch (e) { try { fs.renameSync(old, bundle); } catch {} throw e; }
+  } catch (e) { throw writeError(e, path.dirname(bundle)); }
+  // LaunchServices keeps what it read from the old Info.plist until it looks at the bundle again.
+  try { const r = spawn(LSREGISTER, ['-f', bundle], { detached: true, stdio: 'ignore' }); r.on('error', () => {}); r.unref(); } catch {}
+  return old;
+}
+
+/**
+ * Delete old bundles (oldDir/*.app, <bundle>.old-*) that no running process was started from, and
+ * staged copies (<bundle>.update-<pid>) whose Prompter is gone.
+ */
+async function removeOldMacBundles(oldDir, bundle) {
+  const ps = await run('/bin/ps', ['-axo', 'args='], { timeout: 10000 });
+  if (ps.code !== 0) return [];
+  const inUse = p => ps.stdout.includes(p + '/Contents/');
+  const parent = path.dirname(bundle), base = path.basename(bundle);
+  const list = [];
+  for (const n of await fs.promises.readdir(oldDir).catch(() => [])) if (n.endsWith('.app')) list.push(path.join(oldDir, n));
+  for (const n of await fs.promises.readdir(parent).catch(() => [])) {
+    if (n.startsWith(base + '.old-')) list.push(path.join(parent, n));
+    const m = n.startsWith(base + '.update-') && /^\d+$/.exec(n.slice(base.length + 8));
+    if (m && Number(m[0]) !== process.pid) { let alive = false; try { process.kill(Number(m[0]), 0); alive = true; } catch (e) { alive = e.code === 'EPERM'; } if (!alive) list.push(path.join(parent, n)); }
+  }
+  const gone = [];
+  for (const p of list) if (!inUse(p)) { await fs.promises.rm(p, { recursive: true, force: true }).catch(() => {}); gone.push(p); }
+  return gone;
 }
 
 // ---------- Windows ----------
@@ -327,4 +371,4 @@ function squirrelApply(updateExe, feedDir) {
 }
 
 module.exports = {
-  stageLinuxDir, swapLinuxDirSync, removeLater, which, whichSystem, macBundle, squirrelUpdateExe, detectInstall, linuxDirInstall, linuxDirPaths, replaceLinuxDir, assetKind, canSelfInstall, packageInstallArgv, pkexec, appImageStagingPath, replaceAppImage, MAC_HELPER, startMacHelper, squirrelApply };
+  stageLinuxDir, swapLinuxDirSync, removeLater, which, whichSystem, macBundle, squirrelUpdateExe, detectInstall, linuxDirInstall, linuxDirPaths, replaceLinuxDir, assetKind, canSelfInstall, packageInstallArgv, pkexec, appImageStagingPath, replaceAppImage, stageMacBundle, swapMacBundleSync, removeOldMacBundles, macStagingPath, squirrelApply };

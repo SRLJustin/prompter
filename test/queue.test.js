@@ -155,6 +155,27 @@ test('live input: a finished turn ends even when the CLI never sees its input cl
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
 
+test('a recovered turn whose input was already closed, with its reply done, is ended (restart for an update)', async () => {
+  const fs = require('fs'), os = require('os'), path = require('path');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-recidle-'));
+  const store = { state: { pins: [] }, setListFlag() {}, save() {} };
+  // A stand-in CLI that never sees its input close (Node or Bun reading a named pipe on macOS 27).
+  const script = "let b='';process.stdin.on('data',d=>{b+=d;if(b.includes('\\n'))console.log('result:one')});setInterval(()=>{},1000)";
+  const provider = { id: 'p', liveInputLine: t => t + '\n', createTurnParser: () => line => { const [k, v] = line.split(/:(.*)/s); return { events: k === 'result' ? [{ type: 'result', result: v }] : [{ type: 'line', text: line }] }; } };
+  // The Prompter before the update closed the turn's input but never ended the CLI.
+  const a = createRuns({ store, activeBySession: new Map(), dataDir, providerFor: () => provider, eofExitMs: 600000 });
+  const id = a.start(provider, { sessionId: 'sid-rec', cwd: process.cwd() }, { command: { file: process.execPath, args: ['-e', script] }, cwd: process.cwd(), env: process.env, input: 'first', liveInput: { line: t => t + '\n' } });
+  const meta = path.join(dataDir, 'runs', id + '.json');
+  await new Promise(r => setTimeout(r, 500));
+  assert.strictEqual(JSON.parse(fs.readFileSync(meta, 'utf8')).holder, undefined, 'the input was closed after the result');
+  a.detachAll();
+  const b = createRuns({ store, activeBySession: new Map(), dataDir, providerFor: () => provider, eofExitMs: 300 });
+  assert.deepStrictEqual(b.recover(), [id]);
+  const end = await new Promise(resolve => b.attach(id, { on() {} }, { writeHead() {}, write(d) { const e = JSON.parse(d.slice(6)); if (e.type === 'end') resolve(e); }, end() {} }));
+  assert.strictEqual(end.code, 0, 'ended as a normal end');
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
 test('live input: a message the turn never took up is reported when the turn ends', async () => {
   const store = { state: { pins: [] }, setListFlag() {}, save() {} };
   // A stand-in CLI that is busy with one long step: it reads its input and never answers.

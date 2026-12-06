@@ -46,15 +46,23 @@ function createUpdater({ app, dialog, shell, safeStorage, dataDir, send, getWind
   // answered 404/401, so the repository is private or gone) or 'rate-limited' - else null. The
   // Settings page shows the token field only then.
   const state = { phase: 'idle', available: null, release: null, effectiveChannel: null, progress: null, error: null, dismissedVersion: null, authSource: null, needsAuth: null, auto: false, installed: null };
-  // A verified update unpacked next to a Linux folder install, swapped in when the app quits.
+  // A verified update staged next to a Linux folder install or a macOS bundle, swapped in when
+  // the app quits (a rename: the app is never missing or half-replaced).
   let pending = null;
   function applyPendingSync() {
     if (!pending) return;
     const p = pending; pending = null;
+    if (p.mac) { install.swapMacBundleSync(p.bundle, p.staged, path.join(dir, 'old')); return; }
     install.swapLinuxDirSync(p.dir, p.staged);
     install.removeLater([p.staged.staging, p.staged.old]);
   }
   if (!off) app.on('will-quit', () => { try { applyPendingSync(); } catch (e) { console.warn('[updater] could not apply the update:', e.message); } });
+  // Old bundles from earlier macOS updates, once nothing runs from them any more (chat turns that
+  // carried on through the restart keep theirs until they end).
+  if (!off && process.platform === 'darwin') {
+    const bundle = install.macBundle(process.execPath);
+    if (bundle) setTimeout(() => { install.removeOldMacBundles(path.join(dir, 'old'), bundle).catch(() => {}); }, 60000).unref();
+  }
   function readyToRestart(version) {
     state.phase = 'restart'; state.installed = version; state.progress = null; state.error = null; emit();
   }
@@ -335,11 +343,16 @@ function createUpdater({ app, dialog, shell, safeStorage, dataDir, send, getWind
         app.relaunch();
         app.quit();
       } else if (info.kind === 'mac') {
-        const ok = await confirm(`Install Prompter ${version}?`, `Prompter will quit, replace ${info.detail.bundle} with the new version and open it again.`, 'Install and Restart');
-        if (!ok) { state.phase = 'available'; state.progress = null; emit(); return publicState(); }
+        // Copy the new app next to this one now; quitting swaps them (applyPendingSync) and the
+        // restart opens the new one. Chat turns that are running carry on through the restart.
         state.phase = 'installing'; emit();
-        install.startMacHelper({ dir: work, dmg: file, bundle: info.detail.bundle });
-        app.quit();
+        const { staged } = await install.stageMacBundle(file, info.detail.bundle);
+        fs.rmSync(file, { force: true });
+        pending = { mac: true, bundle: info.detail.bundle, staged };
+        if (auto) { readyToRestart(version); return publicState(); }
+        const ok = await confirm(`Restart Prompter ${version} now?`, 'The new version is ready. Prompter restarts in a moment; chats that are running carry on. If you restart later, it is installed when Prompter quits.', 'Restart Now');
+        if (!ok) { readyToRestart(version); return publicState(); }
+        restartNow();
       } else if (info.kind === 'mac-dmg') {
         const err = await shell.openPath(file);
         if (err) throw new Error(err);

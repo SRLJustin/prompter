@@ -145,13 +145,18 @@ write access to the repository.
 | Linux `.deb` / `.rpm` (`dpkg-query -S` or `rpm -qf` owns the executable) | Downloads and verifies the matching package. A dialog shows the exact command. After you confirm, Prompter runs `pkexec apt-get install -y --no-install-recommends <file>`, or falls back to `dpkg -i`. For RPM it runs `pkexec dnf install -y <file>`, or falls back to `zypper` or `rpm -U`. Prompter relaunches on success. A dismissed polkit dialog (exit 126/127) is reported as "not granted". |
 | Linux, unpacked tree the user owns and can write (for example `~/.local/opt/Prompter`, no root) | Downloads and verifies `PrompterInstaller[-arm64].tar.gz` (the unpacked tree at its root). Unpacks it with `tar --no-same-owner` into a hidden sibling folder, checks it holds the executable and `resources/app.asar`, then swaps the folders with two `rename()`s (the old folder is put back if the second fails) and deletes the old one. Prompter relaunches from the same path. |
 | Linux, other unpacked tree (root-owned or read-only) | **Download** opens the release page. |
-| macOS `.app` in a writable folder | Downloads and verifies `PrompterInstaller[-arm64].dmg` and asks you to confirm. Then a detached `/bin/sh` helper takes the PID, DMG and bundle path as arguments and waits for Prompter to quit. It attaches the DMG with `hdiutil` (`-nobrowse -readonly`) and copies the new app next to the old one with `ditto`. It swaps the two with `mv` (restoring the old app if the swap fails), detaches the DMG, clears quarantine and opens the new app. If any step fails, it opens the DMG instead. The helper logs to `<data dir>/updater/download/install-update.log`. |
+| macOS `.app` in a writable folder | Downloads and verifies `PrompterInstaller[-arm64].dmg`, then, while Prompter keeps running, attaches it with `hdiutil` (`-nobrowse -readonly -noverify`: its sha256 was already checked) and copies the new app next to the old one with `ditto` (`Prompter.app.update-<pid>`, about a second). It then offers **Restart Now**; with automatic installs it waits for you. When Prompter quits, the two bundles are swapped with `rename()`, which takes milliseconds, so there is never a moment without a working `Prompter.app` to open, and a restart opens the new version. The old bundle is moved to `<data dir>/updater/old/` rather than deleted: chat turns keep running through the restart and their `Prompter --mcp` bridges run from it. A later start deletes old bundles nothing runs from any more. If staging fails, the installed app is untouched and the error is shown. |
 | macOS, read-only or translocated app (for example run from the DMG or Downloads) | Opens the verified DMG and asks you to drag Prompter to Applications. |
 | Running from source | Checks and shows the banner. **Download** opens the release page. Update with `git pull`. |
 
-macOS uses this helper because the app is not signed with a Developer ID, and Squirrel.Mac
-requires one. Replacing the bundle in place keeps its location, Dock entry and permissions.
-Falling back to the DMG means a failed swap never leaves you without a working app.
+macOS replaces the bundle itself because the app is not signed with a Developer ID, and
+Squirrel.Mac requires one. Replacing the bundle in place keeps its location, Dock entry and
+permissions. A failed swap puts the old bundle back.
+
+Chat turns that run during an update carry on: their CLI and its bridge keep running, the new
+Prompter picks the turn up again and its MCP grant is read back from disk. A turn whose reply had
+already ended is ended by the new Prompter (on macOS 27 an idle CLI never noticed its input close,
+and such a chat stayed "running in the background" until Stop).
 
 ## Release assets the updater needs
 
@@ -178,7 +183,7 @@ packages at build time (`remoteReleases`), so they are not built.
   and checked against GitHub's token formats before they are stored.
 - Nothing is installed without a click. Administrator rights on Linux and replacing the app on
   macOS each ask again in a native dialog.
-- `gh`, PowerShell, `pkexec`, the package managers and the macOS helper all get argument
+- `gh`, PowerShell, `pkexec`, the package managers, `hdiutil` and `ditto` all get argument
   arrays. User-controlled values are never put into a shell string.
 - `pkexec` and the package managers it runs as root are looked up in `/usr/bin`, `/bin`,
   `/usr/sbin` and `/sbin` only, never in `$PATH`, so a user-writable folder can't put its own

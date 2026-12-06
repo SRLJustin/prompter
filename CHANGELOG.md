@@ -6,10 +6,13 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ### Changed
 
+- **macOS updates are seamless.** The new version is copied next to the installed one while Prompter keeps running (about a second); quitting or **Restart Now** swaps the two bundles in milliseconds and the restart opens the new version. Before, a helper mounted, verified and copied the update only after Prompter had quit, and for that time opening Prompter did nothing. Chat turns that are running carry on through the restart: the old bundle their bridges run from is kept until they end.
+
 - **New chats remember what you pick for them.** A model, permission mode (Bypass too), effort or fast mode chosen on the new-chat screen, in the menu or with a slash command, is what the next new chats start with. A model picked there becomes the one marked "default". Choices made inside an existing chat still stay with that chat.
 
 ### Fixed
 
+- **After an update, chats stayed "running in the background".** A turn whose reply had ended before the update, but whose CLI never exited (macOS 27), was picked up again as running. The new Prompter now ends such a turn.
 - **A sent message took up to 5 s to show in the sidebar.** The list only refreshed on its 5 s poll, and a new chat appeared only once its transcript existed. Now the chat moves to the top as working the moment you send, and a new chat gets its row at once, titled with your first line, until the real one replaces it.
 - **"Still running in the background" with nothing running.** After a reply, a chat said it was still running in the background, with no task named, whenever the agent CLI had not exited yet. The line now appears only while the CLI reports background tasks or a background call has not reported back.
 - **A wait on a GitHub job showed no run.** A wake-up or background command that polls `gh api repos/<owner>/<repo>/actions/jobs/<id>` (or `.../runs/<id>`, or `gh run view --job <id>`) now gets the run's badge with its state and name, like `gh run watch` already did; for a job, its run is looked up.
