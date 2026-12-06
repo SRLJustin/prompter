@@ -4,6 +4,10 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Added
+
+- **Browse for a new chat's folder.** The folder menu of a new chat has a **Browse...** button next to the path box: it opens the system's folder dialog (starting at the folder chosen last), so a project no longer has to be typed in by its full path.
+
 ## [0.1.15]
 
 ### Fixed
