@@ -4,6 +4,8 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.13]
+
 ### Changed
 
 - **macOS updates are seamless.** The new version is copied next to the installed one while Prompter keeps running (about a second); quitting or **Restart Now** swaps the two bundles in milliseconds and the restart opens the new version. Before, a helper mounted, verified and copied the update only after Prompter had quit, and for that time opening Prompter did nothing. Chat turns that are running carry on through the restart: the old bundle their bridges run from is kept until they end.
@@ -327,7 +329,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.12...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.13...HEAD
+[0.1.13]: https://github.com/roe69/prompter/compare/v0.1.12...v0.1.13
 [0.1.12]: https://github.com/roe69/prompter/compare/v0.1.11...v0.1.12
 [0.1.11]: https://github.com/roe69/prompter/compare/v0.1.10...v0.1.11
 [0.1.10]: https://github.com/roe69/prompter/compare/v0.1.9...v0.1.10
