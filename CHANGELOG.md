@@ -4,6 +4,8 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.14]
+
 ### Fixed
 
 - **macOS asked for your login password every time Prompter opened.** The updater asked the keychain whether secure storage was available each time it reported its state, and the app is only ad-hoc signed, so macOS could not remember an "Always Allow" across versions. It no longer touches the keychain unless a saved GitHub token is actually read.
@@ -339,7 +341,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.13...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.14...HEAD
+[0.1.14]: https://github.com/roe69/prompter/compare/v0.1.13...v0.1.14
 [0.1.13]: https://github.com/roe69/prompter/compare/v0.1.12...v0.1.13
 [0.1.12]: https://github.com/roe69/prompter/compare/v0.1.11...v0.1.12
 [0.1.11]: https://github.com/roe69/prompter/compare/v0.1.10...v0.1.11
