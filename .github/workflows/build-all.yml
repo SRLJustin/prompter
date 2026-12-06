@@ -186,9 +186,10 @@ jobs:
     # pushes, tags and dispatches may reach it (there is no pull_request trigger at all).
     if: ${{ github.repository_owner == 'roe69' && github.actor == 'roe69' && github.triggering_actor == 'roe69' }}
     runs-on: ${{ fromJSON(matrix.runner) }}
-    # Bounds a wedged BUILD (a leg takes 3-5 min): without it a hung step holds the release for
-    # GitHub's 6 h default. Seen on the arm64 VM: a stuck Defender blocks every pwsh start.
-    timeout-minutes: 20
+    # Bounds a wedged BUILD (a leg takes about 3 min, signed): without it a hung step holds the
+    # release for GitHub's 6 h default. The usual hang, a stuck Defender in the arm64 VM, is caught
+    # within a minute by the PowerShell check below; this is the backstop for anything else.
+    timeout-minutes: 8
     # id-token: the OIDC token Google's workload identity pool trades for KMS sign rights. The
     # provider's attribute condition must accept roe69/prompter on the ref this runs from.
     permissions:
@@ -229,6 +230,21 @@ jobs:
           clean: ${{ !matrix.selfhosted }}
           # Nothing on the persistent runner keeps a token in .git/config.
           persist-credentials: false
+
+      # A wedged Defender in the arm64 VM (house docs/mac-mini.md, "Hung build, guest idle") makes
+      # every powershell/pwsh start hang at 0 CPU (AMSI) while bash and cmd still work, and the job
+      # used to sit in its first pwsh step until the timeout. Fail in under a minute instead, with
+      # what to do. The VM's watchdog restarts it when it finds this state (house
+      # mac/parallels/winarm-watchdog.sh), so re-running the job is usually enough.
+      - name: Check that PowerShell starts (self-hosted only)
+        if: ${{ matrix.selfhosted }}
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          if ! timeout -k 5 45 pwsh -NoProfile -NonInteractive -Command 'exit 0'; then
+            echo "::error::PowerShell did not start within 45 s on $RUNNER_NAME: Windows Defender in the VM is wedged. Restart the VM (house docs/mac-mini.md, 'Hung build, guest idle') and re-run this job."
+            exit 1
+          fi
 
       # Before the build too: an always() sweep does not run if the runner process dies, and a
       # stale out/ or staging/ would be shipped, as would a leftover auth credentials file.
