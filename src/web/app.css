@@ -235,6 +235,7 @@ body.home #composer .wrap { max-width: 900px; margin: 0 auto; }
 .box { background: var(--surface); border: 1px solid var(--border); border-radius: var(--pr-radius-lg); box-shadow: var(--shadow); padding: 10px 10px 8px 10px; position: relative; }
 #input { width: 100%; resize: none; border: 0; outline: none; background: none; min-height: 26px; max-height: 40vh; font-size: 15px; line-height: 1.55; padding: 4px 6px; display: block; }
 #input::placeholder { color: var(--placeholder); }
+#input.suggesting::placeholder { color: var(--muted, var(--placeholder)); font-style: italic; }
 /* Pasted / dropped attachments: chips above the message box and under sent messages. */
 #attachRow { display: none; flex-wrap: wrap; gap: 6px; margin: 0 0 6px; }
 #attachRow.on { display: flex; }

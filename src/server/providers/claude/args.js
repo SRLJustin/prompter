@@ -199,6 +199,12 @@ async function turnArgs(o, extras) {
   if (o.thinkingSummaries !== false) { try { if ((await thinkingDisplayChoices()).includes('summarized')) base.push('--thinking-display', 'summarized'); } catch {} }
   // What subagents write and think, shown inside their Agent step (CLIs that have the flag).
   if (o.subagentText !== false) { try { if ((await getFlags()).some(f => f.flag === '--forward-subagent-text')) base.push('--forward-subagent-text'); } catch {} }
+  // Suggested next message (Tab in the chat input takes it): after a reply the CLI asks the model,
+  // in one small request on the cached conversation, what the user would most likely type next,
+  // and writes it out as a prompt_suggestion line. It only does that while its input is still
+  // open, so only with live input (runs.js keeps the pipe open a moment for it).
+  let suggest = false;
+  if (extras && extras.liveInput && o.promptSuggestions !== false) { try { if ((await getFlags()).some(f => f.flag === '--prompt-suggestions')) { base.push('--prompt-suggestions'); suggest = true; } } catch {} }
   // Permission prompts: print mode has nobody to ask, so the CLI hands each prompt to this tool
   // of the built-in MCP server and the chat asks the user (mcp/permissionTools.js). The name is
   // routes.js's, never the request body's. The CLI's --help does not list the option.
@@ -207,7 +213,7 @@ async function turnArgs(o, extras) {
     base.push('--permission-prompt-tool', extras.permissionPromptTool);
   }
   const built = await settingArgs(o, extras);
-  return { args: [...base, ...built.args], env: built.env, tempFiles: built.tempFiles };
+  return { args: [...base, ...built.args], env: built.env, tempFiles: built.tempFiles, suggest };
 }
 
 function removeTempFiles(files) { for (const f of files || []) { liveTempFiles.delete(f); fs.unlink(f, () => {}); } }

@@ -60,7 +60,7 @@ function killPid(pid, signal) {
 /**
  * @param {{ store: object, activeBySession: Map<string,string>, dataDir?: string, providerFor?: (id: string) => object }} deps
  */
-function createRuns({ store, activeBySession, dataDir = null, providerFor = null, autoAllowMs = 0, bgGraceMs = 15000, eofExitMs = 5000 }) {
+function createRuns({ store, activeBySession, dataDir = null, providerFor = null, autoAllowMs = 0, bgGraceMs = 15000, eofExitMs = 5000, suggestWaitMs = 4000 }) {
   const runs = new Map();
   let lastCommands = [];
   // Called when a turn ends, before 'end' goes out: (info) -> Promise<{ runId, text } | null>.
@@ -69,6 +69,10 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
   let endHook = null;
   // Called when a reply has ended and its turn only waits for background work: ({ runId, sessionId }).
   let idleHook = null;
+  // Whether a reply that has ended may keep its input open a moment for the CLI's suggested next
+  // message: ({ runId, sessionId }) -> boolean. False when a message is already queued for the
+  // session, which should go out at once rather than wait (routes.js).
+  let suggestHook = null;
   const dir = dataDir ? path.join(dataDir, 'runs') : null;
   const files = runId => ({ meta: path.join(dir, `${runId}.json`), input: path.join(dir, `${runId}.in`), out: path.join(dir, `${runId}.out`), err: path.join(dir, `${runId}.err`), fifo: path.join(dir, `${runId}.fifo`) });
 
@@ -139,21 +143,38 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
   function trackLive(run, ev) {
     const L = run.live; if (!L || L.closed) return;
     if (ev.type === 'bgtasks') L.bg = ev.count;
-    else if (ev.type === 'init') L.idle = false;
-    else if (ev.type === 'result') L.idle = true;
+    else if (ev.type === 'init') { L.idle = false; L.suggestDone = false; clearTimeout(L.timer); }
+    else if (ev.type === 'result') { L.idle = true; L.suggestDone = L.suggestDone || !!ev.isError; } // no suggestion after a failed reply
+    else if (ev.type === 'suggestion') L.suggestDone = true;
     else if (ev.type === 'user' && ev.pushed) {
       const c = ev.message && ev.message.content, text = typeof c === 'string' ? c : Array.isArray(c) ? c.map(b => (b && b.type === 'text' ? b.text : '')).join('') : '';
       const i = L.pending.indexOf(text); if (i >= 0) L.pending.splice(i, 1);
+      L.idle = false; L.suggestDone = false; clearTimeout(L.timer);
+    } else if (ev.type === 'assistant' || ev.type === 'delta') {
       L.idle = false;
-    } else if (ev.type === 'assistant' || ev.type === 'delta') L.idle = false;
-    else return;
+      if (ev.type === 'assistant' && ev.message && ev.message.usage) L.lastUsage = ev.message.usage;
+    } else return;
     settleLive(run, ev.type === 'bgtasks');
   }
+  // The CLI skips the suggestion when the reply's last request was not mostly read from the prompt
+  // cache (over 10k tokens sent or written to it uncached): nothing to wait for then.
+  const coldCache = u => !!u && (Number(u.input_tokens) || 0) + (Number(u.output_tokens) || 0) + (Number(u.cache_creation_input_tokens) || 0) > 10000;
   // Not while a recovered run's output is read again from the start: only its last state counts.
   // `grace`: a background task just ended; the reply to its result has yet to start.
   function settleLive(run, grace) {
     const L = run.live; if (!L || L.closed || run.replaying || !L.idle || L.pending.length) return;
     if (!L.bg) {
+      // The CLI writes its suggested next message about a second after the reply, and only while
+      // its input is open: wait for it (or suggestWaitMs) before closing. Not when a message is
+      // queued for the session: that goes out now (endSuggestWait).
+      if (!grace && L.suggest && !L.suggestDone && !coldCache(L.lastUsage)) {
+        let ok = true;
+        if (suggestHook && run.sessionId) { try { ok = suggestHook({ runId: run.id, sessionId: run.sessionId }) !== false; } catch {} }
+        if (ok) {
+          clearTimeout(L.timer); L.timer = setTimeout(() => { L.suggestDone = true; settleLive(run); }, suggestWaitMs); if (L.timer.unref) L.timer.unref();
+          return;
+        }
+      }
       if (!grace) return closeLive(run);
       clearTimeout(L.timer); L.timer = setTimeout(() => settleLive(run), bgGraceMs); if (L.timer.unref) L.timer.unref();
       return;
@@ -220,6 +241,13 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
   /** Whether a message sent into this run is still waiting to be taken up. */
   function unsent(runId, text) { const run = runs.get(runId); return !!(run && !run.done && run.live && run.live.pending.includes(String(text))); }
   function canPush(runId) { const run = runs.get(runId); return !!(run && !run.done && !run.stopped && run.live && !run.live.closed); }
+  /** A message was queued for the run's session: stop waiting for the suggestion, so the turn ends and the queue sends it. */
+  function endSuggestWait(runId) {
+    const run = runs.get(runId), L = run && run.live;
+    if (!L || L.closed || L.suggestDone || !L.idle) return false;
+    L.suggestDone = true; clearTimeout(L.timer); settleLive(run);
+    return true;
+  }
   /** Whether the run's reply has ended and it only waits for its background tasks. */
   function waiting(runId) { const L = canPush(runId) && runs.get(runId).live; return !!(L && L.idle && !L.pending.length && L.bg > 0); }
   /**
@@ -427,7 +455,7 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
     run.proc = child; run.cleanup = cleanup; run.onSession = spec.onSession || null; run.resumedSession = !!sessionId || noPin;
     child.on('error', err => broadcast(run, { type: 'error', text: String(err) }));
     if (spec.liveInput && (wfd != null || child.stdin)) {
-      run.live = { stdin: null, holder, line: spec.liveInput.line, pending: [], bg: 0, idle: false, closed: false };
+      run.live = { stdin: null, holder, line: spec.liveInput.line, pending: [], bg: 0, idle: false, closed: false, suggest: !!spec.liveInput.suggest && !!sessionId }; // the CLI suggests nothing before a chat's second reply
       if (wfd != null) run.live.stdin = liveStream(run, wfd);
       else { run.live.stdin = child.stdin; child.stdin.on('error', () => { run.live.closed = true; }); }
       run.live.stdin.write(spec.liveInput.line(spec.input == null ? '' : String(spec.input)));
@@ -530,7 +558,7 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
 
   /** The session a run belongs to, once known. */
   const sessionOf = runId => { const r = runs.get(runId); return (r && r.sessionId) || null; };
-  return { sessionOf, start, attach, stop, stopAll, canPush, push, unsent, waiting, onIdle: fn => { idleHook = fn; },
+  return { sessionOf, start, attach, stop, stopAll, canPush, push, unsent, waiting, endSuggestWait, onIdle: fn => { idleHook = fn; }, onSuggestWait: fn => { suggestHook = fn; },
     /** The turns running now: [{ runId, pid, sessionId }]. */
     active: () => [...runs.values()].filter(r => !r.done && r.pid).map(r => ({ runId: r.id, pid: r.pid, sessionId: r.sessionId || null })), detachAll, recover, forSession, resumeAfterStop, wait, ask, answer, hold, setMode, asking, onEnd: fn => { endHook = fn; }, commands: () => lastCommands };
 }

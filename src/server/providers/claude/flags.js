@@ -6,7 +6,7 @@ const { cleanEnv } = require('./env');
 
 // Flags Prompter sets itself, or that would break a non-interactive turn.
 const MANAGED = new Set(['--print', '--output-format', '--input-format', '--verbose', '--include-partial-messages', '--resume', '--continue', '--session-id', '--help', '--version',
-  '--model', '--effort', '--fallback-model', '--max-budget-usd', '--permission-mode', '--append-system-prompt', '--system-prompt', '--system-prompt-snapshot', '--settings', '--agent']);
+  '--model', '--effort', '--fallback-model', '--max-budget-usd', '--permission-mode', '--append-system-prompt', '--system-prompt', '--system-prompt-snapshot', '--settings', '--agent', '--prompt-suggestions']);
 const BLOCKED = new Set(['--bg', '--background', '--cloud', '--desktop', '--teleport', '--tmux', '--remote-control', '--remote-control-session-name-prefix', '--ide', '--from-pr',
   '--environment', '--replay-user-messages', '--no-session-persistence', '--ax-screen-reader', '--permission-prompts']);
 

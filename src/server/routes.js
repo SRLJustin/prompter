@@ -97,7 +97,7 @@ function createRouter(ctx) {
     if (!provider) throw fail(body.sessionId ? 404 : 400, body.sessionId ? 'session not found' : 'that provider is not turned on (Settings > Providers)');
     if (!body.text || typeof body.text !== 'string') throw fail(400, 'text required');
     if (body.sessionId && !provider.isValidSessionId(body.sessionId)) throw fail(400, 'bad session id');
-    if (body.sessionId && activeBySession.has(body.sessionId)) throw fail(409, 'session busy (running or open in terminal)');
+    if (body.sessionId && activeBySession.has(body.sessionId)) throw fail(409, String(activeBySession.get(body.sessionId)).startsWith('term:') ? 'this session is open in the Terminal view: send it there, or close that terminal first' : 'a reply is still running in this session: wait for it to end, or queue the message');
     if (body.sessionId && shellAgents.running(body.sessionId)) throw fail(409, 'an agent started from a shell command is at work in this chat; wait for it to finish');
     if (body.cwd === '__nofolder' && !body.sessionId) body.cwd = makeScratch(scratchRoot);
     if (body.cwd && !isDir(body.cwd)) throw fail(400, `folder not found: ${body.cwd}`);
@@ -229,6 +229,21 @@ function createRouter(ctx) {
   };
   const queue = createQueue({ startTurn: body => startTurn(turnProvider(body), body), file: dataDir ? path.join(dataDir, 'queue.json') : null });
   if (typeof runs.onIdle === 'function') runs.onIdle(ev => { sendWhileWaiting(ev.sessionId); });
+  // A reply that has ended waits a moment for the CLI's suggested next message, unless a message
+  // is already queued for the session: that one goes out at once.
+  if (typeof runs.onSuggestWait === 'function') runs.onSuggestWait(ev => !queue.list(ev.sessionId).length);
+  // A message for a session: queued, and sent now when nothing runs there, into the reply when it
+  // only waits for background work, else when the turn ends (at once when it only waits for its
+  // suggested next message). { items, queued, started }.
+  async function queueMessage(sid, body) {
+    const item = queue.add(sid, { ...body, sessionId: sid });
+    // Nothing running any more (it ended while this was on its way): send it now.
+    const started = activeBySession.has(sid) ? null : await queue.drain(sid);
+    // Its reply has ended and only background work runs: into that turn at once.
+    if (!started && !sendWhileWaiting(sid)) { const cur = runs.forSession(sid); if (cur && typeof runs.endSuggestWait === 'function') runs.endSuggestWait(cur); }
+    const items = queue.list(sid);
+    return { items, queued: items.some(q => q.id === item.id) ? item.id : null, started };
+  }
   if (typeof runs.onEnd === 'function') {
     runs.onEnd(ev => { if (ev.sessionId) ownEnd.set(ev.sessionId, Date.now()); try { requeueUnsent(ev); } catch {} autoCompact.turnEnded(ev); try { quietEnd(ev); } catch {} try { countTurn(ev); } catch {} if (mcp && mcp.revokeTurn) mcp.revokeTurn(ev.runId); return ev.stopped ? null : queue.drain(ev.sessionId); });
     // Turns left running (or finished) while Prompter was closed, then queues that can go on.
@@ -819,7 +834,18 @@ function createRouter(ctx) {
       return json(res, 200, { ...provider.transcript(h), running: activeBySession.get(id) || null, external: !activeBySession.get(id) && !!shellAgents.running(id), provider: provider.id });
     }
     if (req.method === 'POST' && p === '/api/send') {
-      try { const body = await readBody(req); return json(res, 200, await startTurn(turnProvider(body), body)); }
+      try {
+        const body = await readBody(req);
+        // A chat turn of this session still runs (the window lost track of it: its stream broke,
+        // or the reply had ended and the CLI was still finishing): the message is queued for that
+        // turn instead of failing with "session busy". Not slash commands, which are a turn's whole input.
+        const cur = body.sessionId && validSessionId(body.sessionId) ? activeBySession.get(body.sessionId) : null;
+        if (cur && !String(cur).startsWith('term:') && typeof body.text === 'string' && body.text.trim() && !/^\s*\//.test(body.text) && turnProvider(body)) {
+          const r = await queueMessage(body.sessionId, body);
+          return json(res, 200, { ...r, runId: r.started ? r.started.runId : null, running: r.started ? null : cur });
+        }
+        return json(res, 200, await startTurn(turnProvider(body), body));
+      }
       catch (e) { return json(res, e.status || 400, { error: e.message }); }
     }
     // Messages queued while a session's reply runs (src/server/queue.js): they are sent in order,
@@ -833,13 +859,7 @@ function createRouter(ctx) {
       try {
         if (!seg[4]) {
           if (!b.text || typeof b.text !== 'string') return json(res, 400, { error: 'text required' });
-          const item = queue.add(sid, { ...b, sessionId: sid });
-          // Nothing running any more (it ended while this was on its way): send it now.
-          const started = activeBySession.has(sid) ? null : await queue.drain(sid);
-          // Its reply has ended and only background work runs: into that turn at once.
-          if (!started) sendWhileWaiting(sid);
-          const items = queue.list(sid);
-          return json(res, 200, { items, queued: items.some(q => q.id === item.id) ? item.id : null, started });
+          return json(res, 200, await queueMessage(sid, b));
         }
         if (seg[4] === 'edit') {
           if (typeof b.text !== 'string' || !b.text.trim()) return json(res, 400, { error: 'text required' });
@@ -981,7 +1001,11 @@ function createRouter(ctx) {
       let termId;
       try {
         termId = terms.start({ command: spec.command, env: spec.env, cwd, cols: body.cols, rows: body.rows, sessionId: isAgent ? body.sessionId : null, kind: body.kind,
-          onExit: () => { if (spec.cleanup) spec.cleanup(); if (spec.authChange && provider.onAuthChanged) provider.onAuthChanged(); } });
+          onExit: () => {
+            if (spec.cleanup) spec.cleanup(); if (spec.authChange && provider.onAuthChanged) provider.onAuthChanged();
+            // Messages queued while the session was open here go out now that it is free.
+            if (isAgent && body.sessionId && !activeBySession.has(body.sessionId)) queue.drain(body.sessionId).catch(() => {});
+          } });
       } catch (e) { if (spec.cleanup) spec.cleanup(); return json(res, 500, { error: e.message }); }
       return json(res, 200, { cwd: body.cwd, termId, args: spec.displayArgs });
     }

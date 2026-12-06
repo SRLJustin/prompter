@@ -136,7 +136,7 @@ module.exports = {
         try { command = bin.commandFor(built.args); } catch (e) { removeTempFiles(built.tempFiles); throw e; }
         // The CLI stops background agents, workflows and commands ten minutes after a reply once its
         // input has ended (a turn without live input, or one whose pipe was closed). A chat's turn waits for them.
-        return { command, env: cleanEnv({ CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: '0', ...built.env }), cwd: opts.cwd || os.homedir(), input: opts.text, ...(live ? { liveInput: { line: liveInputLine } } : {}), displayArgs: shortArgs(built.args), cleanup: () => removeTempFiles(built.tempFiles) };
+        return { command, env: cleanEnv({ CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: '0', ...built.env }), cwd: opts.cwd || os.homedir(), input: opts.text, ...(live ? { liveInput: { line: liveInputLine, suggest: !!built.suggest } } : {}), displayArgs: shortArgs(built.args), cleanup: () => removeTempFiles(built.tempFiles) };
       },
       createTurnParser,
       liveInputLine,
