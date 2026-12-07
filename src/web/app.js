@@ -3561,6 +3561,7 @@ function renderSettings() {
       <div class="sgrid" style="margin-bottom:10px"><label>Built-in tools</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="mcpServer" ${S.prefs?.mcpServer !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Give sessions Prompter's tools: browser pane, terminal pane and notifications<br><span class="note">Added to every chat turn and Terminal view as the MCP server "prompter", next to your own MCP servers. Applies to turns started after the change.</span></span></label></div>
       <div class="sgrid" style="margin-bottom:10px"><label>Other providers' agents</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="agentDelegation" ${S.prefs?.agentDelegation !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Let sessions hand work to agents of the other providers that are on<br><span class="note">When you ask for it ("have Codex review this") or another model suits a task better, a session can start an agent of another provider (agent_run tool). It works in the same folder, never with full access, shows up as its own session, and uses that provider's quota or credit. Needs Built-in tools.</span></span></label></div>
       <div class="sgrid" style="margin-bottom:10px"><label>Window control</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="agentWindowControl" ${S.prefs?.agentWindowControl === true ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Let session agents control the Prompter window<br><span class="note">Lets sessions click, type, press keys, navigate and reload in this window (app_* tools), never inside a terminal. Off: only MCP clients you connect with the command below can. Every action shows a notice.</span></span></label></div>
+      <div class="sgrid" style="margin-bottom:10px"><label>Keep awake</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="keepAwake" ${S.prefs?.keepAwake !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Keep the computer from sleeping while Prompter works<br><span class="note">While a reply runs or a wake-up waits (a build, a CI run). The display can still sleep, and it does not count as activity, so other apps (chat apps, for example) still show you as away.</span></span></label></div>
       <div class="sgrid" style="margin-bottom:10px"><label>MCP command</label><div id="mcpInfo" class="note">Loading...</div></div>
       ${window.Resize ? Resize.settingsRow() : ''}
       <div class="acctrow"><div class="note">Prompter's own state (pins, archive, model checks, usage) is in ${esc(APP ? tilde(APP.paths.state) : 'state.json')}. Run options live in this window.</div></div></section>
@@ -3649,6 +3650,11 @@ $('#setModal').addEventListener('change', async e => {
   }
   if (e.target.id === 'agentDelegation') {
     try { S.prefs = await postJSON('/api/prefs', { agentDelegation: e.target.checked }); toast(S.prefs.agentDelegation ? 'Sessions can hand work to other providers' : 'Sessions keep to their own provider'); }
+    catch (err) { toast(err.message); }
+    return;
+  }
+  if (e.target.id === 'keepAwake') {
+    try { S.prefs = await postJSON('/api/prefs', { keepAwake: e.target.checked }); toast(S.prefs.keepAwake ? 'The computer stays awake while Prompter works' : 'The computer may sleep while Prompter works'); }
     catch (err) { toast(err.message); }
     return;
   }

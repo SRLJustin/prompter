@@ -721,6 +721,7 @@ function createRouter(ctx) {
       if (b.autoCompact != null) store.state.prefs.autoCompact = !!b.autoCompact;
       if (b.statsOtherHomes != null) { store.state.prefs.statsOtherHomes = !!b.statsOtherHomes; sweepOther(); }
       if (b.agentWindowControl != null) store.state.prefs.agentWindowControl = !!b.agentWindowControl;
+      if (b.keepAwake != null) store.state.prefs.keepAwake = !!b.keepAwake;
       if (b.unpinAfterHours != null) {
         const h = Number(b.unpinAfterHours);
         if (!(h >= 0 && h <= 24 * 365)) return json(res, 400, { error: 'hours must be 0 or more' });

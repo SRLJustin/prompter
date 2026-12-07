@@ -9,7 +9,7 @@
 // CLI; nothing here touches the CLI's credentials. Also hosts the in-app browser pane
 // (WebContentsViews), while terminals run in pseudo-terminals (node-pty).
 
-const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeImage, nativeTheme, protocol, safeStorage, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeImage, nativeTheme, powerSaveBlocker, protocol, safeStorage, session, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { createBrowserPane, isWebUrl, isLocalDevUrl } = require('./browserPane');
@@ -84,6 +84,38 @@ if (MCP_STDIO) {
   // The UI's origin: a secure, standard scheme so storage, notifications and the clipboard work.
   protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: false, corsEnabled: false, stream: true } }]);
   main();
+}
+
+/**
+ * Keep the computer from sleeping while Prompter works (prefs.keepAwake, on by default): a chat
+ * turn running or a wake-up waiting (core.busy). A sleeping machine stalls the agent mid-reply and
+ * the build a wake-up watches. 'prevent-app-suspension' keeps the system up but lets the display
+ * sleep, and it is not user activity: other apps (Discord and the like) still go idle.
+ */
+let awakeId = null;
+function keepAwake() {
+  const tick = () => {
+    let want = false;
+    try { want = !!core && core.prefs().keepAwake !== false && core.busy(); } catch {}
+    const held = awakeId != null && powerSaveBlocker.isStarted(awakeId);
+    if (want && !held) awakeId = powerSaveBlocker.start('prevent-app-suspension');
+    else if (!want && held) { powerSaveBlocker.stop(awakeId); awakeId = null; }
+  };
+  tick();
+  const t = setInterval(tick, 5000); t.unref();
+  app.on('will-quit', () => { clearInterval(t); if (awakeId != null && powerSaveBlocker.isStarted(awakeId)) powerSaveBlocker.stop(awakeId); });
+}
+
+/**
+ * For app_state: where the updater stands, so an agent sees at once whether a version is out, staged
+ * and waiting for a restart, or already installed (instead of watching the disk for it).
+ */
+function updateSummary() {
+  if (!updater) return null;
+  try {
+    const u = updater.state();
+    return { current: u.current, phase: u.phase, latest: (u.lastCheck && u.lastCheck.latest) || null, available: (u.available && u.available.version) || null, restartPending: u.phase === 'restart', autoInstall: u.autoInstall, lastCheck: u.lastCheck ? { at: u.lastCheck.at, ok: u.lastCheck.ok, message: u.lastCheck.message } : null, error: u.error || null };
+  } catch { return null; }
 }
 
 /** Show the main window: restore, unhide and focus it, or make a new one if it was closed. */
@@ -262,7 +294,7 @@ async function startCore() {
   const bridge = createMcpBridge({ getPane: () => pane });
   control = createAppControl({
     getWindow: () => win, getPane: () => pane, log: mainLog,
-    info: () => ({ name: app.getName(), version: app.getVersion(), electron: process.versions.electron, platform: process.platform, arch: process.arch, packaged: app.isPackaged, dataDir: app.getPath('userData') }),
+    info: () => ({ name: app.getName(), version: app.getVersion(), electron: process.versions.electron, platform: process.platform, arch: process.arch, packaged: app.isPackaged, dataDir: app.getPath('userData'), update: updateSummary(), keepAwake: awakeId != null && powerSaveBlocker.isStarted(awakeId) }),
   });
   return start({
     dataDir: app.getPath('userData'),
@@ -634,6 +666,7 @@ function main() {
     lockDownSession();
     await migrateLegacyStorage(state);
     updater = createUpdater({ app, dialog, shell, safeStorage, dataDir: app.getPath('userData'), send, getWindow: () => win, smoke: SMOKE });
+    keepAwake();
     registerIpc();
     registerApiIpc();
     Menu.setApplicationMenu(buildMenu({

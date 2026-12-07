@@ -110,6 +110,10 @@ async function start(o = {}) {
     mcpSocket: socket ? socket.path : null,
     mcpStatus: () => ({ ...mcpStatus }),
     prefs: () => store.state.prefs, // read-only view for the desktop shell (window background colour)
+    // Work in progress, for the desktop shell's keep-awake (prefs.keepAwake): a chat turn running
+    // (terminal tabs do not count: an idle shell would keep the machine up forever) or a wake-up
+    // waiting (a build or CI run it watches would stall while the machine sleeps).
+    busy: () => [...activeBySession.values()].some(v => !String(v).startsWith('term:')) || !!(route && route.wakes && route.wakes.size() > 0),
     async close() {
       runs.detachAll(); terms.killAll(); mcp.close(); // chat turns keep running; recovered next start
       if (route.wakes) route.wakes.close();           // wake-ups stay on disk and are set again next start

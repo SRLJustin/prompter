@@ -129,7 +129,7 @@ function createAppTools({ hooks, prefs = () => ({}), ui = null }) {
   return [
     {
       name: 'app_state',
-      description: "Prompter's own UI state: version, mode (prompting or git), view (chat or terminal), the open session, the selected Git repository, open panes and dialogs, the CLI sign-in state, and recent console errors from the UI. Start here when checking or fixing the app.",
+      description: "Prompter's own UI state: version, mode (prompting or git), view (chat or terminal), the open session, the selected Git repository, open panes and dialogs, the CLI sign-in state, the updater (latest version, a staged update waiting for a restart, the last check), whether keep-awake is holding the machine up, and recent console errors from the UI. Start here when checking or fixing the app, and to see whether an update is out or already installed.",
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       annotations: { title: 'Prompter state', readOnlyHint: true },
       async run() { return json(await app()('state', {})); },

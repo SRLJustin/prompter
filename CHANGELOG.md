@@ -4,6 +4,11 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Added
+
+- **Keep awake while Prompter works** (Settings, on by default). While a reply runs or a wake-up waits for a build, the computer does not go to sleep, so the agent is not frozen mid-reply and the run it watches is not missed. The display can still sleep, and it does not count as activity: Discord and other apps still show you as away.
+- `app_state` (the built-in tool for checking the app) now says where the updater stands: the latest version, whether one is staged and waiting for a restart, and the last check. It also says whether keep-awake is holding the machine up.
+
 ## [0.1.17]
 
 ### Fixed

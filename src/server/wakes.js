@@ -179,7 +179,7 @@ function createWakes({ file = null, deliver, changed = () => {}, resolveSession 
     live.clear();
   }
 
-  return { addTimer, addCommand, cancel, list, count, next, restore, close };
+  return { addTimer, addCommand, cancel, list, count, next, size: () => items.size, restore, close };
 }
 
 module.exports = { createWakes, wakeMessage, shellCommand, HEADER, MAX_PER_SESSION };
