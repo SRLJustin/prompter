@@ -1334,7 +1334,7 @@ function makeTool(b) {
 function makeSteps(live) {
   const g = document.createElement('div');
   g.className = 'steps' + (live ? ' open live' : '');
-  g.innerHTML = `<div class="shead">${icon('chev', 'i chev')}<span class="stitle"></span><span class="sp"></span><span class="spend"></span></div><div class="sbody"></div>`;
+  g.innerHTML = `<div class="shead">${icon('chev', 'i chev')}<span class="stitle"></span><span class="slast"></span><span class="spend"></span></div><div class="sbody"></div>`;
   g.querySelector('.shead').onclick = () => g.classList.toggle('open');
   return g;
 }
@@ -1369,6 +1369,14 @@ function updateSteps(g) {
   for (const t of tools) { const v = t.querySelector('.verb')?.textContent || 'Step'; counts.set(v, (counts.get(v) || 0) + 1); }
   g.querySelector('.stitle').textContent = `${tools.length} steps ${GL.dot} ` + [...counts].map(([v, n]) => n > 1 ? `${v} ${GL.times}${n}` : v).join(', ');
   g.classList.toggle('err', tools.some(t => t.classList.contains('err')));
+  // Folded, the group still says what it is at: the step that runs (with the last line it printed),
+  // else the last one.
+  const cur = tools.find(t => t.querySelector('.pending')) || tools[tools.length - 1], sl = g.querySelector('.slast');
+  if (sl && cur) {
+    const live = cur.querySelector(':scope > .head .sv.liveline')?.textContent || '';
+    const txt = [cur.querySelector('.arg')?.textContent || '', live].filter(Boolean).join(` ${GL.right} `);
+    if (sl.textContent !== txt) { sl.textContent = txt; sl.title = txt; }
+  }
   g.querySelector('.spend').innerHTML = tools.some(t => t.querySelector('.pending')) ? spinHtml() : '';
 }
 function settleSteps(c) { c.querySelectorAll('.steps.live').forEach(g => { g.classList.remove('live', 'open'); updateSteps(g); }); }
@@ -1613,11 +1621,36 @@ function showDetail(el, d) {
   const a = d.agent;
   if (a && sv) sv.textContent = [a.model && exactModel(a.model), a.tools != null && `${a.tools} tool use${a.tools === 1 ? '' : 's'}`, a.tokens != null && `${fmtK(a.tokens)} tokens`, a.durationMs != null && `${Math.round(a.durationMs / 1000)}s`].filter(Boolean).join(` ${GL.dot} `);
 }
+// What a shell command has printed so far, while it runs (the server follows the CLI's output
+// file: src/server/taskOutput.js). It shows under the command, and its last line on the step's
+// own line, so it can be followed with the step (or its group) folded. The result replaces it; a
+// command in the background keeps it coming after its result (that only says it was started).
+function showLiveOutput(ev) {
+  const el = S.toolEls.get(ev.tool); if (!el) return;
+  const bg = el.dataset.bg === '1';
+  if (!bg && el.dataset.done) return; // ended: its result is in (a replayed step has no spinner, so that says nothing)
+  const pre = el.querySelector('.body > .term'); if (!pre) return;
+  let out = pre.querySelector(':scope > .out.live');
+  if (!out) { out = document.createElement('span'); out.className = 'out live'; pre.appendChild(out); }
+  const stick = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 30;
+  out.textContent = (ev.cut ? `${GL.hdots}\n` : '') + ev.text;
+  if (bg && !out.previousElementSibling?.classList.contains('livelbl')) out.insertAdjacentHTML('beforebegin', '<span class="livelbl">Output so far</span>');
+  if (stick) pre.scrollTop = pre.scrollHeight;
+  const sv = el.querySelector(':scope > .head .sv');
+  if (sv && !bg) {
+    const last = String(ev.text).split('\n').map(l => l.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').trim()).filter(Boolean).pop() || '';
+    sv.classList.add('liveline'); sv.textContent = last; sv.title = last;
+  }
+  const g = el.closest('.steps'); if (g) updateSteps(g);
+}
 function applyResult(b, rec) {
   const el = S.toolEls.get(b.tool_use_id); if (!el) return;
-  el.querySelector('.pending')?.remove();
+  el.querySelector('.pending')?.remove(); el.dataset.done = '1';
   if (b.is_error) el.classList.add('err');
   const name = el.dataset.name;
+  // A running command's output so far (showLiveOutput) gives way to its result.
+  if (rec?.detail?.backgroundTaskId) el.dataset.bg = '1';
+  else { el.querySelector('.body > .term > .out.live')?.remove(); const sv = el.querySelector(':scope > .head .sv.liveline'); if (sv) { sv.classList.remove('liveline'); sv.textContent = ''; sv.title = ''; } }
   if (rec?.detail && !b.is_error) showDetail(el, rec.detail);
   if (!b.is_error) showToolMedia(el, b.content);
   if (name === 'Write' && !b.is_error) { const fp = TOOL.get(el)?.input?.file_path; if (fp && new RegExp(`\\.(${MEDIA_EXT})$`, 'i').test(fp)) showLocalMedia(el.closest('.steps') || el, fp); }
@@ -1641,7 +1674,12 @@ function applyResult(b, rec) {
     const g = el.closest('.steps'); if (g) updateSteps(g);
     return;
   }
-  if (name === 'Bash') { const pre = body.querySelector('.term'); pre.insertAdjacentHTML('beforeend', `<span class="out">${esc(txt || '(no output)')}</span>`); if (b.is_error) pre.classList.add('err'); }
+  if (name === 'Bash') {
+    const pre = body.querySelector('.term'), out = Object.assign(document.createElement('span'), { className: 'out', textContent: txt || '(no output)' });
+    const live = pre.querySelector(':scope > .livelbl, :scope > .out.live'); // a background command's output so far stays after its result
+    if (live) live.before(out); else pre.appendChild(out);
+    if (b.is_error) pre.classList.add('err');
+  }
   else body.insertAdjacentHTML('beforeend', `<pre class="term ${b.is_error ? 'err' : ''}">${esc(txt)}</pre>`);
   if (b.is_error) el.classList.add('open');
   const g = el.closest('.steps'); if (g) updateSteps(g);
@@ -4062,6 +4100,7 @@ function attachRun(runId, fromHistory) {
       case 'delta': endWaiting(); if (S.suggest) setSuggestion(null); onDelta(ev); return;
       case 'suggestion': if (S.current) setSuggestion(ev.text); return;
       case 'task': onTask(ev); return;
+      case 'tooloutput': showLiveOutput(ev); return;
       case 'bgtasks': S.bgCount = ev.count; if (!S.replaying && S.afterResult && !S.waiting && ev.count > 0) showWaiting(); return;
       case 'pushing': S.pushing.push({ text: ev.text, now: ev.now }); if (!S.replaying) renderQueue(); return;
       case 'sub': addSubagentMessage(ev); return;

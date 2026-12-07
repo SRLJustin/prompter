@@ -12,6 +12,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn, spawnSync } = require('child_process');
 const { stopProcess } = require('./proc');
+const { createTaskTails } = require('./taskOutput');
 
 const RUN_ID_RE = /^[0-9a-f-]{36}$/;
 const POLL_MS = 80;
@@ -60,7 +61,7 @@ function killPid(pid, signal) {
 /**
  * @param {{ store: object, activeBySession: Map<string,string>, dataDir?: string, providerFor?: (id: string) => object }} deps
  */
-function createRuns({ store, activeBySession, dataDir = null, providerFor = null, autoAllowMs = 0, bgGraceMs = 15000, eofExitMs = 5000, suggestWaitMs = 4000 }) {
+function createRuns({ store, activeBySession, dataDir = null, providerFor = null, autoAllowMs = 0, bgGraceMs = 15000, eofExitMs = 5000, suggestWaitMs = 4000, taskOutputFile = null, taskPollMs = 700 }) {
   const runs = new Map();
   let lastCommands = [];
   // Called when a turn ends, before 'end' goes out: (info) -> Promise<{ runId, text } | null>.
@@ -86,6 +87,10 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
     // The caller's object is left as it is.
     if (ev.type !== 'delta') { run.lastAt = (ev.ts && Date.parse(ev.ts)) || (run.replaying ? run.lastAt || run.startedAt : Date.now()); ev = { ...ev, at: run.lastAt }; }
     run.events.push(ev);
+    send(run, ev);
+  }
+  // To the run's windows only: what is not kept with the run's events (a running command's output so far).
+  function send(run, ev) {
     const data = `data: ${JSON.stringify(ev)}\n\n`;
     for (const res of run.clients) res.write(data);
   }
@@ -94,6 +99,19 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
     const m = { runId: run.id, sessionId: run.sessionId, cwd: run.cwd, provider: run.provider, pid: run.pid, startedAt: run.startedAt, stopped: !!run.stopped, interrupted: !!run.interrupted, ...(run.live && run.live.holder && !run.live.closed ? { holder: run.live.holder } : {}) };
     try { fs.writeFileSync(files(run.id).meta + '.tmp', JSON.stringify(m)); fs.renameSync(files(run.id).meta + '.tmp', files(run.id).meta); } catch {}
   }
+
+  // What the run's shell commands print while they run (./taskOutput.js): from the provider's
+  // taskOutputFile(sessionId, taskId), for providers whose CLI writes it to a file.
+  const tails = createTaskTails({
+    pollMs: taskPollMs,
+    send,
+    locate(run, taskId) {
+      if (!run.sessionId) return null;
+      if (taskOutputFile) return taskOutputFile(run, taskId);
+      const p = providerFor && providerFor(run.provider);
+      try { return p && p.taskOutputFile ? p.taskOutputFile(run.sessionId, taskId) : null; } catch { return null; }
+    },
+  });
 
   function newRun(runId, o) {
     const run = { id: runId, proc: null, pid: o.pid || null, events: [], clients: new Set(), done: false, sessionId: o.sessionId || null, cwd: o.cwd, provider: o.provider, startedAt: o.startedAt || Date.now(), stopped: !!o.stopped, interrupted: !!o.interrupted, buf: '', stderr: '', parse: o.parse };
@@ -128,6 +146,7 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
         if (ev.type === 'result' && ev.modelUsage) noteModelLimits(ev.modelUsage);
         if (ev.type === 'result' && run.interrupted) ev.interrupted = true; // stopped on purpose, not a failure
         broadcast(run, ev);
+        tails.onEvent(run, ev);
         trackLive(run, ev);
         if (ev.type === 'result' && !run.replaying) {
           const evs = run.events.slice(run.replyFrom || 0);
@@ -375,6 +394,7 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
     run.finishing = true;
     denyAll(run, DENIED.end);
     if (run.timer) { clearInterval(run.timer); run.timer = null; }
+    tails.forget(run);
     if (run.cleanup) { try { run.cleanup(); } catch {} run.cleanup = null; }
     if (run.live) { clearTimeout(run.live.timer); clearTimeout(run.live.exitTimer); }
     if (run.live && run.live.holder && !run.live.closed) { run.live.closed = true; try { run.live.stdin.destroy(); } catch {} killPid(run.live.holder, 'SIGKILL'); }
@@ -526,6 +546,7 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
     for (const ev of run.events) res.write(`data: ${JSON.stringify(ev)}\n\n`);
     if (run.done) { res.end(); return true; }
+    for (const ev of tails.snapshot(run)) res.write(`data: ${JSON.stringify(ev)}\n\n`);
     res.write(`data: ${JSON.stringify({ type: 'replayed', startedAt: run.startedAt })}\n\n`);
     run.clients.add(res);
     req.on('close', () => run.clients.delete(res));

@@ -137,6 +137,7 @@
  * @property {(h:any) => string} [sessionFile]               Transcript path, for "show in folder".
  * @property {(opts:Object, extras?:{ mcpServers?:Object, permissionPromptTool?:string }) => Promise<TurnSpec>} buildTurn  extras.mcpServers: Prompter's built-in MCP server (capability `mcp`), see docs/MCP.md. extras.permissionPromptTool: the MCP tool that answers the CLI's permission prompts (capability `permissionPrompts`).
  * @property {() => (line:string) => ParsedLine} createTurnParser
+ * @property {(sessionId:string, taskId:string) => string|null} [taskOutputFile] where a running shell command of a turn writes its output, if the CLI does
  * @property {(o:{kind?:string, sessionId?:string, cwd?:string, opts:Object, mcpServers?:Object}) => Promise<{command:Command, env:Object, displayArgs:string[]|null, authChange?:boolean, cleanup?:() => void}>} [buildTerminal]
  * @property {(dir:string) => boolean} [trustFolder]
  * @property {(env:Object<string,string>) => Object<string,string>} [scrubShellEnv]  Drop variables that would confuse this CLI when typed in a plain shell.

@@ -25,6 +25,7 @@ async function liveInputSupported() {
 const { authStatus, AUTH_COMMANDS } = require('./auth');
 const { settingArgs, turnArgs, removeTempFiles, MODEL_RE } = require('./args');
 const { createTurnParser } = require('./stream');
+const { claudeTaskFile } = require('../../taskOutput');
 const { createModels } = require('./models');
 const { createPlan } = require('./plan');
 const limits = require('./limits');
@@ -142,6 +143,8 @@ module.exports = {
         return { command, env: cleanEnv({ CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: '0', ...built.env }), cwd: opts.cwd || os.homedir(), input: opts.text, ...(live ? { liveInput: { line: liveInputLine, mode: liveModeLine, suggest: !!built.suggest } } : {}), displayArgs: shortArgs(built.args), cleanup: () => removeTempFiles(built.tempFiles) };
       },
       createTurnParser,
+      // A running shell command's output so far (runs.js shows it in its step while it runs).
+      taskOutputFile: (sessionId, taskId) => claudeTaskFile(sessionId, taskId),
       liveInputLine,
       liveModeLine,
 

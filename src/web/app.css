@@ -191,7 +191,8 @@ body.collapsed .floatbtn { display: inline-grid; }
 .diff .dfile .add { color: var(--addFg); flex: none; } .diff .dfile .del { color: var(--delFg); flex: none; }
 .tool .stat .sv { display: inline-flex; gap: 6px; align-items: center; }
 /* An agent_run step: how many steps its agent took and what it does now, cut when long. */
-.tool .stat .sv.subnow { display: block; max-width: min(46vw, 440px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tool .stat .sv.liveline, .tool .stat .sv.subnow { display: block; max-width: min(46vw, 440px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tool .stat .sv.liveline { color: var(--muted); font: 11.5px var(--mono); }
 .tool .body > .term + .diff { border-top: 1px solid var(--border); }
 .tool.shows > .body > .term { max-height: 170px; }
 .tool .tnote { padding: 5px 12px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--border); }
@@ -535,6 +536,9 @@ button.ck:hover { background: var(--hover); }
 .shead .stitle { color: var(--goldText); font-weight: 500; }
 .steps.open .shead .chev { transform: rotate(90deg); }
 .steps.err .stitle { color: var(--err); }
+/* What a folded group is at: its running step (and the last line it printed), else its last one. */
+.shead .slast { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 12px var(--mono); color: var(--muted); }
+.steps.open:not(.live) .shead .slast { visibility: hidden; }
 .steps .sbody { display: none; padding: 0 8px 8px; border-top: 1px solid var(--border); }
 .steps.open .sbody { display: block; }
 .steps .sbody .tool { margin: 6px 0 0; border-color: transparent; background: transparent; }
@@ -660,6 +664,9 @@ body.home #composer .wrap { max-width: calc(900px + 2 * var(--gutter)); }
 /* tool output */
 .term .cmd { display: block; padding-bottom: 6px; margin-bottom: 6px; border-bottom: 1px dashed var(--border); }
 .term .out { color: var(--text2); }
+/* A command's output while it runs, and a background command's after its result. */
+.term .out.live { display: block; }
+.term .livelbl { display: block; margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--border); color: var(--muted); font: 11px var(--sans); }
 
 /* ================= thinking card ================= */
 .thinking { border: 1px solid var(--border); border-radius: var(--pr-radius); background: var(--inset); overflow: hidden; font-style: normal; }
