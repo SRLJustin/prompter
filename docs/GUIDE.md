@@ -65,6 +65,13 @@ an **Install** button there (see [Installing tools](#installing-tools)).
   (OpenAI, Google, xAI, Mistral, Groq, local models, Gemini CLI) show what
   their chats used over the last 7 days: the cost at API prices where it is
   priced, else the tokens. Click the footer for the details.
+  Some services show more with an admin key, which you can add under the
+  provider's **More settings** in Settings, Providers. It's optional and
+  stored like the API key (encrypted with your system keychain when there is
+  one). OpenAI: your organization's spend this month and its monthly limit in
+  percent. xAI: your team's prepaid balance. Mistral (Enterprise plans): your
+  spending limits in percent. OpenRouter: your account's credits. Google's API
+  has no balance for any kind of key.
 - **Lifetime usage**: spend at API prices, tokens, replies, turns and working
   time since you started using Prompter, per day, model and provider, and the
   plan percent used over all windows. Open it with the Stats button next to

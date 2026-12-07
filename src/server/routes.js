@@ -347,17 +347,19 @@ function createRouter(ctx) {
     const c = cfg ? cfg.get(p.id) : {};
     const fields = p.settingsFields || [];
     const settings = {};
-    for (const f of fields) if (f.type !== 'secret' && c[f.key] != null) settings[f.key] = c[f.key];
+    for (const f of fields) if (f.type !== 'secret' && f.type !== 'adminSecret' && c[f.key] != null) settings[f.key] = c[f.key];
     const envName = String(c.keyEnv || '').trim() || (fields.find(f => f.key === 'keyEnv') || {}).placeholder || '';
     return {
       ...providerInfo(p), enabled: providers.isEnabled ? providers.isEnabled(p.id) : true, isDefault: P().id === p.id,
       keyUrl: p.keyUrl || null, keyless: !!p.keyless, fields, settings,
       key: fields.some(f => f.type === 'secret') ? { stored: !!(cfg && cfg.keyStorage(p.id)), storage: cfg ? cfg.keyStorage(p.id) : null, env: /^[A-Za-z_][A-Za-z0-9_]*$/.test(envName) && process.env[envName] ? envName : null, keychain: !!(cfg && cfg.canEncrypt()) } : null,
+      // The optional admin / management key, for the account's balance or spend (never sent back).
+      adminKey: fields.some(f => f.type === 'adminSecret') ? { stored: !!(cfg && cfg.keyStorage(p.id, 'admin')), storage: cfg ? cfg.keyStorage(p.id, 'admin') : null } : null,
     };
   }
   // One settings value from the window, checked against the provider's field list.
   function checkSetting(p, key, v) {
-    const f = (p.settingsFields || []).find(x => x.key === key && x.type !== 'secret');
+    const f = (p.settingsFields || []).find(x => x.key === key && x.type !== 'secret' && x.type !== 'adminSecret');
     if (!f) throw new Error(`unknown setting ${String(key).slice(0, 40)}`);
     if (v == null || v === '') return null;
     if (f.type === 'list') {
@@ -511,6 +513,10 @@ function createRouter(ctx) {
         if ('apiKey' in b) {
           if (!(target.settingsFields || []).some(f => f.type === 'secret')) throw new Error(`${target.displayName} signs in through its own CLI; it takes no API key here`);
           cfg.setKey(target.id, b.apiKey == null ? null : String(b.apiKey));
+        }
+        if ('adminKey' in b) {
+          if (!(target.settingsFields || []).some(f => f.type === 'adminSecret')) throw new Error(`${target.displayName} takes no admin key`);
+          cfg.setKey(target.id, b.adminKey == null ? null : String(b.adminKey), 'admin');
         }
         if (Object.keys(patch).length) cfg.set(target.id, patch);
         if (b.default === true) {
@@ -796,10 +802,10 @@ function createRouter(ctx) {
         // the API-priced cost where it is priced, else the tokens.
         if (!(cur && cur.limits.some(w => w.percent != null)) && typeof stats.recent === 'function') {
           const r = stats.recent(pr.id, 7);
-          if (r.replies > 0) cur = { limits: [...(cur ? cur.limits : []), { label: 'Last 7 days', spent: true, amount: Math.round(r.usd * 100) / 100, currency: 'USD', tokens: r.tokens, replies: r.replies }], at: (cur && cur.at) || Date.now() };
+          if (r.replies > 0) cur = { limits: [...(cur ? cur.limits : []), { label: 'Last 7 days', spent: true, period: '7d', amount: Math.round(r.usd * 100) / 100, currency: 'USD', tokens: r.tokens, replies: r.replies }], at: (cur && cur.at) || Date.now() };
         }
         if (cur && cur.limits.length) {
-          const limits = cur.limits.map(w => ({ label: w.label, short: w.short, percent: w.percent, resetsAt: w.resetsAt, active: w.active, amount: w.amount, currency: w.currency, ...(w.spent ? { spent: true, tokens: w.tokens, replies: w.replies } : {}) }));
+          const limits = cur.limits.map(w => ({ label: w.label, short: w.short, percent: w.percent, resetsAt: w.resetsAt, active: w.active, amount: w.amount, currency: w.currency, ...(w.spent ? { spent: true, period: w.period || '7d', ...(w.account ? { account: true } : {}), ...(w.tokens != null ? { tokens: w.tokens, replies: w.replies } : {}) } : {}) }));
           if (JSON.stringify(st.usage[pr.id] && st.usage[pr.id].limits) !== JSON.stringify(limits)) dirty = true;
           st.usage[pr.id] = { limits, at: cur.at };
           stats.percent(pr.id, limits);

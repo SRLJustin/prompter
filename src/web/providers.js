@@ -88,6 +88,12 @@
     if (f.type === 'secret') {
       return `<label>${esc(f.label)}</label><div><div class="pkey"><input class="fi mono" type="password" data-pkey="${esc(p.id)}" placeholder="${esc(p.key?.stored ? 'Saved. Paste a new key to replace it' : f.placeholder || '')}" autocomplete="off" spellcheck="false" aria-label="${esc(p.displayName)} API key"><button class="pill" data-pkeysave="${esc(p.id)}">Save key</button>${p.key?.stored ? `<button class="pill" data-pkeydel="${esc(p.id)}">Remove</button>` : ''}</div><div class="note">${esc(keyNote(p))}${p.keyUrl ? ` Get one at <a href="${esc(p.keyUrl)}" target="_blank" rel="noopener">${esc(p.keyUrl.replace(/^https?:\/\//, ''))}</a>.` : ''}</div></div>`;
     }
+    if (f.type === 'adminSecret') {
+      // Optional: only for reading the account's balance or spend (see the provider's help text).
+      const a = p.adminKey || {};
+      const where = a.stored ? (a.storage === 'keychain' ? 'Saved, encrypted with your system keychain.' : "Saved in Prompter's data folder, in a file only your user can read.") : 'Optional.';
+      return `<label>${esc(f.label)}</label><div><div class="pkey"><input class="fi mono" type="password" data-padmin="${esc(p.id)}" placeholder="${esc(a.stored ? 'Saved. Paste a new key to replace it' : f.placeholder || '')}" autocomplete="off" spellcheck="false" aria-label="${esc(p.displayName)} ${esc(f.label)}"><button class="pill" data-padminsave="${esc(p.id)}">Save</button>${a.stored ? `<button class="pill" data-padmindel="${esc(p.id)}">Remove</button>` : ''}</div><div class="note">${esc(where)} ${esc(f.help || '')}${f.url ? ` Create one at <a href="${esc(f.url)}" target="_blank" rel="noopener">${esc(f.url.replace(/^https?:\/\//, ''))}</a>.` : ''}</div></div>`;
+    }
     if (f.type === 'list') return `<label>${esc(f.label)}</label><div><textarea class="fi mono" rows="2" data-pf="${esc(f.key)}" placeholder="${esc(f.placeholder || '')}" spellcheck="false">${esc((Array.isArray(v) ? v : []).join('\n'))}</textarea>${help}</div>`;
     if (f.type === 'model') {
       const opts = PS.models[p.id] || [];
@@ -212,11 +218,23 @@
       if (await post(id, p.enabled ? { apiKey: key } : { apiKey: key, enabled: true }, p.enabled ? 'Key saved' : `Key saved. ${p.displayName} is on`)) { delete PS.status[id]; redraw(id); check(id, true); }
       return;
     }
-    if (e.target.closest('[data-pkeydel]')) { if (await post(id, { apiKey: null }, 'Key removed')) { delete PS.status[id]; redraw(id); check(id, true); } }
+    if (e.target.closest('[data-pkeydel]')) { if (await post(id, { apiKey: null }, 'Key removed')) { delete PS.status[id]; redraw(id); check(id, true); } return; }
+    // The admin key: the sidebar's figures for this provider are read again with it.
+    if (e.target.closest('[data-padminsave]')) {
+      const inp = card.querySelector('[data-padmin]'), key = inp.value.trim();
+      if (!key) { inp.focus(); return; }
+      if (await post(id, { adminKey: key }, 'Admin key saved')) { redraw(id); if (window.loadUsage) loadUsage(true); }
+      return;
+    }
+    if (e.target.closest('[data-padmindel]')) { if (await post(id, { adminKey: null }, 'Admin key removed')) { redraw(id); if (window.loadUsage) loadUsage(true); } }
   });
   // <details> does not bubble its toggle: remember which cards have "More settings" open across redraws.
   document.addEventListener('toggle', e => { const d = e.target; if (!d.matches?.('#provSection [data-pmore]')) return; const id = d.closest('.prov')?.dataset.prov; if (id) PS.more[d.open ? 'add' : 'delete'](id); }, true);
-  document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches?.('#provSection [data-pkey]')) { e.preventDefault(); e.target.closest('.prov').querySelector('[data-pkeysave]').click(); } });
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Enter') return;
+    if (e.target.matches?.('#provSection [data-pkey]')) { e.preventDefault(); e.target.closest('.prov').querySelector('[data-pkeysave]').click(); }
+    else if (e.target.matches?.('#provSection [data-padmin]')) { e.preventDefault(); e.target.closest('.prov').querySelector('[data-padminsave]').click(); }
+  });
   document.addEventListener('change', async e => {
     // Another way to install: show its command before anything runs.
     const im = e.target.closest('#provSection [data-installm]');

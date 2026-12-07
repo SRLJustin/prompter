@@ -708,7 +708,11 @@ const isBalance = w => w.percent == null && w.amount != null && !w.spent;
 // What a provider without plan windows used lately (the server's `spent` entry): its cost when it
 // is priced, else its tokens.
 const isSpent = w => !!w.spent;
-const spentText = w => (w.amount > 0 ? balanceText(w) : `${fmtK(Math.round(w.tokens || 0))} tok`);
+const spentText = w => (w.amount > 0 || w.account ? balanceText(w) : `${fmtK(Math.round(w.tokens || 0))} tok`);
+// The period of a spend entry: what the service says for its whole account this month, or what
+// Prompter counted over the last 7 days.
+const spentPer = w => (w.period === 'month' ? 'mo' : '7d');
+const spentWhat = w => (w.period === 'month' ? `Spent this month${w.account ? ' (whole account)' : ''}` : 'Used, last 7 days');
 const balanceText = w => (w.currency === 'USD' ? (w.amount < 0 ? '-$' : '$') + Math.abs(w.amount).toFixed(2) : `${Number(w.amount).toFixed(2)} ${w.currency || ''}`.trim());
 // How far through its window a limit is (0..1), for the pace tick on its bar: the window's own
 // start when the server knows it, else the usual length of a weekly or five-hour window.
@@ -759,12 +763,13 @@ name: k ? shortLabel(w).replace(head, '').replace(new RegExp(`^\\s*${GL.dot}\\s*
       const title = ws.map(x => `${u.name}, ${x.w.label}: ${x.pct}% used`).join('\n') + (g.at ? `\n${until(g.at)} (${new Date(end).toLocaleString([], { weekday: 'long', hour: '2-digit', minute: '2-digit' })})${gone != null ? `, ${Math.round(gone * 100)}% of the time gone` : ''}` : '');
       html += `<span class="lgrp" title="${esc(title)}"><span class="lrow"><span class="lfigs">${figs}</span>${g.at ? `<span class="lr">${end > Date.now() ? esc(leftShort(end - Date.now())) : 'now'}</span>` : ''}</span></span>`;
     }
-    const bal = u.limits.filter(isBalance), sp = u.limits.find(isSpent);
-    if (bal.length || sp) {
+    const bal = u.limits.filter(isBalance), sps = u.limits.filter(isSpent);
+    if (bal.length || sps.length) {
       // Named like its plan lines: the assistant's name ("Codex"), else the provider's.
       const pv = APP?.providers.find(x => x.id === u.id), who = (pv && pv.cliName && pv.assistantName) || u.name;
-      const left = [bal.length ? `${u.name}: ${bal.map(w => `${balanceText(w)}${w.label && w.label !== w.currency ? ' ' + w.label.toLowerCase() : ''}`).join(', ')} left` : '', sp ? `${bal.length ? '' : u.name + ': '}${spentText(sp)} used in the last 7 days (${sp.replies} repl${sp.replies === 1 ? 'y' : 'ies'}${sp.amount > 0 ? ', API prices' : ''})` : ''].filter(Boolean).join('\n');
-      const figs = [...bal.map(balanceText), ...(sp ? [`${spentText(sp)}/7d`] : [])];
+      const left = [bal.length ? `${u.name}: ${bal.map(w => `${balanceText(w)}${w.label && w.label !== w.currency ? ' ' + w.label.toLowerCase() : ''}`).join(', ')} left` : '',
+        ...sps.map(sp => sp.period === 'month' ? `${u.name}: ${spentText(sp)} spent this month${sp.account ? ', whole account' : ''}` : `${u.name}: ${spentText(sp)} used in the last 7 days (${sp.replies} repl${sp.replies === 1 ? 'y' : 'ies'}${sp.amount > 0 ? ', API prices' : ''})`)].filter(Boolean).join('\n');
+      const figs = [...bal.map(balanceText), ...sps.map(sp => `${spentText(sp)}/${spentPer(sp)}`)];
       bals.push(`<span class="lbal" title="${esc(left)}"><span class="ln">${esc(who)}</span><span class="lp">${esc(figs.join(` ${GL.dot} `))}</span></span>`);
     }
   }
@@ -782,7 +787,7 @@ function renderLimitsPop() {
   if (!list.length) html += `<div class="lh"><span>Usage</span><span></span></div><div class="note">Appears after your next reply.</div>`;
   for (const u of list) {
     html += `<div class="lh"><span>${esc(u.name)}</span><span>${u.at ? 'updated ' + ago(u.at) + (ago(u.at) === 'now' ? '' : ' ago') : ''}</span></div>`;
-    for (const w of u.limits) html += isSpent(w) ? `<div class="lim" title="What its chats used, counted from their transcripts${w.amount > 0 ? ', at API prices' : ''}"><span class="ln">Used, last 7 days</span><span class="lp">${esc(spentText(w))}${w.amount > 0 && w.tokens ? ` ${GL.dot} ${esc(fmtK(Math.round(w.tokens)))} tok` : ''}</span></div>`
+    for (const w of u.limits) html += isSpent(w) ? `<div class="lim" title="${w.account ? 'As the service reports it, for everything the account used' : `What its chats used, counted from their transcripts${w.amount > 0 ? ', at API prices' : ''}`}"><span class="ln">${esc(spentWhat(w))}</span><span class="lp">${esc(spentText(w))}${w.amount > 0 && w.tokens ? ` ${GL.dot} ${esc(fmtK(Math.round(w.tokens)))} tok` : ''}</span></div>`
       : isBalance(w) ? `<div class="lim"><span class="ln">${esc(w.label || 'Balance')} left</span><span class="lp">${esc(balanceText(w))}</span></div>` : limitRow(w, u.plan ? (w.usdPerPercent ? `${GL.approx}${money(w.usdPerPercent)} of API-priced use per 1%` : 'Calibrating: needs a few percent of use in this window') : '');
     if (u.plan) html += `<div class="lcal">${u.limits.map(w => `<div><span>${esc(w.label)}</span><span>${w.usdPerPercent ? `${GL.approx}${money(w.usdPerPercent)} per 1%` : 'calibrating'}</span></div>`).join('')}</div>`;
   }

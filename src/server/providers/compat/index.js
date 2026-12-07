@@ -49,6 +49,93 @@ const BALANCES = {
   novita: { urls: b => [originOf(b) + '/openapi/v1/billing/balance/detail'], read: j => [{ label: 'Balance', amount: num(j.availableBalance) == null ? null : num(j.availableBalance) / 10000, currency: 'USD' }] },
 };
 const BALANCE_HOSTS = [[/(^|\.)deepseek\.com$/, 'deepseek'], [/(^|\.)openrouter\.ai$/, 'openrouter'], [/(^|\.)venice\.ai$/, 'venice'], [/^api\.moonshot\.(ai|cn)$/, 'moonshot'], [/^api\.siliconflow\.(com|cn)$/, 'siliconflow'], [/^api\.novita\.ai$/, 'novita']];
+// What an admin or management key reads that an ordinary API key can't: the account's balance,
+// spend and spending limits. Optional, per preset (`admin`), from Settings > Providers; stored
+// like the API key (config.js, slot 'admin'). Each reader gets the admin key, the ordinary key
+// (or null) and the base URL, and returns limits: plan-like windows ({ label, percent, resetsAt })
+// for a spending limit, balances ({ label, amount, currency }), and spend ({ spent: true, period }).
+// Checked against each service's API reference (December 2026); where the reference leaves the
+// unit or sign open, the reading here is noted.
+const DAY = 86400e3;
+const monthStart = (t = Date.now()) => { const d = new Date(t); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1); };
+const nextMonth = (t = Date.now()) => { const d = new Date(t); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1); };
+/** A spending limit as a window: what is used of it, in percent. */
+const limitWindow = (key, label, used, amount, resetsAt, startedAt) => ({ key, group: 'other', label, short: label.toLowerCase(), percent: Math.max(0, (used / amount) * 100), resetsAt: resetsAt || null, startedAt: startedAt || null, scopeModel: null, scopeMatch: null, active: false, severity: null });
+const PERIOD = { minute: 'Per-minute', hour: 'Hourly', day: 'Daily', week: 'Weekly', month: 'Monthly', year: 'Yearly' };
+const ADMIN = {
+  // OpenAI: no balance in any API; the organization's costs (whole dollars as numbers, per UTC day)
+  // and its monthly spend limit (cents), when one is set.
+  openai: {
+    label: 'Admin key', placeholder: 'sk-admin-...', url: 'https://platform.openai.com/settings/organization/admin-keys',
+    help: 'For the organization\'s spend this month and its monthly limit in the sidebar (OpenAI shows no balance through its API). An admin key can manage your organization: it is used here only to read costs.',
+    async read(admin, _key, base) {
+      const origin = originOf(base) || 'https://api.openai.com', from = monthStart();
+      let usd = 0, page = null;
+      for (let n = 0; n < 6; n++) {
+        const q = new URLSearchParams({ start_time: String(Math.floor(from / 1000)), bucket_width: '1d', limit: '31' });
+        if (page) q.set('page', page);
+        const j = await getJson({ url: `${origin}/v1/organization/costs?${q}`, apiKey: admin });
+        for (const b of Array.isArray(j.data) ? j.data : []) for (const r of Array.isArray(b.results) ? b.results : []) usd += num(r.amount && r.amount.value) || 0;
+        if (!j.has_more || !j.next_page) break;
+        page = j.next_page;
+      }
+      const out = [];
+      let lim = null; try { lim = await getJson({ url: `${origin}/v1/organization/spend_limit`, apiKey: admin }); } catch {} // none set: an error
+      const cap = lim && num(lim.threshold_amount) ? num(lim.threshold_amount) / 100 : null;
+      if (cap) out.push(limitWindow('openai:month', 'Monthly limit', usd, cap, nextMonth(), from));
+      out.push({ label: 'This month', spent: true, period: 'month', amount: Math.round(usd * 100) / 100, currency: 'USD', account: true });
+      return out;
+    },
+  },
+  // xAI: the team's prepaid balance, through the Management API. The team comes from the ordinary
+  // key (/v1/api-key), else from the management key itself. Amounts are cents as strings; a purchase
+  // counts negative, spend positive, so a negative total is credit left (read from the reference's
+  // sign rules and example).
+  xai: {
+    label: 'Management key', placeholder: 'Management API key', url: 'https://console.x.ai/team/default/management-keys',
+    help: 'For your team\'s prepaid balance in the sidebar. It needs read access to billing.',
+    async read(admin, key, base, mgmt = 'https://management-api.x.ai') {
+      let team = null;
+      if (key) { try { team = (await getJson({ url: `${originOf(base) || 'https://api.x.ai'}/v1/api-key`, apiKey: key })).team_id || null; } catch {} }
+      if (!team) { const v = await getJson({ url: `${mgmt}/auth/management-keys/validation`, apiKey: admin }); team = v.scope === 'SCOPE_TEAM' ? v.scopeId : v.teamId || null; }
+      if (!team || !/^[\w-]{1,80}$/.test(team)) return [];
+      const b = await getJson({ url: `${mgmt}/v1/billing/teams/${team}/prepaid/balance`, apiKey: admin });
+      const cents = num(b && b.total && b.total.val);
+      return cents == null ? [] : [{ label: 'Prepaid', amount: -cents / 100, currency: 'USD' }];
+    },
+  },
+  // Mistral (Enterprise plans): spending limits with what is used of them, in whole currency units.
+  // The reference names both x-api-key and Bearer for admin keys: x-api-key first.
+  mistral: {
+    label: 'Admin key', placeholder: 'Admin API key', url: 'https://admin.mistral.ai/',
+    help: 'For your spending limits in the sidebar. Admin keys come with Mistral\'s Enterprise plans.',
+    async read(admin, _key, base) {
+      const url = `${originOf(base) || 'https://api.mistral.ai'}/v1/admin/spending-limits?page_size=50`;
+      let j;
+      try { j = await getJson({ url, apiKey: null, extraHeaders: { 'x-api-key': admin } }); }
+      catch (e) { if (e.status !== 401 && e.status !== 403) throw e; j = await getJson({ url, apiKey: admin }); }
+      const out = [];
+      for (const l of Array.isArray(j.limits) ? j.limits : []) {
+        const amount = num(l.amount), used = num(l.used);
+        if (!amount || used == null) continue; // null: an exemption, no limit
+        const scope = l.scope && l.scope !== 'org' ? ` (${String(l.scope).replace(/_/g, ' ')})` : '';
+        out.push(limitWindow(`mistral:${l.id}`, `${PERIOD[l.period] || 'Spending'} limit${scope}`, used, amount, Date.parse(l.resets_at) || null, null));
+        out[out.length - 1].currency = String(l.currency || '');
+      }
+      return out.slice(0, 4);
+    },
+  },
+  // OpenRouter: the account's credits, which /credits gives a management key only.
+  openrouter: {
+    label: 'Management key', placeholder: 'Management API key', url: 'https://openrouter.ai/settings/management-keys',
+    help: 'For your account\'s credits in the sidebar (an ordinary key only sees its own limit). Management keys can\'t run models; this one is used only to read credits.',
+    async read(admin, _key, base) {
+      const j = await getJson({ url: `${base}/credits`, apiKey: admin, extraHeaders: { 'HTTP-Referer': 'https://github.com/roe69/prompter', 'X-Title': 'Prompter' } });
+      return BALANCES.openrouter.read(j || {}, `${base}/credits`);
+    },
+  },
+};
+
 /** The BALANCES entry for a preset (its `balance`) or, failing that, for the endpoint's host. */
 function balanceFor(def, base) {
   if (def.balance && BALANCES[def.balance]) return BALANCES[def.balance];
@@ -95,14 +182,14 @@ const PERMISSION_MODES = [
  */
 /** @type {Preset[]} */
 const PRESETS = [
-  { id: 'openai', name: 'OpenAI API', vendor: 'OpenAI', baseUrl: 'https://api.openai.com/v1', keyEnv: 'OPENAI_API_KEY', keyUrl: 'https://platform.openai.com/api-keys', models: ['gpt-5.1', 'gpt-5', 'gpt-5-mini', 'gpt-4.1', 'o4-mini'], effort: true, description: 'GPT models with an OpenAI API key, billed per token. For a ChatGPT plan use Codex CLI instead.' },
+  { id: 'openai', admin: 'openai', name: 'OpenAI API', vendor: 'OpenAI', baseUrl: 'https://api.openai.com/v1', keyEnv: 'OPENAI_API_KEY', keyUrl: 'https://platform.openai.com/api-keys', models: ['gpt-5.1', 'gpt-5', 'gpt-5-mini', 'gpt-4.1', 'o4-mini'], effort: true, description: 'GPT models with an OpenAI API key, billed per token. For a ChatGPT plan use Codex CLI instead.' },
   { id: 'deepseek', name: 'DeepSeek', vendor: 'DeepSeek', baseUrl: 'https://api.deepseek.com', keyEnv: 'DEEPSEEK_API_KEY', keyUrl: 'https://platform.deepseek.com/api_keys', models: ['deepseek-chat', 'deepseek-reasoner'], echoReasoning: true, balance: 'deepseek', prices: 'deepseek', description: 'DeepSeek models with a DeepSeek API key.' },
   { id: 'ollama', name: 'Ollama', vendor: 'Ollama', baseUrl: 'http://localhost:11434/v1', keyless: true, models: [], description: 'Models running on this computer (or another one) through Ollama. No key needed; pick a model that supports tools.' },
-  { id: 'openrouter', name: 'OpenRouter', vendor: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', keyEnv: 'OPENROUTER_API_KEY', keyUrl: 'https://openrouter.ai/keys', models: [], effort: true, balance: 'openrouter', description: 'Hundreds of models from many vendors behind one API key.' },
+  { id: 'openrouter', admin: 'openrouter', name: 'OpenRouter', vendor: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', keyEnv: 'OPENROUTER_API_KEY', keyUrl: 'https://openrouter.ai/keys', models: [], effort: true, balance: 'openrouter', description: 'Hundreds of models from many vendors behind one API key.' },
   { id: 'venice', name: 'Venice', vendor: 'Venice.ai', baseUrl: 'https://api.venice.ai/api/v1', keyEnv: 'VENICE_API_KEY', keyUrl: 'https://venice.ai/settings/api', models: [], effort: true, balance: 'venice', description: 'Open and uncensored models, and models of other vendors, with a Venice API key. Venice says it keeps no prompts.' },
   { id: 'google', name: 'Google AI Studio', vendor: 'Google', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', keyEnv: 'GEMINI_API_KEY', keyUrl: 'https://aistudio.google.com/apikey', models: ['gemini-2.5-pro', 'gemini-2.5-flash'], effort: true, description: 'Gemini models with a Gemini API key. For a Google account sign-in use Gemini CLI instead.' },
-  { id: 'xai', name: 'xAI', vendor: 'xAI', baseUrl: 'https://api.x.ai/v1', keyEnv: 'XAI_API_KEY', keyUrl: 'https://console.x.ai', models: [], description: 'Grok models with an xAI API key.' },
-  { id: 'mistral', name: 'Mistral', vendor: 'Mistral AI', baseUrl: 'https://api.mistral.ai/v1', keyEnv: 'MISTRAL_API_KEY', keyUrl: 'https://console.mistral.ai/api-keys', models: ['mistral-large-latest', 'codestral-latest', 'devstral-medium-latest'], description: 'Mistral and Codestral models with a Mistral API key.' },
+  { id: 'xai', admin: 'xai', name: 'xAI', vendor: 'xAI', baseUrl: 'https://api.x.ai/v1', keyEnv: 'XAI_API_KEY', keyUrl: 'https://console.x.ai', models: [], description: 'Grok models with an xAI API key.' },
+  { id: 'mistral', admin: 'mistral', name: 'Mistral', vendor: 'Mistral AI', baseUrl: 'https://api.mistral.ai/v1', keyEnv: 'MISTRAL_API_KEY', keyUrl: 'https://console.mistral.ai/api-keys', models: ['mistral-large-latest', 'codestral-latest', 'devstral-medium-latest'], description: 'Mistral and Codestral models with a Mistral API key.' },
   { id: 'groq', name: 'Groq', vendor: 'Groq', baseUrl: 'https://api.groq.com/openai/v1', keyEnv: 'GROQ_API_KEY', keyUrl: 'https://console.groq.com/keys', models: [], description: 'Open models served fast, with a Groq API key.' },
   { id: 'lmstudio', name: 'LM Studio', vendor: 'LM Studio', baseUrl: 'http://localhost:1234/v1', keyless: true, models: [], description: 'Models running on this computer through LM Studio\'s local server. No key needed.' },
 ];
@@ -191,6 +278,7 @@ function createCompat(def, ctx) {
     settingsFields: [
       { key: 'baseUrl', label: 'Base URL', type: 'text', placeholder: def.baseUrl, help: 'The OpenAI-compatible API root, up to but not including /chat/completions.' },
       { key: 'apiKey', label: 'API key', type: 'secret', placeholder: def.keyless ? 'Not needed' : 'Paste a key', help: def.keyUrl ? `Get one at ${def.keyUrl}` : '' },
+      ...(def.admin && ADMIN[def.admin] ? [{ key: 'adminKey', label: ADMIN[def.admin].label, type: 'adminSecret', placeholder: ADMIN[def.admin].placeholder, help: ADMIN[def.admin].help, url: ADMIN[def.admin].url }] : []),
       { key: 'keyEnv', label: 'Or read the key from', type: 'text', placeholder: def.keyEnv || 'ENVIRONMENT_VARIABLE', help: 'An environment variable, used when no key is stored here.' },
       { key: 'defaultModel', label: 'Default model', type: 'model' },
       { key: 'models', label: 'Extra model IDs', type: 'list', placeholder: 'one per line', help: 'Models the endpoint does not list itself.' },
@@ -211,17 +299,25 @@ function createCompat(def, ctx) {
     /** What is left on the account: { limits: [{ label, amount, currency }], at }, or null when the service does not say. */
     async usage(force) {
       const how = balanceFor(def, baseUrl()), k = apiKey();
-      if (!how || !k.key) return null;
-      if (balanceCache && !force && balanceCache.key === baseUrl() + '|' + k.source && Date.now() - balanceCache.at < BALANCE_TTL_MS) return balanceCache.value;
-      let value = null;
-      try {
-        for (const url of how.urls(baseUrl())) {
-          let j; try { j = await getJson({ url, apiKey: k.key, extraHeaders: extraHeaders() }); } catch { continue; } // refused (wrong kind of key) or not there: the next one
-          const limits = how.read(j || {}, url).filter(b => b.amount != null);
-          if (limits.length) { value = { limits, at: Date.now() }; break; }
-        }
-      } catch {}
-      balanceCache = { at: Date.now(), key: baseUrl() + '|' + k.source, value };
+      const admin = def.admin && ADMIN[def.admin] && ctx.key && typeof ctx.key.admin === 'function' ? ctx.key.admin() : null;
+      if ((!how || !k.key) && !admin) return null;
+      const ck = `${baseUrl()}|${k.source}|${admin ? 'admin' : ''}`;
+      if (balanceCache && !force && balanceCache.key === ck && Date.now() - balanceCache.at < BALANCE_TTL_MS) return balanceCache.value;
+      const limits = [];
+      // With an admin key: what it reads (a failure leaves the ordinary key's figures).
+      if (admin) { try { limits.push(...(await ADMIN[def.admin].read(admin, k.key || null, baseUrl())).filter(w => w && (w.amount != null || w.percent != null))); } catch {} }
+      // With the ordinary key: the balance it can see, unless the admin key gave one already.
+      if (how && k.key && !limits.some(w => w.percent == null && !w.spent)) {
+        try {
+          for (const url of how.urls(baseUrl())) {
+            let j; try { j = await getJson({ url, apiKey: k.key, extraHeaders: extraHeaders() }); } catch { continue; } // refused (wrong kind of key) or not there: the next one
+            const got = how.read(j || {}, url).filter(b => b.amount != null);
+            if (got.length) { limits.push(...got); break; }
+          }
+        } catch {}
+      }
+      const value = limits.length ? { limits, at: Date.now() } : null;
+      balanceCache = { at: Date.now(), key: ck, value };
       return value;
     },
     paths() { return { configDir: dir }; },
@@ -320,4 +416,4 @@ function createCompat(def, ctx) {
   return provider;
 }
 
-module.exports = { createCompat, PRESETS, PERMISSION_MODES, MODEL_RE, BALANCES, balanceFor };
+module.exports = { createCompat, PRESETS, PERMISSION_MODES, MODEL_RE, BALANCES, ADMIN, balanceFor };

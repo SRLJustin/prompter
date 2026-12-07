@@ -201,7 +201,7 @@ function createProviders(ctx) {
   function apiProvider(def) {
     let p = api.get(def.id);
     if (!p || p.baseUrlDefault !== def.baseUrl || p.displayName !== def.name) {
-      p = createCompat(def, { dataDir, config: () => config.get(def.id), key: { get: () => config.getKey(def.id), storage: () => config.keyStorage(def.id) }, agentCommand });
+      p = createCompat(def, { dataDir, config: () => config.get(def.id), key: { get: () => config.getKey(def.id), storage: () => config.keyStorage(def.id), admin: () => config.getKey(def.id, 'admin') }, agentCommand });
       p.baseUrlDefault = def.baseUrl;
       api.set(def.id, p);
     }

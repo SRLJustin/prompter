@@ -52,26 +52,30 @@ function createProviderConfig({ store, dataDir, secrets = null }) {
   }
   const enabled = id => (get(id).enabled == null ? DEFAULT_ON.has(id) : !!get(id).enabled);
 
-  /** The stored key for a provider, or null. */
-  function getKey(id) {
-    const e = readSecrets()[id];
+  // A provider's secrets: its API key, and in another slot (`<id>:admin`) an optional admin or
+  // management key, which some services want for reading the account's balance or spend.
+  const SLOTS = new Set(['admin']);
+  const slotKey = (id, slot) => { if (slot != null && !SLOTS.has(slot)) throw new Error('bad key slot'); return slot ? `${id}:${slot}` : id; };
+  /** The stored key for a provider (or its admin key: slot 'admin'), or null. */
+  function getKey(id, slot = null) {
+    const e = readSecrets()[slotKey(id, slot)];
     if (!e || typeof e.data !== 'string') return null;
     if (e.v === 'enc') { try { return secrets ? secrets.decrypt(e.data) : null; } catch { return null; } }
     return e.data;
   }
-  function setKey(id, key) {
+  function setKey(id, key, slot = null) {
     if (!ID_RE.test(id)) throw new Error('bad provider id');
-    const all = readSecrets();
-    if (key == null || key === '') delete all[id];
+    const all = readSecrets(), k = slotKey(id, slot);
+    if (key == null || key === '') delete all[k];
     else {
       key = String(key).trim();
       if (key.length > 4000 || /[\r\n\0]/.test(key)) throw new Error('that does not look like an API key');
-      all[id] = canEncrypt() ? { v: 'enc', data: secrets.encrypt(key) } : { v: 'plain', data: key };
+      all[k] = canEncrypt() ? { v: 'enc', data: secrets.encrypt(key) } : { v: 'plain', data: key };
     }
     writeSecrets(all);
   }
   /** How a provider's key is stored: 'keychain' | 'file' | null. */
-  function keyStorage(id) { const e = readSecrets()[id]; return e ? (e.v === 'enc' ? 'keychain' : 'file') : null; }
+  function keyStorage(id, slot = null) { const e = readSecrets()[slotKey(id, slot)]; return e ? (e.v === 'enc' ? 'keychain' : 'file') : null; }
 
   // ---- OpenAI-compatible endpoints the user added
   const customs = () => st.customProviders.filter(c => c && ID_RE.test(c.id));
@@ -93,7 +97,7 @@ function createProviderConfig({ store, dataDir, secrets = null }) {
     if (st.customProviders.length === before) return false;
     delete st.providers[id];
     store.save();
-    try { setKey(id, null); } catch {}
+    try { setKey(id, null); setKey(id, null, 'admin'); } catch {}
     return true;
   }
 
