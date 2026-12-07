@@ -6,6 +6,10 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [0.1.19]
 
+### Added
+
+- **Backslash and Enter makes a new line**, as in Claude Code: typing `\` and then Enter replaces the backslash with a line break instead of sending.
+
 ### Fixed
 
 - **Lifetime stats on macOS and Windows missed most of your history.** Claude Code deletes old transcripts but keeps its own daily count (`~/.claude/stats-cache.json`); Prompter only read that count for other user folders (a Windows drive seen from Linux), never your own. Now it is read on every platform, so the days whose transcripts are gone show up again, marked as estimates. Turning off "other folders" no longer hides it.

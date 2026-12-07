@@ -135,7 +135,7 @@ an **Install** button there (see [Installing tools](#installing-tools)).
 2. Click **New Session**, choose a folder (or **No folder** for a scratch
    folder), pick a model and [instructions](#instructions), and type your
    message. Enter sends,
-   Shift+Enter adds a new line, Esc stops the reply.
+   Shift+Enter (or `\` at the end of the line, then Enter) adds a new line, Esc stops the reply.
 3. Pick up any older session from the sidebar. Right-click it for more:
    open it in the terminal, pin, rename, archive, copy the resume command,
    open its folder or delete it.
