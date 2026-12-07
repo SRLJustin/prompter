@@ -240,7 +240,10 @@ jobs:
       # stale out/ or staging/ would be shipped, as would a leftover auth credentials file.
       - name: Clear anything a previous run left (self-hosted only)
         if: ${{ matrix.selfhosted }}
-        run: rm -rf out staging lan-staging gha-creds-*.json
+        run: |
+          # A smoke-test app left running keeps its files open (app.asar: "Device or resource busy").
+          taskkill //F //IM Prompter.exe >/dev/null 2>&1 || true
+          rm -rf out staging lan-staging gha-creds-*.json
 
       - name: Setup Node.js
         uses: actions/setup-node@v6
@@ -296,8 +299,12 @@ jobs:
         if: ${{ env.PROMPTER_CODESIGN == '1' }}
         run: node scripts/codesign/verify-windows.js ${{ matrix.arch }} ${{ matrix.artifact_name }}
 
+      # The app's terminal runs cmd.exe here, not PowerShell: a wedged Defender in the arm64 VM
+      # blocks every PowerShell start, and the terminal check then failed the whole build.
       - name: Smoke-test the packaged app
         continue-on-error: ${{ vars.PROMPTER_SMOKE_OPTIONAL == '1' }}
+        env:
+          PROMPTER_SHELL: C:\Windows\System32\cmd.exe
         run: node scripts/smoke-packaged.js "out/Prompter-win32-${{ matrix.arch }}/Prompter.exe"
 
       - name: Stage artifact
@@ -340,7 +347,9 @@ jobs:
       # node_modules is kept (that is the point); the build output is not.
       - name: Free the build output (self-hosted only)
         if: ${{ always() && matrix.selfhosted }}
-        run: rm -rf out staging lan-staging gha-creds-*.json
+        run: |
+          taskkill //F //IM Prompter.exe >/dev/null 2>&1 || true
+          rm -rf out staging lan-staging gha-creds-*.json || echo "::warning::some build output could not be removed yet; the next run clears it"
 
   build-macos:
     needs: [preflight]

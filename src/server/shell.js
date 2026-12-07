@@ -22,6 +22,10 @@ function isExecutable(p) { try { fs.accessSync(p, fs.constants.X_OK); return fs.
 
 /** @returns {{ file: string, args: string[], name: string }} */
 function defaultShell() {
+  // PROMPTER_SHELL: an absolute path that overrides the choice below. CI's Windows smoke test uses
+  // cmd.exe: a wedged Defender in the arm64 build VM blocks every PowerShell start (AMSI).
+  const forced = process.env.PROMPTER_SHELL;
+  if (forced && path.isAbsolute(forced) && fs.existsSync(forced)) return { file: forced, args: [], name: path.basename(forced).replace(/\.exe$/i, '').toLowerCase() };
   if (process.platform === 'win32') {
     const pwsh = onPath('pwsh.exe');
     if (pwsh) return { file: pwsh, args: ['-NoLogo'], name: 'pwsh' };

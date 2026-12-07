@@ -748,7 +748,10 @@ async function smokeMcp({ socket, token, pageUrl, cwd, step = () => {} }) {
     const shot = await shotOf('browser_screenshot', { tabId: opened.tabId });
     const term = JSON.parse((await c.call('terminal_open', { cwd }))[0].text);
     await new Promise(r => setTimeout(r, 1000)); // let the shell print its prompt
-    const ran = (await c.call('terminal_run', { id: term.id, command: 'echo prompter-mcp-$((40+2))', waitMs: 3000 }))[0].text;
+    // The shell works the number out, so the output proves it ran the command (cmd.exe, which CI's
+    // Windows smoke test uses through PROMPTER_SHELL, needs its own spelling of that).
+    const cmdShell = /(^|[\\/])cmd(\.exe)?$/i.test(process.env.PROMPTER_SHELL || '');
+    const ran = (await c.call('terminal_run', { id: term.id, command: cmdShell ? 'set /a N=40+2 >nul & call echo prompter-mcp-%N%' : 'echo prompter-mcp-$((40+2))', waitMs: 3000 }))[0].text;
     const tail = (await c.call('terminal_read', { id: term.id, lines: 20 }))[0].text;
     const notified = (await c.call('notify', { title: 'Smoke test', body: 'MCP notify works' }))[0].text;
     const state = JSON.parse((await c.call('app_state'))[0].text);
