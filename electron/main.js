@@ -268,8 +268,15 @@ function agentTurnCommand() {
 }
 
 // API keys of API providers (Settings > Providers) are encrypted with the OS keychain when there is one.
+// macOS and Windows always have one, so available() does not ask safeStorage there: on macOS that
+// question itself reads "Prompter Safe Storage" from the keychain, which after every update (a new
+// ad-hoc signature) is a password prompt, twice, just for opening Settings. The keychain is only
+// touched when a key is actually saved or read.
 const keySecrets = {
-  available: () => { try { return safeStorage.isEncryptionAvailable() && (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text'); } catch { return false; } },
+  available: () => {
+    if (process.platform === 'darwin' || process.platform === 'win32') return true;
+    try { return safeStorage.isEncryptionAvailable() && safeStorage.getSelectedStorageBackend() !== 'basic_text'; } catch { return false; }
+  },
   encrypt: s => safeStorage.encryptString(String(s)).toString('base64'),
   decrypt: b64 => safeStorage.decryptString(Buffer.from(String(b64), 'base64')),
 };

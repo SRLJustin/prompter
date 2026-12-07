@@ -6,6 +6,7 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ### Fixed
 
+- **No keychain password prompts when opening Settings on macOS.** Listing the API providers asked whether keys could be stored in the keychain, and on macOS that question itself read "Prompter Safe Storage", which after every update meant entering the login password twice. The keychain is now only used when an API key is actually saved or read.
 - **Update downloads recover from a stalled or dropped connection.** A download that gets no data for 30 seconds, or loses its connection, is tried again (3 tries in all) instead of hanging for minutes and then failing with "Cannot call write after a stream was destroyed".
 
 ## [0.1.20]
