@@ -90,9 +90,45 @@ test('the tools only work for a session\'s own agent', async () => {
   await assert.rejects(tools.wake_after.run({ seconds: 60, reason: 'x' }, { grant: { app: true, sessionId: null } }), /only work for the agent of a Prompter chat session/);
   await assert.rejects(tools.wake_after.run({ seconds: 60, reason: 'x' }, { grant: {} }), /only work for/);
   await assert.rejects(tools.wake_when_done.run({ command: 5, reason: 'x' }, { grant: { turn: 'r1' } }), /command must be text/);
-  const out = await tools.wake_when_done.run({ command: 'gh run watch 1 --exit-status', reason: 'CI', timeout_minutes: 30 }, { grant: { turn: 'r1', cwd: '/work' } });
-  assert.match(out, /^Started \(w2\)/);
-  assert.deepStrictEqual(calls[0], { sessionId: null, runId: 'r1', cwd: '/work', command: 'gh run watch 1 --exit-status', reason: 'CI', prompt: '', timeoutMinutes: 30 });
+  const out = await tools.wake_when_done.run({ command: 'gh run watch 1 --exit-status', reason: 'CI', timeout_minutes: 30, check_in_minutes: 2 }, { grant: { turn: 'r1', cwd: '/work' } });
+  assert.match(out, /^Started \(w2\).*checked in on every 1 min/);
+  assert.deepStrictEqual(calls[0], { sessionId: null, runId: 'r1', cwd: '/work', command: 'gh run watch 1 --exit-status', reason: 'CI', prompt: '', timeoutMinutes: 30, checkInMinutes: 2 });
   assert.match(await tools.wake_list.run({}, { grant: { sessionId: SID } }), /not waiting for anything/);
   await assert.rejects(createWakeTools({ wakes: () => null })[0].run({ seconds: 60, reason: 'x' }, { grant: { sessionId: SID } }), /not available/);
+});
+
+test('check-ins: a running command checks in with its new output, only while the session is free', async () => {
+  const { CHECK_IN_HEADER } = require('../src/server/wakes');
+  const sent = [];
+  let free = false;
+  const w = createWakes({ deliver: (wake, text) => { sent.push({ wake, text }); }, checkInMs: 150, canCheckIn: () => free });
+  // Prints a line every 100 ms, ends after about a second.
+  const cmd = `${JSON.stringify(process.execPath)} -e "let n=0;const t=setInterval(()=>{console.log('tick '+(++n));if(n===10){clearInterval(t);process.exit(0)}},100)"`;
+  const v = w.addCommand({ sessionId: SID, cwd: os.tmpdir(), command: cmd, reason: 'deploy' });
+  assert.strictEqual(w.list(SID)[0].checkInMs, 150);
+  await new Promise(r => setTimeout(r, 400));
+  assert.strictEqual(sent.length, 0, 'no check-in while the session is busy');
+  free = true;
+  await until(() => sent.some(s => s.text.startsWith(HEADER)), 'the wake-up');
+  const checks = sent.filter(s => s.text.startsWith(CHECK_IN_HEADER));
+  assert.ok(checks.length >= 1, 'checked in while it ran');
+  assert.ok(checks.every(c => c.wake.checkIn === true && c.wake.sessionId === SID));
+  assert.match(checks[0].text, /^\[Prompter check-in\]\nReason: deploy\nStill running after /);
+  assert.match(checks[0].text, /Output since the last check-in:\n```\n[\s\S]*tick \d+/);
+  assert.match(checks[0].text, new RegExp(`wake_cancel ${v.id}`));
+  // Each check-in has only what is new since the one before.
+  if (checks.length > 1) assert.ok(!checks[1].text.includes(checks[0].text.match(/tick \d+/)[0] + '\n'));
+  assert.strictEqual(w.count(SID), 0, 'the wake-up still fires when the command ends');
+  const before = sent.length;
+  await new Promise(r => setTimeout(r, 400));
+  assert.strictEqual(sent.length, before, 'no check-ins after it ended');
+});
+
+test('check-ins: check_in_minutes is limited to 1-30', () => {
+  const w = createWakes({ deliver() {} });
+  assert.throws(() => w.addCommand({ sessionId: SID, command: 'true', reason: 'r', checkInMinutes: 0.5 }), /between 1 and 30/);
+  assert.throws(() => w.addCommand({ sessionId: SID, command: 'true', reason: 'r', checkInMinutes: 31 }), /between 1 and 30/);
+  const v = w.addCommand({ sessionId: SID, command: 'sleep 1', reason: 'r', checkInMinutes: 5 });
+  assert.strictEqual(v.checkInMs, 300000);
+  w.cancel(v.id);
 });

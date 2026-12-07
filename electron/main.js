@@ -88,15 +88,20 @@ if (MCP_STDIO) {
 
 /**
  * Keep the computer from sleeping while Prompter works (prefs.keepAwake, on by default): a chat
- * turn running or a wake-up waiting (core.busy). A sleeping machine stalls the agent mid-reply and
- * the build a wake-up watches. 'prevent-app-suspension' keeps the system up but lets the display
+ * turn running or a wake-up waiting (core.busy), and (prefs.keepAwakeWarm, on by default) while a
+ * session's prompt cache is warm and auto-compact has yet to compact it (core.warm): asleep, the
+ * machine would miss that compaction and the next turn would resend the whole conversation at
+ * full price. A sleeping machine also stalls the agent mid-reply and the build a wake-up watches. 'prevent-app-suspension' keeps the system up but lets the display
  * sleep, and it is not user activity: other apps (Discord and the like) still go idle.
  */
 let awakeId = null;
 function keepAwake() {
   const tick = () => {
     let want = false;
-    try { want = !!core && core.prefs().keepAwake !== false && core.busy(); } catch {}
+    try {
+      const p = core && core.prefs();
+      want = !!p && p.keepAwake !== false && (core.busy() || (p.keepAwakeWarm !== false && core.warm()));
+    } catch {}
     const held = awakeId != null && powerSaveBlocker.isStarted(awakeId);
     if (want && !held) awakeId = powerSaveBlocker.start('prevent-app-suspension');
     else if (!want && held) { powerSaveBlocker.stop(awakeId); awakeId = null; }

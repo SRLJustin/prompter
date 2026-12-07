@@ -1947,9 +1947,10 @@ function sysNotice(text) {
 // The message a wake-up sends (src/server/wakes.js: wakeMessage): one line saying what the session
 // was waiting for, with the rest (the command, its output, the agent's note to itself) behind it.
 function wakeHtml(text) {
-  const m = /^\[Prompter wake-up\]\nReason: ([^\n]*)\n([^\n]*)\n?([\s\S]*)$/.exec(String(text)); if (!m) return null;
-  const rest = m[3].trim();
-  return `<details class="bubble wakeb"><summary>${icon('clock')}<span><b>Woke up:</b> ${esc(m[1])}</span><small>${esc(m[2])}</small></summary>${rest ? `<pre class="term">${esc(rest)}</pre>` : ''}</details>`;
+  // A check-in (still running, see wakes.js: checkInMessage) reads the same way, as "Checked in".
+  const m = /^\[Prompter (wake-up|check-in)\]\nReason: ([^\n]*)\n([^\n]*)\n?([\s\S]*)$/.exec(String(text)); if (!m) return null;
+  const rest = m[4].trim();
+  return `<details class="bubble wakeb${m[1] === 'check-in' ? ' checkin' : ''}"><summary>${icon('clock')}<span><b>${m[1] === 'check-in' ? 'Checked in' : 'Woke up'}:</b> ${esc(m[2])}</span><small>${esc(m[3])}</small></summary>${rest ? `<pre class="term">${esc(rest)}</pre>` : ''}</details>`;
 }
 // The message "Run" on a command sends for you (runInTerminal): shown as the command and its
 // output in a terminal block, not as the Markdown the agent gets.
@@ -3572,6 +3573,7 @@ function renderSettings() {
       <div class="sgrid" style="margin-bottom:10px"><label>Other providers' agents</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="agentDelegation" ${S.prefs?.agentDelegation !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Let sessions hand work to agents of the other providers that are on<br><span class="note">When you ask for it ("have Codex review this") or another model suits a task better, a session can start an agent of another provider (agent_run tool). It works in the same folder, never with full access, shows up as its own session, and uses that provider's quota or credit. Needs Built-in tools.</span></span></label></div>
       <div class="sgrid" style="margin-bottom:10px"><label>Window control</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="agentWindowControl" ${S.prefs?.agentWindowControl === true ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Let session agents control the Prompter window<br><span class="note">Lets sessions click, type, press keys, navigate and reload in this window (app_* tools), never inside a terminal. Off: only MCP clients you connect with the command below can. Every action shows a notice.</span></span></label></div>
       <div class="sgrid" style="margin-bottom:10px"><label>Keep awake</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="keepAwake" ${S.prefs?.keepAwake !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Keep the computer from sleeping while Prompter works<br><span class="note">While a reply runs or a wake-up waits (a build, a CI run). The display can still sleep, and it does not count as activity, so other apps (chat apps, for example) still show you as away.</span></span></label></div>
+      <div class="sgrid" style="margin-bottom:10px"><label></label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="keepAwakeWarm" ${S.prefs?.keepAwakeWarm !== false ? 'checked' : ''} ${S.prefs?.keepAwake === false ? 'disabled' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Also until warm chats are compacted<br><span class="note">After a reply, while a chat's prompt cache is still warm and auto-compact has yet to compact it before the cache runs out. Asleep, the computer would miss that, and the next message would resend the whole conversation at full price.</span></span></label></div>
       <div class="sgrid" style="margin-bottom:10px"><label>MCP command</label><div id="mcpInfo" class="note">Loading...</div></div>
       ${window.Resize ? Resize.settingsRow() : ''}
       <div class="acctrow"><div class="note">Prompter's own state (pins, archive, model checks, usage) is in ${esc(APP ? tilde(APP.paths.state) : 'state.json')}. Run options live in this window.</div></div></section>
@@ -3664,7 +3666,12 @@ $('#setModal').addEventListener('change', async e => {
     return;
   }
   if (e.target.id === 'keepAwake') {
-    try { S.prefs = await postJSON('/api/prefs', { keepAwake: e.target.checked }); toast(S.prefs.keepAwake ? 'The computer stays awake while Prompter works' : 'The computer may sleep while Prompter works'); }
+    try { S.prefs = await postJSON('/api/prefs', { keepAwake: e.target.checked }); toast(S.prefs.keepAwake ? 'The computer stays awake while Prompter works' : 'The computer may sleep while Prompter works'); const w = $('#keepAwakeWarm'); if (w) w.disabled = !S.prefs.keepAwake; }
+    catch (err) { toast(err.message); }
+    return;
+  }
+  if (e.target.id === 'keepAwakeWarm') {
+    try { S.prefs = await postJSON('/api/prefs', { keepAwakeWarm: e.target.checked }); toast(S.prefs.keepAwakeWarm ? 'The computer also stays awake until warm chats are compacted' : 'The computer may sleep once replies are done'); }
     catch (err) { toast(err.message); }
     return;
   }
@@ -4302,7 +4309,7 @@ function renderWakes() {
   row.classList.toggle('on', S.wakes.length > 0);
   const now = Date.now();
   row.innerHTML = S.wakes.map(w => {
-    const detail = w.kind === 'timer' ? `wakes at ${clockTime(w.due)} ${GL.dot} in ${span(w.due - now)}` : `running for ${span(now - w.startedAt)} ${GL.dot} gives up at ${clockTime(w.timeoutAt)}`;
+    const detail = w.kind === 'timer' ? `wakes at ${clockTime(w.due)} ${GL.dot} in ${span(w.due - now)}` : `running for ${span(now - w.startedAt)} ${GL.dot} checks in every ${span(w.checkInMs || 60000)} ${GL.dot} gives up at ${clockTime(w.timeoutAt)}`;
     return `<div class="witem" data-w="${esc(w.id)}">${w.kind === 'timer' ? icon('clock', 'i wic') : spinHtml()}<span class="wt"><b>Waiting:</b> ${esc(w.reason)}</span><span class="wd" title="${esc(w.kind === 'command' ? w.command : '')}">${w.kind === 'command' ? `<code>${esc(w.command.split('\n')[0].slice(0, 60))}</code> ${GL.dot} ` : ''}${esc(detail)}</span>${w.kind === 'command' ? runChip(PWait.ghRun(w.command)) : ''}<button class="qb" data-wcancel="1" title="Cancel: the session is not woken for this">${icon('x')}</button></div>`;
   }).join('');
 }

@@ -69,6 +69,9 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
   let endHook = null;
   // Called when a reply has ended and its turn only waits for background work: ({ runId, sessionId }).
   let idleHook = null;
+  // Called when a reply ends (each 'result', also in a live turn that goes on): ({ runId, sessionId,
+  // cwd, events, outBg }) with the events of that reply only (routes.js: runWatch).
+  let replyHook = null;
   // Whether a reply that has ended may keep its input open a moment for the CLI's suggested next
   // message: ({ runId, sessionId }) -> boolean. False when a message is already queued for the
   // session, which should go out at once rather than wait (routes.js).
@@ -126,6 +129,11 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
         if (ev.type === 'result' && run.interrupted) ev.interrupted = true; // stopped on purpose, not a failure
         broadcast(run, ev);
         trackLive(run, ev);
+        if (ev.type === 'result' && !run.replaying) {
+          const evs = run.events.slice(run.replyFrom || 0);
+          run.replyFrom = run.events.length;
+          if (replyHook && run.sessionId) { const info = { runId: run.id, sessionId: run.sessionId, cwd: run.cwd, events: evs, outBg: run.outBg || 0 }; setImmediate(() => { try { replyHook(info); } catch {} }); }
+        }
       }
     }
   }
@@ -562,7 +570,7 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
 
   /** The session a run belongs to, once known. */
   const sessionOf = runId => { const r = runs.get(runId); return (r && r.sessionId) || null; };
-  return { sessionOf, start, attach, stop, stopAll, canPush, push, unsent, waiting, endSuggestWait, onIdle: fn => { idleHook = fn; }, onSuggestWait: fn => { suggestHook = fn; },
+  return { sessionOf, start, attach, stop, stopAll, canPush, push, unsent, waiting, endSuggestWait, onIdle: fn => { idleHook = fn; }, onReply: fn => { replyHook = fn; }, onSuggestWait: fn => { suggestHook = fn; },
     /** The turns running now: [{ runId, pid, sessionId }]. */
     active: () => [...runs.values()].filter(r => !r.done && r.pid).map(r => ({ runId: r.id, pid: r.pid, sessionId: r.sessionId || null })), detachAll, recover, forSession, resumeAfterStop, wait, ask, answer, hold, setMode, asking, onEnd: fn => { endHook = fn; }, commands: () => lastCommands };
 }

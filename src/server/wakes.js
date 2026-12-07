@@ -8,6 +8,13 @@
 // session like a message the user queued (routes.js: deliver), so it waits its turn if a reply is
 // running. The UI lists what a session waits for and can cancel each (GET /api/wakes).
 //
+// Check-ins: a command wake-up does not leave the agent waiting blind until the command ends or
+// times out. While it runs, the session gets a short check-in message every `checkInMs` (default
+// one minute; the agent may ask for up to 30): how long it has run and its output since the last
+// check-in. The agent looks, and either carries on waiting (ends its reply) or deals with what it
+// finds (a stuck or mistaken wait, a failure that already shows) and cancels the wake-up. A
+// check-in is only sent while the session is idle with nothing queued, so they never pile up.
+//
 // Saved to <dataDir>/wakes.json, so they survive quitting Prompter: on the next start timers are
 // set again (one that came due meanwhile fires then), and a command is started again, which is
 // why the tool asks for commands that only wait or check.
@@ -25,6 +32,9 @@ const MAX_DELAY_MS = 7 * 24 * 3600 * 1000;
 const DEFAULT_TIMEOUT_MS = 60 * 60 * 1000;
 const MAX_TIMEOUT_MS = 24 * 3600 * 1000;
 const HEADER = '[Prompter wake-up]';
+const CHECK_IN_HEADER = '[Prompter check-in]';
+const CHECK_IN_MS = 60 * 1000;
+const MAX_CHECK_IN_MS = 30 * 60 * 1000;
 
 /** The command line as the platform's shell runs it. */
 function shellCommand(command, platform = process.platform) {
@@ -47,6 +57,15 @@ function wakeMessage(w, result) {
   if (w.prompt) lines.push('', w.prompt);
   return lines.join('\n');
 }
+/** A check-in while a command still runs: how long, and what it printed since the last one. */
+function checkInMessage(w, { elapsedMs, output = '', cut = false, next }) {
+  const lines = [CHECK_IN_HEADER, `Reason: ${w.reason}`, `Still running after ${describeDelay(elapsedMs)}; it gives up ${describeDelay(Math.max(0, w.timeoutMs - elapsedMs))} from now.`, '', 'Command:', '```', w.command, '```'];
+  const out = String(output || '').trim();
+  lines.push('', out ? `Output since the last check-in${cut ? ' (the end of it)' : ''}:` : 'No new output since the last check-in.');
+  if (out) lines.push('```', out, '```');
+  lines.push('', `Check that this is going as it should, as for anything you are running: if it is stuck, waiting for the wrong thing or already failed, deal with it and cancel this wait (wake_cancel ${w.id}). If it is fine, say so in a line and end your reply; the next check-in is in ${describeDelay(next)}.`);
+  return lines.join('\n');
+}
 function describeDelay(ms) {
   const s = Math.round(ms / 1000);
   if (s < 90) return `${s} seconds`;
@@ -62,7 +81,7 @@ function describeDelay(ms) {
  * @param {(sessionId:string|null, runId:string|null) => string|null} [o.resolveSession]  The session a turn became.
  * @param {Function} [o.spawn] @param {() => number} [o.now]
  */
-function createWakes({ file = null, deliver, changed = () => {}, resolveSession = s => s, spawn: spawnFn = spawn, now = Date.now }) {
+function createWakes({ file = null, deliver, changed = () => {}, resolveSession = s => s, spawn: spawnFn = spawn, now = Date.now, canCheckIn = () => true, checkInMs = CHECK_IN_MS }) {
   const items = new Map(); // id -> wake
   const live = new Map();  // id -> { timer?, proc?, killTimer? }
 
@@ -71,12 +90,12 @@ function createWakes({ file = null, deliver, changed = () => {}, resolveSession 
     try { fs.writeFileSync(file + '.tmp', JSON.stringify({ wakes: [...items.values()] }), { mode: 0o600 }); fs.renameSync(file + '.tmp', file); } catch {}
   }
   const sessionOf = w => w.sessionId || (w.sessionId = resolveSession(null, w.runId) || null);
-  const view = w => ({ id: w.id, kind: w.kind, reason: w.reason, sessionId: sessionOf(w), at: w.at, ...(w.kind === 'timer' ? { due: w.due } : { command: w.command, startedAt: w.startedAt || w.at, timeoutAt: (w.startedAt || w.at) + w.timeoutMs }) });
+  const view = w => ({ id: w.id, kind: w.kind, reason: w.reason, sessionId: sessionOf(w), at: w.at, ...(w.kind === 'timer' ? { due: w.due } : { command: w.command, startedAt: w.startedAt || w.at, timeoutAt: (w.startedAt || w.at) + w.timeoutMs, checkInMs: w.checkInMs || checkInMs, checkIns: w.checkIns || 0 }) });
 
   function done(w, result) {
     if (!items.delete(w.id)) return;
     const l = live.get(w.id); live.delete(w.id);
-    if (l) { clearTimeout(l.timer); clearTimeout(l.killTimer); }
+    if (l) { clearTimeout(l.timer); clearTimeout(l.killTimer); clearInterval(l.checkTimer); }
     save();
     const sid = sessionOf(w);
     changed({ sessionId: sid, id: w.id, fired: true });
@@ -105,6 +124,21 @@ function createWakes({ file = null, deliver, changed = () => {}, resolveSession 
     proc.on('close', (code, signal) => finish(l.timedOut ? { timedOut: true } : { code: code == null ? `none (signal ${signal})` : code }));
     l.killTimer = setTimeout(() => { l.timedOut = true; stopProcess(proc); setTimeout(() => stopProcess(proc, 'SIGKILL'), 3000).unref(); }, w.timeoutMs);
     if (l.killTimer.unref) l.killTimer.unref();
+    // Check-ins, with the output since the previous one.
+    let seen = 0;
+    const every = w.checkInMs || checkInMs;
+    l.checkTimer = setInterval(() => {
+      if (finished || !items.has(w.id)) return;
+      const sid = sessionOf(w);
+      if (!sid || !canCheckIn(sid)) return; // busy: the next tick tries again
+      const fresh = out.length < seen ? out : out.slice(seen); // the buffer was trimmed: send what is there
+      seen = out.length;
+      const tail = fresh.length > 4000;
+      w.checkIns = (w.checkIns || 0) + 1; w.lastCheckIn = now();
+      changed({ sessionId: sid, id: w.id, checkIn: true });
+      Promise.resolve().then(() => deliver({ ...w, sessionId: sid, checkIn: true }, checkInMessage(w, { elapsedMs: now() - w.startedAt, output: tail ? fresh.slice(-4000) : fresh, cut: tail, next: every }))).catch(() => {});
+    }, every);
+    if (l.checkTimer.unref) l.checkTimer.unref();
   }
 
   function base({ sessionId = null, runId = null, cwd = null, reason, prompt = '', body = null }) {
@@ -130,7 +164,9 @@ function createWakes({ file = null, deliver, changed = () => {}, resolveSession 
     if (!command || command.length > 4000 || command.includes('\0')) throw new Error('command must be a command line of at most 4000 characters');
     const timeoutMs = o.timeoutMinutes == null ? DEFAULT_TIMEOUT_MS : Math.round(Number(o.timeoutMinutes) * 60000);
     if (!(timeoutMs >= 10000 && timeoutMs <= MAX_TIMEOUT_MS)) throw new Error('timeout_minutes must be between 1 and 1440 (24 hours)');
-    const w = { ...base(o), kind: 'command', command, timeoutMs };
+    const checkMs = o.checkInMinutes == null ? checkInMs : Math.round(Number(o.checkInMinutes) * 60000);
+    if (!(checkMs >= Math.min(checkInMs, 60000) && checkMs <= MAX_CHECK_IN_MS)) throw new Error('check_in_minutes must be between 1 and 30');
+    const w = { ...base(o), kind: 'command', command, timeoutMs, checkInMs: checkMs };
     items.set(w.id, w); save(); runCommand(w);
     changed({ sessionId: w.sessionId, id: w.id });
     return view(w);
@@ -146,7 +182,7 @@ function createWakes({ file = null, deliver, changed = () => {}, resolveSession 
     if (!w || (who !== undefined && !owns(w, who))) return false;
     items.delete(w.id);
     const l = live.get(w.id); live.delete(w.id);
-    if (l) { clearTimeout(l.timer); clearTimeout(l.killTimer); if (l.proc) { l.proc.removeAllListeners('close'); stopProcess(l.proc); } }
+    if (l) { clearTimeout(l.timer); clearTimeout(l.killTimer); clearInterval(l.checkTimer); if (l.proc) { l.proc.removeAllListeners('close'); stopProcess(l.proc); } }
     save();
     changed({ sessionId: sessionOf(w), id: w.id, cancelled: true });
     return true;
@@ -175,11 +211,11 @@ function createWakes({ file = null, deliver, changed = () => {}, resolveSession 
   }
   /** Quit: stop the commands (they are started again next time), keep everything on disk. */
   function close() {
-    for (const l of live.values()) { clearTimeout(l.timer); clearTimeout(l.killTimer); if (l.proc) { l.proc.removeAllListeners('close'); l.proc.removeAllListeners('error'); stopProcess(l.proc); } }
+    for (const l of live.values()) { clearTimeout(l.timer); clearTimeout(l.killTimer); clearInterval(l.checkTimer); if (l.proc) { l.proc.removeAllListeners('close'); l.proc.removeAllListeners('error'); stopProcess(l.proc); } }
     live.clear();
   }
 
   return { addTimer, addCommand, cancel, list, count, next, size: () => items.size, restore, close };
 }
 
-module.exports = { createWakes, wakeMessage, shellCommand, HEADER, MAX_PER_SESSION };
+module.exports = { createWakes, wakeMessage, checkInMessage, shellCommand, HEADER, CHECK_IN_HEADER, MAX_PER_SESSION };

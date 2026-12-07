@@ -294,6 +294,30 @@ const macStagingPath = (bundle, pid = process.pid) => path.join(path.dirname(bun
  * macOS scans Applications folders and registered even a hidden copy's helper apps there. Else
  * beside the bundle as .<name>.update-<pid>.
  */
+/** The Apple team id in codesign -dv output, or null (ad-hoc or unsigned: "TeamIdentifier=not set"). */
+function parseTeamId(text) {
+  const m = /^TeamIdentifier=(.+)$/m.exec(String(text || ''));
+  return m && /^[A-Z0-9]{10}$/.test(m[1].trim()) ? m[1].trim() : null;
+}
+async function macTeamId(bundle) {
+  const r = await run('/usr/bin/codesign', ['-dv', '--verbose=2', bundle], { timeout: 60000 });
+  return parseTeamId(r.stderr + '\n' + r.stdout);
+}
+/**
+ * Once this copy of Prompter is signed with a Developer ID, an update must be too, by the same
+ * team, with a signature that verifies over the whole bundle. (An ad-hoc copy has no team to
+ * compare with; its updates are still checked against the release's sha256 sums.)
+ */
+async function checkMacSignature(staged, current, { teamOf = macTeamId, verifyRun = run } = {}) {
+  const want = await teamOf(current);
+  if (!want) return { checked: false };
+  const v = await verifyRun('/usr/bin/codesign', ['--verify', '--deep', '--strict', staged], { timeout: 300000 });
+  if (v.code !== 0) throw new Error(`The update's signature does not verify (${lastLine(v)}). It was not installed.`);
+  const got = await teamOf(staged);
+  if (got !== want) throw new Error(`The update is signed by ${got ? 'team ' + got : 'no Developer ID'}, not ${want}. It was not installed.`);
+  return { checked: true, team: got };
+}
+
 async function stageMacBundle(dmg, bundle, { pid = process.pid, stagingDir = null } = {}) {
   if (!path.isAbsolute(dmg) || !path.isAbsolute(bundle)) throw new Error('paths must be absolute');
   let staged = macStagingPath(bundle, pid);
@@ -315,6 +339,7 @@ async function stageMacBundle(dmg, bundle, { pid = process.pid, stagingDir = nul
     if (!fs.existsSync(path.join(src, 'Contents', 'MacOS', 'Prompter'))) throw new Error('The update disk image has no Prompter.app. It was not installed.');
     const c = await run('/usr/bin/ditto', [src, staged], { timeout: 300000 });
     if (c.code !== 0) throw new Error(`Copying the update failed: ${lastLine(c)}`);
+    await checkMacSignature(staged, bundle);
     await run('/usr/bin/xattr', ['-dr', 'com.apple.quarantine', staged], { timeout: 60000 });
     return { staged };
   } catch (e) {
@@ -347,9 +372,11 @@ function swapMacBundleSync(bundle, staged, oldDir) {
     try { fs.renameSync(staged, bundle); }
     catch (e) { try { fs.renameSync(old, bundle); } catch {} throw e; }
   } catch (e) { throw writeError(e, path.dirname(bundle)); }
-  // LaunchServices keeps what it read from the old Info.plist until it looks at the bundle again,
-  // and keeps entries for bundles that are gone (the old one, which moved) until collected.
-  try { const r = spawn('/bin/sh', ['-c', '"$0" -f "$1"; "$0" -gc', LSREGISTER, bundle], { detached: true, stdio: 'ignore' }); r.on('error', () => {}); r.unref(); } catch {}
+  // LaunchServices keeps what it read from the old Info.plist until it looks at the bundle again.
+  // It also follows the old bundle to where it was moved and keeps it (and its helper apps)
+  // registered there, a second "Prompter" for the Dock and Open With: unregister it, with its
+  // helpers (-R; it prints a harmless scan error), then collect what is gone.
+  try { const r = spawn('/bin/sh', ['-c', '"$0" -u "$2"; "$0" -R -u "$2"; "$0" -f "$1"; "$0" -gc', LSREGISTER, bundle, old], { detached: true, stdio: 'ignore' }); r.on('error', () => {}); r.unref(); } catch {}
   return old;
 }
 
@@ -397,4 +424,4 @@ function squirrelApply(updateExe, feedDir) {
 }
 
 module.exports = {
-  stageLinuxDir, swapLinuxDirSync, removeLater, which, whichSystem, macBundle, squirrelUpdateExe, detectInstall, linuxDirInstall, linuxDirPaths, replaceLinuxDir, assetKind, canSelfInstall, packageInstallArgv, pkexec, appImageStagingPath, replaceAppImage, stageMacBundle, swapMacBundleSync, removeOldMacBundles, macStagingPath, squirrelApply };
+  stageLinuxDir, swapLinuxDirSync, removeLater, which, whichSystem, macBundle, squirrelUpdateExe, detectInstall, linuxDirInstall, linuxDirPaths, replaceLinuxDir, assetKind, canSelfInstall, packageInstallArgv, pkexec, appImageStagingPath, replaceAppImage, stageMacBundle, checkMacSignature, parseTeamId, swapMacBundleSync, removeOldMacBundles, macStagingPath, squirrelApply };

@@ -469,3 +469,17 @@ test('http.download: a stalled or dropped download fails cleanly and removes the
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('mac update signature: same Developer ID team required once this copy has one', async () => {
+  assert.strictEqual(install.parseTeamId('Identifier=com.roe69.prompter\nTeamIdentifier=ABCDE12345\n'), 'ABCDE12345');
+  assert.strictEqual(install.parseTeamId('TeamIdentifier=not set'), null);
+  const ok = { code: 0, stdout: '', stderr: '' };
+  const teams = { '/cur': 'ABCDE12345', '/good': 'ABCDE12345', '/other': 'ZZZZZ99999', '/adhoc': null };
+  const teamOf = async p => teams[p];
+  // Ad-hoc current copy: nothing to compare with.
+  assert.deepStrictEqual(await install.checkMacSignature('/other', '/adhoc', { teamOf, verifyRun: async () => ok }), { checked: false });
+  assert.deepStrictEqual(await install.checkMacSignature('/good', '/cur', { teamOf, verifyRun: async () => ok }), { checked: true, team: 'ABCDE12345' });
+  await assert.rejects(install.checkMacSignature('/other', '/cur', { teamOf, verifyRun: async () => ok }), /team ZZZZZ99999/);
+  await assert.rejects(install.checkMacSignature('/adhoc', '/cur', { teamOf, verifyRun: async () => ok }), /no Developer ID/);
+  await assert.rejects(install.checkMacSignature('/good', '/cur', { teamOf, verifyRun: async () => ({ code: 1, stdout: '', stderr: 'a sealed resource is missing or invalid' }) }), /does not verify/);
+});

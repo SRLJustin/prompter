@@ -114,6 +114,9 @@ async function start(o = {}) {
     // (terminal tabs do not count: an idle shell would keep the machine up forever) or a wake-up
     // waiting (a build or CI run it watches would stall while the machine sleeps).
     busy: () => [...activeBySession.values()].some(v => !String(v).startsWith('term:')) || !!(route && route.wakes && route.wakes.size() > 0),
+    // Sessions whose prompt cache is still warm and that auto-compact will compact before it runs
+    // out (prefs.keepAwakeWarm keeps the machine up for that too).
+    warm: () => !!(route && route.warmSessions && route.warmSessions() > 0),
     async close() {
       runs.detachAll(); terms.killAll(); mcp.close(); // chat turns keep running; recovered next start
       if (route.wakes) route.wakes.close();           // wake-ups stay on disk and are set again next start

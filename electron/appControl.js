@@ -202,6 +202,9 @@ function createAppControl({ getWindow, getPane, log, info }) {
         const t = await find(w, a);
         mouse(w, 'mouseMove', t.x, t.y);
         if (a.action === 'hover') { await sleep(150); return { hovered: t.desc, matches: t.matches, covered: t.covered }; }
+        // The click is real input at the element's spot: with something on top (a dialog, a menu)
+        // it would land on that instead. Refuse rather than report a click that did not happen.
+        if (t.covered) throw new Error(`${t.desc} is covered by ${t.covered}, so a click would land on that instead. Close it first (its close button, or Escape once you have checked it is open: with nothing open, Escape stops the running reply), then click again.`);
         const button = a.action === 'right' ? 'right' : 'left';
         const clicks = a.action === 'double' ? [1, 2] : [1];
         for (const clickCount of clicks) {

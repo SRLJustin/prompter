@@ -238,3 +238,17 @@ test('runs remember each model\'s context window from the CLI\'s result report',
   assert.strictEqual(store.state.modelLimits['claude-opus-5-5[1m]'].contextWindow, 1000000);
   assert.strictEqual(store.state.modelLimits['claude-opus-5-5[1m]'].maxOutputTokens, 128000);
 });
+
+test('onReply: called once per reply, with only that reply\'s events', async () => {
+  const runs = createRuns({ store: { state: { pins: [] }, setListFlag() {}, save() {} }, activeBySession: new Map() });
+  const replies = [];
+  runs.onReply(ev => replies.push(ev));
+  const provider = { id: 'p', createTurnParser: () => line => ({ events: line.startsWith('result:') ? [{ type: 'result', result: line.slice(7) }] : [{ type: 'line', text: line }] }) };
+  const script = "console.log('a');console.log('result:one');console.log('b');console.log('c');console.log('result:two')";
+  const id = runs.start(provider, { sessionId: 'sid', cwd: process.cwd() }, { command: { file: process.execPath, args: ['-e', script] }, cwd: process.cwd(), env: process.env, input: '' });
+  await new Promise(resolve => runs.attach(id, { on() {} }, { writeHead() {}, write() {}, end: resolve }));
+  await new Promise(r => setImmediate(r));
+  assert.deepStrictEqual(replies.map(r => r.events.map(e => e.text || e.result)), [['a', 'one'], ['b', 'c', 'two']]);
+  assert.strictEqual(replies[0].sessionId, 'sid');
+  assert.strictEqual(replies[0].outBg, 0);
+});

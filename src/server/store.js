@@ -23,10 +23,12 @@ const DEFAULTS = () => ({ rateLimit: null, pins: [], pinnedAt: {}, tops: [], top
 // defaultProvider: the provider new sessions start with (absent = the first one that is on).
 // keepAwake: keep the computer from sleeping while a chat turn runs or a wake-up waits (the display
 //   may still sleep; it does not count as user activity, so other apps still go idle).
+// keepAwakeWarm: with keepAwake, also while a session's prompt cache is warm and auto-compact has
+//   yet to compact it (so the compaction is not missed while the machine sleeps).
 // autoCompact: compact an idle session shortly before its prompt cache expires (autocompact.js).
 // agentDelegation: sessions may hand work to agents of the other providers (agent_run tool).
 // statsOtherHomes: the lifetime stats also count the CLIs' chats in other user folders (statsImport.js).
-const DEFAULT_PREFS = { keepAwake: true, statsOtherHomes: true, autoCompact: true, autoTitle: true, agentDelegation: true, mcpServer: true, unpinAfterHours: 24, autoTrust: true, theme: 'roelite', mode: 'system', cacheWarn: 'both', costShow: 'both', groupOrder: [], sessionOrder: {}, confirmAboveTokens: 50000, editorCommand: '', searchEngineUrl: 'https://duckduckgo.com/?q=', showDevItems: false, agentWindowControl: false, rightOpen: false, rightSidebar: 'last' };
+const DEFAULT_PREFS = { keepAwake: true, keepAwakeWarm: true, statsOtherHomes: true, autoCompact: true, autoTitle: true, agentDelegation: true, mcpServer: true, unpinAfterHours: 24, autoTrust: true, theme: 'roelite', mode: 'system', cacheWarn: 'both', costShow: 'both', groupOrder: [], sessionOrder: {}, confirmAboveTokens: 50000, editorCommand: '', searchEngineUrl: 'https://duckduckgo.com/?q=', showDevItems: false, agentWindowControl: false, rightOpen: false, rightSidebar: 'last' };
 
 function createStore(dataDir) {
   const file = path.join(dataDir, 'state.json');

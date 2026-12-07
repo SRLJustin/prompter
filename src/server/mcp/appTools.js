@@ -173,7 +173,7 @@ function createAppTools({ hooks, prefs = () => ({}), ui = null }) {
     },
     {
       name: 'app_click',
-      description: 'Click (or double-click, right-click, hover) an element of the Prompter UI, chosen by CSS selector or visible text. The pointer events are real input, so hover styles, menus and tooltips react as for the user.' + INPUT_NOTE,
+      description: 'Click (or double-click, right-click, hover) an element of the Prompter UI, chosen by CSS selector or visible text. The pointer events are real input, so hover styles, menus and tooltips react as for the user. It fails, without clicking, when something covers the element (a dialog or menu): close that first.' + INPUT_NOTE,
       inputSchema: { type: 'object', properties: { ...targetProps(), action: { type: 'string', enum: ACTIONS, description: 'click (default), double, right or hover.' } }, additionalProperties: false },
       annotations: { title: 'Click in Prompter', destructiveHint: true },
       async run(args, ctx) {

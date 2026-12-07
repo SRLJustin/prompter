@@ -23,6 +23,7 @@ const { checkBaseUrl } = require('./providers/config');
 const { createInstaller } = require('./install');
 const instructionSets = require('./instructions');
 const { createWakes } = require('./wakes');
+const { createRunWatch } = require('./runWatch');
 const { createAutoCompact } = require('./autocompact');
 const { createStats, sweep: sweepStats, usageFn } = require('./stats');
 const statsImport = require('./statsImport');
@@ -286,6 +287,8 @@ function createRouter(ctx) {
   const wakes = createWakes({
     file: dataDir ? path.join(dataDir, 'wakes.json') : null,
     resolveSession: (sid, runId) => sid || (runId && runs.sessionOf ? runs.sessionOf(runId) : null),
+    // A check-in only while the session has nothing going on: no reply running, nothing queued.
+    canCheckIn: sid => !activeBySession.has(sid) && !queue.list(sid).length,
     changed: ev => { if (mcp && mcp.ui) mcp.ui.emit({ type: 'wake', ...ev }); },
     // Like a message the user queued: sent now when the session is idle, else after its reply.
     async deliver(w, text) {
@@ -303,6 +306,10 @@ function createRouter(ctx) {
     cancel: wakes.cancel, list: wakes.list, count: wakes.count, close: wakes.close,
   };
   setImmediate(() => { try { wakes.restore(); } catch {} });
+  // A reply that started a workflow run and ended without waiting for it: Prompter waits for it
+  // (src/server/runWatch.js), so the chat shows the wait and the agent hears how the run ended.
+  const runWatch = createRunWatch({ wakes: wakeApi, log: m => console.log(m) });
+  if (typeof runs.onReply === 'function') runs.onReply(ev => { runWatch.onReply(ev).catch(() => {}); });
 
   function mcpGrant(provider, cwd, sessionId, only = null) {
     if (!mcp || !provider.capabilities || !provider.capabilities.mcp || store.state.prefs.mcpServer === false) return { extras: {}, revoke() {} };
@@ -742,6 +749,7 @@ function createRouter(ctx) {
       if (b.statsOtherHomes != null) { store.state.prefs.statsOtherHomes = !!b.statsOtherHomes; sweepOther(); }
       if (b.agentWindowControl != null) store.state.prefs.agentWindowControl = !!b.agentWindowControl;
       if (b.keepAwake != null) store.state.prefs.keepAwake = !!b.keepAwake;
+      if (b.keepAwakeWarm != null) store.state.prefs.keepAwakeWarm = !!b.keepAwakeWarm;
       if (b.unpinAfterHours != null) {
         const h = Number(b.unpinAfterHours);
         if (!(h >= 0 && h <= 24 * 365)) return json(res, 400, { error: 'hours must be 0 or more' });
@@ -1068,6 +1076,10 @@ function createRouter(ctx) {
   }
   route.agents = agents;
   route.wakes = wakeApi;
+  // Sessions in their warm-cache period that auto-compact still has to compact (autocompact.js):
+  // for the desktop shell's keep-awake (prefs.keepAwakeWarm), so the compaction is not missed by a
+  // machine asleep when the cache runs out.
+  route.warmSessions = () => (store.state.prefs.autoCompact !== false ? autoCompact.watching().length : 0);
   return route;
 }
 
