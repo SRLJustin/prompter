@@ -4,6 +4,10 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed
+
+- **Update downloads recover from a stalled or dropped connection.** A download that gets no data for 30 seconds, or loses its connection, is tried again (3 tries in all) instead of hanging for minutes and then failing with "Cannot call write after a stream was destroyed".
+
 ## [0.1.20]
 
 ### Added

@@ -210,11 +210,20 @@ function createUpdater({ app, dialog, shell, safeStorage, dataDir, send, getWind
 
   const assetSrc = (cred, asset) => github.assetDownloadUrl(repo, asset, { anonymous: !cred.token });
 
-  async function fetchAsset(cred, asset, dest, onProgress) {
-    await http.download(assetSrc(cred, asset), dest, {
-      token: cred.token, headers: github.assetHeaders(userAgent), maxBytes: (asset.size || 0) + 1024 * 1024,
-      onProgress,
-    });
+  // A dropped or stalled download is tried again (3 tries in all) before it becomes an error; an
+  // HTTP error answer (403, 404...) is not retried.
+  async function fetchAsset(cred, asset, dest, onProgress, { tries = 3, stallMs } = {}) {
+    for (let i = 1; ; i++) {
+      try {
+        await http.download(assetSrc(cred, asset), dest, {
+          token: cred.token, headers: github.assetHeaders(userAgent), maxBytes: (asset.size || 0) + 1024 * 1024,
+          onProgress, stallMs,
+        });
+        break;
+      } catch (e) {
+        if (i >= tries || e instanceof http.HttpError || !/^(ESTALLED|ECONNRESET|ETIMEDOUT|ESHORT|EPIPE|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ENETUNREACH)$/.test(e.code || '')) throw e;
+      }
+    }
     const size = fs.statSync(dest).size;
     if (asset.size && size !== asset.size) throw new Error(`${asset.name} downloaded with the wrong size`);
   }

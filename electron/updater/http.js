@@ -111,8 +111,9 @@ async function getText(url, opts = {}) {
 }
 
 /**
- * Stream a download to dest. opts.maxBytes caps it; opts.onProgress(received, total) reports.
- * The partial file is removed on any failure.
+ * Stream a download to dest. opts.maxBytes caps it; opts.onProgress(received, total) reports;
+ * opts.stallMs (30 s) fails it when no data arrives for that long. The partial file is removed on
+ * any failure.
  */
 async function download(url, dest, opts = {}) {
   const res = await get(url, { ...opts, timeoutMs: opts.timeoutMs || 60000 });
@@ -120,21 +121,35 @@ async function download(url, dest, opts = {}) {
   const total = Number(res.headers['content-length']) || 0;
   const max = opts.maxBytes || 1024 * 1024 * 1024;
   if (total > max) { res.resume(); throw new Error('Download is larger than expected'); }
+  const stallMs = opts.stallMs || 30000;
   await new Promise((resolve, reject) => {
     const out = fs.createWriteStream(dest, { mode: 0o600 });
-    let received = 0;
-    const fail = e => { res.destroy(); out.destroy(); fs.rm(dest, { force: true }, () => reject(e)); };
+    let received = 0, done = false, stall = null;
+    const arm = () => { clearTimeout(stall); stall = setTimeout(() => fail(Object.assign(new Error(`The download stalled (no data for ${Math.round(stallMs / 1000)} s)`), { code: 'ESTALLED' })), stallMs); };
+    // Fail once, with the first reason: unpipe before destroying so a late chunk can't turn it into
+    // "write after a stream was destroyed".
+    const fail = e => {
+      if (done) return;
+      done = true; clearTimeout(stall);
+      res.unpipe(out); res.destroy(); out.destroy();
+      fs.rm(dest, { force: true }, () => reject(e));
+    };
     res.on('data', c => {
+      arm();
       received += c.length;
       if (received > max) return fail(new Error('Download is larger than expected'));
       if (opts.onProgress) opts.onProgress(received, total);
     });
-    res.on('error', fail);
+    res.on('error', e => fail(e && e.message === 'aborted' ? Object.assign(new Error('The connection dropped during the download'), { code: 'ECONNRESET' }) : e));
+    res.on('aborted', () => fail(Object.assign(new Error('The connection dropped during the download'), { code: 'ECONNRESET' })));
     out.on('error', fail);
     out.on('finish', () => {
-      if (total && received !== total) return fail(new Error('Download ended early'));
+      if (done) return;
+      if (total && received !== total) return fail(Object.assign(new Error('Download ended early'), { code: 'ESHORT' }));
+      done = true; clearTimeout(stall);
       resolve();
     });
+    arm();
     res.pipe(out);
   });
   return dest;

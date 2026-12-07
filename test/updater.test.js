@@ -442,3 +442,30 @@ test('config: update repo from env, then build, then default', () => {
   assert.deepStrictEqual(resolveRepo({ env: {}, pkg: { prompterUpdateRepo: 'x/y' } }), { repo: 'x/y', from: 'build' });
   assert.deepStrictEqual(resolveRepo({ env: {}, pkg: {} }), { repo: 'roe69/prompter', from: 'default' });
 });
+
+// A download that stops sending, or whose connection drops part way, fails promptly with a clear
+// reason and leaves no partial file (the 0.1.20 rollout hit a stall that hung for minutes and then
+// failed with "Cannot call write after a stream was destroyed").
+test('http.download: a stalled or dropped download fails cleanly and removes the partial file', async () => {
+  const total = 64 * 1024;
+  const srv = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-length': String(total) });
+    res.write(Buffer.alloc(16 * 1024));
+    if (req.url === '/drop') setTimeout(() => res.socket.destroy(), 50);
+    // '/stall' just stops sending.
+  });
+  await new Promise(r => srv.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pdl-'));
+  try {
+    const t0 = Date.now();
+    await assert.rejects(uhttp.download(base + '/stall', path.join(dir, 'a'), { transport: http, allowHttp: true, stallMs: 300 }), e => e.code === 'ESTALLED' && /stalled/.test(e.message));
+    assert.ok(Date.now() - t0 < 3000, 'gave up quickly');
+    await assert.rejects(uhttp.download(base + '/drop', path.join(dir, 'b'), { transport: http, allowHttp: true, stallMs: 5000 }), e => ['ECONNRESET', 'ESHORT'].includes(e.code) && !/destroyed/.test(e.message));
+    assert.deepStrictEqual(fs.readdirSync(dir), []);
+  } finally {
+    srv.closeAllConnections && srv.closeAllConnections();
+    srv.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
