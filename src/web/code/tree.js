@@ -211,9 +211,9 @@ function CodeTree({ host, on }) {
     try {
       if (e.mode === 'rename') {
         const to = L.joinPath(e.parent, name);
-        const r = await postJSON('/api/code/rename', { from: e.path, to });
-        on.renamed && on.renamed(e.path, r.path, e.dir);
-        await load(e.parent, true); select(r.path);
+        // The view renames it, with the references to it (imports) updated where a language server knows them.
+        const done = await on.rename(e.path, to);
+        await load(e.parent, true); if (done && done[0]) select(done[0].to);
       } else {
         // "a/b/c.js" makes the folders on the way.
         const target = L.joinPath(e.parent, name.replace(/^[\\/]+/, ''));
@@ -255,6 +255,18 @@ function CodeTree({ host, on }) {
     e.dataTransfer.setData('text/plain', paths.map(p => on.mention ? on.mention(p) : p).join(' '));
     e.dataTransfer.setData('application/x-prompter-paths', JSON.stringify(paths));
     e.dataTransfer.effectAllowed = 'copyMove';
+  });
+  // Dropping tree rows on a folder moves them there.
+  let dropRow = null;
+  const dropDir = e => { if (![...e.dataTransfer.types].includes('application/x-prompter-paths')) return null; const r = rowAt(e.target); return r ? (r.dir ? r.path : L.dirName(r.path)) : T.root; };
+  const markDrop = dir => { if (dropRow === dir) return; dropRow = dir; for (const el of body.querySelectorAll('.trow.drop')) el.classList.remove('drop'); if (dir) { const i = indexOf(dir); const el = i >= 0 && body.querySelector(`.trow[data-i="${i}"]`); if (el) el.classList.add('drop'); } };
+  host.addEventListener('dragover', e => { const d = dropDir(e); if (!d) return; e.preventDefault(); e.dataTransfer.dropEffect = 'move'; markDrop(d); });
+  host.addEventListener('dragleave', e => { if (!host.contains(e.relatedTarget)) markDrop(null); });
+  host.addEventListener('drop', e => {
+    const d = dropDir(e); markDrop(null); if (!d) return;
+    e.preventDefault();
+    let paths = []; try { paths = JSON.parse(e.dataTransfer.getData('application/x-prompter-paths')); } catch {}
+    if (paths.length && on.move) on.move(paths, d);
   });
   body.addEventListener('keydown', e => {
     if (!e.target.classList.contains('tedit')) return;

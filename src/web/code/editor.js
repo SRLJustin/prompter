@@ -174,6 +174,8 @@ const CodeEditor = (() => {
     ['Mod+Shift+A', 'editor.action.quickCommand'], ['F2', 'editor.action.marker.next'], ['Shift+F2', 'editor.action.marker.prev'],
     ['Ctrl+Shift+J', 'editor.action.joinLines'], ['Mod+Equal', 'editor.unfold'], ['Mod+Minus', 'editor.fold'], ['Mod+Shift+Equal', 'editor.unfoldAll'], ['Mod+Shift+Minus', 'editor.foldAll'],
     ['Mod+R', 'editor.action.startFindReplaceAction'], ['Mod+Alt+Slash', 'editor.action.blockComment'], ['Shift+Enter', 'editor.action.insertLineAfter'], ['Mod+Alt+Enter', 'editor.action.insertLineBefore'],
+    ['Ctrl+T', 'editor.action.refactor'], ['F6', 'editor.action.codeAction', { kind: 'refactor.move' }], ['Mod+Alt+M', 'editor.action.codeAction', { kind: 'refactor.extract.function' }],
+    ['Mod+Alt+V', 'editor.action.codeAction', { kind: 'refactor.extract.constant' }], ['Ctrl+Alt+O', 'editor.action.organizeImports'],
     ['Mod+Shift+U', 'prompter.toggleCase'], ['Ctrl+Space', 'editor.action.triggerSuggest'], ['Mod+Y', 'editor.action.peekDefinition'], ['Alt+Space', 'editor.action.peekDefinition'],
     ['Mod+Shift+Backspace', 'prompter.lastEdit'], ['Mod+Alt+T', 'editor.action.triggerSuggest'], ['Mod+Shift+Enter', 'editor.action.insertLineAfter'],
   ];
@@ -190,6 +192,8 @@ const CodeEditor = (() => {
     ['Mod+Shift+A', 'editor.action.quickCommand'], ['F2', 'editor.action.marker.next'], ['Shift+F2', 'editor.action.marker.prev'],
     ['Mod+Shift+J', 'editor.action.joinLines'], ['Mod+Equal', 'editor.unfold'], ['Mod+Minus', 'editor.fold'], ['Mod+Shift+Equal', 'editor.unfoldAll'], ['Mod+Shift+Minus', 'editor.foldAll'],
     ['Mod+R', 'editor.action.startFindReplaceAction'], ['Mod+Shift+Slash', 'editor.action.blockComment'], ['Shift+Enter', 'editor.action.insertLineAfter'], ['Mod+Alt+Enter', 'editor.action.insertLineBefore'],
+    ['Mod+Alt+Shift+T', 'editor.action.refactor'], ['F6', 'editor.action.codeAction', { kind: 'refactor.move' }], ['Mod+Alt+M', 'editor.action.codeAction', { kind: 'refactor.extract.function' }],
+    ['Mod+Alt+V', 'editor.action.codeAction', { kind: 'refactor.extract.constant' }], ['Mod+Alt+O', 'editor.action.organizeImports'],
     ['Mod+Shift+U', 'prompter.toggleCase'], ['Mod+Shift+I', 'editor.action.peekDefinition'], ['Mod+Shift+Backspace', 'prompter.lastEdit'],
   ];
   const KEYCODES = { Up: 'UpArrow', Down: 'DownArrow', Left: 'LeftArrow', Right: 'RightArrow', Slash: 'Slash', Equal: 'Equal', Minus: 'Minus', Enter: 'Enter', Backspace: 'Backspace', Space: 'Space', Tab: 'Tab', Escape: 'Escape', BracketLeft: 'BracketLeft', BracketRight: 'BracketRight', Comma: 'Comma', Period: 'Period' };
@@ -215,7 +219,7 @@ const CodeEditor = (() => {
     if (!M) return;
     if (keymapRules) { keymapRules.dispose(); keymapRules = null; }
     if (settings.keymap !== 'intellij') return;
-    const rules = (isMac() ? INTELLIJ_MAC : INTELLIJ_PC).map(([k, command]) => ({ keybinding: keyNumber(k), command, when: 'editorTextFocus' }));
+    const rules = (isMac() ? INTELLIJ_MAC : INTELLIJ_PC).map(([k, command, commandArgs]) => ({ keybinding: keyNumber(k), command, ...(commandArgs ? { commandArgs } : {}), when: 'editorTextFocus' }));
     keymapRules = M.editor.addKeybindingRules(rules);
   }
   /** The keys of an editor command in the current keymap, for labels ('Mod+B'), or ''. */

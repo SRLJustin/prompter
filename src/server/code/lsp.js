@@ -21,7 +21,7 @@ const { which } = require('./service');
 // languages: the editor's language ids. commands: tried in order, the first one found runs.
 // npm: packages `npm install` puts in <data dir>/lsp to provide it.
 const SERVERS = [
-  { id: 'typescript', name: 'TypeScript and JavaScript', languages: ['typescript', 'javascript'], commands: [['typescript-language-server', '--stdio']], npm: ['typescript-language-server', 'typescript'] },
+  { id: 'typescript', name: 'TypeScript and JavaScript', languages: ['typescript', 'javascript'], commands: [['typescript-language-server', '--stdio']], npm: ['typescript-language-server', 'typescript@5'] }, // TypeScript 5: later majors ship no tsserver.js, which this server drives
   { id: 'python', name: 'Python', languages: ['python'], commands: [['basedpyright-langserver', '--stdio'], ['pyright-langserver', '--stdio'], ['pylsp'], ['ruff', 'server']], npm: ['pyright'] },
   { id: 'go', name: 'Go', languages: ['go'], commands: [['gopls']], hint: 'go install golang.org/x/tools/gopls@latest' },
   { id: 'rust', name: 'Rust', languages: ['rust'], commands: [['rust-analyzer']], hint: 'rustup component add rust-analyzer' },
@@ -151,7 +151,20 @@ function createLsp({ dataDir, prefs = () => ({}) }) {
     const ended = (code, error) => { if (!sessions.has(sid)) return; sessions.delete(sid); if (!s.closed) onEvent({ exit: true, code, error: error || null, stderr: stderr.trim().slice(-1500) }); };
     child.on('error', e => ended(null, e.message));
     child.on('close', code => ended(code));
-    onEvent({ sid, server: def.id, name: def.name, command: [cmd.file, ...cmd.args].join(' '), from: cmd.from });
+    // typescript-language-server needs a TypeScript to run: the project's own, else the one next to
+    // the server (Prompter installs both together), named in its initialization options.
+    let init = null;
+    if (def.id === 'typescript' && !fs.existsSync(path.join(root, 'node_modules', 'typescript', 'lib', 'tsserver.js'))) {
+      let real = cmd.file; try { real = fs.realpathSync(cmd.file); } catch {}
+      for (const base of [path.dirname(cmd.file), path.dirname(real)]) {
+        for (let d = base, i = 0; i < 6; i++, d = path.dirname(d)) {
+          const lib = path.join(d, path.basename(d) === 'node_modules' ? '' : 'node_modules', 'typescript', 'lib');
+          if (fs.existsSync(path.join(lib, 'tsserver.js'))) { init = { tsserver: { path: path.join(lib, 'tsserver.js') } }; break; }
+        }
+        if (init) break;
+      }
+    }
+    onEvent({ sid, server: def.id, name: def.name, command: [cmd.file, ...cmd.args].join(' '), from: cmd.from, init });
     return {
       sid,
       close() {

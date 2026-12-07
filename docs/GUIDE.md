@@ -356,8 +356,15 @@ command for any server. A language server reads the project and may run its
 build tools, the same trust an agent in that folder has; the switch at the top
 of that list turns them all off.
 
-Not there: a debugger, a test runner, replace across files, and refactorings
-beyond rename and what the language server offers.
+**Refactoring.** With a language server running, Shift+F6 renames a symbol
+everywhere it is used, in files that are open and files that are not. Renaming
+a file or folder in the tree, or dragging it onto another folder, also rewrites
+the imports that point at it. Ctrl+T (Refactor This) lists what the server
+offers for the selection: extract function (Cmd+Alt+M), extract constant
+(Cmd+Alt+V), move (F6), organize imports (Ctrl+Alt+O). Changed files are saved
+straight away and the notice that follows has Undo.
+
+Not there: a debugger, a test runner and replace across files.
 
 ## Git view
 

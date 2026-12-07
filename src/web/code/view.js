@@ -107,7 +107,8 @@ const CodeView = (() => {
       changed: () => saveStateSoon(),
       focusEditor: () => editor && editor.focus(),
       remove: paths => removePaths(paths),
-      renamed: (from, to) => pathMoved(from, to),
+      rename: (from, to) => movePaths([{ from, to }]),
+      move: (paths, dir) => movePaths(paths.filter(p => L.dirName(p) !== dir && p !== dir && !L.isUnder(p, dir) && !roots().includes(p)).map(p => ({ from: p, to: L.joinPath(dir, L.baseName(p)) }))),
       mention: p => api.mention(p),
       browse: () => E.settings.browseWithArrows,
     },
@@ -437,12 +438,27 @@ const CodeView = (() => {
 
   // ================================================================ the editor
   const background = new Map(); // path -> model, for files a language server pointed at (not in a tab)
+  const bgDirty = new Set(); let bgT = 0, bgBusy = Promise.resolve();
+  /** Write every changed file that has no tab. Resolves when all of them are on disk. */
+  function flushBackground() {
+    clearTimeout(bgT);
+    const paths = [...bgDirty]; bgDirty.clear();
+    if (!paths.length) return bgBusy;
+    bgBusy = bgBusy.then(() => Promise.all(paths.map(async p => {
+      const m = background.get(p); if (!m || tabOf(p)) return;
+      try { await postJSON('/api/code/write', { path: p, text: m.getValue(), force: true }); } catch (e) { toast(`Could not save ${L.baseName(p)}: ${e.message}`, { ms: 6000 }); }
+    }))).then(() => { refreshGitSoon(); });
+    return bgBusy;
+  }
   async function ensureModel(uri) {
     if (uri.scheme !== 'file' || M.editor.getModel(uri)) return;
     const p = uri.fsPath;
     const r = await getJSON(`/api/code/read?path=${enc(p)}`);
     if (r.text == null || M.editor.getModel(uri)) return;
-    background.set(p, M.editor.createModel(r.text, undefined, uri));
+    const model = M.editor.createModel(r.text, undefined, uri);
+    background.set(p, model);
+    // A refactoring edits files that are not open in a tab: those go straight back to disk.
+    model.onDidChangeContent(() => { if (!tabOf(p) && background.get(p) === model) { bgDirty.add(p); clearTimeout(bgT); bgT = setTimeout(flushBackground, 60); } });
     // Only so many stay around.
     while (background.size > 150) { const [old, m] = background.entries().next().value; background.delete(old); if (!tabOf(old)) m.dispose(); }
   }
@@ -482,7 +498,7 @@ const CodeView = (() => {
     });
     M.editor.registerLinkOpener({ open(uri) { if (uri.scheme === 'file') { openFile(uri.fsPath); return true; } if (/^https?$/.test(uri.scheme) && typeof CMA !== 'undefined' && CMA.openUrl) { CMA.openUrl(uri.toString(true)); return true; } return false; } });
     registerActions();
-    CodeLsp.configure({ hooks: { ensureModel, status: renderStatus }, onChange: () => { renderStatus(); api.lspChanged && api.lspChanged(); } });
+    CodeLsp.configure({ hooks: { ensureModel, status: renderStatus, applyEdit: (edit, label) => applyEdit(edit, { label, announce: true }) }, onChange: () => { renderStatus(); api.lspChanged && api.lspChanged(); } });
     api.editorReady && api.editorReady(editor, M);
   }
   let lastPos = null;
@@ -870,6 +886,87 @@ const CodeView = (() => {
   }
 
   // ================================================================ file operations (tree)
+  // ================================================================ refactoring
+  /**
+   * Apply a language server's WorkspaceEdit: text edits in any number of files (open or not),
+   * and files created, renamed or deleted. Every file touched is saved, so the agent, git and
+   * the servers all see the result at once. Resolves with the number of files changed.
+   */
+  async function applyEdit(edit, { label = '', announce = false } = {}) {
+    if (!edit || !M) return 0;
+    const ops = [];
+    if (Array.isArray(edit.documentChanges)) for (const d of edit.documentChanges) ops.push(d.kind ? d : { kind: 'text', uri: d.textDocument.uri, edits: d.edits });
+    else for (const [uri, edits] of Object.entries(edit.changes || {})) ops.push({ kind: 'text', uri, edits });
+    if (!ops.length) return 0;
+    const pathOf = u => { try { const x = M.Uri.parse(u); return x.scheme === 'file' ? x.fsPath : null; } catch { return null; } };
+    // Everything is read first, together; then the edits go in.
+    await Promise.all(ops.filter(o => o.kind === 'text').map(o => ensureModel(M.Uri.parse(o.uri)).catch(() => {})));
+    const before = new Map(); // path -> text as it was (Undo)
+    for (const o of ops) {
+      const p = pathOf(o.uri || o.oldUri); if (!p) continue;
+      if (o.kind === 'text') {
+        const m = M.editor.getModel(M.Uri.file(p)); if (!m || !o.edits.length) continue;
+        if (!before.has(p)) before.set(p, m.getValue());
+        const t = tabOf(p);
+        m.pushStackElement();
+        m.pushEditOperations([], o.edits.map(e => ({ range: new M.Range(e.range.start.line + 1, e.range.start.character + 1, e.range.end.line + 1, e.range.end.character + 1), text: e.newText })), () => null);
+        m.pushStackElement();
+        if (t) t.preview = false;
+      } else if (o.kind === 'create') {
+        try { await postJSON('/api/code/create', { path: p }); before.set(p, null); } catch (e) { if (!(o.options && (o.options.ignoreIfExists || o.options.overwrite))) console.warn(e.message); }
+      } else if (o.kind === 'rename') {
+        const to = pathOf(o.newUri); if (!to) continue;
+        await persist([p]);
+        try { await postJSON('/api/code/rename', { from: p, to }); pathMoved(p, to); } catch (e) { fail(e); }
+      } else if (o.kind === 'delete') {
+        try { await postJSON('/api/code/remove', { paths: [p] }); } catch (e) { fail(e); }
+      }
+    }
+    await persist([...before.keys()]);
+    tree.refresh(null); refreshGitSoon();
+    const n = before.size;
+    if (announce && n) toast(`${label || 'Refactored'}: ${n} file${n === 1 ? '' : 's'} changed`, { undo: () => restore(before) });
+    return n;
+  }
+  /** Save these files now: tabs through their own save, the rest straight to disk. */
+  async function persist(paths) {
+    await Promise.all(paths.map(p => { const t = tabOf(p); return t && t.dirty ? save(t, { quiet: true }) : null; }));
+    await flushBackground();
+  }
+  /** Put files back as they were before a refactoring. */
+  async function restore(before) {
+    for (const [p, text] of before) {
+      if (text == null) { await postJSON('/api/code/remove', { paths: [p] }).catch(() => {}); continue; }
+      const m = M.editor.getModel(M.Uri.file(p));
+      if (m) { if (m.getValue() !== text) { m.pushStackElement(); m.pushEditOperations([], [{ range: m.getFullModelRange(), text }], () => null); m.pushStackElement(); } }
+      else await postJSON('/api/code/write', { path: p, text, force: true }).catch(() => {});
+    }
+    await persist([...before.keys()]);
+    tree.refresh(null); refreshGitSoon();
+  }
+  /**
+   * Rename or move files and folders: [{ from, to }]. The language servers are asked first which
+   * imports and references point at them; those edits and the moves happen together.
+   */
+  async function movePaths(moves) {
+    moves = moves.filter(m => m.from !== m.to);
+    if (!moves.length) return;
+    await saveAll({ quiet: true });
+    let edits = [];
+    if (CodeLsp.canRename()) { try { edits = await CodeLsp.willRename(moves); } catch {} }
+    let changed = 0;
+    for (const e of edits) changed += await applyEdit(e);
+    const done = [];
+    for (const m of moves) {
+      try { const r = await postJSON('/api/code/rename', m); pathMoved(m.from, r.path); done.push({ from: m.from, to: r.path }); }
+      catch (e) { fail(e); }
+    }
+    if (done.length) CodeLsp.didRename(done);
+    await tree.refresh(null); refreshGitSoon();
+    if (done.length) { tree.reveal(done[0].to); toast(`${done.length === 1 ? `Moved to ${rel(done[0].to)}` : `Moved ${done.length} items`}${changed ? `, ${changed} file${changed === 1 ? '' : 's'} updated` : ''}`, { ms: 2600 }); }
+    return done;
+  }
+
   /** Tabs follow a file or folder that was renamed or moved. */
   function pathMoved(from, to) {
     for (const t of C.tabs.slice()) {
@@ -1135,7 +1232,7 @@ const CodeView = (() => {
   // ================================================================ public
   // prompt.js and settings.js add to this (addFiles, addSelection, annotate, openSettings ...).
   const api = {
-    state: C, tree, palette, enter, leave, openFile, openLocation, setProject, openFolder, addFolder, removeFolder, roots, save, saveAll, closeTab, setChat, cur, tabOf, rel, here,
+    state: C, tree, palette, applyEdit, movePaths, enter, leave, openFile, openLocation, setProject, openFolder, addFolder, removeFolder, roots, save, saveAll, closeTab, setChat, cur, tabOf, rel, here,
     refreshGit, syncLsp, viewKey, accel, act, renderStatus, menuAt, toggleDiff, gotoChange,
     get editor() { return editor; }, get monaco() { return M; },
     /** How a whole file is named in a prompt: "@path", relative to the session folder when inside it. */

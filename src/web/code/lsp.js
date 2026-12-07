@@ -14,11 +14,12 @@ const CodeLsp = (() => {
   const enc = encodeURIComponent;
   const MAX_SYNC_CHARS = 2e6;   // larger files are not sent to a server
   const MAX_PRELOAD = 60;       // files loaded for one answer (find usages across many files)
+  const MAX_EDIT_FILES = 2000;  // ... and for one refactoring: every file it changes has to be loaded
   // The editor's language ids that the protocol calls something else, by file extension.
   const LSP_ID = [[/\.tsx$/i, 'typescriptreact'], [/\.jsx$/i, 'javascriptreact'], [/\.(sh|bash|zsh)$/i, 'shellscript'], [/\.mm$/i, 'objective-cpp']];
   const active = new Map(); // server id -> connection
   let servers = [], serversRoot = null, root = null, onChange = () => {};
-  const hooks = { ensureModel: async () => {}, status: () => {} };
+  const hooks = { ensureModel: async () => {}, status: () => {}, applyEdit: async () => false };
   // The last messages to and from the servers, for looking into a server that misbehaves:
   // CodeLsp.trace() in the developer tools.
   const traced = [];
@@ -60,6 +61,17 @@ const CodeLsp = (() => {
     };
     const post = msg => { log('>', msg); outbox.push(msg); flush(); };
     const reply = (id, result) => post({ jsonrpc: '2.0', id, result });
+    // Requests of our own (file renames), next to the editor client's: their answers come back here.
+    const mine = new Map(); let mineSeq = 0;
+    conn.request = (method, params, ms = 8000) => new Promise(resolve => {
+      if (conn.closed || conn.state !== 'running') return resolve(null);
+      const id = `prompter-${++mineSeq}`, p = JSON.parse(JSON.stringify(params || {}));
+      mapUris(p, proper);
+      const t = setTimeout(() => { mine.delete(id); resolve(null); }, ms);
+      mine.set(id, r => { clearTimeout(t); resolve(r); });
+      post({ jsonrpc: '2.0', id, method, params: p });
+    });
+    conn.notify = (method, params) => { if (conn.closed) return; const p = JSON.parse(JSON.stringify(params || {})); mapUris(p, proper); post({ jsonrpc: '2.0', method, params: p }); };
 
     // ---- file addresses
     // The editor's client names a document in lower case when it opens it and as written when it
@@ -93,7 +105,8 @@ const CodeLsp = (() => {
         p.workspaceFolders = [{ uri: fileUri(projectRoot), name: folderName(projectRoot) }];
         p.clientInfo = { name: 'Prompter', version: (typeof APP !== 'undefined' && APP && APP.version) || '' };
         p.capabilities = p.capabilities || {};
-        p.capabilities.workspace = { ...(p.capabilities.workspace || {}), workspaceFolders: true, configuration: true };
+        p.capabilities.workspace = { ...(p.capabilities.workspace || {}), workspaceFolders: true, configuration: true, applyEdit: true,
+          workspaceEdit: { documentChanges: true, resourceOperations: ['create', 'rename', 'delete'] }, fileOperations: { willRename: true, didRename: true } };
         p.capabilities.window = { ...(p.capabilities.window || {}), workDoneProgress: true };
       } else if (msg.method === 'textDocument/didOpen') {
         const ok = td.uri.startsWith('file:') && langs.has(td.languageId) && String(td.text || '').length <= MAX_SYNC_CHARS;
@@ -114,12 +127,18 @@ const CodeLsp = (() => {
     async function incoming(msg) {
       log('<', msg);
       mapUris(msg.method ? msg.params : msg.result, inForm);
+      if (!msg.method && typeof msg.id === 'string' && mine.has(msg.id)) { const f = mine.get(msg.id); mine.delete(msg.id); f(msg.error ? null : msg.result); return; }
       if (msg.method && msg.id != null) {
         // The server asks. The editor's client answers what it knows; these it does not.
         if (msg.method === 'workspace/configuration') return reply(msg.id, ((msg.params && msg.params.items) || []).map(() => null));
         if (msg.method === 'window/workDoneProgress/create') return reply(msg.id, null);
         if (msg.method === 'workspace/workspaceFolders') return reply(msg.id, [{ uri: fileUri(projectRoot), name: folderName(projectRoot) }]);
         if (msg.method === 'window/showMessageRequest') return reply(msg.id, null);
+        // A refactoring the server worked out (extract, move to a file...): applied to every file it names.
+        if (msg.method === 'workspace/applyEdit') {
+          let applied = false; try { applied = !!(await hooks.applyEdit(msg.params.edit, msg.params.label || '')); } catch (e) { console.error('[lsp]', e); }
+          return reply(msg.id, { applied });
+        }
         if (msg.method === 'workspace/semanticTokens/refresh' || msg.method === 'workspace/inlayHint/refresh' || msg.method === 'workspace/codeLens/refresh' || msg.method === 'workspace/diagnostic/refresh') { /* the client decides */ }
       } else if (msg.method === '$/progress') {
         const v = msg.params && msg.params.value, tok = msg.params && msg.params.token;
@@ -133,11 +152,12 @@ const CodeLsp = (() => {
         console.debug('[lsp]', def.id, msg.params && msg.params.message);
       } else if (!msg.method && msg.id != null) {
         const method = asked.get(msg.id); asked.delete(msg.id);
-        if (method === 'initialize' && msg.result) { conn.state = 'running'; conn.serverInfo = msg.result.serverInfo || null; hooks.status(); onChange(); }
+        if (method === 'initialize' && msg.error) { conn.exit = { error: String(msg.error.message || 'could not start').split('\n')[0].slice(0, 200) }; setTimeout(() => { try { s.close(); } catch {} s.onerror && s.onerror(); }, 0); }
+        if (method === 'initialize' && msg.result) { conn.state = 'running'; conn.caps = msg.result.capabilities || {}; conn.serverInfo = msg.result.serverInfo || null; hooks.status(); onChange(); }
         // Files the answer points at are loaded first: the editor can only show (peek, rename
         // preview, jump into) files it has a model for.
         if (msg.result && method && /definition|declaration|implementation|references|rename|typeDefinition|codeAction|hierarchy|symbol/i.test(method)) {
-          const need = [...urisIn(msg.result)].filter(u => !M.editor.getModel(M.Uri.parse(u))).slice(0, MAX_PRELOAD);
+          const need = [...urisIn(msg.result)].filter(u => !M.editor.getModel(M.Uri.parse(u))).slice(0, /rename|codeAction/i.test(method) ? MAX_EDIT_FILES : MAX_PRELOAD);
           if (need.length) await Promise.all(need.map(u => hooks.ensureModel(M.Uri.parse(u)).catch(() => {})));
         }
       }
@@ -157,7 +177,9 @@ const CodeLsp = (() => {
     const s = conn.stream = openStream(`/api/code/lsp/open?root=${enc(projectRoot)}&id=${enc(def.id)}`);
     s.onmessage = e => {
       let ev; try { ev = JSON.parse(e.data); } catch { return; }
-      if (ev.sid) { conn.sid = ev.sid; conn.command = ev.command; setState({ state: 'open' }); flush(); }
+      if (ev.sid) { conn.sid = ev.sid; conn.command = ev.command; conn.init = ev.init || null;
+        // (`initialize` is already waiting to go out: the server's own options are added to it here.)
+        if (conn.init) for (const m of outbox) if (m.method === 'initialize') m.params.initializationOptions = { ...(m.params.initializationOptions || {}), ...conn.init }; setState({ state: 'open' }); flush(); }
       else if (ev.msg) chain = chain.then(() => incoming(ev.msg)).catch(err => console.error('[lsp]', err));
       else if (ev.exit) { conn.exit = ev; }
     };
@@ -222,6 +244,23 @@ const CodeLsp = (() => {
   function stopAll() { for (const id of [...active.keys()]) stop(id); root = null; }
   async function restart(id, languages) { stop(id); await loadServers(root || serversRoot, true); if (serversRoot) await sync(serversRoot, languages); }
 
+  // ---- files renamed or moved: the servers say which imports and references to rewrite
+  const fileOps = (c, kind) => c.state === 'running' && c.caps && c.caps.workspace && c.caps.workspace.fileOperations && c.caps.workspace.fileOperations[kind];
+  /** The edits that keep references right when files are renamed: [{ from, to }] paths. One WorkspaceEdit per server that answers. */
+  async function willRename(moves) {
+    const M = CodeEditor.monaco; if (!M) return [];
+    const files = moves.map(m => ({ oldUri: M.Uri.file(m.from).toString(), newUri: M.Uri.file(m.to).toString() }));
+    const out = await Promise.all([...active.values()].filter(c => fileOps(c, 'willRename')).map(c => c.request('workspace/willRenameFiles', { files })));
+    return out.filter(Boolean);
+  }
+  function didRename(moves) {
+    const M = CodeEditor.monaco; if (!M) return;
+    const files = moves.map(m => ({ oldUri: M.Uri.file(m.from).toString(), newUri: M.Uri.file(m.to).toString() }));
+    for (const c of active.values()) if (fileOps(c, 'didRename')) c.notify('workspace/didRenameFiles', { files });
+  }
+  /** Can a running server keep references right when a file moves? */
+  const canRename = () => [...active.values()].some(c => fileOps(c, 'willRename'));
+
   /** What the status bar says: the server for a language and what it is doing. */
   function statusFor(language) {
     const def = servers.find(s => s.languages.includes(language));
@@ -232,7 +271,7 @@ const CodeLsp = (() => {
   }
 
   return {
-    sync, stop, stopAll, restart, loadServers, statusFor, urisIn, trace: () => traced.slice(),
+    sync, stop, stopAll, restart, loadServers, statusFor, urisIn, willRename, didRename, canRename, trace: () => traced.slice(),
     servers: () => servers, active: () => [...active.values()],
     configure(o) { Object.assign(hooks, o.hooks || {}); if (o.onChange) onChange = o.onChange; },
   };

@@ -25,7 +25,7 @@
     const e = id => { const k = E.keyOf(id); return k ? a(k) : ''; };
     const rows = [
       ['Search everywhere', '<kbd>Shift</kbd> <kbd>Shift</kbd>'], ['Go to file', v('goToFile')], ['Recent files', v('recent')], ['Find in files', v('findInFiles')],
-      ['Go to declaration', e('editor.action.revealDefinition') || '<kbd>F12</kbd>'], ['Find usages', e('editor.action.goToReferences') || a('Shift+F12')], ['Rename', e('editor.action.rename') || '<kbd>F2</kbd>'],
+      ['Go to declaration', e('editor.action.revealDefinition') || '<kbd>F12</kbd>'], ['Find usages', e('editor.action.goToReferences') || a('Shift+F12')], ['Rename everywhere', e('editor.action.rename') || '<kbd>F2</kbd>'], ['Refactor this', e('editor.action.refactor') || a('Ctrl+Shift+R')],
       ['File structure', e('editor.action.quickOutline') || a('Mod+Shift+O')], ['Reformat', e('editor.action.formatDocument') || a('Alt+Shift+F')], ['Quick fix', e('editor.action.quickFix') || a('Mod+.')],
       ['Every editor action', e('editor.action.quickCommand') || '<kbd>F1</kbd>'], ['Duplicate line', e('editor.action.duplicateSelection') || a('Alt+Shift+Down')], ['Delete line', e('editor.action.deleteLines') || a('Mod+Shift+K')],
       ['Extend / shrink selection', (e('editor.action.smartSelect.expand') || a('Ctrl+Shift+Right')) + ' ' + (e('editor.action.smartSelect.shrink') || '')], ['Back / forward', v('back') + ' ' + v('forward')],
