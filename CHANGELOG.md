@@ -16,6 +16,7 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ### Fixed
 
+- **A sent message still showed as queued.** When a message queued during a reply went into the turn by itself (the agent had finished its own reply and only waited for its background agents), it showed in the chat and was answered, but its Queued row with Send now and Send faster stayed above the message box until you switched chats. The row now goes as soon as the message is sent.
 - **macOS updates no longer leave the previous copy registered as a second Prompter.** The old version moved aside during an update stayed registered with macOS under the updater folder, so the Dock and Open With could find two Prompters; it is now unregistered when the new version is put in place.
 - **Clicking a covered button in the Prompter window fails instead of hitting what covers it.** An agent's `app_click` on a button under an open dialog used to click the dialog and report success; it now says what is in the way.
 
