@@ -4,6 +4,8 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.18]
+
 ### Added
 
 - **Keep awake while Prompter works** (Settings, on by default). While a reply runs or a wake-up waits for a build, the computer does not go to sleep, so the agent is not frozen mid-reply and the run it watches is not missed. The display can still sleep, and it does not count as activity: Discord and other apps still show you as away.
@@ -371,7 +373,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.17...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.18...HEAD
+[0.1.18]: https://github.com/roe69/prompter/compare/v0.1.17...v0.1.18
 [0.1.17]: https://github.com/roe69/prompter/compare/v0.1.16...v0.1.17
 [0.1.16]: https://github.com/roe69/prompter/compare/v0.1.15...v0.1.16
 [0.1.15]: https://github.com/roe69/prompter/compare/v0.1.14...v0.1.15
