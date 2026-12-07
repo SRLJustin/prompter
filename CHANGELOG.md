@@ -8,11 +8,13 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ### Added
 
+- **Tab to use a suggested reply (Claude Code).** After a reply, the CLI's prompt suggestions (`--prompt-suggestions`) guess the message you would most likely type next ("run the tests", "commit this"). It shows in the empty message box; **Tab** puts it in the box to edit or send. It costs one small extra request per reply, read from the prompt cache, and the CLI skips it on a cold cache, early in a chat and when it has nothing obvious to suggest. To keep the CLI able to send it, a turn keeps its input open up to 4 seconds after the reply, or until a message is queued. Settings > **Suggested reply** turns it off.
 - **Browse for a new chat's folder.** The folder menu of a new chat has a **Browse...** button next to the path box: it opens the system's folder dialog (starting at the folder chosen last), so a project no longer has to be typed in by its full path.
 - **Backslash and Enter makes a new line**, as in Claude Code: typing `\` and then Enter replaces the backslash with a line break instead of sending.
 
 ### Fixed
 
+- **"session busy (running or open in terminal)" when sending.** A message sent while the chat's previous turn was still finishing (the window had lost its stream, or the CLI had not exited yet after its reply) was refused. It is now queued for that turn and goes out when it ends. A chat open in the Terminal view says so, and messages queued meanwhile go out when that terminal closes.
 - **Lifetime stats on macOS and Windows missed most of your history.** Claude Code deletes old transcripts but keeps its own daily count (`~/.claude/stats-cache.json`); Prompter only read that count for other user folders (a Windows drive seen from Linux), never your own. Now it is read on every platform, so the days whose transcripts are gone show up again, marked as estimates. Turning off "other folders" no longer hides it.
 
 ## [0.1.18]

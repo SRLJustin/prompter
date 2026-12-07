@@ -142,6 +142,9 @@ function createTurnParser() {
       // unparsable) and the CLI answers the message again with another model, for the rest of the session.
       const cat = typeof ev.api_refusal_category === 'string' && ev.api_refusal_category ? ` (${ev.api_refusal_category})` : '';
       out.events.push({ type: 'note', kind: 'refusal', bad: true, title: `Reply stopped by the model's safeguards${cat}${ev.fallback_model ? `, retried with ${ev.fallback_model}` : ''}`, text: String(ev.content || ev.api_refusal_explanation || '').trim().slice(0, 4000) });
+    } else if (ev.type === 'prompt_suggestion' && typeof ev.suggestion === 'string' && ev.suggestion.trim()) {
+      // What the user would most likely type next (--prompt-suggestions): Tab in the input takes it.
+      out.events.push({ type: 'suggestion', text: ev.suggestion.trim().slice(0, 500) });
     } else if (ev.type === 'result') {
       out.events.push({ type: 'result', isError: ev.is_error, result: ev.result, cost: ev.total_cost_usd, durationMs: ev.duration_ms, subtype: ev.subtype, usage: ev.usage, modelUsage: ev.modelUsage });
     }

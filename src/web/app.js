@@ -2631,7 +2631,7 @@ async function openSession(id) {
   if (!SPLIT && window.Split && Split.intercept(id)) return;
   saveDraft(); stashRunOpts();
   closeStream();
-  S.pendingProv = null; S.current = id; browserScope(id); restoreDraft(); loadRunOpts(); syncProvider(); S.toolEls.clear(); S.feeds.clear(); S.wf.clear(); S.commits = []; S.seen.clear(); S.live = null; S.ctx = null; S.coldArmed = 0;
+  S.pendingProv = null; S.current = id; S.suggest = null; browserScope(id); restoreDraft(); loadRunOpts(); syncProvider(); S.toolEls.clear(); S.feeds.clear(); S.wf.clear(); S.commits = []; S.seen.clear(); S.live = null; S.ctx = null; S.coldArmed = 0;
   S.cost = null; S.costMap = null; renderCost(); // never show the previous session's figure while this one loads
   S.wakes = []; renderWakes(); // nor what the previous session waits for (loadQueue loads this one's)
   document.body.classList.remove('home');
@@ -3314,6 +3314,7 @@ function settingsBody() {
   if (CFG.outputStyle) b.outputStyle = CFG.outputStyle;
   b.thinkingSummaries = CFG.thinkingSummaries !== false;
   b.subagentText = CFG.subagentText !== false;
+  b.promptSuggestions = CFG.promptSuggestions !== false;
   if (CFG.agent) b.agent = CFG.agent;
   if (CFG.fallback.length) b.fallbackModel = CFG.fallback.join(',');
   if (CFG.budget) b.maxBudgetUsd = Number(CFG.budget);
@@ -3563,6 +3564,7 @@ function renderSettings() {
         <label>Thought process</label><select class="fi" id="thinkingOpen" style="max-width:340px"><option value="open" ${CFG.thinkingOpen !== false ? 'selected' : ''}>Expanded by default</option><option value="closed" ${CFG.thinkingOpen === false ? 'selected' : ''}>Collapsed by default</option></select>
         <label>Thinking text</label><select class="fi" id="thinkingSummaries" style="max-width:340px"><option value="on" ${CFG.thinkingSummaries !== false ? 'selected' : ''}>Show the model's thinking (summaries)</option><option value="off" ${CFG.thinkingSummaries === false ? 'selected' : ''}>Don't request it</option></select>
         <label>Subagents</label><select class="fi" id="subagentText" style="max-width:340px"><option value="on" ${CFG.subagentText !== false ? 'selected' : ''}>Show what subagents write and do</option><option value="off" ${CFG.subagentText === false ? 'selected' : ''}>Only their final result</option></select>
+        <label>Suggested reply</label><select class="fi" id="promptSuggestions" style="max-width:340px" title="After a reply, one small extra request on the cached conversation guesses your next message. It shows in the empty input: Tab to use it."><option value="on" ${CFG.promptSuggestions !== false ? 'selected' : ''}>Suggest my next message (Tab to use)</option><option value="off" ${CFG.promptSuggestions === false ? 'selected' : ''}>Off (no extra request)</option></select>
         <label>Ask before sending when over</label><div style="display:flex;gap:8px;align-items:center"><input class="fi" id="confirmTokens" type="number" min="0" step="10000" style="width:130px" value="${esc(confirmThreshold())}"><span class="note">uncached tokens (0 = never ask)</span></div></div>
       <div class="sgrid" style="margin-bottom:10px"><label>Terminal folder trust</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="autoTrust" ${S.prefs?.autoTrust !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Treat folders you open from Prompter as trusted, so the terminal doesn't ask again<br><span class="note">Same as answering "Yes, I trust this folder" in the CLI. Chat already runs there without asking.</span></span></label></div>
       <div class="sgrid" style="margin-bottom:10px"><label>Session names</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="autoTitle" ${S.prefs?.autoTitle !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Have the model name new sessions<br><span class="note">After a session's first reply, one small extra request asks its provider for a short name to show in place of your first message. Off: sessions keep your first message, or a name the provider's own app already saved.</span></span></label></div>
@@ -3634,7 +3636,7 @@ async function saveSetting(key, raw) {
 }
 $('#setModal').addEventListener('change', async e => {
   if (e.target.id === 'thinkingOpen') { setThinkingDefault(e.target.value === 'open'); return; }
-  if (e.target.id === 'thinkingSummaries' || e.target.id === 'subagentText') { CFG[e.target.id] = e.target.value === 'on'; saveCfg(); toast('Applies from the next reply'); return; }
+  if (e.target.id === 'thinkingSummaries' || e.target.id === 'subagentText' || e.target.id === 'promptSuggestions') { CFG[e.target.id] = e.target.value === 'on'; saveCfg(); toast('Applies from the next reply'); return; }
   if (e.target.id === 'autoCompact') { try { S.prefs = await postJSON('/api/prefs', { autoCompact: e.target.checked }); toast(S.prefs.autoCompact ? 'Idle sessions are compacted before their cache expires' : 'Sessions are no longer compacted by themselves'); } catch (err) { toast(err.message); } return; }
   if (e.target.id === 'cacheWarn' || e.target.id === 'confirmTokens' || e.target.id === 'costShow') {
     const body = e.target.id === 'cacheWarn' ? { cacheWarn: e.target.value } : e.target.id === 'costShow' ? { costShow: e.target.value } : { confirmAboveTokens: Number(e.target.value) };
@@ -4030,7 +4032,7 @@ function syncRunMode(runId) {
   postJSON(`/api/run/${runId}/mode`, { mode: want }).catch(() => {});
 }
 function attachRun(runId, fromHistory) {
-  closeStream();
+  closeStream(); setSuggestion(null);
   S.runId = runId; S.replaying = !!fromHistory; S.live = null; S.perms = new Map(); S.runMode = null;
   S.bg = new Map(); S.bgCount = 0; S.sleeps = new Map(); S.waiting = null; S.afterResult = false; clearTimeout(S.waitTimer);
   setBusy(true); S.verb = spinnerVerb(runId); S.phased = false; S.lastAt = 0; S.mainDone = false; S.pushing = []; showWorking();
@@ -4050,7 +4052,8 @@ function attachRun(runId, fromHistory) {
         if (!S.current && ev.sessionId && S.pendingRows.has(runId)) S.pendingRows.get(runId).id = ev.sessionId;
         if (!S.current && ev.sessionId) { browserScope(ev.sessionId, 'run:' + runId); browserScope(ev.sessionId, ''); S.pendingProv = provId(); S.current = ev.sessionId; S.cwd = ev.cwd; CFG.lastSession = ev.sessionId; stashRunOpts(); saveCfg(); splitNotify(); loadSessions(); syncPills(); flushEarlyQueue(); }
         return;
-      case 'delta': endWaiting(); onDelta(ev); return;
+      case 'delta': endWaiting(); if (S.suggest) setSuggestion(null); onDelta(ev); return;
+      case 'suggestion': if (S.current) setSuggestion(ev.text); return;
       case 'task': onTask(ev); return;
       case 'bgtasks': S.bgCount = ev.count; if (!S.replaying && S.afterResult && !S.waiting && ev.count > 0) showWaiting(); return;
       case 'pushing': S.pushing.push({ text: ev.text, now: ev.now }); if (!S.replaying) renderQueue(); return;
@@ -4208,6 +4211,15 @@ async function dispatch(text) {
   try { if (Notification.permission === 'default') Notification.requestPermission(); } catch {}
   let data;
   try { data = await postJSON('/api/send', body); } catch (e) { toast(e.message); return; }
+  // A reply of this session was still running (this window had lost track of it): the back end
+  // queued the message for it. Follow that reply; the message shows in the queue, or as a new
+  // turn when it went out at once.
+  if (!data.args && S.current && body.sessionId === S.current && (data.running || data.started)) {
+    CFG.sentModel = pickedModelId(); saveCfg();
+    if (data.started) followRun(data.started);
+    else openSession(S.current); // redrawn with that reply attached, and the queue loaded
+    return true;
+  }
   S.lastArgs = data.args;
   S.lastRequested = body.model || S.models?.settingsModel || null;
   CFG.sentModel = pickedModelId(); saveCfg();
@@ -4328,7 +4340,9 @@ function followRun(started) {
 function renderQueue() {
   const row = $('#queueRow');
   const base = `Message ${PROV().assistantName}...  ( / for commands )`;
-  $('#input').placeholder = S.queueItems.length ? `${GL.up} edit the queued message  ${GL.dot}  ` + base : `${GL.up} prompt history  ${GL.dot}  ` + base;
+  const sug = suggestion();
+  $('#input').placeholder = sug ? `${sug}   ${GL.dot}  Tab to use` : S.queueItems.length ? `${GL.up} edit the queued message  ${GL.dot}  ` + base : `${GL.up} prompt history  ${GL.dot}  ` + base;
+  $('#input').classList.toggle('suggesting', !!sug);
   const mine = [...S.pushing.map((p, i) => ({ id: 'p' + i, text: p.text, pushing: p.now ? 'now' : 'faster' })), ...S.queueItems.map(q => ({ id: q.id, text: q.text })), ...S.earlyQueue.map((b, i) => ({ id: 'e' + i, text: b.text, early: true }))];
   // A message for an agent shows in that agent's row while the agent has one; here it says who it is for.
   row.innerHTML = mine.map(q => {
@@ -4470,6 +4484,27 @@ function showHistory(i) {
   loadComposer(h[i].text);
   S.hist.applying = false; S.hist.shown = inp.value; S.lastTyped = { text: inp.value, att: ATT.list.slice() };
   inp.setSelectionRange(0, 0); // so Up keeps walking back
+}
+// ---------- suggested next message (Claude Code's prompt suggestions) ----------
+// After a reply the CLI may suggest what you would most likely type next. It shows as the empty
+// input's placeholder; Tab puts it in the input (edit it, or Enter to send). Gone once a new reply
+// starts or another chat opens.
+S.suggest = null;
+function setSuggestion(text) {
+  const t = text ? String(text).replace(/\s+/g, ' ').trim() : '';
+  const next = t ? { sid: S.current, text: t } : null;
+  if ((S.suggest && S.suggest.text) === (next && next.text)) return;
+  S.suggest = next; renderQueue();
+}
+function suggestion() { return S.suggest && S.suggest.sid === S.current && !(S.queueItems || []).length && !(S.earlyQueue || []).length ? S.suggest.text : null; }
+function suggestKey(e) {
+  if (e.key !== 'Tab' || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey || e.isComposing) return false;
+  const inp = $('#input'), t = suggestion();
+  if (!t || inp.value || $('#slash').classList.contains('on')) return false;
+  e.preventDefault();
+  inp.value = t; inp.setSelectionRange(t.length, t.length);
+  setSuggestion(null); autosize(); validateSend();
+  return true;
 }
 function queueKey(e) {
   const inp = $('#input'), items = S.queueItems || [];
@@ -4814,6 +4849,7 @@ $('#input').addEventListener('keydown', e => {
     if (!document.execCommand('insertText', false, '\n')) { inp.setRangeText('\n', inp.selectionStart, inp.selectionEnd, 'end'); inp.dispatchEvent(new Event('input')); }
     return;
   }
+  if (suggestKey(e)) return;
   if (queueKey(e)) return;
   if (slashKey(e)) return;
   if (listKey(e)) return;
