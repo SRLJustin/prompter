@@ -4,6 +4,14 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.23]
+
+### Changed
+
+- **Sidebar footer on one line.** Prompting / Code / Git, Chat / Terminal, Stats and Settings sit in one row at every sidebar width, with plan usage above them.
+- **The browser pane follows the chat.** It opens when you switch to a chat that has browser tabs and hides for a new chat or one without. A pane you closed yourself stays closed when you come back.
+- **Claude Code no longer tries to credit itself in commits.** With Commit checks on, Claude Code is started with its own commit and pull request credit lines off, instead of writing one that the check then rejects. Prompter's instruction sets say the same for every provider.
+
 ### Fixed
 
 - **A sent message still showed as queued.** When a message queued during a reply went into the turn by itself (the agent had finished its own reply and only waited for its background agents), it showed in the chat and was answered, but its Queued row with Send now and Send faster stayed above the message box until you switched chats. The row now goes as soon as the message is sent.
@@ -502,7 +510,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.22...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.23...HEAD
+[0.1.23]: https://github.com/roe69/prompter/compare/v0.1.22...v0.1.23
 [0.1.22]: https://github.com/roe69/prompter/compare/v0.1.21...v0.1.22
 [0.1.21]: https://github.com/roe69/prompter/compare/v0.1.20...v0.1.21
 [0.1.20]: https://github.com/roe69/prompter/compare/v0.1.19...v0.1.20
