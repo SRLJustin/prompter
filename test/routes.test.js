@@ -5,6 +5,10 @@ const os = require('os');
 const path = require('path');
 const { createRouter } = require('../src/server/routes');
 
+// The routers below use the temp folder itself as their data folder: what auto-compact saves
+// there (the turns the tests leave running) must not stay behind for the next run.
+test.after(() => { try { require('fs').unlinkSync(path.join(os.tmpdir(), 'autocompact.json')); } catch {} });
+
 // A provider with only the required members, as a new contributor's first draft would be.
 function minimalProvider() {
   const found = [];
@@ -168,4 +172,23 @@ test('queued messages go into a reply that only waits for background work, and o
   assert.deepStrictEqual([r.kept, texts(r), log], [true, ['six'], []]);
   r = await post(`/api/queue/${sid}/now`, { id, mode: 'now' });
   assert.deepStrictEqual([r.stopping, texts(r), log], ['run1', ['six'], ['stop', 'resume']]);
+});
+
+test('keep-awake counts the chats still to compact, also those saved before a restart', () => {
+  const fs = require('fs');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-warm-'));
+  fs.writeFileSync(path.join(dataDir, 'autocompact.json'), JSON.stringify({ runs: {}, sessions: { 'abcdefgh-1': { providerId: 'mini', opts: { model: 'm' }, cwd: os.tmpdir() } } }));
+  const provider = { ...minimalProvider(), capabilities: { compact: true } };
+  const prefs = {};
+  const route = createRouter({
+    providers: { default: () => provider, list: [provider] },
+    store: { state: { pins: [], archived: [], prefs }, setListFlag() {}, expirePins() {}, save() {} },
+    runs: {}, terms: {}, activeBySession: new Map(), dataDir, platformHooks: {},
+    webRoot: path.join(__dirname, '..', 'src', 'web'), app: { name: 'Prompter', version: 'test' },
+  });
+  assert.strictEqual(route.warmSessions(), 1);
+  prefs.autoCompact = false; // nothing will be compacted, so nothing to stay awake for
+  assert.strictEqual(route.warmSessions(), 0);
+  if (route.wakes) route.wakes.close();
+  fs.rmSync(dataDir, { recursive: true, force: true });
 });

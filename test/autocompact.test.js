@@ -66,7 +66,7 @@ test('an idle session is compacted once per reply, with its last turn\'s options
   ac.turnStarted('r1', prov, { text: 'hi', cwd: '/w', provider: 'claude', model: 'opus[1m]', permissionMode: 'acceptEdits', instructions: { mode: 'set', id: 'x' } });
   ac.turnEnded({ runId: 'r1', sessionId: 's1', cwd: '/w' });
   ac.turnStarted('r2', plain, { text: 'hi', sessionId: 's2' }); ac.turnEnded({ runId: 'r2', sessionId: 's2' }); // a provider that can't compact
-  assert.deepStrictEqual(ac.watching(), ['s1', 's2']);
+  assert.deepStrictEqual(ac.watching(), ['s1']); // so nothing is kept awake for s2, not even until the next tick
   await ac.tick();
   assert.deepStrictEqual([started.length, ac.watching()], [0, ['s1']]);
   now = meta.lastApiAt + hour - lead - 1000; await ac.tick();
@@ -88,4 +88,97 @@ test('an idle session is compacted once per reply, with its last turn\'s options
   ac.turnStarted('r4', prov, { text: 'x', sessionId: 's1' }); ac.turnEnded({ runId: 'r4', sessionId: 's1' });
   meta.contextTokens = 1000; meta.lastApiAt = now; now += hour - 60e3; await ac.tick();
   assert.strictEqual(started.length, 2);
+});
+
+// What the desktop shell keeps the machine awake for is watching(): it has to survive a restart
+// (an update restarts Prompter inside a session's warm hour), and it has to end.
+function watcher(file, o = {}) {
+  const hour = 3600e3, state = { now: 1e12, busy: false, started: [] };
+  const metas = { s1: { id: 's1', cwd: '/w', lastApiAt: state.now, cacheTtlMs: hour, contextTokens: 300000 } };
+  const prov = { id: 'claude', capabilities: { compact: true }, findSession: id => (metas[id] ? id : null), sessionMeta: id => ({ ...metas[id] }) };
+  // The other providers as they are: no `compact`, whatever their sessions report.
+  const others = Object.fromEntries(['codex', 'gemini', 'deepseek'].map(id => [id, { id, capabilities: {}, findSession: () => 'h', sessionMeta: () => ({ ...metas.s1 }) }]));
+  const ac = createAutoCompact({
+    enabled: () => true, provider: id => (id === 'claude' ? prov : others[id] || null), busy: () => state.busy, file,
+    start: async (p, body) => { state.started.push(body); const runId = 'auto-' + state.started.length; ac.turnStarted(runId, p, body, true); if (o.onStart) o.onStart(); return { runId }; },
+    now: () => state.now, random: () => 0.5,
+  });
+  return { ac, state, metas, prov, others, hour, lead: (LEAD_MIN_MS + LEAD_MAX_MS) / 2 };
+}
+const tmpDirs = [];
+const tmpFile = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-autocompact-')); tmpDirs.push(d); return path.join(d, 'autocompact.json'); };
+test.after(() => { for (const d of tmpDirs) fs.rmSync(d, { recursive: true, force: true }); });
+
+test('a warm session is still watched, and compacted with its options, after a restart', async () => {
+  const file = tmpFile();
+  const a = watcher(file);
+  a.ac.turnStarted('r1', a.prov, { text: 'secret prompt', sessionId: 's1', cwd: '/w', model: 'opus[1m]', permissionMode: 'acceptEdits', appendSystemPrompt: 'private' });
+  a.ac.turnEnded({ runId: 'r1', sessionId: 's1', cwd: '/w' });
+  assert.deepStrictEqual(a.ac.watching(), ['s1']);
+  const onDisk = fs.readFileSync(file, 'utf8');
+  assert.doesNotMatch(onDisk, /secret prompt|private/); // the options, not the conversation
+  if (process.platform !== 'win32') assert.strictEqual(fs.statSync(file).mode & 0o777, 0o600);
+
+  // Prompter restarts: the session is watched at once (keep-awake holds), then compacted in time.
+  const b = watcher(file);
+  assert.deepStrictEqual(b.ac.watching(), ['s1']);
+  b.state.now = b.metas.s1.lastApiAt + b.hour - b.lead - 1000; await b.ac.tick();
+  assert.deepStrictEqual([b.state.started.length, b.ac.watching()], [0, ['s1']]);
+  b.state.now += 2000; await b.ac.tick();
+  assert.deepStrictEqual(b.state.started, [{ model: 'opus[1m]', permissionMode: 'acceptEdits', sessionId: 's1', cwd: '/w', text: '/compact' }]);
+  assert.deepStrictEqual(b.ac.watching(), []);
+
+  // Restarted while the compaction runs: no second one, and its end does not arm the session.
+  const c = watcher(file);
+  assert.deepStrictEqual(c.ac.watching(), []);
+  c.ac.turnEnded({ runId: 'auto-1', sessionId: 's1' });
+  await c.ac.tick();
+  assert.deepStrictEqual([c.state.started.length, c.ac.watching()], [0, []]);
+});
+
+test('a turn that ends after a restart arms its session; a cache that ran out while Prompter was closed does not', async () => {
+  const file = tmpFile();
+  const a = watcher(file);
+  a.ac.turnStarted('r1', a.prov, { text: 'hi', cwd: '/w', model: 'sonnet' }); // a new session, still running at the restart
+  const b = watcher(file);
+  assert.deepStrictEqual(b.ac.watching(), []);
+  b.ac.turnEnded({ runId: 'r1', sessionId: 's1', cwd: '/w' }); // the recovered run ends under its own id
+  assert.deepStrictEqual(b.ac.watching(), ['s1']);
+
+  // Closed (or asleep) past the expiry: nothing to gain any more, so nothing to stay awake for.
+  const c = watcher(file);
+  assert.deepStrictEqual(c.ac.watching(), ['s1']);
+  c.state.now = c.metas.s1.lastApiAt + c.hour + 60e3; await c.ac.tick();
+  assert.deepStrictEqual([c.state.started.length, c.ac.watching()], [0, []]);
+  assert.deepStrictEqual(watcher(file).ac.watching(), []);
+});
+
+test('a session that stays busy past its expiry is let go, not watched for good', async () => {
+  const w = watcher(null);
+  w.ac.turnStarted('r1', w.prov, { text: 'hi', sessionId: 's1' }); w.ac.turnEnded({ runId: 'r1', sessionId: 's1' });
+  w.state.busy = true; // open in the Terminal view, say
+  w.state.now = w.metas.s1.lastApiAt + w.hour - 60e3; await w.ac.tick();
+  assert.deepStrictEqual([w.state.started.length, w.ac.watching()], [0, ['s1']]); // could still free up in time
+  w.state.now = w.metas.s1.lastApiAt + w.hour + 1000; await w.ac.tick();
+  assert.deepStrictEqual(w.ac.watching(), []);
+  w.state.busy = false; await w.ac.tick();
+  assert.strictEqual(w.state.started.length, 0);
+});
+
+test('providers that cannot compact are never watched, before or after a restart', async () => {
+  const file = tmpFile();
+  const a = watcher(file);
+  for (const id of ['codex', 'gemini', 'deepseek', 'gone']) {
+    a.ac.turnStarted('r-' + id, a.others[id] || { id }, { text: 'hi', sessionId: 's-' + id });
+    a.ac.turnEnded({ runId: 'r-' + id, sessionId: 's-' + id });
+  }
+  assert.deepStrictEqual(a.ac.watching(), []);
+  assert.deepStrictEqual(watcher(file).ac.watching(), []);
+  // A saved file that is damaged, or names a provider that has since been turned off, is harmless.
+  fs.writeFileSync(file, JSON.stringify({ sessions: { s9: { providerId: 'gone', opts: {} }, bad: 7, s1: { providerId: 'claude', opts: 'x' } }, runs: [] }));
+  const b = watcher(file);
+  await b.ac.tick();
+  assert.deepStrictEqual(b.ac.watching(), ['s1']);
+  fs.writeFileSync(file, '{not json');
+  assert.deepStrictEqual(watcher(file).ac.watching(), []);
 });

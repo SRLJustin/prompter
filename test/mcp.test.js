@@ -17,6 +17,10 @@ const { createGitService } = require('../src/server/git/service');
 const { runBridge } = require('../electron/mcp-stdio');
 const { PassThrough } = require('stream');
 
+// Routers here use the temp folder itself as their data folder: what auto-compact saves there
+// (the turns these tests leave running) must not stay behind for the next run.
+test.after(() => { try { require('fs').unlinkSync(require('path').join(require('os').tmpdir(), 'autocompact.json')); } catch {} });
+
 const TOKEN = 'app-token-for-tests-0123456789abcdef';
 const BRIDGE = { command: process.execPath, args: ['--mcp'] };
 

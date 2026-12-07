@@ -14,6 +14,10 @@ const { ruleFor, ruleText } = require('../src/server/mcp/permissionTools');
 const { createRuns } = require('../src/server/runs');
 const { createRouter } = require('../src/server/routes');
 const { turnArgs, removeTempFiles } = require('../src/server/providers/claude/args');
+
+// Routers here use the temp folder itself as their data folder: what auto-compact saves there
+// (the turns these tests leave running) must not stay behind for the next run.
+test.after(() => { try { require('fs').unlinkSync(require('path').join(require('os').tmpdir(), 'autocompact.json')); } catch {} });
 // A run stamps each event with when it happened (`at`); the shapes below are without it.
 const noAt = ({ at, ...e }) => e;
 

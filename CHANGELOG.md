@@ -46,6 +46,8 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ### Fixed
 
+- **Warm chats are still compacted after Prompter restarts.** Compact before expiry only knew the chats that had a reply since Prompter started. Quitting or updating Prompter within a chat's warm hour forgot the chat: it was never compacted, and the computer was not kept awake for it. The chats still to compact are now saved and picked up again on the next start, including a reply that was still running through the restart.
+- **Keep awake no longer holds the computer up for a chat that can't be compacted.** A chat whose cache ran out while it was open in the Terminal view (or had a message queued) stayed on the list of chats to compact, so the computer never went to sleep. Chats of providers that Prompter can't compact (Codex CLI, Gemini CLI, API providers) are no longer held for the first seconds after a reply either.
 - **OpenRouter balance.** OpenRouter's account credits now need a management key, so with an ordinary key the balance stayed empty. Prompter now falls back to what is left of the key's own spending limit, when it has one.
 - **macOS updates no longer leave the previous copy registered as a second Prompter.** The old version moved aside during an update stayed registered with macOS under the updater folder, so the Dock and Open With could find two Prompters; it is now unregistered when the new version is put in place.
 - **Clicking a covered button in the Prompter window fails instead of hitting what covers it.** An agent's `app_click` on a button under an open dialog used to click the dialog and report success; it now says what is in the way.

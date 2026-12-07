@@ -122,8 +122,8 @@ an **Install** button there (see [Installing tools](#installing-tools)).
   folded under it. By default Prompter also compacts an idle Claude Code
   session a random 2 to 5 minutes before its prompt cache expires, so taking
   it up hours later sends a summary instead of the whole conversation at the
-  full price. It does so once per reply, only for sessions that had a turn
-  since Prompter started, with a one-hour cache and at least 40k tokens of
+  full price. It does so once per reply, only for sessions whose last turn
+  ran in Prompter, with a one-hour cache and at least 40k tokens of
   context. The agent then knows the summary, not every detail; turn it off
   under **Settings, Compact before expiry**.
 - **Terminal pane** (Ctrl+J): tabs of your own shell in the session's folder.

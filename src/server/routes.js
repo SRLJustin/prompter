@@ -225,6 +225,7 @@ function createRouter(ctx) {
     busy: sid => activeBySession.has(sid) || queue.list(sid).length > 0 || !!shellAgents.running(sid),
     start: (p, body) => startTurn(p, currentMode(body), { auto: true }),
     started: ev => { if (mcp && mcp.ui) mcp.ui.emit({ type: 'wake', sessionId: ev.sessionId, delivered: true, started: { runId: ev.runId, text: ev.text } }); },
+    file: dataDir ? path.join(dataDir, 'autocompact.json') : null,
   });
   autoCompact.start();
   // Messages sent into a running turn, by run: when the turn ends without having taken one up,
