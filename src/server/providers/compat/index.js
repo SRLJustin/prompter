@@ -374,11 +374,13 @@ function createCompat(def, ctx) {
     },
     renameSession(h, id, title) { sessions.append(h, { t: 'title', title }); },
     // A short name from the session's own model once its first answer is in: one small request.
-    async autoTitle(h, id) {
+    async autoTitle(h, id, { name } = {}) {
       const src = sessions.untitled(h);
       const tries = titleTries.get(id) || 0;
       if (!src || !src.model || tries >= 2) return;
       titleTries.set(id, tries + 1);
+      const local = name ? await name(src.prompt).catch(() => null) : null;
+      if (local) { if (sessions.untitled(h)) sessions.append(h, { t: 'aititle', title: local }); return; }
       const k = apiKey();
       if (!k.key && !def.keyless && !def.custom) return;
       const ask = `First message:\n${src.prompt.slice(0, 1000)}` + (src.reply ? `\n\nStart of the answer:\n${src.reply.slice(0, 500)}` : '');

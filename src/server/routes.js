@@ -50,8 +50,26 @@ function readBody(req) {
   });
 }
 
+// The text of a transcript message (a string, or the text blocks of a list).
+function messageText(m) {
+  const c = m && m.message && m.message.content;
+  return typeof c === 'string' ? c : Array.isArray(c) ? c.map(b => (b && b.type === 'text' && typeof b.text === 'string' ? b.text : '')).join('\n') : '';
+}
+/** The last reply of a chat with the message it answered: { user, assistant }, or null when the chat does not end in a reply. */
+function lastExchange(messages) {
+  const list = Array.isArray(messages) ? messages : [];
+  let assistant = '', i = list.length - 1;
+  for (; i >= 0; i--) {
+    const m = list[i], t = messageText(m).trim();
+    if (m.type === 'assistant') { if (t && !assistant) assistant = t; continue; }
+    if (m.type === 'user' && t) { return assistant ? { user: t, assistant } : null; }
+  }
+  return null;
+}
+
 function createRouter(ctx) {
   const { providers, store, runs, terms, activeBySession, dataDir, platformHooks, app, mcp } = ctx;
+  const onDevice = ctx.onDevice || null;
   const mcpStatus = ctx.mcpStatus || (() => ({ state: 'off', error: null, socket: null, bridge: null, command: null }));
   const scratchRoot = path.join(dataDir, 'scratch');
   const P = () => providers.default();
@@ -605,6 +623,23 @@ function createRouter(ctx) {
       const t = instructionSets.text(seg[3]);
       return t == null ? json(res, 404, { error: 'unknown instruction set' }) : json(res, 200, { ...instructionSets.list().find(s => s.id === seg[3]), text: t });
     }
+    // The on-device model (./ondevice): its state, and turning it on or off. Turning it on starts
+    // the download; the window asks again while `state` is "installing".
+    if (p === '/api/ondevice') {
+      if (!onDevice) return json(res, 404, { error: 'not available' });
+      if (req.method === 'GET') return json(res, 200, onDevice.status());
+      if (req.method === 'POST') {
+        const b = await readBody(req);
+        try { return json(res, 200, b.remove ? await onDevice.remove() : onDevice.set({ enabled: b.enabled, asked: b.asked, names: b.names, replies: b.replies, code: b.code })); }
+        catch (e) { return json(res, 400, { error: e.message }); }
+      }
+    }
+    // Code view: what to offer at the caret, from the on-device model. { text } or { text: null }.
+    if (req.method === 'POST' && p === '/api/ondevice/complete') {
+      const b = await readBody(req);
+      if (typeof b.prefix !== 'string' || typeof b.suffix !== 'string' || b.prefix.length + b.suffix.length > 400000) return json(res, 400, { error: 'prefix and suffix must be text' });
+      return json(res, 200, { text: onDevice ? await onDevice.complete({ prefix: b.prefix, suffix: b.suffix }) : null });
+    }
     // Command-line tools Prompter can install (./install.js): what is there, and how each missing
     // one would be installed here. Installing is POST /api/term with kind "install".
     if (req.method === 'GET' && p === '/api/install') return json(res, 200, { tools: await installer.all() });
@@ -689,6 +724,14 @@ function createRouter(ctx) {
       provider = sessionProv(id);
       const h = provider && provider.findSession(id);
       if (!h) return json(res, 404, { error: 'not found' });
+      // The suggested next message from the on-device model, for a reply whose provider gave
+      // none (the window asks once a turn has ended without one). { text } or { text: null }.
+      if (seg[4] === 'suggest') {
+        if (!onDevice || !onDevice.ready('replies') || activeBySession.has(id)) return json(res, 200, { text: null });
+        let last = null;
+        try { last = lastExchange(provider.transcript(h).messages); } catch {}
+        return json(res, 200, { text: last ? await onDevice.suggest(last) : null });
+      }
       if (activeBySession.has(id)) return json(res, 409, { error: 'session is busy' });
       if (seg[4] === 'rename') {
         const title = String(body.title || '').replace(/\s+/g, ' ').trim().slice(0, 200);
@@ -1211,4 +1254,4 @@ function createRouter(ctx) {
   return route;
 }
 
-module.exports = { createRouter, json, readBody };
+module.exports = { lastExchange, createRouter, json, readBody };

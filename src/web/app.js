@@ -3719,6 +3719,7 @@ const capNote = cap => provNote(p => !!p.capabilities?.[cap]);
 function renderSettings() {
   $('#setBody').innerHTML = `
     ${ProvidersUI.html()}
+    ${window.OnDeviceUI ? OnDeviceUI.html() : ''}
     <section><h4>Prompter</h4>
       <div class="sgrid" style="margin-bottom:10px"><label>Theme</label>${themePicker()}
         <label>Mode</label><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><div class="seg" id="modeSeg" style="width:240px">${[['system', 'System'], ['dark', 'Dark'], ['light', 'Light']].map(([v, t]) => `<button data-modepick="${v}">${t}</button>`).join('')}</div><span class="note" id="modeNote"></span></div>
@@ -3744,6 +3745,7 @@ function renderSettings() {
     ${BRIDGE?.updates ? '<section id="updSection"></section>' : ''}`;
   if (window.renderUpdatesSection) window.renderUpdatesSection();
   ProvidersUI.afterRender();
+  if (window.OnDeviceUI) OnDeviceUI.afterRender();
   syncAppearanceUI();
   renderMcpInfo();
 }
@@ -4318,6 +4320,8 @@ function attachRun(runId, fromHistory) {
         // The back end started this session's next queued message: follow it here.
         if (ev.next && ev.sessionId && S.current === ev.sessionId) followRun(ev.next);
         else loadQueue();
+        // No suggested next message from the provider: the on-device model's, when it is on (ondevice.js).
+        if (!ev.next && !ev.interrupted && ev.code === 0 && ev.sessionId && window.OnDeviceUI) OnDeviceUI.afterReply(ev.sessionId);
         if (document.hidden) { try { if (Notification.permission === 'granted') new Notification('Prompter', { body: 'Reply finished: ' + (S.meta?.title || 'session'), icon: '/icon.svg' }); } catch {} }
         return;
     }

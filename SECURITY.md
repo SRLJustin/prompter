@@ -23,7 +23,10 @@ advisory is published and you are credited unless you prefer not to be.
 
 Prompter has no network listener: its window reaches the app over Electron
 IPC, and the only way in from outside is the built-in MCP server's local,
-per-user socket (mode 0600, or a named pipe on Windows) plus a token. Examples
+per-user socket (mode 0600, or a named pipe on Windows) plus a token. (The
+optional on-device model runs as a local process behind a per-process key: a
+Unix socket on macOS and Linux, a 127.0.0.1 port on Windows while it is
+loaded.) Examples
 of what we want to hear about:
 
 - another process, user or website reaching or driving Prompter (its IPC, or

@@ -260,6 +260,7 @@ const CodeEditor = (() => {
     return loading;
   }
   function setup() {
+    if (window.OnDeviceUI) OnDeviceUI.attachEditor(M); // completion at the caret from the on-device model
     const known = new Set(M.languages.getLanguages().map(l => l.id));
     for (const [id, extensions, filenames] of EXTRA_LANGS) if (known.has(id) || id === 'makefile') M.languages.register({ id, extensions, filenames: filenames || [] });
     // JavaScript and TypeScript from the editor's own language service: modern syntax, and no

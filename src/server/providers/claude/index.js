@@ -139,13 +139,16 @@ module.exports = {
       // it for the name (one small request on the CLI's own title model) and records it the way
       // the CLI would, so the CLI and other apps show the same name. TITLE_HINT keeps it short
       // enough for the sidebar: the CLI's own prompt asks for up to 7 words.
-      async autoTitle(h, id) {
+      async autoTitle(h, id, { name } = {}) {
         const prompt = transcripts.untitledPrompt(h);
         const tries = titleTries.get(id) || 0;
         if (!prompt || tries >= 2) return;
         titleTries.set(id, tries + 1);
-        const r = await claudeControl({ cwd: transcripts.sessionMeta(h).cwd, requests: [{ subtype: 'generate_session_title', description: prompt.slice(0, 1000) + TITLE_HINT, persist: false }] });
-        const title = cleanTitle(r.generate_session_title && r.generate_session_title.title);
+        let title = name ? await name(prompt).catch(() => null) : null;
+        if (!title) {
+          const r = await claudeControl({ cwd: transcripts.sessionMeta(h).cwd, requests: [{ subtype: 'generate_session_title', description: prompt.slice(0, 1000) + TITLE_HINT, persist: false }] });
+          title = cleanTitle(r.generate_session_title && r.generate_session_title.title);
+        }
         if (!title || !transcripts.untitledPrompt(h)) return; // named in the meantime
         const before = fs.statSync(h);
         transcripts.setAiTitle(h, id, title);

@@ -207,12 +207,12 @@ module.exports = {
       // A short name for a session the CLI has not named (its own summaries are written only by
       // the terminal UI): one small headless request, see titleRun. Returned, and written as
       // the CLI's own record so `gemini --resume` lists it too.
-      async autoTitle(h, id) {
+      async autoTitle(h, id, { name } = {}) {
         const src = sessions.untitled(h), tries = titleTries.get(id) || 0;
         if (!src || tries >= 2 || !ctx.dataDir) return;
         titleTries.set(id, tries + 1);
         const ask = `First message:\n${src.prompt.slice(0, 1000)}` + (src.reply ? `\n\nStart of the answer:\n${src.reply.slice(0, 500)}` : '');
-        const title = cleanTitle(await titleRun(ask));
+        const title = (name ? await name(src.prompt).catch(() => null) : null) || cleanTitle(await titleRun(ask));
         if (!title || !sessions.untitled(h)) return; // named in the meantime
         try {
           const before = fs.statSync(h);

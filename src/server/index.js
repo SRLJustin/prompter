@@ -21,6 +21,7 @@ const { createGitService } = require('./git/service');
 const { createCodeService } = require('./code/service');
 const { createLsp } = require('./code/lsp');
 const { createCommitGuard } = require('./commitGuard');
+const { createOnDevice } = require('./ondevice');
 const { defaultShell, shellEnv } = require('./shell');
 
 const pkg = require('../../package.json');
@@ -57,7 +58,9 @@ async function start(o = {}) {
   // Commit checks (./commitGuard): Prompter's git hooks for the agents it runs.
   const commitGuard = createCommitGuard({ dataDir, prefs: () => store.state.prefs });
   try { commitGuard.install(); } catch (e) { console.error('[prompter] commit checks could not be set up:', (e && e.message) || e); }
-  const runs = createRuns({ store, activeBySession, dataDir, providerFor: id => providers.get(id), gitEnv: env => commitGuard.env(env, 'agent') });
+  // The on-device model (./ondevice): off until the user turns it on. Names sessions for every provider.
+  const onDevice = o.onDevice || createOnDevice({ dataDir, prefs: () => store.state.prefs, save: () => store.save() });
+  const runs = createRuns({ store, activeBySession, dataDir, providerFor: id => providers.get(id), gitEnv: env => commitGuard.env(env, 'agent'), namer: () => (onDevice.ready('names') ? onDevice.title : null) });
   const terms = createTerminals({ activeBySession });
   const platformHooks = o.platformHooks || {};
   // A plain shell in the terminal pane (also used by the built-in MCP server's terminal tools).
@@ -88,7 +91,7 @@ async function start(o = {}) {
   const mcpStatus = { state: o.mcpBridge ? 'starting' : 'off', error: null, socket: null, bridge: o.mcpBridge || null, command: o.mcpCommand || null };
   // What Settings shows about the built-in MCP server: listening, failed (with why) or off.
   route = createRouter({
-    providers, store, runs, terms, activeBySession, dataDir, platformHooks, mcp, startShell, git, code, lsp, commitGuard, mcpStatus: () => mcpStatus,
+    providers, store, runs, terms, activeBySession, dataDir, platformHooks, mcp, startShell, git, code, lsp, commitGuard, onDevice, mcpStatus: () => mcpStatus,
     app: { name: 'Prompter', version: pkg.version },
   });
   const { request, stream } = createDispatcher(route);
@@ -130,7 +133,7 @@ async function start(o = {}) {
     // out (prefs.keepAwakeWarm keeps the machine up for that too).
     warm: () => !!(route && route.warmSessions && route.warmSessions() > 0),
     async close() {
-      runs.detachAll(); terms.killAll(); mcp.close(); lsp.closeAll(); code.closeAll(); // chat turns keep running; recovered next start
+      runs.detachAll(); terms.killAll(); mcp.close(); lsp.closeAll(); code.closeAll(); onDevice.close(); // chat turns keep running; recovered next start
       if (route.wakes) route.wakes.close();           // wake-ups stay on disk and are set again next start
       if (socket) {
         try { const cur = JSON.parse(fs.readFileSync(endpointFile, 'utf8')); if (cur.pid === process.pid) fs.unlinkSync(endpointFile); } catch {}

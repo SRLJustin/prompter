@@ -161,13 +161,14 @@ module.exports = {
       },
       // A short name once the first reply is in, as the other providers give: one small model
       // request on the user's plan (titleFor), then the CLI's own rename. Returns the name.
-      async autoTitle(h, id) {
+      async autoTitle(h, id, { name } = {}) {
         const prompt = sessions.untitledPrompt(h), tries = titleTries.get(id) || 0;
         if (!prompt || tries >= 2) return null;
         titleTries.set(id, tries + 1);
         const model = sessions.sessionMeta(h).model;
+        const local = name ? await name(prompt).catch(() => null) : null;
         return appServer(async (rpc, { onNotification }) => {
-          const title = await titleFor(rpc, onNotification, { prompt, model: typeof model === 'string' && MODEL_RE.test(model) ? model : null });
+          const title = local || await titleFor(rpc, onNotification, { prompt, model: typeof model === 'string' && MODEL_RE.test(model) ? model : null });
           if (!title || !sessions.untitledPrompt(h)) return null; // named in the meantime
           await rpc.request('thread/name/set', { threadId: id, name: title });
           return title;

@@ -27,6 +27,10 @@ used here only to name the tools that Prompter works with.
   GitHub noreply commit emails. They are cached for a day in the data folder.
   The back end fetches them and hands them to the window as inline images,
   because the window itself is not allowed to load anything remote.
+  If you turn on the on-device model, Prompter downloads it once (from GitHub
+  and Hugging Face) and then runs it as a local process only Prompter can
+  talk to: a private socket on macOS and Linux, a `127.0.0.1` port with a
+  one-time key on Windows, and only while the model is loaded.
 - **What it reads and writes:** session transcripts under `~/.claude/projects`,
   `~/.claude/settings.json` (written only when you change a setting, with a
   `*.prompter-backup` copy first), and from `~/.claude.json` only the model

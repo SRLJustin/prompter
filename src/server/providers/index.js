@@ -154,7 +154,7 @@
  * @property {(h:any) => Object} [sessionPrompt]
  * @property {(h:any, id:string, o:{refresh?:boolean}) => Promise<{data:Object, rateLimit?:RateLimitSnapshot}>} [sessionUsage]
  * @property {(h:any, id:string, title:string) => void} [renameSession]  Its own rename record. Without it Prompter keeps the name (../titles.js).
- * @property {(h:any, id:string) => Promise<string|void>} [autoTitle]  After a turn: give a session nobody named a short generated name. A provider without renameSession returns the name and Prompter keeps it (../titles.js).
+ * @property {(h:any, id:string, o?:{name?:(prompt:string) => Promise<string|null>}) => Promise<string|void>} [autoTitle]  After a turn: give a session nobody named a short generated name. A provider without renameSession returns the name and Prompter keeps it (../titles.js). `o.name` is the on-device model when it is on (../ondevice): it is asked first, and the provider's own model only when it gives nothing.
  * @property {(h:any) => string} [trashSession]             Returns where the transcript went.
  * @property {(id:string, from:string, to:string) => string} [restoreSession]  Undo trashSession (from = trashed path, to = original).
  * @property {(h:any, o:{atUuid?:string, title?:string}) => {sessionId:string}} [forkSession]  Copy a session, optionally only up to one message.

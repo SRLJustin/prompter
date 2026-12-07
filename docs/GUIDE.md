@@ -310,6 +310,31 @@ its own session in the sidebar so you can see what it did. It uses that
 provider's quota or credit. Turn this off under **Settings, Other providers'
 agents**.
 
+## On-device model
+
+A small language model that runs on your own computer and does the small jobs
+around a chat, the same way for every provider. It is off until you turn it
+on: the card in the sidebar on first start, or **Settings, On-device model**.
+
+- **Session names.** A new chat gets its short name from it, for every
+  provider, without a request on your plan. If it gives nothing usable, the
+  provider's own model is asked as before.
+- **Suggested replies.** After a reply whose provider suggested no next
+  message, it suggests one. **Tab** in the empty message box takes it.
+  **Settings, Suggested reply** turns all suggestions off.
+- **Code completion.** In Code view, grey text appears at the caret a moment
+  after you stop typing at the end of a line. **Tab** accepts it.
+
+Turning it on downloads 415 MB once: the model (Qwen2.5-Coder 0.5B, Apache
+2.0) and llama.cpp to run it (MIT), each checked against a fixed checksum. It
+uses about 150 MB of memory, is loaded only when something is asked of it and
+unloaded after 90 seconds without a request. Nothing it reads or writes leaves
+your computer. **Delete files** in Settings removes the download.
+
+It is a very small model: fast, but its names and suggestions are plainer than
+a large model's. Untick a use under **Use it for** to go back to the
+provider's own for that job.
+
 ## Code view
 
 Ctrl+Shift+E (Cmd on macOS), or the `<>` button in the sidebar footer, opens

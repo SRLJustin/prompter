@@ -1508,3 +1508,17 @@ body.split #side, body.split #right, body.split #dock, body.split #dockResizer, 
 #tip.on { display: block; }
 #tip b { display: block; font-weight: 500; color: var(--text); }
 #tip span { display: block; margin-top: 2px; white-space: pre-line; font-variant-numeric: tabular-nums; }
+
+/* The on-device model's card in the sidebar (ondevice.js): the offer, then the download. Above the footer, like the update card. */
+.sidecard { display: none; flex-direction: column; row-gap: 6px; margin: 2px 8px 6px; padding: 7px 10px 8px; background: var(--raised); color: var(--text); border: 1px solid var(--border); border-radius: 8px; font-size: 12px; line-height: 1.35; }
+.sidecard.on { display: flex; }
+.sidecard .ut { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; column-gap: 8px; }
+.sidecard .ut b { font-size: 12px; font-weight: 600; }
+.sidecard .ut small { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.sidecard .ubar { height: 3px; border-radius: 2px; background: var(--inset); overflow: hidden; }
+.sidecard .ubar i { display: block; height: 100%; background: var(--accent); transition: width .2s; }
+.sidecard .ub { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.sidecard .ub .uhint { flex: 1 0 100%; color: var(--muted); font-size: 11.5px; overflow-wrap: anywhere; }
+.sidecard .ub .pill { height: 22px; padding: 0 9px; font-size: 11.5px; }
+.sidecard .ub .linkbtn { font-size: 11.5px; }
+.sidecard .od-go { color: var(--accentText); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }

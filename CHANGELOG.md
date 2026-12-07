@@ -6,6 +6,13 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ### Added
 
+- **On-device model.** A small language model that runs on your computer for the small jobs around a chat, the same for every provider, free and without sending anything anywhere. On first start a card in the sidebar offers it (**Turn on** or **Not now**); Settings, On-device model turns it on, off or deletes its files later.
+  - **Session names** for Claude Code, Codex CLI, Gemini CLI and API providers alike, in well under a second and without a request on your plan. A provider's own model is asked only when the on-device model gives nothing usable.
+  - **Suggested replies** (Tab in the empty message box) after a reply whose provider suggested none: always for Codex CLI and Gemini CLI, and for the others when theirs is skipped.
+  - **Code completion** in Code view: grey text at the caret a moment after you stop typing, Tab to accept.
+  - It is a 415 MB download (the model, Qwen2.5-Coder 0.5B, and llama.cpp to run it), checked against fixed checksums, and uses about 150 MB of memory. It is loaded only when something is asked of it and unloaded after 90 seconds without a request. Each of the three uses can be switched off on its own.
+  - A model this small is quick, not clever: its names and suggestions are plainer than a large model's.
+
 - **Every provider gets the same window.** Prompter no longer treats Claude Code as the default case:
   - **Slash menu per provider.** The menu shows the commands of the chat's own provider and Prompter's own, instead of Claude Code's built-in list for everyone. Menu items that send a CLI command (Rewind, Show /usage) appear only where that command exists.
   - **Advanced options for every provider**: a model ID of your own and the exact command the next reply runs, as the provider builds it. Environment variables, extra CLI flags and the other options appear for the providers that take them, and are kept per provider.

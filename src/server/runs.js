@@ -61,9 +61,9 @@ function killPid(pid, signal) {
 }
 
 /**
- * @param {{ store: object, activeBySession: Map<string,string>, dataDir?: string, providerFor?: (id: string) => object }} deps
+ * @param {{ store: object, activeBySession: Map<string,string>, dataDir?: string, providerFor?: (id: string) => object, namer?: () => (((prompt: string) => Promise<string|null>) | null) }} deps
  */
-function createRuns({ store, activeBySession, dataDir = null, providerFor = null, gitEnv = null, autoAllowMs = 0, bgGraceMs = 15000, eofExitMs = 5000, suggestWaitMs = 4000, taskOutputFile = null, taskPollMs = 700 }) {
+function createRuns({ store, activeBySession, dataDir = null, providerFor = null, gitEnv = null, autoAllowMs = 0, bgGraceMs = 15000, eofExitMs = 5000, suggestWaitMs = 4000, taskOutputFile = null, taskPollMs = 700, namer = null }) {
   // Agents commit under Prompter's commit checks (src/server/commitGuard): git finds its hooks through the environment.
   const withGit = env => (gitEnv ? gitEnv(env) : env);
   const runs = new Map();
@@ -435,7 +435,10 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
         const p = providerFor(run.provider), h = p && p.autoTitle && p.findSession(run.sessionId);
         // A provider with no name record of its own returns the name: Prompter keeps it (./titles.js).
         const sid = run.sessionId;
-        if (h) Promise.resolve(p.autoTitle(h, sid)).then(t => { if (typeof t === 'string' && typeof p.renameSession !== 'function') titles.generated(sid, t); }).catch(() => {});
+        // With the on-device model on, it writes the name (namer: (prompt) -> name or null) and the
+        // provider only records it; a provider asks its own model when that gave nothing.
+        const name = namer ? namer() : null;
+        if (h) Promise.resolve(p.autoTitle(h, sid, name ? { name } : {})).then(t => { if (typeof t === 'string' && typeof p.renameSession !== 'function') titles.generated(sid, t); }).catch(() => {});
       } catch {}
     }
     for (const w of run.waiters || []) w({ events: run.events, sessionId: run.sessionId, code });
