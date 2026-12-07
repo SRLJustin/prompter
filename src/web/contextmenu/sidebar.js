@@ -243,10 +243,10 @@
 
   // ---------------------------------------------------------------- S8 view toggle
   CM.register('viewseg', {
-    priority: 50, match: t => t.closest('#viewSeg'), label: 'View',
+    priority: 50, match: t => t.closest('#termViewBtn, #chatViewBtn'), label: 'View',
     build: () => [
-      { id: 'chat', type: 'radio', label: 'Chat', checked: S.view === 'chat', accel: 'Mod+`', run: () => $('#viewSeg [data-v="chat"]').click() },
-      { id: 'term', type: 'radio', label: 'Terminal', checked: S.view === 'term', accel: 'Mod+`', run: () => $('#viewSeg [data-v="term"]').click() },
+      { id: 'chat', type: 'radio', label: 'Chat', checked: S.view === 'chat', accel: 'Mod+`', run: () => switchView('chat') },
+      { id: 'term', type: 'radio', label: 'Terminal', checked: S.view === 'term', accel: 'Mod+`', run: () => switchView('term') },
       CM.sep(),
       { id: 'restart', label: 'Restart terminal', icon: 'refresh', visible: !!S.term, run: () => $('#termRestart').click() },
       { id: 'end', label: 'End terminal process...', icon: 'trash', visible: !!(S.term && !S.term.done), confirm: () => endConfirm(), run: () => killTerm() },

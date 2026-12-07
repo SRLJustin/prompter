@@ -2795,6 +2795,10 @@ async function openSession(id) {
   setCtx(data.meta.contextTokens ? { tokens: data.meta.contextTokens, max: data.meta.contextWindow || undefined } : null);
   if (!data.running) loadContext(id);
   if (S.view === 'term' && !(S.term && !S.term.done && S.term.sessionId === id)) setView('chat');
+  // Left in its terminal: back there, unless that would end another session's running terminal.
+  if (S.view === 'chat' && S.current === id && (!data.running || String(data.running).startsWith('term:')) && CFG.viewBy && CFG.viewBy[id] === 'term' && PROV().capabilities.terminal !== false) {
+    if (S.term && !S.term.done) { if (S.term.sessionId === id) setView('term'); } else openTerminal();
+  }
   if (S.view === 'chat') $('#input').focus();
 }
 // ---------- run choices per chat ----------
@@ -4999,7 +5003,10 @@ $('#stopBtn').onclick = stop;
 const extLive = () => !!(S.current && !S.runId && S.ext && S.ext.id === S.current && S.ext.live);
 function stopExternal() { postJSON(`/api/session/${S.current}/stop`).then(() => toast('Stopping the agent...'), e => toast(e.message)); }
 function stop() { if (extLive()) return stopExternal(); if (S.runId) { S.stopIntent = S.stopIntent || 'stop'; postJSON('/api/stop/' + S.runId).catch(() => {}); toast(S.queueItems.length ? 'Stopping... queued messages wait until you send one' : 'Stopping...'); } }
-function autosize() { const t = $('#input'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, innerHeight * 0.4) + 'px'; }
+function autosize() { const t = $('#input'); if (!t.clientWidth) return; t.style.height = 'auto'; t.style.height = Math.min(Math.ceil(t.scrollHeight), innerHeight * 0.4) + 'px'; }
+// The box's width decides where its text wraps: when it changes (a pane opens, the window or a
+// sidebar is resized, the box comes back from a view that hid it), the height is worked out again.
+{ let w = 0; new ResizeObserver(() => { const n = $('#input').clientWidth; if (n !== w) { w = n; autosize(); } }).observe($('#input')); }
 $('#input').addEventListener('input', () => { noteCleared(); syncAttachments(); autosize(); validateSend(); updateSlash(true); updateAt(); saveDraftSoon(); });
 $('#input').addEventListener('click', () => updateAt());
 $('#input').addEventListener('blur', () => setTimeout(() => { if (!$('#atMenu').matches(':hover')) closeAt(); }, 150));
@@ -5168,14 +5175,20 @@ $('#input').addEventListener('keydown', e => {
 function setView(v) {
   S.view = v;
   document.body.classList.toggle('termmode', v === 'term');
-  $$('#viewSeg button').forEach(b => b.classList.toggle('on', b.dataset.v === v));
   if (v === 'term') requestAnimationFrame(() => { S.doFit && S.doFit(); S.xterm && S.xterm.focus(); });
 }
-$('#viewSeg').addEventListener('click', e => {
-  const b = e.target.closest('button'); if (!b) return;
-  if (b.dataset.v === 'term') { if (S.term && !S.term.done && (S.term.sessionId === S.current || S.term.kind !== 'agent')) setView('term'); else openTerminal(); }
-  else { setView('chat'); if (S.current && S.term?.sessionId === S.current) openSession(S.current); }
-});
+// Chat or Terminal is each session's own choice (CFG.viewBy): a session left in its terminal
+// opens there again. The switch is in the message box, and in the terminal's bar on the way back.
+function noteView(v) { CFG.viewBy = CFG.viewBy || {}; if (!S.current) return; if (v === 'term') CFG.viewBy[S.current] = 'term'; else delete CFG.viewBy[S.current]; saveCfg(); }
+function switchView(v) {
+  if (v === 'term') {
+    if (PROV().capabilities.terminal === false) { openTerminal(); return; } // says why not
+    noteView('term');
+    if (S.term && !S.term.done && (S.term.sessionId === S.current || S.term.kind !== 'agent')) setView('term'); else openTerminal();
+  } else { noteView('chat'); setView('chat'); if (S.current && S.term?.sessionId === S.current) openSession(S.current); }
+}
+$('#termViewBtn').onclick = () => switchView('term');
+$('#chatViewBtn').onclick = () => switchView('chat');
 // A theme token as a plain rgba() string. Tokens may be color-mix() or var() chains, which
 // xterm can't parse, so let the browser resolve the colour and read the pixel back.
 const tokenColor = (() => {
@@ -5305,7 +5318,7 @@ function applyProvider() {
   const p = PROV();
   $('#input').placeholder = `Message ${p.assistantName}...  ( / for commands )`;
   const sub = $('#heroSub'); if (sub) sub.innerHTML = p.kind === 'api' ? `New session ${GL.dot} ${esc(p.displayName)} with your API key, through Prompter's built-in agent` : `New session ${GL.dot} runs your own <code>${esc(p.cliName)}</code> CLI (${esc(p.displayName)})`;
-  const tb = $('#viewSeg [data-v="term"]'); if (tb) tb.disabled = p.capabilities.terminal === false;
+  const tb = $('#termViewBtn'); if (tb) tb.hidden = p.capabilities.terminal === false;
   // The native menus (the browser pane's "Ask ... about", Help's documentation links) name providers from this.
   if (!SPLIT && APP && window.prompter?.setProviderInfo) window.prompter.setProviderInfo({ assistant: p.assistantName, docs: APP.providers.flatMap(x => (x.links || []).filter(l => l.id === 'docs')) }).catch(() => {});
 }
@@ -5323,7 +5336,7 @@ document.addEventListener('keydown', e => {
   if (mod && !inTerm && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'c' && S.runId && !String(window.getSelection()) && (e.target === document.body || e.target === $('#msgs'))) { e.preventDefault(); stop(); return; }
   if (mod && !inTerm && e.key.toLowerCase() === 'k') { e.preventDefault(); newChat(); }
   if (mod && !inTerm && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b') { e.preventDefault(); setCollapsed(!document.body.classList.contains('collapsed')); }
-  if (mod && e.key === '`') { e.preventDefault(); if (S.view === 'term') setView('chat'); else if (S.term && !S.term.done) setView('term'); else openTerminal(); }
+  if (mod && e.key === '`') { e.preventDefault(); switchView(S.view === 'term' ? 'chat' : 'term'); }
 });
 window.addEventListener('resize', () => { if (S.view === 'term' && S.doFit) S.doFit(); });
 // A file or link dropped where nothing takes it would navigate the window away from the app

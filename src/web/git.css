@@ -7,7 +7,7 @@
 #gitSide, #gitMain { display: none; }
 body.gitmode #gitSide { display: flex; }
 body.gitmode #gitMain { display: flex; }
-body.gitmode #main, body.gitmode #list, body.gitmode #side .sidetop, body.gitmode #viewSeg { display: none !important; }
+body.gitmode #main, body.gitmode #list, body.gitmode #side .sidetop { display: none !important; }
 #gitOpenBtn[hidden] { display: none; }
 
 /* ---------- sidebar: repositories ---------- */

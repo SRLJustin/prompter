@@ -58,7 +58,7 @@
       { id: 'sid', label: 'Copy session ID', icon: 'id', visible: !!S.term?.sessionId, run: () => copyText(S.term.sessionId, 'session ID') },
       { id: 'resume', label: 'Copy resume command', icon: 'copy', visible: !!S.term?.sessionId && !!PROV().resumeCommand, run: () => copyText(resumeCommand(S.term.cwd, S.term.sessionId), 'resume command') },
       CM.sep(),
-      { id: 'chat', label: 'Switch to chat', icon: 'list', run: () => $('#viewSeg [data-v="chat"]').click() },
+      { id: 'chat', label: 'Switch to chat', icon: 'list', run: () => switchView('chat') },
       restartItem(), endItem(),
     ],
   });

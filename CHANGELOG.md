@@ -4,6 +4,15 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Changed
+
+- **Chat / Terminal is each session's own choice.** The switch moved from the sidebar footer into the message box (and the terminal's bar, for the way back). A session left in its terminal opens there again.
+- **Sidebar footer.** With that switch gone, Prompting / Code / Git, Stats and Settings are larger, and the plan usage tiles have more room.
+
+### Fixed
+
+- **The message box grows when its text wraps differently.** Opening a pane or resizing the window or a sidebar narrows the box; a long line then wrapped onto more lines than the box showed. Its height now follows.
+
 ## [0.1.23]
 
 ### Changed

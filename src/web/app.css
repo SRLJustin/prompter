@@ -107,8 +107,6 @@ body.collapsed #side { margin-left: calc(-1 * var(--sideW, 216px)); }
 .showmore.subolder.open .chev { transform: rotate(90deg); }
 
 #sidefoot { border-top: 1px solid var(--border); padding: 10px 10px 10px; display: flex; flex-direction: column; gap: 10px; }
-.viewseg button { padding: 6px 0; font-size: 12.5px; }
-.viewseg svg { width: 14px; height: 14px; }
 #limits { padding: 0 4px; font-size: 12px; }
 #limits .lh { display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; margin-bottom: 4px; }
 .lim { display: grid; grid-template-columns: 1fr auto; gap: 1px 8px; align-items: baseline; margin-bottom: 6px; }
@@ -923,9 +921,6 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { box-shadow: 
 
 /* Compact sidebar footer: one row - Chat/Terminal icons, plan usage as thin bars, account. */
 #sidefoot { flex-direction: row; align-items: center; gap: 8px; padding: 7px 8px; min-height: 0; }
-#sidefoot .viewseg { flex: none; padding: 2px; gap: 2px; }
-#sidefoot .viewseg button { flex: none; width: 28px; height: 26px; padding: 0; }
-#sidefoot .viewseg svg { width: 15px; height: 15px; }
 .limwrap { flex: 1; min-width: 0; }
 .limwrap[hidden] { display: block; visibility: hidden; }
 #limits { width: 100%; display: flex; flex-direction: column; gap: 2px; padding: 3px 6px; border-radius: var(--pr-radius-sm); font-size: 10.5px; line-height: 1.25; text-align: left; color: var(--text2); }
@@ -1225,7 +1220,6 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { box-shadow: 
 @media (max-width: 760px) { .provbody { padding-left: 12px; } .pfields, .provset .sgrid { grid-template-columns: 1fr; } .pfields > label { padding-top: 0; } }
 
 /* Provider in the model menu and on sidebar rows */
-#viewSeg button:disabled { opacity: .4; cursor: default; }
 
 /* Permission prompt in a reply: a tool card with what is asked, and the answer buttons under it. */
 .permask .tool { margin: 0; border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
@@ -1354,7 +1348,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { box-shadow: 
 
 /* Footer: plan usage on its own rows (label, bar, %, reset) above one tight row of buttons
    (mode, view, account, settings) that fits the narrowest sidebar. */
-#side #sidefoot { flex-wrap: wrap; row-gap: 6px; column-gap: 4px; padding: 6px; }
+#side #sidefoot { flex-wrap: wrap; row-gap: 6px; column-gap: 4px; padding: 8px; }
 #side #sidefoot .limwrap { order: -1; flex: 1 0 100%; min-width: 0; }
 #side #sidefoot #limits { padding: 3px 2px; gap: 4px; }
 #side #sidefoot .lmini { grid-template-columns: minmax(0, 52px) 1fr 30px minmax(0, auto); gap: 6px; }
@@ -1375,15 +1369,17 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { box-shadow: 
 .lbal { display: inline-flex; gap: 5px; white-space: nowrap; }
 .lbal .ln { color: var(--muted); }
 .lbal .lp { font-variant-numeric: tabular-nums; font-weight: 500; color: var(--text2); }
-/* The buttons are one line at every sidebar width: mode (Prompting, Code, Git), view (Chat,
-   Terminal), then Stats and Settings at the right edge. The buttons give way before the row wraps. */
-#side #sidefoot .modeseg, #side #sidefoot .viewseg { flex: 0 1 auto; min-width: 0; padding: 2px; gap: 1px; border: 0; border-radius: 8px; }
-#side #sidefoot .modeseg button, #side #sidefoot .viewseg button { flex: 0 1 24px; width: 24px; min-width: 18px; height: 22px; padding: 0; border-radius: 6px; }
-#side #sidefoot .modeseg svg, #side #sidefoot .viewseg svg { width: 14px; height: 14px; }
-#side #sidefoot #account { flex: 0 1 auto; min-width: 0; margin-left: auto; gap: 0; }
-#side #sidefoot #account .iconbtn { flex: 0 1 24px; width: 24px; min-width: 18px; height: 26px; border-radius: 6px; }
-#side #sidefoot #account .iconbtn .i { width: 15px; height: 15px; }
-#side #sidefoot #account .avatar { width: 22px; height: 22px; }
+/* The buttons are one line at every sidebar width: the mode switch (Prompting, Code, Git) takes
+   the room that is left, Stats and Settings stay at the right edge. */
+#side #sidefoot .modeseg { flex: 1 1 0; min-width: 0; padding: 2px; gap: 2px; border: 0; border-radius: 9px; }
+#side #sidefoot .modeseg button { flex: 1 1 0; min-width: 24px; height: 28px; padding: 0; border-radius: 7px; }
+#side #sidefoot .modeseg svg { width: 16px; height: 16px; }
+#side #sidefoot #account { flex: none; margin-left: 2px; gap: 2px; }
+#side #sidefoot #account .iconbtn { width: 30px; height: 30px; border-radius: 8px; }
+#side #sidefoot #account .iconbtn .i { width: 17px; height: 17px; }
+#side #sidefoot #account .avatar { width: 24px; height: 24px; }
+#termViewBtn[hidden] { display: none; }
+#chatViewBtn .i { width: 13px; height: 13px; }
 /* Narrow sidebar: "New Session" shrinks to its + so the search box keeps room. */
 #side { container-type: inline-size; container-name: side; }
 @container side (max-width: 250px) {
@@ -1474,7 +1470,7 @@ body.split #side, body.split #right, body.split #dock, body.split #dockResizer, 
    balance on its own. The tiles carry the hover, the button around them has none. */
 #limits, #side #sidefoot #limits { padding: 0; gap: 3px; background: none; }
 #limits:hover, #limits.open { background: none; }
-.lgrp, .lbal { padding: 3px 6px; border-radius: 6px; background: color-mix(in srgb, var(--text) 5%, transparent); transition: background .12s; }
+.lgrp, .lbal { padding: 5px 8px; border-radius: 8px; background: color-mix(in srgb, var(--text) 5%, transparent); transition: background .12s; }
 #limits .lgrp:hover, #limits .lbal:hover { background: color-mix(in srgb, var(--text) 10%, transparent); }
 #limits .ln { color: var(--muted); } #limits .lgrp:hover .ln, #limits .lbal:hover .ln { color: var(--text); }
 #limits { font-size: 11.5px; }
