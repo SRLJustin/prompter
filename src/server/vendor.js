@@ -15,13 +15,18 @@ const PACKAGES = [
   '@fontsource/inter',
   '@fontsource/jetbrains-mono',
   '@fontsource/source-serif-4',
+  // The Code view's editor (src/web/code): only its prebuilt browser files, see ONLY below.
+  'monaco-editor',
 ];
 const TYPES = {
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.woff2': 'font/woff2',
   '.woff': 'font/woff',
+  '.ttf': 'font/ttf',
 };
+// monaco-editor also ships its sources and a development build; only min/ is served.
+const ONLY = { 'monaco-editor': 'min' };
 
 // Relative to the app root (works inside an Electron asar too, which fs can read).
 const NODE_MODULES = path.join(__dirname, '..', '..', 'node_modules');
@@ -42,6 +47,7 @@ function resolveVendor(urlPath) {
   const root = path.join(NODE_MODULES, ...pkg.split('/'));
   const file = path.join(root, ...rel.slice(pkg.length + 1).split('/'));
   if (!file.startsWith(root + path.sep)) return null; // ../ escapes
+  if (ONLY[pkg] && !file.startsWith(path.join(root, ONLY[pkg]) + path.sep)) return null;
   try { if (!fs.statSync(file).isFile()) return null; } catch { return null; }
   return { file, type };
 }

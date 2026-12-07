@@ -1,5 +1,6 @@
 // Git view: a GitHub Desktop-style client for the repositories next to Prompter's sessions.
-// Prompting vs Git is a top-level mode (sidebar footer switch, Ctrl+Shift+G). In Git mode the
+// Prompting, Code and Git are the top-level modes (sidebar footer switch; Ctrl+Shift+G for Git,
+// Ctrl+Shift+E for the Code view, src/web/code/view.js). In Git mode the
 // sidebar lists repositories (favourites, then by owner) and the main area shows the chosen one:
 // toolbar (repository, branch, fetch/pull/push), Changes, History and Actions tabs.
 // Server side: src/server/git (every git/gh call happens there, never in the page).
@@ -128,9 +129,10 @@ const GIT = (() => {
 
   const seg = document.createElement('div');
   seg.className = 'seg modeseg'; seg.id = 'modeSeg'; seg.setAttribute('role', 'group'); seg.setAttribute('aria-label', 'Mode');
-  seg.title = 'Prompting or Git (Ctrl+Shift+G)';
-  seg.innerHTML = `<button data-m="prompt" title="Prompting: back to the session (Ctrl+Shift+G)" aria-label="Prompting">${icon('spark')}<span class="lbl">Prompting</span></button><button data-m="git" title="Git: the open session's repository (Ctrl+Shift+G)" aria-label="Git">${icon('branch')}<span class="lbl">Git</span></button>`;
-  // Prompting / Git is always the footer's first control; Chat / Terminal sits to its right.
+  seg.title = 'Prompting, Code (Ctrl+Shift+E) or Git (Ctrl+Shift+G)';
+  // The Code view (src/web/code/view.js) is a mode of its own; it does not exist in a split view's frame.
+  seg.innerHTML = `<button data-m="prompt" title="Prompting: back to the session" aria-label="Prompting">${icon('spark')}<span class="lbl">Prompting</span></button>${window.SPLIT ? '' : `<button data-m="code" title="Code: the session's folder in the editor (Ctrl+Shift+E)" aria-label="Code"><svg class="i" viewBox="0 0 24 24"><path d="M8 6l-6 6 6 6M16 6l6 6-6 6"/></svg><span class="lbl">Code</span></button>`}<button data-m="git" title="Git: the open session's repository (Ctrl+Shift+G)" aria-label="Git">${icon('branch')}<span class="lbl">Git</span></button>`;
+  // Prompting / Code / Git is always the footer's first control; Chat / Terminal sits to its right.
   $('#sidefoot').prepend(seg);
 
   const main = document.createElement('section');
@@ -182,16 +184,20 @@ const GIT = (() => {
   function setMode(m) {
     // The second chat of a split view has no Git view: the window's own opens instead.
     if (window.SPLIT) { if (m === 'git') parent.Split.git(G.repo); return; }
-    G.mode = m === 'git' ? 'git' : 'prompt';
+    const was = G.mode;
+    G.mode = m === 'git' || m === 'code' ? m : 'prompt';
     store.set('prompter.mode', G.mode);
     document.body.classList.toggle('gitmode', G.mode === 'git');
+    document.body.classList.toggle('codemode', G.mode === 'code');
+    // The Code view listens (it loads its editor on first use, and saves when it is left).
+    if (was !== G.mode || G.mode === 'code') window.dispatchEvent(new CustomEvent('prompter-mode', { detail: G.mode }));
     $$('#modeSeg button').forEach(b => b.classList.toggle('on', b.dataset.m === G.mode));
     closePop();
     if (G.mode === 'git') {
       document.title = (cur() ? cur().name + ' ' + GL.dot + ' ' : '') + 'Git ' + GL.dot + ' Prompter';
       if (!G.loaded) loadRepos(); else { renderSide(); render(); refreshRepo(); }
       loadAccounts();
-    } else document.title = S.meta?.title ? `${S.meta.title} ${GL.dot} Prompter` : 'Prompter';
+    } else if (G.mode === 'prompt') document.title = S.meta?.title ? `${S.meta.title} ${GL.dot} Prompter` : 'Prompter';
     syncOpenBtn(); syncWatch();
   }
   // From a session: straight to that session's repository. Back again: the session is still open.
@@ -204,6 +210,10 @@ const GIT = (() => {
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'g') {
       e.preventDefault();
       switchMode(G.mode === 'git' ? 'prompt' : 'git');
+    }
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'e' && !window.SPLIT) {
+      e.preventDefault();
+      switchMode(G.mode === 'code' ? 'prompt' : 'code');
     }
     if (e.key === 'Escape' && pop.classList.contains('on')) { e.stopPropagation(); closePop(); }
   }, true);
@@ -1264,6 +1274,7 @@ const GIT = (() => {
     });
     CM.register('git-modeseg', { priority: 50, match: t => t.closest('#modeSeg'), label: 'Mode', build: () => [
       { id: 'prompt', type: 'radio', label: 'Prompting', checked: G.mode === 'prompt', run: () => setMode('prompt') },
+      { id: 'code', type: 'radio', label: 'Code', checked: G.mode === 'code', accel: 'Mod+Shift+E', visible: !window.SPLIT, run: () => switchMode('code') },
       { id: 'git', type: 'radio', label: 'Git', checked: G.mode === 'git', accel: 'Mod+Shift+G', run: () => switchMode('git') },
     ] });
   }
@@ -1384,8 +1395,10 @@ const GIT = (() => {
 
   // Context-menu file rows need the files' own menu, not the session list's.
   document.body.classList.toggle('gitmode', G.mode === 'git');
+  document.body.classList.toggle('codemode', G.mode === 'code');
   $$('#modeSeg button').forEach(b => b.classList.toggle('on', b.dataset.m === G.mode));
-  if (G.mode === 'git') setTimeout(() => setMode('git'), 0); else loadRepos({ fast: true });
+  if (G.mode === 'git') setTimeout(() => setMode('git'), 0);
+  else { loadRepos({ fast: true }); if (G.mode === 'code') setTimeout(() => setMode('code'), 0); }
 
   return { setMode, selectRepo, openCommit, openSessionRepo, state: G, refresh: refreshRepo };
 })();

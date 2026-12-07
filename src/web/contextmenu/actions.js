@@ -120,6 +120,7 @@ const CMA = (() => {
       { id: 'sel-search', label: `Search the web for "${short(one)}"`, icon: 'search', visible: !!su, run: () => openUrl(su) },
       { id: 'sel-ask', label: `Ask ${PROV().assistantName} about selection`, icon: 'spark', accel: 'Mod+Shift+L', visible: o.ask !== false, run: () => quoteIntoComposer(t, o.kind === 'code' || o.kind === 'terminal' ? 'code' : 'quote', o.lang || '') },
       { id: 'sel-url', label: `Open "${short(url, 40)}"`, icon: 'open', visible: !!url, run: () => openUrl(url) },
+      { id: 'sel-code', label: `Open "${short(pathCand, 40)}" in Code view`, icon: 'code', visible: !!pathCand && (!pi || (pi.exists && !pi.isDir)) && typeof CodeView !== 'undefined' && !!CodeView, run: () => CodeView.openLocation(pathCand) },
       { id: 'sel-file', label: `Open file "${short(pathCand, 40)}"`, icon: 'file', visible: !!pathCand && (!pi || pi.exists), run: () => openPath(pathCand, 'editor') },
     ];
   }
@@ -173,6 +174,9 @@ const CMA = (() => {
     const notFound = known && !info.exists ? 'File not found' : '';
     const rel = info?.underCwd ? info.rel : null;
     return [
+      // Prompter's own editor: the file opens in the Code view, at the line when the path names one.
+      { id: 'path-code', label: 'Open in Code view', icon: 'code', visible: !isDir && typeof CodeView !== 'undefined' && !!CodeView, enabled: exists, hint: notFound, run: () => CodeView.openLocation(info?.abs ? info.abs + (info.line ? ':' + info.line : '') : p, o.cwd) },
+      { id: 'path-codedir', label: 'Open folder in Code view', icon: 'code', visible: isDir && typeof CodeView !== 'undefined' && !!CodeView, run: () => CodeView.enter({ project: info?.abs || p }) },
       { id: 'path-edit', label: 'Open in editor', icon: 'edit', visible: !isDir, enabled: exists, hint: notFound, run: () => openPath(p, 'editor', o) },
       { id: 'path-open', label: 'Open with default app', icon: 'open', visible: !isDir, enabled: exists && !info?.isExec, hint: notFound || (info?.isExec ? 'Executable files are never opened' : ''), run: () => openPath(p, 'default', o) },
       { id: 'path-folder', label: 'Open folder', icon: 'folder', visible: isDir, run: () => openPath(p, 'default', o) },

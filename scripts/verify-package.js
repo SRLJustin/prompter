@@ -49,6 +49,9 @@ const REQUIRED = [
   'node_modules/@xterm/xterm/package.json',
   'node_modules/marked/package.json',
   'node_modules/dompurify/package.json',
+  'src/web/code/view.js',
+  'node_modules/monaco-editor/min/vs/loader.js',
+  'node_modules/monaco-editor/min/vs/editor/editor.main.js',
 ];
 if (platform === 'linux') REQUIRED.push('build/icon.png');
 

@@ -22,7 +22,7 @@ const { ToolError } = require('./protocol');
 
 const SHOT_MIN_INTERVAL_MS = 1000;
 const SHOTS_PER_MINUTE = 20;
-const NAV_TARGETS = ['chat', 'new-session', 'session', 'terminal', 'git', 'settings', 'terminal-pane', 'browser-pane'];
+const NAV_TARGETS = ['chat', 'new-session', 'session', 'terminal', 'git', 'code', 'settings', 'terminal-pane', 'browser-pane'];
 const ACTIONS = ['click', 'double', 'right', 'hover'];
 const NAMED_KEYS = [
   'Enter', 'Escape', 'Tab', 'Backspace', 'Delete', 'Space', 'Up', 'Down', 'Left', 'Right',
@@ -129,7 +129,7 @@ function createAppTools({ hooks, prefs = () => ({}), ui = null }) {
   return [
     {
       name: 'app_state',
-      description: "Prompter's own UI state: version, mode (prompting or git), view (chat or terminal), the open session, the selected Git repository, open panes and dialogs, the CLI sign-in state, the updater (latest version, a staged update waiting for a restart, the last check), whether keep-awake is holding the machine up, and recent console errors from the UI. Start here when checking or fixing the app, and to see whether an update is out or already installed.",
+      description: "Prompter's own UI state: version, mode (prompting, code or git), view (chat or terminal), the open session, the selected Git repository, open panes and dialogs, the CLI sign-in state, the updater (latest version, a staged update waiting for a restart, the last check), whether keep-awake is holding the machine up, and recent console errors from the UI. Start here when checking or fixing the app, and to see whether an update is out or already installed.",
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       annotations: { title: 'Prompter state', readOnlyHint: true },
       async run() { return json(await app()('state', {})); },
@@ -223,13 +223,14 @@ function createAppTools({ hooks, prefs = () => ({}), ui = null }) {
     },
     {
       name: 'app_navigate',
-      description: 'Go somewhere in Prompter: chat (prompting mode, chat view), new-session, session (open sessionId), terminal (the session terminal view), git (the Git view; repo selects a repository by path), settings (the Settings dialog), terminal-pane or browser-pane (show those panes).' + INPUT_NOTE,
+      description: 'Go somewhere in Prompter: chat (prompting mode, chat view), new-session, session (open sessionId), terminal (the session terminal view), git (the Git view; repo selects a repository by path), code (the Code view: the editor; repo opens that project folder, file opens a file in it, with :line or :first-last to go to lines), settings (the Settings dialog), terminal-pane or browser-pane (show those panes).' + INPUT_NOTE,
       inputSchema: {
         type: 'object',
         properties: {
           to: { type: 'string', enum: NAV_TARGETS },
           sessionId: { type: 'string', description: 'For to=session: the session id (see app_state or the sidebar).' },
-          repo: { type: 'string', description: 'For to=git: absolute path of a repository in the Git view.' },
+          repo: { type: 'string', description: 'For to=git: absolute path of a repository in the Git view. For to=code: absolute path of the project folder to open.' },
+          file: { type: 'string', description: 'For to=code: a file to open, absolute or relative to the project, optionally with :line or :first-last.' },
         },
         required: ['to'], additionalProperties: false,
       },
@@ -241,7 +242,8 @@ function createAppTools({ hooks, prefs = () => ({}), ui = null }) {
         if (sessionId && !/^[\w-]{1,200}$/.test(sessionId)) throw new ToolError('sessionId is not a valid session id');
         const repo = str(args, 'repo', { max: 4096 });
         const { guard } = inputAllowed('app_navigate', ctx);
-        const r = await app()('navigate', { to, sessionId, repo, guard });
+        const file = str(args, 'file', { max: 4200 });
+        const r = await app()('navigate', { to, sessionId, repo, file, guard });
         announce(`An agent opened ${to}`);
         return json(r);
       },

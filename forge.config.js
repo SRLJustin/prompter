@@ -112,6 +112,9 @@ module.exports = {
       /^\/forge\.config\.js$/,
       /^\/package-lock\.json$/,
       /^\/node_modules\/\./,     // npm bookkeeping (.bin, .package-lock.json, .electron-* staging dirs)
+      // The Code view's editor is served from monaco-editor/min alone (src/server/vendor.js): its
+      // sources, development build, typings and own dependencies (bundled into min) stay out.
+      /^\/node_modules\/monaco-editor\/(dev|esm|node_modules|monaco\.d\.ts)(\/|$)/,
       /\.(md|map|log)$/i,
     ],
   },

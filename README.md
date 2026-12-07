@@ -62,6 +62,13 @@ Prompter and choose **Open**. More install help is in the [guide](docs/GUIDE.md#
 
   ![The Git view: repository list with favourites, changed files, a diff and the commit box](docs/screenshot-git.png)
 
+- **An editor next to the chat.** Ctrl+Shift+E opens the Code view: the
+  project's files in a tree and tabs, in the editor of VS Code with an IntelliJ
+  keymap and JetBrains colours, language servers for completion and
+  navigation, Find in Files and git's changes in the margin. Select code and
+  add it to the prompt as a reference, or leave notes on lines like review
+  comments and send them in one message. Files an agent edits update in place.
+
 - **Your choice of provider.** Claude Code, Codex CLI, Gemini CLI,
   or an API or local model (OpenAI, DeepSeek, Ollama, OpenRouter,
   any OpenAI-compatible endpoint) in Settings, pick one per session, and let

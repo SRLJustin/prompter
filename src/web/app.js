@@ -4792,7 +4792,7 @@ const ATT = { list: [] };
 const ATT_RE = /\n*<attachments>\n[^\n]*\n((?:\[[a-z]+-\d+\]: .+\n?)+)<\/attachments>\s*$/;
 const attKind = (type, name) => /^image\//.test(type) || /\.(png|jpe?g|gif|webp|bmp|svg|heic)$/i.test(name) ? 'image' : /^video\//.test(type) || /\.(mp4|mov|webm|mkv|avi|m4v)$/i.test(name) ? 'video'
   : /^audio\//.test(type) ? 'audio' : type === 'application/pdf' || /\.pdf$/i.test(name) ? 'pdf' : 'file';
-const attIcon = k => k === 'image' ? 'image' : k === 'video' ? 'video' : 'file';
+const attIcon = k => k === 'image' ? 'image' : k === 'video' ? 'video' : k === 'code' ? 'code' : 'file';
 function splitAttachments(text) {
   const m = String(text || '').match(ATT_RE);
   if (!m) return { body: String(text || ''), files: [] };
@@ -4802,7 +4802,26 @@ function splitAttachments(text) {
 function withAttachments(text) {
   const used = ATT.list.filter(a => a.path && text.includes(`[${a.label}]`));
   if (!used.length) return text;
-  return `${text}\n\n<attachments>\nFiles attached to this message (open them with the Read tool when you need to see them):\n${used.map(a => `[${a.label}]: ${a.path}`).join('\n')}\n</attachments>`;
+  // [code-N] entries come from the Code view (addCodeRef): a file, or lines of one as path:first-last.
+  const head = used.some(a => a.kind === 'code') ? 'Files attached to this message (open them with the Read tool when you need to see them; a [code-N] entry points at code: a file path, followed by :line or :first-last for the lines meant):' : 'Files attached to this message (open them with the Read tool when you need to see them):';
+  return `${text}\n\n<attachments>\n${head}\n${used.map(a => `[${a.label}]: ${a.path}`).join('\n')}\n</attachments>`;
+}
+/**
+ * Point at code in the message being written: a file, or lines start..end of it. Adds a
+ * [code-N] attachment (a chip above the box, the path:lines in the <attachments> block) and its
+ * token: with a note as a line of its own ("[code-1] the note"), else at the caret.
+ * Returns the label. Used by the Code view (src/web/code/prompt.js).
+ */
+function addCodeRef({ path, start = null, end = null, note = '' }) {
+  const n = 1 + Math.max(0, ...ATT.list.filter(a => a.kind === 'code').map(a => +a.label.split('-')[1]));
+  const loc = start ? `${path}:${start}${end && end !== start ? '-' + end : ''}` : path;
+  const a = { kind: 'code', label: `code-${n}`, name: base(loc), path: loc, url: null, note: String(note || '') };
+  ATT.list.push(a);
+  const inp = $('#input');
+  if (a.note) inp.value = (inp.value.trim() ? inp.value.replace(/\s+$/, '') + '\n' : '') + `[${a.label}] ${a.note.replace(/\s*\n\s*/g, ' ')}\n`;
+  else insertToken(`[${a.label}]`);
+  renderAttachments(); autosize(); validateSend(); saveDraftSoon();
+  return a.label;
 }
 function attChipHtml(a) {
   return `<span class="attchip ${a.path ? '' : 'busy'}" data-label="${esc(a.label)}"${a.path ? ` data-path="${esc(a.path)}"` : ''} title="${esc(a.name)}${a.path ? '\n' + esc(a.path) : ''}">${a.url ? `<img src="${esc(a.url)}" alt="">` : `<span class="aic">${icon(attIcon(a.kind))}</span>`}<span class="al">[${esc(a.label)}]</span><span class="an">${esc(a.name)}</span>${a.removable ? `<button class="ax" data-attx="${esc(a.label)}" title="Remove">${icon('x')}</button>` : ''}</span>`;
@@ -4810,6 +4829,8 @@ function attChipHtml(a) {
 // Thread chips: image thumbnails load from the attachments folder; a click opens the file.
 function hydrateAttChips(root) {
   for (const c of root.querySelectorAll('.attchip[data-path]')) {
+    // Code the message pointed at opens in the Code view, at those lines.
+    if (c.dataset.label.startsWith('code-') && typeof CodeView !== 'undefined' && CodeView) { c.onclick = () => CodeView.openLocation(c.dataset.path); continue; }
     c.onclick = async () => { if (await inspectFile(c.dataset.path, c.querySelector('.an')?.textContent)) return; Promise.resolve(window.prompter?.shell.openPath(c.dataset.path)).catch(err => toast(err.message)); };
     if (c.querySelector('.aic') && window.prompter?.attachments && /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(c.dataset.path)) {
       window.prompter.attachments.preview(c.dataset.path).then(r => {
@@ -4831,6 +4852,8 @@ function renderAttachments() {
   }
   row.innerHTML = ATT.list.map(a => attChipHtml({ ...a, removable: true })).join('');
   row.classList.toggle('on', ATT.list.length > 0);
+  // The Code view marks the lines the message points at (src/web/code/prompt.js).
+  window.dispatchEvent(new Event('prompter-attachments'));
 }
 function removeAttachment(label) {
   const a = ATT.list.find(x => x.label === label); if (!a) return;
@@ -4873,6 +4896,7 @@ $('#attachRow').addEventListener('click', e => {
   const x = e.target.closest('[data-attx]'); if (x) { e.preventDefault(); removeAttachment(x.dataset.attx); $('#input').focus(); return; }
   const chip = e.target.closest('.attchip'); if (!chip) return;
   const a = ATT.list.find(z => z.label === chip.dataset.label);
+  if (a && a.kind === 'code' && typeof CodeView !== 'undefined' && CodeView) { CodeView.openLocation(a.path); return; }
   if (a && a.kind === 'image' && a.url) openLightbox({ kind: 'image', src: a.url, path: a.path, name: a.name });
 });
 $('#input').addEventListener('paste', e => {

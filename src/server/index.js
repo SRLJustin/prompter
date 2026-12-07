@@ -18,6 +18,8 @@ const { createDispatcher } = require('./dispatch');
 const { createMcp } = require('./mcp');
 const { listenMcpSocket, socketPathFor, writeEndpointFile, ENDPOINT_FILE } = require('./mcp/socket');
 const { createGitService } = require('./git/service');
+const { createCodeService } = require('./code/service');
+const { createLsp } = require('./code/lsp');
 const { defaultShell, shellEnv } = require('./shell');
 
 const pkg = require('../../package.json');
@@ -28,7 +30,7 @@ function newToken() { return crypto.randomBytes(32).toString('base64url'); }
  * Start the back end.
  * @param {Object} o
  * @param {string} o.dataDir          Writable dir for state, scratch folders and trash.
- * @param {Object} [o.platformHooks]  { desktop?, openPath?(dir), openFile?(p), showItemInFolder?(p), browser?(op, args), app?(op, args) }
+ * @param {Object} [o.platformHooks]  { desktop?, openPath?(dir), openFile?(p), showItemInFolder?(p), trashItem?(p), browser?(op, args), app?(op, args) }
  * @param {{ command:string, args:string[] }} [o.mcpBridge]  How an MCP client starts the stdio bridge
  *                                    (`prompter --mcp`). Without it the MCP socket is not opened.
  * @param {string} [o.mcpSocketPath]  Override the socket path (tests).
@@ -62,6 +64,10 @@ async function start(o = {}) {
   // Git view (src/server/git): scans the parent folders of the folders sessions use.
   const git = createGitService({ dataDir, sessionFolders: () => providers.enabled().flatMap(pr => { try { return pr.listSessions(400).map(s => s.cwd).filter(Boolean); } catch { return []; } }) });
 
+  // Code view (src/server/code): the files of a project folder and its language servers.
+  const code = createCodeService({ dataDir, hooks: () => platformHooks });
+  const lsp = createLsp({ dataDir, prefs: () => store.state.prefs });
+
   // The app token: for MCP clients the user registers outside Prompter (docs/MCP.md).
   const appToken = newToken();
   const appTokenBuf = Buffer.from(appToken);
@@ -76,7 +82,7 @@ async function start(o = {}) {
   const mcpStatus = { state: o.mcpBridge ? 'starting' : 'off', error: null, socket: null, bridge: o.mcpBridge || null, command: o.mcpCommand || null };
   // What Settings shows about the built-in MCP server: listening, failed (with why) or off.
   route = createRouter({
-    providers, store, runs, terms, activeBySession, dataDir, platformHooks, mcp, startShell, git, mcpStatus: () => mcpStatus,
+    providers, store, runs, terms, activeBySession, dataDir, platformHooks, mcp, startShell, git, code, lsp, mcpStatus: () => mcpStatus,
     app: { name: 'Prompter', version: pkg.version },
   });
   const { request, stream } = createDispatcher(route);
@@ -118,7 +124,7 @@ async function start(o = {}) {
     // out (prefs.keepAwakeWarm keeps the machine up for that too).
     warm: () => !!(route && route.warmSessions && route.warmSessions() > 0),
     async close() {
-      runs.detachAll(); terms.killAll(); mcp.close(); // chat turns keep running; recovered next start
+      runs.detachAll(); terms.killAll(); mcp.close(); lsp.closeAll(); code.closeAll(); // chat turns keep running; recovered next start
       if (route.wakes) route.wakes.close();           // wake-ups stay on disk and are set again next start
       if (socket) {
         try { const cur = JSON.parse(fs.readFileSync(endpointFile, 'utf8')); if (cur.pid === process.pid) fs.unlinkSync(endpointFile); } catch {}

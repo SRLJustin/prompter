@@ -315,7 +315,7 @@ async function startCore() {
     agentCommand: agentTurnCommand(),
     secrets: keySecrets,
     // browser / app: the built-in MCP server's tools act on this window and its browser pane.
-    platformHooks: { desktop: true, openPath: openFolder, openFile, showItemInFolder, browser: bridge.browser, app: control.app },
+    platformHooks: { desktop: true, openPath: openFolder, openFile, showItemInFolder, trashItem: p => shell.trashItem(existingAbsolute(p)), browser: bridge.browser, app: control.app },
   });
 }
 

@@ -244,7 +244,7 @@ function createAppControl({ getWindow, getPane, log, info }) {
         return { pressed: [...a.modifiers, a.key].join('+'), times: a.repeat };
       }
       case 'navigate': {
-        const r = await page(w, `window.PrompterAgent.navigate(${JSON.stringify({ to: a.to, sessionId: a.sessionId || null, repo: a.repo || null })})`);
+        const r = await page(w, `window.PrompterAgent.navigate(${JSON.stringify({ to: a.to, sessionId: a.sessionId || null, repo: a.repo || null, file: a.file || null })})`);
         return { ok: true, state: r };
       }
       case 'reload': {

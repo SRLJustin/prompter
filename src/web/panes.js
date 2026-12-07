@@ -378,8 +378,10 @@
 
     new ResizeObserver(() => syncBrowserView()).observe(browserHost);
     // Switching to or from the Git view shows or hides the native view with the rest of the pane.
-    let wasGit = document.body.classList.contains('gitmode');
-    new MutationObserver(() => { const g = document.body.classList.contains('gitmode'); if (g !== wasGit) { wasGit = g; requestAnimationFrame(syncBrowserView); } }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+    // (The Code view keeps the pane, at another place and width: the view moves with it.)
+    const modeOf = () => ['gitmode', 'codemode', 'codechat'].filter(c => document.body.classList.contains(c)).join(' ');
+    let wasMode = modeOf();
+    new MutationObserver(() => { const g = modeOf(); if (g !== wasMode) { wasMode = g; requestAnimationFrame(syncBrowserView); } }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
     window.addEventListener('resize', syncBrowserView);
     const mo = new MutationObserver(syncBrowserView);
     $$('.modal').forEach(m => mo.observe(m, { attributes: true, attributeFilter: ['class'] }));

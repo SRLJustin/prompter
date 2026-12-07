@@ -20,10 +20,12 @@ const TYPES = {
 // attributes are used by the UI's templates; inline scripts are not allowed. The page makes no
 // network requests of its own (its API is IPC), and remote images in replies are blocked so
 // viewing a transcript can't ping third-party servers. The only frame is the page itself, as the
-// split view's second chat (src/web/split.js).
+// split view's second chat (src/web/split.js). Workers are the Code view's editor only (its
+// language services, src/web/code): started from blob: URLs that import the editor's own files,
+// which script-src 'self' still limits to this origin.
 const CSP = [
   "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob:",
-  "font-src 'self' data:", "connect-src 'none'", "media-src 'none'", "worker-src 'none'", "frame-src 'self'",
+  "font-src 'self' data:", "connect-src 'none'", "media-src 'none'", "worker-src 'self' blob:", "frame-src 'self'",
   "object-src 'none'", "base-uri 'none'", "frame-ancestors 'self'", "form-action 'none'",
 ].join('; ');
 const HEADERS = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-cache' };

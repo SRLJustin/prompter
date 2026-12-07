@@ -282,7 +282,7 @@ test('browser and app tools use the desktop hooks, with screenshots rate-limited
     r = await call('app_type', { text: 'hi', selector: '#input', enter: true });
     assert.deepStrictEqual(calls.at(-1), ['app:type', { selector: '#input', text: null, index: 0, value: 'hi', clear: false, enter: true, guard: false }]);
     r = await call('app_navigate', { to: 'git', repo: '/r' });
-    assert.deepStrictEqual(calls.at(-1), ['app:navigate', { to: 'git', sessionId: null, repo: '/r', guard: false }]);
+    assert.deepStrictEqual(calls.at(-1), ['app:navigate', { to: 'git', sessionId: null, repo: '/r', file: null, guard: false }]);
     r = await call('app_logs', {});
     assert.strictEqual(r.result.content[0].text, 'one');
     r = await call('app_dom', { selector: '#side' });

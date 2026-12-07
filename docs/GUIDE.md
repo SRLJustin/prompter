@@ -42,6 +42,8 @@ an **Install** button there (see [Installing tools](#installing-tools)).
   write your own. See [Instructions](#instructions).
 - **Git view** (Ctrl+Shift+G): a GitHub Desktop-style home for your
   repositories, in the same window. See [Git view](#git-view).
+- **Code view** (Ctrl+Shift+E): an editor for the project next to the chat,
+  with references and notes that go into your prompt. See [Code view](#code-view).
 - **Chat view** with live streaming, tool calls with diffs, todo lists and
   highlighted code. Sessions use the CLI's own settings, `CLAUDE.md`, plugins,
   hooks and login.
@@ -157,7 +159,8 @@ an **Install** button there (see [Installing tools](#installing-tools)).
 5. Need the full CLI? Press Ctrl+` for the terminal view of the same session.
 
 Shortcuts: Ctrl+K new session, Ctrl+B sidebar, Ctrl+` chat or terminal view,
-Ctrl+J terminal pane, Ctrl+Shift+B browser pane, Ctrl+Shift+G Git view, `/`
+Ctrl+J terminal pane, Ctrl+Shift+B browser pane, Ctrl+Shift+G Git view,
+Ctrl+Shift+E Code view, `/`
 slash commands. On macOS use Cmd.
 
 ## Instructions
@@ -297,6 +300,62 @@ shell when it runs through the built-in agent, and appears as
 its own session in the sidebar so you can see what it did. It uses that
 provider's quota or credit. Turn this off under **Settings, Other providers'
 agents**.
+
+## Code view
+
+Ctrl+Shift+E (Cmd on macOS), or the `<>` button in the sidebar footer, opens
+the Code view: the session's folder in an editor. The sidebar becomes the
+project tree, the open files are tabs, the chat stays in a column on the right
+(Cmd+Alt+C hides it) and the terminal pane sits under the editor. Click the
+project name to open another folder or repository.
+
+**Finding things.** Press Shift twice (or Cmd+Shift+O) and type a file name;
+`name:42` opens at a line. Cmd+E lists the recent files, Cmd+Shift+F searches
+the text of the whole project, with match case, whole words, regular
+expressions and file masks. Cmd+1 moves to the project tree, where typing
+selects by name. These are the IntelliJ keys; Editor settings (the gear above
+the editor) switches to VS Code's and lists them all. On Windows and Linux the
+IntelliJ keymap uses its Ctrl forms (Ctrl+Shift+N for a file, and so on).
+
+**Into the prompt.**
+
+- Select lines and press Cmd+Shift+L, or use the small bar that appears on a
+  selection. A `[code-1]` reference is added to the message; the agent gets the
+  file and the line numbers and reads them itself. Write around the token as
+  you like: "make `[code-1]` use the helper in `[code-2]`".
+- Cmd+Alt+N, or the + that shows in the margin next to a line, writes a note on
+  the selected lines. Each note is its own line of the message. Go through a
+  file leaving notes, then send them together, like a review.
+- Right-click a file or folder in the tree (or drag it into the message box)
+  to mention it as `@path`.
+- The lines a message points at are marked in the editor. They follow the text
+  while you edit, so the reference that is sent is where the code is by then.
+  Click a mark in the margin to remove its reference.
+
+**Saving and agents.** Files save by themselves after a pause in typing, and
+always before a message goes out, so the agent reads what you see. When an
+agent (or anything else) changes an open file, the editor shows the new text at
+once. If you had unsaved changes in it, a bar above the editor offers Compare,
+Load from disk and Keep mine.
+
+**Git.** The tree and tabs colour changed, new and ignored files. Lines changed
+since the last commit have a mark in the margin: click it for the old text and
+Revert. Diff (above the editor) compares with the last commit, Blame shows who
+last changed each line. The branch in the status bar opens the Git view.
+
+**Code intelligence.** Completion, go to declaration (Cmd+B), find usages
+(Alt+F7), rename (Shift+F6), problems and reformat (Cmd+Alt+L) come from
+language servers on your computer. Prompter looks for them in the project's
+`node_modules/.bin`, in its own data folder and on your PATH, and starts the
+one for the kind of file you open, in the project folder. Editor settings,
+Language servers shows what was found, installs the ones npm has (TypeScript
+and JavaScript, Python, shell, YAML, PHP, Dockerfile) and takes your own
+command for any server. A language server reads the project and may run its
+build tools, the same trust an agent in that folder has; the switch at the top
+of that list turns them all off.
+
+Not there: a debugger, a test runner, replace across files, and refactorings
+beyond rename and what the language server offers.
 
 ## Git view
 

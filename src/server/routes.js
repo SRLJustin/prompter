@@ -14,6 +14,9 @@ const files = require('./files');
 const { createGitService } = require('./git/service');
 const { describeBridgeCommand } = require('./mcp');
 const { createGitRoutes } = require('./git/routes');
+const { createCodeRoutes } = require('./code/routes');
+const { createCodeService } = require('./code/service');
+const { createLsp } = require('./code/lsp');
 const { attachDirsFor } = require('./attachments');
 const { createQueue } = require('./queue');
 const fileSearch = require('./fileSearch');
@@ -57,6 +60,11 @@ function createRouter(ctx) {
   const validSessionId = id => enabledList().some(pr => pr.isValidSessionId(id));
   const turnProvider = body => (body.sessionId ? (validSessionId(body.sessionId) ? sessionProv(body.sessionId) : null) : body.provider ? getProv(String(body.provider)) : P());
   const gitRoute = createGitRoutes({ git: ctx.git || createGitService({ dataDir }), json, readBody });
+  // Code view (src/server/code): the project's files and its language servers.
+  const codeRoute = createCodeRoutes({
+    code: ctx.code || createCodeService({ dataDir, hooks: () => platformHooks }),
+    lsp: ctx.lsp || createLsp({ dataDir, prefs: () => store.state.prefs }), json, readBody,
+  });
 
   function openFolder(dir) {
     if (platformHooks && typeof platformHooks.openPath === 'function') return platformHooks.openPath(dir);
@@ -465,6 +473,7 @@ function createRouter(ctx) {
     const unsupported = () => json(res, 501, { error: `not supported by ${provider.displayName || provider.id}` });
 
     if (p.startsWith('/api/git/') && await gitRoute(req, res, url)) return;
+    if (p.startsWith('/api/code/') && await codeRoute(req, res, url)) return;
     if (req.method === 'GET' && p === '/api/app') return json(res, 200, appInfo());
     if (req.method === 'GET' && p === '/api/provider/detect') return json(res, 200, await provider.detect());
     if (seg[1] === 'api' && seg[2] === 'providers') {
@@ -771,6 +780,18 @@ function createRouter(ctx) {
         store.state.prefs[k] = Math.round(n);
       }
       if (b.rightOpen != null) store.state.prefs.rightOpen = !!b.rightOpen;
+      // Code view language servers: { [serverId]: { command?, off? } } (src/server/code/lsp.js).
+      if (b.codeLsp != null) {
+        const v = b.codeLsp, out = {};
+        if (typeof v !== 'object' || Array.isArray(v) || Object.keys(v).length > 100) return json(res, 400, { error: 'codeLsp must map server ids to settings' });
+        for (const [k, c] of Object.entries(v)) {
+          if (!/^[a-z0-9-]{1,40}$/.test(k) || !c || typeof c !== 'object') return json(res, 400, { error: 'codeLsp must map server ids to settings' });
+          const command = String(c.command || '').trim();
+          if (command.length > 500 || /[\r\n\0]/.test(command)) return json(res, 400, { error: 'a language server command must be one line' });
+          if (command || c.off) out[k] = { ...(command ? { command } : {}), ...(c.off ? { off: true } : {}) };
+        }
+        store.state.prefs.codeLsp = out;
+      }
       if (b.rightSidebar != null) {
         if (!['last', 'show', 'hide'].includes(b.rightSidebar)) return json(res, 400, { error: 'rightSidebar must be last, show or hide' });
         store.state.prefs.rightSidebar = b.rightSidebar;

@@ -41,6 +41,10 @@
   --paneHi: color-mix(in srgb, var(--text) 3%, transparent);
   --term-bg: var(--code); --term-fg: var(--codeText); --term-cursor: var(--accent); --term-selection: var(--selection);
   --logoCard: var(--accent); --logoInk: var(--logoBg);
+  /* Code view: git's status colours (tree, tabs, change marks) and the file-type badges, from
+     each theme's terminal palette. */
+  --cg-added: var(--term-green); --cg-modified: var(--term-blue); --cg-deleted: var(--term-red); --cg-untracked: var(--term-yellow);
+  --fic-y: var(--term-yellow); --fic-b: var(--term-blue); --fic-o: var(--accent); --fic-g: var(--term-green); --fic-r: var(--term-red); --fic-p: var(--term-magenta); --fic-c: var(--term-cyan);
 }
 
 /* ========== RoeLite (dark only) ==========
@@ -329,4 +333,25 @@
   --term-bright-black: #586e75; --term-bright-red: #cb4b16; --term-bright-green: #6b7a00; --term-bright-yellow: #946f00; --term-bright-blue: #1f6fa8; --term-bright-magenta: #6c71c4; --term-bright-cyan: #1f8079; --term-bright-white: #fdf6e3;
   --cat-system-prompt: #268bd2; --cat-system-tools: #93a1a1; --cat-system-tools-deferred: #d6cfb6; --cat-custom-agents: #6c71c4; --cat-memory-files: #b58900;
   --cat-skills: #d33682; --cat-messages: #2aa198; --cat-mcp-tools: #859900; --cat-autocompact-buffer: #e6dfc8;
+}
+
+/* ========== Code view: editor colour schemes ==========
+   The editor's own schemes, chosen in its settings instead of "Match Prompter theme" (which is
+   built from the theme tokens above). They are the JetBrains IDEs' default schemes; the editor
+   reads these tokens from an element carrying the attribute (src/web/code/editor.js).
+   --ce-base says which of the editor's built-in looks the rest falls back to (vs-dark or vs). */
+[data-code-theme="jb-dark"] {
+  --ce-base: vs-dark; --ce-bg: #1e1f22; --ce-fg: #bcbec4; --ce-kw: #cf8e6d; --ce-str: #6aab73; --ce-num: #2aacb8; --ce-comment: #7a7e85; --ce-doc: #5f826b;
+  --ce-fn: #56a8f5; --ce-constant: #c77dbb; --ce-type: #bcbec4; --ce-annotation: #b3ae60; --ce-tag: #d5b778; --ce-attr: #bababa;
+  --ce-lineNum: #4b5059; --ce-lineNumOn: #a1a3ab; --ce-row: #26282e; --ce-sel: #214283; --ce-gutter: #1e1f22; --ce-widget: #2b2d30; --ce-border: #393b40; --ce-accent: #3574f0;
+}
+[data-code-theme="darcula"] {
+  --ce-base: vs-dark; --ce-bg: #2b2b2b; --ce-fg: #a9b7c6; --ce-kw: #cc7832; --ce-str: #6a8759; --ce-num: #6897bb; --ce-comment: #808080; --ce-doc: #629755;
+  --ce-fn: #ffc66d; --ce-constant: #9876aa; --ce-type: #a9b7c6; --ce-annotation: #bbb529; --ce-tag: #e8bf6a; --ce-attr: #bababa;
+  --ce-lineNum: #606366; --ce-lineNumOn: #a4a3a3; --ce-row: #323232; --ce-sel: #214283; --ce-gutter: #313335; --ce-widget: #3c3f41; --ce-border: #555555; --ce-accent: #4b6eaf;
+}
+[data-code-theme="jb-light"] {
+  --ce-base: vs; --ce-bg: #ffffff; --ce-fg: #080808; --ce-kw: #0033b3; --ce-str: #067d17; --ce-num: #1750eb; --ce-comment: #8c8c8c; --ce-doc: #8c8c8c;
+  --ce-fn: #00627a; --ce-constant: #871094; --ce-type: #000000; --ce-annotation: #9e880d; --ce-tag: #0033b3; --ce-attr: #174ad4;
+  --ce-lineNum: #aeb3c2; --ce-lineNumOn: #767a8a; --ce-row: #f5f8fe; --ce-sel: #a6d2ff; --ce-gutter: #ffffff; --ce-widget: #f7f8fa; --ce-border: #ebecf0; --ce-accent: #3574f0;
 }

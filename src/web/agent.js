@@ -14,7 +14,8 @@ window.PrompterAgent = (() => {
     const dock = window.Panes ? Panes.dock : null, br = window.Panes ? Panes.browser : null;
     return {
       title: document.title,
-      mode: g && g.state.mode === 'git' ? 'git' : 'prompting',
+      mode: g && g.state.mode === 'git' ? 'git' : g && g.state.mode === 'code' ? 'code' : 'prompting',
+      code: typeof CodeView !== 'undefined' && CodeView ? { project: CodeView.state.root || null, file: CodeView.state.active || null, tabs: CodeView.state.tabs.length, chat: !!CodeView.state.chat } : null,
       view: S.view,
       session: S.current ? { id: S.current, title: (S.meta && S.meta.title) || null, cwd: S.cwd || null, running: !!S.runId } : null,
       sessions: S.sessions.length,
@@ -38,9 +39,9 @@ window.PrompterAgent = (() => {
     return el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + (el.classList.length ? '.' + [...el.classList].slice(0, 3).join('.') : '');
   }
 
-  async function navigate({ to, sessionId, repo } = {}) {
+  async function navigate({ to, sessionId, repo, file } = {}) {
     const g = git();
-    const toPrompt = () => { if (g && g.state.mode === 'git') g.setMode('prompt'); };
+    const toPrompt = () => { if (g && g.state.mode !== 'prompt') g.setMode('prompt'); };
     switch (to) {
       case 'chat': toPrompt(); setView('chat'); break;
       case 'new-session': toPrompt(); setView('chat'); newChat(); break;
@@ -53,6 +54,11 @@ window.PrompterAgent = (() => {
         if (!g) throw new Error('the Git view is not loaded');
         g.setMode('git');
         if (repo) g.selectRepo(repo);
+        break;
+      case 'code':
+        if (typeof CodeView === 'undefined' || !CodeView) throw new Error('the Code view is not loaded');
+        await CodeView.enter({ project: repo || null });
+        if (file) await CodeView.openLocation(file, repo || undefined);
         break;
       case 'settings': await openSettings(); break;
       case 'terminal-pane': if (!Panes.dock.isOpen()) Panes.dock.open(true); break;

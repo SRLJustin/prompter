@@ -95,3 +95,13 @@ borders and a 2px focus ring.
 the favicon, the window and installer icon, and notifications). After changing it, run
 `npm run icons` to regenerate `build/icon.png` and `build/icons/`. The logo in the sidebar and on
 the new-session screen is an inline copy that takes the theme's `--logoBg` and `--logoCard`.
+
+## Code view
+
+The Code view's editor takes its colours from the theme as well: with "Match Prompter theme"
+(Editor settings, Colours) its surface, text and syntax colours are built from the tokens above
+(`--bg`, `--codeText`, the `--syn-*` tokens), so a new theme needs nothing extra. Git's status
+colours (`--cg-*`) and the file-type badges (`--fic-*`) are derived from the theme's terminal
+palette and can be overridden per theme. The JetBrains schemes offered next to it are the
+`[data-code-theme]` blocks at the end of `themes.css` (the `--ce-*` tokens); add a block there
+and an entry in `THEMES` in `src/web/code/editor.js` for another scheme.
