@@ -20,6 +20,7 @@ const { listenMcpSocket, socketPathFor, writeEndpointFile, ENDPOINT_FILE } = req
 const { createGitService } = require('./git/service');
 const { createCodeService } = require('./code/service');
 const { createLsp } = require('./code/lsp');
+const { createCommitGuard } = require('./commitGuard');
 const { defaultShell, shellEnv } = require('./shell');
 
 const pkg = require('../../package.json');
@@ -51,18 +52,21 @@ async function start(o = {}) {
   const store = createStore(dataDir);
   const activeBySession = new Map(); // sessionId -> runId | 'term:<id>'
   const providers = createProviders({ dataDir, store, secrets: o.secrets || null, agentCommand: o.agentCommand ? () => o.agentCommand : undefined });
-  const runs = createRuns({ store, activeBySession, dataDir, providerFor: id => providers.get(id) });
+  // Commit checks (./commitGuard): Prompter's git hooks for the agents it runs.
+  const commitGuard = createCommitGuard({ dataDir, prefs: () => store.state.prefs });
+  try { commitGuard.install(); } catch (e) { console.error('[prompter] commit checks could not be set up:', (e && e.message) || e); }
+  const runs = createRuns({ store, activeBySession, dataDir, providerFor: id => providers.get(id), gitEnv: env => commitGuard.env(env, 'agent') });
   const terms = createTerminals({ activeBySession });
   const platformHooks = o.platformHooks || {};
   // A plain shell in the terminal pane (also used by the built-in MCP server's terminal tools).
   function startShell(cwd, { cols, rows } = {}) {
     const sh = defaultShell();
     const scrub = env => providers.list.reduce((e, pr) => (pr.scrubShellEnv ? pr.scrubShellEnv(e) : e), env);
-    const termId = terms.start({ command: { file: sh.file, args: sh.args }, env: shellEnv(scrub), cwd, cols, rows, kind: 'shell', label: sh.name });
+    const termId = terms.start({ command: { file: sh.file, args: sh.args }, env: commitGuard.env(shellEnv(scrub), 'shell'), cwd, cols, rows, kind: 'shell', label: sh.name });
     return { termId, cwd, shell: sh.name };
   }
   // Git view (src/server/git): scans the parent folders of the folders sessions use.
-  const git = createGitService({ dataDir, sessionFolders: () => providers.enabled().flatMap(pr => { try { return pr.listSessions(400).map(s => s.cwd).filter(Boolean); } catch { return []; } }) });
+  const git = createGitService({ dataDir, gitEnv: () => commitGuard.vars('gitview'), sessionFolders: () => providers.enabled().flatMap(pr => { try { return pr.listSessions(400).map(s => s.cwd).filter(Boolean); } catch { return []; } }) });
 
   // Code view (src/server/code): the files of a project folder and its language servers.
   const code = createCodeService({ dataDir, hooks: () => platformHooks });
@@ -82,7 +86,7 @@ async function start(o = {}) {
   const mcpStatus = { state: o.mcpBridge ? 'starting' : 'off', error: null, socket: null, bridge: o.mcpBridge || null, command: o.mcpCommand || null };
   // What Settings shows about the built-in MCP server: listening, failed (with why) or off.
   route = createRouter({
-    providers, store, runs, terms, activeBySession, dataDir, platformHooks, mcp, startShell, git, code, lsp, mcpStatus: () => mcpStatus,
+    providers, store, runs, terms, activeBySession, dataDir, platformHooks, mcp, startShell, git, code, lsp, commitGuard, mcpStatus: () => mcpStatus,
     app: { name: 'Prompter', version: pkg.version },
   });
   const { request, stream } = createDispatcher(route);

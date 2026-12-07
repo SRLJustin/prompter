@@ -1,0 +1,5 @@
+#!/bin/sh
+# Prompter does not check anything in this hook: it only runs the repository's own hook of the
+# same name, which git would not find while core.hooksPath points here.
+. "$(dirname "$0")/chain.sh"
+guard_chain "$(basename "$0")" "$@"

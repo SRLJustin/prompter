@@ -3608,6 +3608,18 @@ window.providersChanged = async (id, o = {}) => {
   if (!syncProvider()) { applyProvider(); loadModels(); loadCatalog(); loadAuth(); }
   loadSessions(); syncPills(); renderSetup(); loadUsage(true);
 };
+// Settings > Prompter: the checks on commits agents make (src/server/commitGuard).
+const CG_DEFAULTS = { level: 'credits', scope: 'agents', push: true, identity: true, copyright: true, tickets: false, skipCi: false, extra: '' };
+function commitGuardRow() {
+  const g = { ...CG_DEFAULTS, ...(S.prefs?.commitGuard || {}) }, off = g.level === 'off';
+  const chk = (id, key, text) => `<label style="display:flex;gap:8px;align-items:center;color:var(--text)"><input type="checkbox" id="${id}" data-cg="${key}" ${g[key] ? 'checked' : ''} ${off ? 'disabled' : ''} style="accent-color:var(--accent)"><span>${text}</span></label>`;
+  return `<div class="sgrid" style="margin-bottom:10px"><label style="align-self:start;padding-top:7px">Commit checks</label><div style="display:flex;flex-direction:column;gap:7px">
+      <select class="fi" id="cgLevel" data-cg="level" style="max-width:340px">${[['off', 'Off'], ['credits', 'Block AI credit lines'], ['messages', 'Also AI typography in messages'], ['strict', 'Also in the code being committed']].map(([v, t]) => `<option value="${v}" ${g.level === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
+      <select class="fi" id="cgScope" data-cg="scope" style="max-width:340px" ${off ? 'disabled' : ''}><option value="agents" ${g.scope === 'agents' ? 'selected' : ''}>For agents' commits</option><option value="all" ${g.scope === 'all' ? 'selected' : ''}>Also the Git view and terminal tabs</option></select>
+      ${chk('cgPush', 'push', 'Check unpushed commits again on push')}${chk('cgIdentity', 'identity', 'Block an AI or bot as commit author')}${chk('cgCopyright', 'copyright', 'Allow the copyright sign')}${chk('cgTickets', 'tickets', 'Block ticket and pull request numbers in messages')}${chk('cgSkipCi', 'skipCi', 'Block [skip ci] in messages')}
+      <textarea class="fi mono" id="cgExtra" data-cg="extra" rows="2" spellcheck="false" placeholder="Your own rules, one per line: name|pattern" ${off ? 'disabled' : ''}>${esc(g.extra)}</textarea>
+      <span class="note">A repository's own hooks still run.</span></div></div>`;
+}
 function renderSettings() {
   $('#setBody').innerHTML = `
     ${ProvidersUI.html()}
@@ -3629,6 +3641,7 @@ function renderSettings() {
       <div class="sgrid" style="margin-bottom:10px"><label>Window control</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="agentWindowControl" ${S.prefs?.agentWindowControl === true ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Let agents click and type in this window<br><span class="note">Each action shows a notice.</span></span></label></div>
       <div class="sgrid" style="margin-bottom:10px"><label>Keep awake</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="keepAwake" ${S.prefs?.keepAwake !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Keep the computer awake while Prompter works<br><span class="note">The display can still sleep.</span></span></label></div>
       <div class="sgrid" style="margin-bottom:10px"><label></label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="keepAwakeWarm" ${S.prefs?.keepAwakeWarm !== false ? 'checked' : ''} ${S.prefs?.keepAwake === false ? 'disabled' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Also until idle chats are compacted</span></label></div>
+      ${commitGuardRow()}
       <div class="sgrid" style="margin-bottom:10px"><label>MCP command</label><div id="mcpInfo" class="note">Loading...</div></div>
       ${window.Resize ? Resize.settingsRow() : ''}
       <div class="acctrow"><div class="note">Data: ${esc(APP ? tilde(APP.paths.state) : 'state.json')}</div></div></section>
@@ -3692,6 +3705,12 @@ async function saveSetting(key, raw) {
   if (provId() === 'claude') { loadCatalog(true); loadModels(); }
 }
 $('#setModal').addEventListener('change', async e => {
+  if (e.target.dataset.cg) {
+    const k = e.target.dataset.cg, v = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
+    try { S.prefs = await postJSON('/api/prefs', { commitGuard: { [k]: v } }); toast('Commit checks saved'); } catch (err) { toast(err.message, { ms: 5000 }); }
+    if (k === 'level') renderSettings();
+    return;
+  }
   if (e.target.id === 'thinkingOpen') { setThinkingDefault(e.target.value === 'open'); return; }
   if (e.target.id === 'thinkingSummaries' || e.target.id === 'subagentText' || e.target.id === 'promptSuggestions') { CFG[e.target.id] = e.target.value === 'on'; saveCfg(); toast('Applies from the next reply'); return; }
   if (e.target.id === 'autoCompact') { try { S.prefs = await postJSON('/api/prefs', { autoCompact: e.target.checked }); toast(S.prefs.autoCompact ? 'Auto-compact on' : 'Auto-compact off'); } catch (err) { toast(err.message); } return; }

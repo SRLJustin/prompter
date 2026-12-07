@@ -72,7 +72,7 @@ function repoRecord(dir) {
 /**
  * @param {{ dataDir: string, sessionFolders?: () => string[] }} o
  */
-function createGitService({ dataDir, sessionFolders = () => [] }) {
+function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null }) {
   const stateFile = path.join(dataDir, 'git.json');
   let state = { roots: null, added: [], removed: [], favourites: [] };
   try { state = Object.assign(state, JSON.parse(fs.readFileSync(stateFile, 'utf8'))); } catch {}
@@ -177,7 +177,8 @@ function createGitService({ dataDir, sessionFolders = () => [] }) {
   // --no-optional-locks: reads (status above all) never take index.lock, so they can't collide
   // with an agent's or a terminal's git commands, and never rewrite the index (which would wake
   // the repository watcher for nothing).
-  const git = (repo, args, o = {}) => run('git', ['--no-optional-locks', '-c', 'core.quotepath=false', '-c', 'color.ui=false', ...args], { cwd: repo, ...o });
+  // gitEnv: extra variables for every git call (Prompter's commit checks, when they cover the Git view).
+  const git = (repo, args, o = {}) => run('git', ['--no-optional-locks', '-c', 'core.quotepath=false', '-c', 'color.ui=false', ...args], { cwd: repo, ...o, env: { ...(gitEnv ? gitEnv() : {}), ...(o.env || {}) } });
   const gh = (repo, args, o = {}) => run('gh', args, { cwd: repo || os.homedir(), ...o });
   const out = async (repo, args, o) => (await git(repo, args, o)).stdout;
 

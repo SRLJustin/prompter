@@ -410,6 +410,30 @@ inside the session folder. The **Git** button lists the session's commits.
 Prompter only runs `git` and `gh`; it never reads your tokens. GitHub profile
 pictures are the one extra request, see the [FAQ](FAQ.md#privacy-and-security).
 
+## Commit checks
+
+Prompter checks the commits its agents make, whichever provider and whichever
+repository. By default a commit is refused when it credits an AI: a co-author
+trailer, a "generated with" line, a session link, or an AI or bot as the
+author. The agent sees why and commits again without it.
+
+Settings, Commit checks sets how far it goes:
+
+- **Off**, **Block AI credit lines** (the default), **Also AI typography in
+  messages** (long dashes, curly quotes, emoji and anything not ASCII), **Also
+  in the code being committed** (the lines a commit adds; `ALLOW_UNICODE=1 git
+  commit ...` lets typography through for one commit).
+- Who it covers: agents only, or also the Git view and the terminal tabs.
+- The check on push, which looks again at every commit not pushed yet (one made
+  with `--no-verify`, say) and at its author.
+- Ticket and pull request numbers and `[skip ci]` in messages, the copyright
+  sign, and rules of your own (`name|pattern`, an extended regular expression).
+
+It works through git hooks of Prompter's own, which only the processes Prompter
+starts are pointed at: no repository and no git config file is changed. A
+repository's own hooks run after them, and a repository that has its own
+`ai-tells.sh` hook keeps its own rules.
+
 ## Updates
 
 Prompter checks GitHub Releases on launch and every hour. When a new version is

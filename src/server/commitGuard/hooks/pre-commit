@@ -1,0 +1,40 @@
+#!/bin/sh
+# Prompter commit check: the staged changes. Only lines this commit adds (and new file names)
+# are looked at. Lines that credit an AI are blocked at every level; at "strict" also AI
+# typography and anything not ASCII (ALLOW_UNICODE=1 git commit ... relaxes that for one
+# commit). Then runs the repository's own pre-commit hook.
+trap "" PIPE
+. "$(dirname "$0")/lib.sh"
+if [ "$GUARD_LEVEL" != off ] && ! guard_repo_checks; then
+  tmp=$(mktemp) || exit 1
+  out=$(mktemp) || exit 1
+  trap 'rm -f "$tmp" "$out"' EXIT
+  # "<file>: <added line>" for the whole staged diff. The prefixes and quotePath are pinned:
+  # they are per-clone settings that would otherwise change the headers this reads.
+  git -c core.quotePath=false diff --cached -U0 --diff-filter=ACMR --no-color \
+      --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ \
+    | LC_ALL=C awk '
+        /^\+\+\+ b\// { f=substr($0,7); next }
+        /^\+\+\+ / { next }
+        /^\+/ { print f ": " substr($0,2) }' > "$tmp"
+  git -c core.quotePath=false diff --cached --name-only --diff-filter=AR \
+    | LC_ALL=C awk '{ print $0 ": (filename)" }' >> "$tmp"
+  if [ -s "$tmp" ]; then
+    if [ "$GUARD_LEVEL" = strict ]; then guard_rules all; else guard_rules credits; fi
+    scan_ai_tells "$tmp" > "$out"
+    if [ -s "$out" ]; then
+      echo "Prompter commit check: the staged changes are not allowed:" >&2
+      cut -c1-200 "$out" | head -60 >&2
+      n=$(wc -l < "$out"); [ "$n" -gt 60 ] && echo "  ... $n hits in all" >&2
+      if [ "$GUARD_LEVEL" = strict ]; then
+        echo "Use plain '-', straight quotes and ASCII, and remove AI credit lines; then stage and commit again (not --no-verify)." >&2
+        [ "${ALLOW_UNICODE:-0}" = 1 ] || echo "Text that really needs those characters: ALLOW_UNICODE=1 git commit ..." >&2
+      else
+        echo "Remove the lines that credit an AI; then stage and commit again (not --no-verify)." >&2
+      fi
+      echo "(Set in Prompter: Settings, Commit checks.)" >&2
+      exit 1
+    fi
+  fi
+fi
+guard_chain pre-commit "$@"

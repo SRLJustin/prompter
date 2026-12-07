@@ -62,7 +62,9 @@ function killPid(pid, signal) {
 /**
  * @param {{ store: object, activeBySession: Map<string,string>, dataDir?: string, providerFor?: (id: string) => object }} deps
  */
-function createRuns({ store, activeBySession, dataDir = null, providerFor = null, autoAllowMs = 0, bgGraceMs = 15000, eofExitMs = 5000, suggestWaitMs = 4000, taskOutputFile = null, taskPollMs = 700 }) {
+function createRuns({ store, activeBySession, dataDir = null, providerFor = null, gitEnv = null, autoAllowMs = 0, bgGraceMs = 15000, eofExitMs = 5000, suggestWaitMs = 4000, taskOutputFile = null, taskPollMs = 700 }) {
+  // Agents commit under Prompter's commit checks (src/server/commitGuard): git finds its hooks through the environment.
+  const withGit = env => (gitEnv ? gitEnv(env) : env);
   const runs = new Map();
   let lastCommands = [];
   // Called when a turn ends, before 'end' goes out: (info) -> Promise<{ runId, text } | null>.
@@ -479,7 +481,7 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
       // such (see makeFifo). Opened for reading and writing first, so that neither that nor the
       // reading end's open waits for the other side. Output still goes to files.
       if (spec.liveInput && makeFifo(f.fifo)) { wfd = fs.openSync(f.fifo, 'r+'); fds.push(fs.openSync(f.fifo, 'r')); }
-      child = spawn(spec.command.file, spec.command.args, { cwd: spec.cwd, env: runEnv(spec.env, runId), stdio: spec.liveInput ? [wfd == null ? 'pipe' : fds[3], fds[1], fds[2]] : fds, detached: true, windowsHide: true, windowsVerbatimArguments: !!spec.command.verbatim });
+      child = spawn(spec.command.file, spec.command.args, { cwd: spec.cwd, env: withGit(runEnv(spec.env, runId)), stdio: spec.liveInput ? [wfd == null ? 'pipe' : fds[3], fds[1], fds[2]] : fds, detached: true, windowsHide: true, windowsVerbatimArguments: !!spec.command.verbatim });
       if (wfd != null) {
         const k = spawn('/bin/sh', ['-c', KEEPER, `prompter-keep-${runId}`, String(child.pid)], { stdio: ['ignore', wfd, 'ignore'], detached: true });
         k.on('error', () => {}); k.unref(); holder = k.pid || null;
@@ -504,7 +506,7 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
 
   function startPiped(provider, runId, { sessionId, cwd, noPin }, spec, parse, cleanup) {
     let proc;
-    try { proc = spawn(spec.command.file, spec.command.args, { cwd: spec.cwd, env: runEnv(spec.env, runId), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, windowsVerbatimArguments: !!spec.command.verbatim }); }
+    try { proc = spawn(spec.command.file, spec.command.args, { cwd: spec.cwd, env: withGit(runEnv(spec.env, runId)), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, windowsVerbatimArguments: !!spec.command.verbatim }); }
     catch (e) { cleanup(); throw e; }
     const run = newRun(runId, { sessionId, cwd, provider: provider.id, parse });
     run.proc = proc; run.cleanup = cleanup; run.onSession = spec.onSession || null; run.resumedSession = !!sessionId || noPin;

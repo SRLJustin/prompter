@@ -1,0 +1,47 @@
+#!/bin/sh
+# Prompter commit check: the last look before commits leave this computer. Checks every commit
+# that is on no remote yet: its message (the commit-msg rules, for commits made with
+# --no-verify or outside Prompter) and its author and committer, which must not be an AI or a
+# bot. Then runs the repository's own pre-push hook.
+trap "" PIPE
+. "$(dirname "$0")/lib.sh"
+refs=$(mktemp) || exit 1
+trap 'rm -f "$refs" "$revs" "$msgs" "$out"' EXIT
+cat > "$refs"                                     # git feeds the refs on stdin
+if [ "$GUARD_LEVEL" != off ] && [ "${GUARD_PUSH:-1}" = 1 ] && ! guard_repo_checks; then
+  ZERO=0000000000000000000000000000000000000000
+  revs=$(mktemp) || exit 1
+  msgs=$(mktemp) || exit 1
+  out=$(mktemp) || exit 1
+  while read -r _l local_sha _r remote_sha; do
+    [ "$local_sha" = "$ZERO" ] && continue        # a branch being deleted
+    if [ "$remote_sha" = "$ZERO" ]; then git rev-list "$local_sha" --not --remotes
+    else git rev-list "$remote_sha..$local_sha" --not --remotes; fi
+  done < "$refs" | sort -u > "$revs"
+  if [ -s "$revs" ]; then
+    # "<short sha>: <message line>" for every message line, in one scan.
+    git log --no-walk=unsorted --stdin --format='%x01%h%n%B' < "$revs" | LC_ALL=C awk '
+        /^\001/ { h = substr($0, 2); next }
+        /^[[:space:]]*#/ { next }
+        { print h ": " $0 }' > "$msgs"
+    if [ "$GUARD_LEVEL" = credits ]; then guard_rules credits; else guard_rules all; fi
+    scan_ai_tells "$msgs" > "$out"
+    [ "${GUARD_TICKETS:-0}" = 1 ] && scan_ticket_refs "$msgs" >> "$out"
+    [ "${GUARD_SKIPCI:-0}" = 1 ] && LC_ALL=C grep -iE "$SKIP_CI" "$msgs" | sed 's/^/  [skip-ci] /' >> "$out"
+    if [ "${GUARD_IDENTITY:-1}" = 1 ]; then
+      git log --no-walk=unsorted --stdin --format='%h %an <%ae> / %cn <%ce>' < "$revs" |
+        LC_ALL=C grep -iE 'claude|anthropic|copilot|openai|codex|cursoragent|devin-ai|\[bot\]' |
+        sed 's/^/  [ai-or-bot-identity] /' >> "$out"
+    fi
+    if [ -s "$out" ]; then
+      echo "Prompter commit check: these commits must be fixed before they are pushed:" >&2
+      cut -c1-200 "$out" | head -60 >&2
+      n=$(wc -l < "$out"); [ "$n" -gt 60 ] && echo "  ... $n hits in all" >&2
+      echo "Reword them (git commit --amend for the last one, else a rebase) and push again." >&2
+      echo "Wrong author? Fix the git identity, then: git commit --amend --reset-author" >&2
+      echo "(Set in Prompter: Settings, Commit checks.)" >&2
+      exit 1
+    fi
+  fi
+fi
+guard_chain pre-push "$@" < "$refs"

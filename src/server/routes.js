@@ -17,6 +17,7 @@ const { createGitRoutes } = require('./git/routes');
 const { createCodeRoutes } = require('./code/routes');
 const { createCodeService } = require('./code/service');
 const { createLsp } = require('./code/lsp');
+const { normalize: normalizeGuard } = require('./commitGuard');
 const { attachDirsFor } = require('./attachments');
 const { createQueue } = require('./queue');
 const fileSearch = require('./fileSearch');
@@ -780,6 +781,12 @@ function createRouter(ctx) {
         store.state.prefs[k] = Math.round(n);
       }
       if (b.rightOpen != null) store.state.prefs.rightOpen = !!b.rightOpen;
+      // Commit checks for agents (src/server/commitGuard): { level, scope, push, identity, copyright, tickets, skipCi, extra }.
+      if (b.commitGuard != null) {
+        try { store.state.prefs.commitGuard = normalizeGuard({ ...(store.state.prefs.commitGuard || {}), ...b.commitGuard }, true); }
+        catch (e) { return json(res, 400, { error: e.message }); }
+        if (ctx.commitGuard) { try { ctx.commitGuard.writeConfig(); } catch (e) { return json(res, 500, { error: `could not write the commit checks: ${e.message}` }); } }
+      }
       // Code view language servers: { [serverId]: { command?, off? } } (src/server/code/lsp.js).
       if (b.codeLsp != null) {
         const v = b.codeLsp, out = {};
@@ -1078,7 +1085,7 @@ function createRouter(ctx) {
       const cwd = isDir(body.cwd) ? body.cwd : os.homedir();
       let termId;
       try {
-        termId = terms.start({ command: spec.command, env: spec.env, cwd, cols: body.cols, rows: body.rows, sessionId: isAgent ? body.sessionId : null, kind: body.kind,
+        termId = terms.start({ command: spec.command, env: isAgent && ctx.commitGuard ? ctx.commitGuard.env(spec.env, 'agent') : spec.env, cwd, cols: body.cols, rows: body.rows, sessionId: isAgent ? body.sessionId : null, kind: body.kind,
           onExit: () => {
             if (spec.cleanup) spec.cleanup(); if (spec.authChange && provider.onAuthChanged) provider.onAuthChanged();
             // Messages queued while the session was open here go out now that it is free.

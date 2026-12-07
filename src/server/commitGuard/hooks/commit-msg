@@ -1,0 +1,25 @@
+#!/bin/sh
+# Prompter commit check: the commit message. Blocks lines that credit an AI (co-author trailers,
+# "generated with", session links); from the "messages" level on, also AI typography and
+# mangled text. Then runs the repository's own commit-msg hook.
+trap "" PIPE
+. "$(dirname "$0")/lib.sh"
+if [ "$GUARD_LEVEL" != off ] && ! guard_repo_checks; then
+  tmp=$(mktemp) || exit 1
+  out=$(mktemp) || exit 1
+  trap 'rm -f "$tmp" "$out"' EXIT
+  grep -v '^[[:space:]]*#' "$1" > "$tmp"
+  if [ "$GUARD_LEVEL" = credits ]; then guard_rules credits; else guard_rules all; fi
+  scan_ai_tells "$tmp" > "$out"
+  [ "${GUARD_TICKETS:-0}" = 1 ] && scan_ticket_refs "$tmp" >> "$out"
+  [ "${GUARD_SKIPCI:-0}" = 1 ] && LC_ALL=C grep -iE "$SKIP_CI" "$tmp" | sed 's/^/  [skip-ci] /' >> "$out"
+  if [ -s "$out" ]; then
+    echo "Prompter commit check: this commit message is not allowed:" >&2
+    cat "$out" >&2
+    if [ "$GUARD_LEVEL" = credits ]; then echo "Write it without AI co-author, generated-with or session lines, then commit again (not --no-verify)." >&2
+    else echo "Write it in plain ASCII, without AI co-author, generated-with or session lines, then commit again (not --no-verify)." >&2; fi
+    echo "(Set in Prompter: Settings, Commit checks.)" >&2
+    exit 1
+  fi
+fi
+guard_chain commit-msg "$@"
