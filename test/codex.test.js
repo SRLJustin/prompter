@@ -245,7 +245,8 @@ test('buildTurn builds codex exec arguments and validates every option', async (
   assert.strictEqual((await provider.buildTurn({ text: 'x' })).cwd, os.homedir());
 
   const full = await provider.buildTurn(
-    { text: 'go', sessionId: ID, model: 'gpt-6.2-astra', effort: 'high', permissionMode: 'bypassPermissions', appendSystemPrompt: 'Be "brief".\nNo emoji.', fast: true, outputStyle: 'x', extraFlags: ['--yolo'], env: { A: '1' } },
+    { text: 'go', sessionId: ID, model: 'gpt-6.2-astra', effort: 'high', permissionMode: 'bypassPermissions', appendSystemPrompt: 'Be "brief".\nNo emoji.', fast: true, outputStyle: 'x', thinkingSummaries: false, env: { A: '1' },
+      extraFlags: [{ flag: '--search', value: '' }, { flag: '-c', value: 'web_search="cached"\nfeatures.x=true' }, { flag: '--add-dir', value: '/more/dir' }, { flag: '--enable', value: 'unified_exec' }] },
     { mcpServers: MCP, addDirs: ['/extra/dir', 'relative', 7] });
   const a = full.command.args;
   assert.deepStrictEqual(a.slice(0, 5), ['exec', '--json', '--skip-git-repo-check', '--sandbox', 'danger-full-access']);
@@ -256,8 +257,19 @@ test('buildTurn builds codex exec arguments and validates every option', async (
   assert.ok(a.includes('mcp_servers.prompter.command="C:\\\\Apps\\\\Prompter\\\\prompter.exe"'));
   assert.ok(a.includes('mcp_servers.prompter.args=["--mcp"]'));
   assert.ok(a.includes('mcp_servers.prompter.env={ PROMPTER_MCP_TOKEN = "tok-s3cr3t-123", PROMPTER_MCP_PORT = "4567" }'));
-  assert.deepStrictEqual(a.filter((x, i) => a[i - 1] === '--add-dir'), ['/extra/dir']);
+  assert.deepStrictEqual(a.filter((x, i) => a[i - 1] === '--add-dir'), ['/extra/dir', '/more/dir']);
   assert.ok(!a.includes('--yolo'));
+  // Advanced options: the flags flags.js offers, in the CLI's own syntax, and the variables in its environment.
+  assert.ok(a.includes('--search') && a.includes('web_search="cached"') && a.includes('features.x=true'));
+  assert.deepStrictEqual(a.slice(a.indexOf('--enable'), a.indexOf('--enable') + 2), ['--enable', 'unified_exec']);
+  assert.strictEqual(full.env.A, '1');
+  // Fast mode is the CLI's service tier, Thinking text off its "no reasoning summaries".
+  assert.ok(a.includes('service_tier="priority"') && a.includes('model_reasoning_summary="none"'));
+  assert.ok(!(await provider.buildTurn({ text: 'x', model: 'my-own-model', fast: true })).command.args.join(' ').includes('service_tier'));
+  for (const [extraFlags, why] of [[[{ flag: '--yolo', value: '' }], /Prompter sets it/], [[{ flag: '--remote', value: 'ws://x' }], /flag not allowed/], [[{ flag: '--nope', value: '' }], /flag not allowed/], [['--yolo'], /flag not allowed/],
+    [[{ flag: '-c', value: 'model="x"' }], /Prompter sets this itself/], [[{ flag: '-c', value: 'mcp_servers.prompter.command="x"' }], /Prompter sets this itself/], [[{ flag: '-c', value: 'no equals' }], /key=value/], [[{ flag: '--add-dir', value: 'relative' }], /absolute/], [[{ flag: '--enable', value: 'a b' }], /bad feature/]]) await assert.rejects(provider.buildTurn({ text: 'x', extraFlags }), why, JSON.stringify(extraFlags));
+  assert.ok((await provider.buildTurn({ text: 'x', extraFlags: [{ flag: '-c', value: 'model_provider="oss"' }] })).command.args.includes('model_provider="oss"')); // only Prompter's own keys are refused
+  for (const env of [{ CODEX_HOME: '/x' }, { codex_bin: '/x' }, { NODE_OPTIONS: '-r x' }, { 'A B': '1' }]) await assert.rejects(provider.buildTurn({ text: 'x', env }), /invalid env/, JSON.stringify(env));
   assert.ok(a.every(x => !/[\r\n]/.test(x)));
   // The token never reaches the command preview.
   assert.ok(!JSON.stringify(full.displayArgs).includes('tok-s3cr3t-123'));
@@ -291,6 +303,13 @@ test('buildTerminal runs the interactive CLI or an auth command', async () => {
   assert.deepStrictEqual(resumed.command.args.slice(0, 8), ['resume', ID, '--sandbox', 'workspace-write', '--ask-for-approval', 'on-request', '-m', 'gpt-6.2-sol']);
   assert.ok(resumed.command.args.some(x => x.includes('tok-s3cr3t-123')));
   assert.ok(!JSON.stringify(resumed.displayArgs).includes('tok-s3cr3t-123'));
+
+  // Advanced options and Fast mode reach the terminal too; a sign-in terminal gets none of them.
+  const adv = await provider.buildTerminal({ kind: null, opts: { model: 'gpt-6.2-sol', fast: true, env: { HTTPS_PROXY: 'http://p:1' }, extraFlags: [{ flag: '--search', value: '' }, { flag: '--config', value: 'tui.theme="dark"' }] } });
+  assert.ok(adv.command.args.includes('--search') && adv.command.args.includes('tui.theme="dark"') && adv.command.args.includes('service_tier="priority"'), adv.command.args.join(' '));
+  assert.strictEqual(adv.env.HTTPS_PROXY, 'http://p:1');
+  await assert.rejects(provider.buildTerminal({ kind: null, opts: { env: { CODEX_HOME: '/x' } } }), /invalid env/);
+  assert.strictEqual((await provider.buildTerminal({ kind: 'login', opts: { env: { X: '1' } } })).env.X, undefined);
 
   assert.deepStrictEqual((await provider.buildTerminal({ kind: 'login' })).command.args, ['login']);
   assert.strictEqual((await provider.buildTerminal({ kind: 'login', mcpServers: MCP })).authChange, true);
@@ -326,7 +345,7 @@ test('auth status, models and catalog', async () => {
   assert.strictEqual(cat.permissionMode, 'acceptEdits');
   assert.deepStrictEqual(cat.models, []);
   assert.ok(/^v\d+/.test(cat.version)); // node's own --version: the stand-in binary
-  assert.deepStrictEqual(provider.paths(), { configDir: process.env.CODEX_HOME, settingsFile: path.join(process.env.CODEX_HOME, 'config.toml') });
+  assert.deepStrictEqual(provider.paths(), { configDir: process.env.CODEX_HOME, settingsFile: path.join(process.env.CODEX_HOME, 'config.toml'), settingsBackup: path.join(process.env.CODEX_HOME, 'config.toml.prompter-backup') });
 });
 
 test('shell commands and tool outputs are normalised', () => {
@@ -378,15 +397,23 @@ const FIX = path.join(__dirname, 'fixtures');
 const TURN = path.join(__dirname, '..', 'src', 'server', 'agent', 'turn.js');
 const FAKE = { file: process.execPath, args: [path.join(FIX, 'fake-codex-app-server.js')] };
 const childEnv = extra => { const e = { ...process.env, ...extra }; delete e.NODE_TEST_CONTEXT; return e; };
+const END = Symbol('end of input');
 /** One bridge turn against the stand-in: its events and what the stand-in was sent. */
-function runTurn(spec, { env = {}, push = [], endAt = 0 } = {}) {
+function runTurn(spec, { env = {}, push = [], endAt = 0, react = null } = {}) {
   const log = path.join(fs.mkdtempSync(path.join(tmp, 'bridge-')), 'log.jsonl');
   const child = spawn(process.execPath, [TURN], { env: childEnv({ FAKE_LOG: log, ...env }), stdio: ['pipe', 'pipe', 'pipe'] });
   child.stdin.write(JSON.stringify({ bridge: 'codex', label: 'Codex CLI', command: FAKE, cwd: os.tmpdir(), ...spec }) + '\n');
   for (const p of push) setTimeout(() => child.stdin.write(p.line), p.at);
   setTimeout(() => child.stdin.end(), endAt);
-  let out = '', err = '';
-  child.stdout.on('data', d => { out += d; });
+  let out = '', err = '', seen = 0;
+  child.stdout.on('data', d => {
+    out += d;
+    if (!react) return;
+    // `react(event)`: a line to write when an event comes, END to close the input, or nothing.
+    const lines = out.split('\n'); lines.pop();
+    for (const l of lines.slice(seen)) { const w = react(JSON.parse(l)); if (w === END) child.stdin.end(); else if (w) child.stdin.write(w); }
+    seen = lines.length;
+  });
   child.stderr.on('data', d => { err += d; });
   return new Promise(resolve => child.on('close', code => {
     const logged = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : [];
@@ -552,8 +579,16 @@ test('costs: each call priced at the API\'s rates, per reply, per day, and unpri
   // The lifetime stats read the same figures.
   assert.strictEqual(require('../src/server/providers/codex/sessions').sessionUsage(file).byModel['gpt-6.2-sol'].replies, 2);
   const prices = require('../src/server/providers/codex/prices');
-  assert.strictEqual(prices.costOf('gpt-5.5-2026-04-23', { input: 1e6, cached: 0, output: 0 }), 5); // a dated snapshot is its model
-  assert.strictEqual(prices.costOf('gpt-6.2-sol', { input: 1e6, cached: 0, output: 0 }, true), 4); // Fast tier
+  assert.strictEqual(prices.costOf('gpt-5.5-2026-04-23', { input: 1e5, cached: 0, output: 0 }), 0.5); // a dated snapshot is its model
+  assert.strictEqual(prices.costOf('gpt-6.2-sol', { input: 1e5, cached: 0, output: 0 }, true), 0.4); // Fast tier: twice Standard ...
+  assert.deepStrictEqual(prices.priceFor('gpt-5.5', { fast: true }), { inputTokens: 12.5, promptCacheReadTokens: 1.25, outputTokens: 75 }); // ... where the page does not say otherwise
+  assert.deepStrictEqual(prices.priceFor('gpt-5-mini', { fast: true }), { inputTokens: 0.45, promptCacheReadTokens: 0.045, outputTokens: 3.6 });
+  // A request above 272k input tokens: the long-context price, for the models that have one.
+  assert.deepStrictEqual(prices.priceFor('gpt-6.2-sol', { inputTokens: 300000 }), { inputTokens: 4, promptCacheReadTokens: 0.2, outputTokens: 15 });
+  assert.strictEqual(prices.costOf('gpt-5.5', { input: 1e6, cached: 0, output: 0 }), 10);
+  assert.deepStrictEqual(prices.priceFor('gpt-5.4-mini', { inputTokens: 300000 }), prices.priceFor('gpt-5.4-mini'));
+  assert.deepStrictEqual(prices.priceFor('gpt-5.5', { fast: true, inputTokens: 300000 }), prices.priceFor('gpt-5.5', { fast: true })); // no long-context Fast price on the page
+  assert.deepStrictEqual(provider.priceTable()['gpt-6-luna'], { inputTokens: 0.1, promptCacheReadTokens: 0.01, outputTokens: 0.5 }); // for the lifetime stats
   assert.strictEqual(prices.costOf('who-knows', { input: 1, cached: 0, output: 1 }), null);
 });
 
@@ -851,8 +886,31 @@ test('rename, auto-title and fork go through the CLI\'s own requests', UNIX, asy
   assert.deepStrictEqual(got().filter(m => m.method === 'thread/name/set').pop().params, { threadId: '0199f0f0-0000-7000-8000-00000000f0f0', name: 'Utils (fork)' });
   const uuid = p.transcript(file).messages.find(m => m.type === 'user').uuid;
   assert.strictEqual(uuid, `u-${T1}`);
+  // At the session's first message: nothing before it to fork through, so the cut is "before its
+  // turn" (experimental, opted in to for this request), and the message is appended to the fork.
+  await p.forkSession(file, { atUuid: uuid });
+  assert.deepStrictEqual(got().filter(m => m.method === 'thread/fork').pop().params, { threadId: S, excludeTurns: false, beforeTurnId: T1 });
+  assert.strictEqual(got().filter(m => m.method === 'initialize').pop().params.capabilities.experimentalApi, true);
+  assert.deepStrictEqual(got().filter(m => m.method === 'thread/inject_items').pop().params, { threadId: '0199f0f0-0000-7000-8000-00000000f0f0', items: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Fix the failing test in utils please' }] }] });
+  // A CLI that does not know the cut hands back every turn: noticed, and nothing is appended to that.
+  process.env.FAKE_OLD_FORK = '1';
+  try { await p.forkSession(file, { atUuid: uuid }); } finally { delete process.env.FAKE_OLD_FORK; }
+  assert.strictEqual(got().filter(m => m.method === 'thread/inject_items').length, 1);
   await p.forkSession(file, { atUuid: `e-${T1}` });
   assert.deepStrictEqual(got().filter(m => m.method === 'thread/fork').pop().params, { threadId: S, excludeTurns: true, lastTurnId: T1 });
+  assert.strictEqual(got().filter(m => m.method === 'initialize').pop().params.capabilities.experimentalApi, false); // stable requests stay stable
+  // At a later user message: through the turn before it (stable), then the message itself.
+  const S2 = '0199c000-0000-7000-8000-00000000000a', T2 = '0199d000-0000-7000-8000-0000000000b2';
+  const two = rollout(S2, [rec('session_meta', { id: S2, cwd: '/w' }), rec('event_msg', { type: 'task_started', turn_id: T1 }), userMsg('First'), rec('response_item', { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'One.' }] }), rec('event_msg', { type: 'task_complete', turn_id: T1 }),
+    rec('event_msg', { type: 'task_started', turn_id: T2 }), userMsg('Second, differently'), rec('response_item', { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Two.' }] }), rec('event_msg', { type: 'task_complete', turn_id: T2 })]);
+  const injected = () => got().filter(m => m.method === 'thread/inject_items');
+  const before = injected().length;
+  await p.forkSession(two, { atUuid: `u-${T2}` });
+  assert.deepStrictEqual(got().filter(m => m.method === 'thread/fork').pop().params, { threadId: S2, excludeTurns: true, lastTurnId: T1 });
+  assert.deepStrictEqual([injected().length, injected().pop().params.items[0].content[0].text], [before + 1, 'Second, differently']);
+  await p.forkSession(two, { atUuid: `u2-${T2}` }); // a message sent into a running turn: a turn is not cut inside
+  assert.deepStrictEqual(got().filter(m => m.method === 'thread/fork').pop().params, { threadId: S2, excludeTurns: true, lastTurnId: T2 });
+  assert.strictEqual(injected().length, before + 1);
   await assert.rejects(p.forkSession(file, { atUuid: 'not-an-id' }), /message not found/);
   await assert.rejects(p.forkSession(file, { atUuid: 'e-no-such-turn' }), /turn not found/); // the CLI's own refusal is passed on
   // A caller that does not wait for a rename is not brought down when it fails.
@@ -870,4 +928,208 @@ test('catalog: the chat\'s slash commands are Codex\'s own, with the user\'s ski
   assert.ok(cat.commands.every(c => typeof c.description === 'string' && typeof c.argumentHint === 'string'));
   assert.ok(!('skillsLoaded' in JSON.parse(JSON.stringify(cat))));
   assert.deepStrictEqual(got().find(m => m.method === 'skills/list').params, { cwds: [os.homedir()] });
+});
+
+// ---------------------------------------------------------------- provider parity (docs/PROVIDERS.md)
+
+test('parity: every capability is there or has its reason; links, the MCP line and the flag list are the CLI\'s own', async () => {
+  const { CAPABILITIES } = require('../src/server/providers');
+  const lacking = Object.keys(CAPABILITIES).filter(k => !provider.capabilities[k]);
+  assert.deepStrictEqual(lacking.sort(), ['apiKey', 'customInstructions', 'modelProbe']);
+  for (const k of lacking) assert.ok(typeof provider.missing[k] === 'string' && provider.missing[k].length > 20, k);
+  for (const k of Object.keys(provider.missing)) assert.ok(!provider.capabilities[k], k);
+  // Each capability has the member behind it.
+  for (const [cap, member] of [['settingsFile', 'readSettings'], ['settingsFile', 'setSettingKeys'], ['settingsFile', 'saveSettingsText'], ['contextUsage', 'sessionUsage'], ['planLimits', 'plan'], ['capturedPrompts', 'capturedPrompts'], ['instructions', 'sessionPrompt'], ['advancedFlags', 'flags']]) assert.ok(provider.capabilities[cap] && typeof provider[member] === 'function', member);
+  assert.deepStrictEqual([provider.runOptions, provider.purePreview], [['env', 'extraFlags'], true]);
+  assert.strictEqual(provider.mcpAddCommand('prompter', '/x/prompter --mcp'), 'codex mcp add prompter -- /x/prompter --mcp');
+  assert.deepStrictEqual(provider.links.map(l => l.id), ['docs', 'usage', 'site']);
+  for (const l of provider.links) assert.match(l.url, /^https:\/\//);
+  const flags = await provider.flags();
+  const f = n => flags.find(x => x.flag === n);
+  assert.deepStrictEqual([f('--config').aliases, f('--config').variadic, f('--config').ui.type, f('--search').takesValue, f('--model').managed, f('--remote').blocked], [['-c'], true, 'list', 'none', true, true]);
+  for (const x of flags) assert.ok(typeof x.flag === 'string' && Array.isArray(x.aliases) && ['none', 'required', 'optional'].includes(x.takesValue) && typeof x.managed === 'boolean' && typeof x.blocked === 'boolean' && !('how' in x), x.flag);
+});
+
+test('settings file: config.toml is read and saved as text, one key at a time, with a backup next to it', () => {
+  const file = path.join(process.env.CODEX_HOME, 'config.toml'), backup = file + '.prompter-backup';
+  const text = '# mine\nmodel = "gpt-6-luna" # small\nmodel_reasoning_effort = "low"\nnotify = ["say",\n  "done"]\n\n[profiles.x]\nmodel = "other"\n\n[mcp_servers.docs]\ncommand = "npx"\nenv = { TOKEN = "s3cret" }\n';
+  fs.writeFileSync(file, text, { mode: 0o600 });
+  const r = provider.readSettings();
+  assert.deepStrictEqual([r.path, r.text, r.json], [file, text, { model: 'gpt-6-luna', model_reasoning_effort: 'low' }]); // top-level scalars only: [profiles.x] has its own model
+  assert.deepStrictEqual(provider.settingsEditor.fields.map(x => x.key).slice(0, 2), ['model', 'model_reasoning_effort']);
+  assert.strictEqual(provider.settingsEditor.format, 'text');
+  // One key: its line changes, the comment after it and everything else stays.
+  let next = provider.setSettingKeys({ model: 'gpt-6.2-sol' });
+  assert.strictEqual(next, text.replace('"gpt-6-luna"', '"gpt-6.2-sol"'));
+  assert.strictEqual(fs.readFileSync(backup, 'utf8'), text);
+  if (process.platform !== 'win32') assert.strictEqual(fs.statSync(file).mode & 0o777, 0o600);
+  // A new key goes with the other top-level keys, before the first table; clearing one removes its line.
+  next = provider.setSettingKeys({ web_search: 'live', model_reasoning_effort: null });
+  assert.ok(next.includes('notify = ["say",\n  "done"]\nweb_search = "live"\n\n[profiles.x]') && !/^model_reasoning_effort/m.test(next), next);
+  assert.strictEqual(provider.readSettings().json.web_search, 'live');
+  assert.ok(next.includes('[profiles.x]\nmodel = "other"')); // a table's key of the same name is not the top-level one
+  assert.throws(() => provider.setSettingKeys({ notify: 'x' }), /not a simple value/);
+  assert.throws(() => provider.setSettingKeys({ 'a.b': 'x' }), /bad key/);
+  assert.throws(() => provider.setSettingKeys({ model: { a: 1 } }), /bad value/);
+  assert.throws(() => provider.setSettingKeys({ model: 'a\nb' }), /bad value/);
+  // The whole file, as text: checked for the shape of TOML lines before it replaces the user's.
+  const mine = 'model = "gpt-5.5"\ninstructions = """\nseveral\nlines = fine\n"""\n[tui]\ntheme = \'dark\'\n';
+  assert.strictEqual(provider.saveSettingsText(mine), mine);
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), mine);
+  assert.strictEqual(fs.readFileSync(backup, 'utf8'), next);
+  for (const bad of ['model "gpt"', 'model = "open', 'x = [1, 2', '[tui\n', 'a = """\nnever closed']) assert.throws(() => provider.saveSettingsText(bad), /Not valid TOML/, bad);
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), mine); // a refused save changes nothing
+  fs.writeFileSync(file, 'model "broken"\n');
+  assert.throws(() => provider.setSettingKeys({ model: 'x' }), /fix it in the editor first/);
+  assert.strictEqual(provider.readSettings().json, null);
+  fs.unlinkSync(file);
+  assert.strictEqual(provider.setSettingKeys({ model: 'gpt-5.5' }), 'model = "gpt-5.5"\n'); // no file yet
+  fs.unlinkSync(file); fs.unlinkSync(backup);
+});
+
+test('captured prompts, the session\'s prompt and the context by category come from the rollout', async () => {
+  const A = '0199e000-0000-7000-8000-0000000000a1', B = '0199e000-0000-7000-8000-0000000000a2';
+  const dev = rec('response_item', { type: 'message', role: 'developer', content: [{ type: 'input_text', text: 'D'.repeat(320) }] });
+  const agents = userMsg('# AGENTS.md instructions for /w\n' + 'A'.repeat(289));
+  const file = rollout(A, [rec('session_meta', { id: A, cwd: '/w', originator: 'prompter', cli_version: '0.174.0', base_instructions: { text: 'You are Codex. ' + 'B'.repeat(625) } }), dev, agents,
+    rec('turn_context', { cwd: '/w', model: 'gpt-6.2-sol', turn_id: 't1' }), userMsg('U'.repeat(640)),
+    rec('response_item', { type: 'function_call', name: 'shell', call_id: 'c1', arguments: 'x'.repeat(315) }), rec('response_item', { type: 'function_call_output', call_id: 'c1', output: 'o'.repeat(960) }),
+    rec('response_item', { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'R'.repeat(320) }] }), tokens(2000, 0, 100)]);
+  rollout(B, [rec('session_meta', { id: B, cwd: '/w', originator: 'Codex Desktop', cli_version: '0.173.0', base_instructions: { text: 'Desktop base prompt.' } }), userMsg('hello from the app')], '03');
+  require('../src/server/providers/codex/prompts').forget();
+  // The session's own prompt: the base instructions, then what Codex put before the first message.
+  const sp = provider.sessionPrompt(file);
+  assert.deepStrictEqual([sp.version, sp.entrypoint, sp.blocks.length, sp.blocks[0].slice(0, 14), sp.blocks[1][0], sp.blocks[2].slice(0, 11)], ['0.174.0', 'prompter', 3, 'You are Codex.', 'D', '# AGENTS.md']);
+  assert.strictEqual(provider.sessionMeta(file).entrypoint, 'prompter');
+  // One captured prompt per app that started a session, the newest; the desktop app's can be chosen.
+  const caps = provider.capturedPrompts();
+  const desk = caps.find(c => c.entrypoint === 'Codex Desktop');
+  assert.deepStrictEqual([desk.label, desk.blocks, desk.sessionId, desk.chars], ['Codex desktop app', ['Desktop base prompt.'], B, 20]);
+  assert.ok(caps.some(c => c.entrypoint === 'prompter'));
+  assert.deepStrictEqual([provider.promptSources['Codex Desktop'].pick, provider.promptSources.codex_cli_rs.own], [true, true]);
+  // Chosen for a turn it is the thread's base instructions (exec and the terminal: a private file), the rest stays developer text.
+  const t = await provider.buildTurn({ text: 'x', instructions: { mode: 'captured', source: 'Codex Desktop' }, appendSystemPrompt: 'Short answers.' });
+  const arg = t.command.args.find(x => x.startsWith('model_instructions_file='));
+  const baseFile = JSON.parse(arg.slice(arg.indexOf('=') + 1));
+  assert.strictEqual(fs.readFileSync(baseFile, 'utf8'), 'Desktop base prompt.');
+  assert.ok(t.command.args.includes('developer_instructions="Short answers."'));
+  t.cleanup();
+  assert.ok(!fs.existsSync(baseFile));
+  await assert.rejects(provider.buildTurn({ text: 'x', instructions: { mode: 'captured', source: 'nobody' } }), /no captured instructions/);
+  // The context: the CLI's count for the last call (2000 in + 100 out), split by an estimate from the file.
+  const u = (await provider.sessionUsage(file, A)).data;
+  assert.strictEqual(u.usage, null);
+  const c = u.context, by = Object.fromEntries(c.categories.map(x => [x.id, x.tokens]));
+  assert.deepStrictEqual([c.totalTokens, c.maxTokens, c.percentage, c.note], [2100, 272000, 1, 'total from the last reply, split estimated']);
+  // 640 characters of base prompt, 320 + 320 of instructions, 640 + 320 of messages, 320 of calls, 960 of results, at 3.2 a token.
+  assert.deepStrictEqual([by.system_prompt, by.memory_files, by.messages, by.skills, by.mcp_tools], [200, 200, 300, 100, 300]);
+  assert.strictEqual(by.system_tools, 2100 - 1100); // what the file does not hold: tool definitions
+  assert.strictEqual(by.free, 272000 - 2100);
+  assert.strictEqual(c.categories.reduce((n, x) => n + (x.kind === 'free' ? 0 : x.tokens), 0), 2100);
+});
+
+test('plan: billing and plan type from account/read, windows with what 1% is worth from the rollouts', UNIX, async () => {
+  const { p, got } = fakeCli();
+  // A call inside the weekly window (it started 2026-12-08T02:00Z in the stand-in's answer), one before it.
+  const W = '0199e000-0000-7000-8000-0000000000c1';
+  const f = rollout(W, [rec('session_meta', { id: W, cwd: '/w' }), rec('turn_context', { cwd: '/w', model: 'gpt-6.2-sol', turn_id: 't1' }), userMsg('x'),
+    tokens(1e5, 0, 0, '2026-12-01T00:00:00.000Z'), tokens(1e5 + 2e6, 0, 1e5, '2026-12-09T00:00:00.000Z')], '09');
+  fs.utimesSync(f, new Date('2026-12-12T00:00:01Z'), new Date('2026-12-12T00:00:01Z'));
+  const pl = await p.plan(true);
+  assert.deepStrictEqual([pl.billing, pl.subscriptionType], ['subscription', 'plus']);
+  assert.ok(!JSON.stringify(pl).includes('someone@example.com')); // the account's email goes nowhere
+  const weekly = pl.limits.find(w => w.group === 'weekly'), five = pl.limits.find(w => w.group === 'session');
+  assert.deepStrictEqual([weekly.percent, five.percent], [41, 12]);
+  // 2M tokens in (a request above 272k: twice $2) and 100k out (1.5 x $10) since the window started: $9.50 for 41%.
+  assert.ok(Math.abs(weekly.spentUsd - 9.5) < 1e-9 && Math.abs(weekly.usdPerPercent - 9.5 / 41) < 1e-9, JSON.stringify(weekly));
+  assert.ok(pl.limits.some(w => w.label === 'Credits' && w.amount === 7.5));
+  assert.deepStrictEqual(got().filter(m => m.method.startsWith('account/')).map(m => m.method), ['account/read', 'account/rateLimits/read']);
+  assert.ok(!got().some(m => m.method === 'turn/start')); // no model call
+  assert.strictEqual(await p.plan(false), pl); // cached
+  // An API key is billed per token: no plan.
+  const { billingOf } = require('../src/server/providers/codex/plan');
+  assert.deepStrictEqual([billingOf({ type: 'apiKey' }), billingOf(null)], [{ billing: 'api', subscriptionType: null }, { billing: 'unknown', subscriptionType: null }]);
+  fs.unlinkSync(f);
+});
+
+test('Prompter\'s settings in a turn: thinking text, sub-agents\' text, base instructions', async () => {
+  const on = await runTurn({ text: 'go', summary: 'auto' });
+  assert.strictEqual(on.got.find(m => m.method === 'turn/start').params.summary, 'auto');
+  assert.strictEqual(on.got.find(m => m.method === 'initialize').params.capabilities.experimentalApi, true);
+  assert.ok(on.events.some(e => e.type === 'assistant' && e.message.content[0].type === 'thinking'));
+  // Thinking text off: no summaries asked for, none shown (one that still comes counts as output only).
+  const off = await runTurn({ text: 'go', summary: 'none', baseInstructions: 'Desktop base prompt.', developerInstructions: 'Short answers.' });
+  assert.strictEqual(off.got.find(m => m.method === 'turn/start').params.summary, 'none');
+  assert.ok(!off.events.some(e => (e.type === 'assistant' && e.message.content[0].type === 'thinking') || (e.type === 'delta' && e.kind === 'thinking')));
+  assert.ok(off.events.some(e => e.type === 'delta' && e.kind === 'tick'));
+  const start = off.got.find(m => m.method === 'thread/start').params;
+  assert.deepStrictEqual([start.baseInstructions, start.developerInstructions], ['Desktop base prompt.', 'Short answers.']);
+  // Subagents off: a sub-agent's steps stay, what it writes does not.
+  const sub = await runTurn({ text: 'go', subagentText: false }, { env: { FAKE_MODE: 'subagent' } });
+  assert.deepStrictEqual(sub.events.filter(e => e.type === 'sub').map(e => e.message.content[0].type), ['tool_use', 'tool_result']);
+  // What the provider puts in the turn's spec from the request.
+  const { bridgeArgs } = require('../src/server/providers/codex/args');
+  const t = o => bridgeArgs({ text: 'x', ...o }, {}, {}).turn;
+  assert.deepStrictEqual([t({}).summary, t({}).subagentText, t({}).suggest, t({ sessionId: ID }).suggest], ['auto', true, false, true]);
+  assert.deepStrictEqual([t({ thinkingSummaries: false }).summary, t({ subagentText: false }).subagentText, t({ sessionId: ID, promptSuggestions: false }).suggest], ['none', false, false]);
+  const b = bridgeArgs({ text: 'x', extraFlags: [{ flag: '--search', value: '' }, { flag: '--strict-config', value: '' }, { flag: '--disable', value: 'shell_tool' }, { flag: '--add-dir', value: '/more' }] }, { addDirs: ['/att'] }, {});
+  assert.deepStrictEqual(b.args, ['--disable', 'shell_tool', '-c', 'web_search="live"', 'app-server', '--strict-config']); // the app-server takes root flags; --search is its config key there
+  assert.deepStrictEqual(b.turn.addDirs, ['/att', '/more']);
+});
+
+test('suggested next message: a prediction fork of the thread, after a reply read from a warm cache', async () => {
+  const r = await runTurn({ text: 'go', sessionId: ID, suggest: true }, { endAt: 5000, react: ev => (ev.type === 'suggestion' ? END : null) });
+  assert.strictEqual(r.code, 0, r.err);
+  const ev = r.events;
+  assert.deepStrictEqual(ev.find(e => e.type === 'suggestion'), { type: 'suggestion', text: 'run the tests' }); // quotes dropped
+  assert.ok(ev.findIndex(e => e.type === 'result') < ev.findIndex(e => e.type === 'suggestion'));
+  const fork = r.got.find(m => m.method === 'thread/fork').params;
+  assert.deepStrictEqual(fork, { threadId: ID, ephemeral: true, experimentalPredictionMode: true, excludeTurns: true });
+  const ask = r.got.filter(m => m.method === 'turn/start').pop().params;
+  assert.deepStrictEqual([ask.threadId, ask.approvalPolicy, ask.sandboxPolicy.type, ask.effort, ask.summary], ['th-pred', 'never', 'readOnly', 'low', 'none']);
+  assert.match(ask.input[0].text, /most likely to send next/);
+  // Nothing of the fork shows as a reply or a sub-agent, and there is one result.
+  assert.deepStrictEqual([ev.filter(e => e.type === 'result').length, ev.filter(e => e.type === 'sub' || e.type === 'task').length], [1, 0]);
+  assert.deepStrictEqual(ev.filter(e => e.type === 'assistant').flatMap(e => e.message.content).filter(b => b.type === 'text').map(b => b.text), ['Done: go']);
+  // Off, or a first reply: not asked. An answer that is no one-line message: dropped. Input ended meanwhile: given up.
+  for (const spec of [{ text: 'go', sessionId: ID }, { text: 'go', sessionId: ID, suggest: false }]) assert.ok(!(await runTurn(spec, { endAt: 400 })).got.some(m => m.method === 'thread/fork'));
+  const long = await runTurn({ text: 'go', sessionId: ID, suggest: true }, { endAt: 1500, env: { FAKE_SUGGEST: 'First do this.\nThen that.' } });
+  assert.ok(!long.events.some(e => e.type === 'suggestion'));
+  const gone = await runTurn({ text: 'go', sessionId: ID, suggest: true }, { endAt: 2500, env: { FAKE_SUGGEST_MS: '9000' } });
+  assert.ok(gone.code === 0 && !gone.events.some(e => e.type === 'suggestion') && gone.got.some(m => m.method === 'turn/interrupt' && m.params.threadId === 'th-pred'), gone.err);
+});
+
+test('suggested next message: the provider asks for the turn\'s input to stay open for it', UNIX, async () => {
+  const { p } = fakeCli();
+  assert.strictEqual((await p.buildTurn({ text: 'x', sessionId: ID })).liveInput.suggest, true);
+  assert.ok(!(await p.buildTurn({ text: 'x' })).liveInput.suggest && !(await p.buildTurn({ text: 'x', sessionId: ID, promptSuggestions: false })).liveInput.suggest);
+  // Variables from the Advanced options are in the CLI's environment for a bridge turn too.
+  assert.strictEqual((await p.buildTurn({ text: 'x', env: { HTTPS_PROXY: 'http://p:1' } })).env.HTTPS_PROXY, 'http://p:1');
+});
+
+test('messaging a running sub-agent: straight to its thread, or through the session\'s agent when the CLI refuses', async () => {
+  // The message as the window wraps it (src/web/app.js messageTask): the bridge must keep reading that form.
+  const web = fs.readFileSync(path.join(__dirname, '..', 'src', 'web', 'app.js'), 'utf8');
+  assert.ok(web.includes('(agent id ${id}):\\n\\n${text.trim()}\\n\\nPass this on to that agent now with '), 'the wrapping changed: update AGENT_MSG in codex/bridge.js');
+  const wrapped = 'Message from me for the agent "checker" (agent id th-kid1):\n\nAlso check the lint.\n\nPass this on to that agent now with SendMessage (to: "th-kid1"), word for word. If it has already finished, that continues it. Then carry on with what you were doing.';
+  const line = JSON.stringify({ type: 'user', text: wrapped }) + '\n';
+  // While the sub-agent runs (after the reply, in the stand-in's "activity" mode): into its turn.
+  const once = () => { let n = 0; return ev => (ev.type !== 'result' ? null : ++n === 1 ? line : END); }; // sent in when the reply has ended; the input closes after what follows
+  const r = await runTurn({ text: 'go' }, { env: { FAKE_MODE: 'activity', FAKE_KID_MS: '900' }, react: once(), endAt: 4000 });
+  assert.strictEqual(r.code, 0, r.err);
+  const steer = r.got.find(m => m.method === 'turn/steer' && m.params.threadId === 'th-kid1');
+  assert.ok(steer, JSON.stringify(r.got.map(m => m.method)));
+  assert.deepStrictEqual([steer.params.expectedTurnId, steer.params.input[0].text], ['kt1', 'Also check the lint.']);
+  assert.ok(r.events.some(e => e.type === 'user' && e.pushed && e.message.content[0].text === wrapped)); // taken up, as the window sent it
+  assert.ok(r.events.some(e => e.type === 'sub' && e.message.role === 'user' && e.message.content[0].text === 'Also check the lint.'));
+  assert.ok(!r.got.some(m => m.method === 'turn/steer' && m.params.threadId !== 'th-kid1') && r.got.filter(m => m.method === 'turn/start').length === 1); // the session's agent was not bothered
+  // The reply had ended: the delivery is closed with a result of its own, so the turn's input can close when the sub-agent is done.
+  const at = f => r.events.findIndex(f);
+  assert.ok(r.events.filter(e => e.type === 'result').length === 2 && at(e => e.type === 'user' && e.pushed) < r.events.map(e => e.type).lastIndexOf('result'));
+  // The v2 runtime refuses direct input: the session's agent gets it, told which of its tools pass it on.
+  const v2 = await runTurn({ text: 'go' }, { env: { FAKE_MODE: 'activity', FAKE_KID_INPUT: 'refuse', FAKE_KID_MS: '900' }, react: once(), endAt: 4000 });
+  const next = v2.got.filter(m => m.method === 'turn/start').pop().params;
+  assert.strictEqual(next.threadId, 'th-0199');
+  assert.match(next.input[0].text, /^Message from me for the agent "checker" \(thread id th-kid1, path \/root\/checker, name checker\):\n\nAlso check the lint\.\n\nPass this on to that agent now with your tool for messaging an agent \(send_message, followup_task or send_input\)/);
+  assert.ok(v2.events.some(e => e.type === 'user' && e.pushed && e.message.content[0].text === wrapped));
 });

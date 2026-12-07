@@ -4,7 +4,10 @@
 // the cached part; output = candidatesTokenCount; cached; thoughts; tool = toolUsePromptTokenCount).
 //
 // Prices: USD per million tokens, paid tier, Standard, text input. Read on 2026-12-08 from
-// https://aistudio.google.com/docs/pricing (ai.google.dev/gemini-api/docs/pricing redirects there).
+// https://aistudio.google.com/docs/pricing (ai.google.dev/gemini-api/docs/pricing redirects there),
+// and read again that day in a second, separate pass: every figure below, the >200k tier and the
+// 2027 Flash prices agreed (the page is read through a tool that hands back its text; it shows no
+// "last updated" date). The page also has Batch, Flex and Priority prices; the CLI asks for none of them.
 // Only models that page lists are priced; gemini-2.5-pro, gemini-2.5-flash, gemini-3.5-flash,
 // gemini-3-pro-preview and the Gemma models were not on it that day (Gemma: "not available" on the
 // paid tier), so their replies are counted as unpriced rather than guessed. Output prices include
@@ -86,4 +89,11 @@ function sessionCost(messages, subs = []) {
   return { total: into.total, main: into.main, subagents: into.subagents, subagentFiles: subs.length, byModel: into.byModel, byDay: into.byDay, unpriced: [...into.unpriced], perReply: into.perReply };
 }
 
-module.exports = { PRICES, priceFor, replyCost, sessionCost };
+/** Today's price list by model id, for estimates in the lifetime stats (Provider.priceTable). */
+function priceTable() {
+  const out = {};
+  for (const id of [...Object.keys(PRICES), ...Object.keys(SAME)]) { const p = priceFor(id); if (p) out[id] = { inputTokens: p.in, outputTokens: p.out, promptCacheReadTokens: p.cache }; }
+  return out;
+}
+
+module.exports = { PRICES, priceFor, replyCost, sessionCost, priceTable };

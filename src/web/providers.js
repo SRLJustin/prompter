@@ -112,7 +112,7 @@
     if (!api || p.keyless || p.enabled) html += `<div class="pstatus" id="pstatus-${esc(p.id)}">${statusHtml(p)}</div>`;
     const acts = [];
     if (!p.enabled && canUse(p)) acts.push(`<button class="pill primary" data-provenable="1">Turn on</button>`);
-    if (p.enabled && !api && p.capabilities.auth) acts.push(`<button class="pill" data-provauth="login">${icon('login')}Sign in / switch</button>`, `<button class="pill" data-provauth="logout">${icon('logout')}Sign out</button>`);
+    if (p.enabled && !api && p.capabilities.auth) acts.push(`<button class="pill" data-provauth="login">${icon('login')}Sign in / switch</button>`, ...(p.authCommands?.logout ? [`<button class="pill" data-provauth="logout">${icon('logout')}Sign out</button>`] : [])); // a CLI without a sign-out command names none
     if (p.enabled && !api && !p.capabilities.auth && p.capabilities.terminal) acts.push(`<span class="note">Sign in from a chat's Terminal view.</span>`);
     const more = [`<button class="pill" data-provcheck="1">${icon('refresh')}${api ? 'Test connection' : 'Check again'}</button>`];
     if (p.enabled && !p.isDefault) more.push(`<button class="pill" data-provdefault="1">Use for new sessions</button>`);

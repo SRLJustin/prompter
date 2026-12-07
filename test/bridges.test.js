@@ -397,3 +397,20 @@ test('limits store: each provider keeps its own figures; the old single slot is 
   assert.strictEqual(old.state.rateLimit, null);
   assert.strictEqual(getRateLimit(old, 'codex'), null);
 });
+
+test('gemini bridge: Prompter\'s Thinking text and Subagents settings decide what of a turn is shown', async () => {
+  const base = { bridge: 'gemini', command: node('fake-gemini-acp.js'), cwd: os.tmpdir(), permissionMode: 'bypassPermissions' };
+  // Thinking text off: the CLI streams its thoughts whatever is asked, so the bridge leaves them out (they still count as output).
+  const quiet = await runTurn({ ...base, text: 'hello', thinking: false });
+  assert.strictEqual(quiet.code, 0, quiet.err);
+  assert.ok(!quiet.events.some(e => (e.type === 'delta' && e.kind === 'thinking') || (e.type === 'assistant' && e.message.content.some(b => b.type === 'thinking'))));
+  assert.ok(quiet.events.some(e => e.type === 'delta' && e.kind === 'tick' && e.chars > 0));
+  assert.ok(quiet.events.some(e => e.type === 'assistant' && e.message.content.some(b => b.type === 'text' && b.text === 'Let me look.')));
+  const shown = await runTurn({ ...base, text: 'hello' });
+  assert.ok(shown.events.some(e => e.type === 'assistant' && e.message.content.some(b => b.type === 'thinking')));
+  // Subagents off: a sub-agent's steps stay in its Task step, what it writes does not.
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-gemini-home-'));
+  const r = await runTurn({ ...base, text: 'plan it', subagentText: false }, { env: { GEMINI_CLI_HOME: home, FAKE_AGENT_MS: '700' } });
+  const subs = r.events.filter(e => e.type === 'sub');
+  assert.deepStrictEqual(subs.map(e => e.message.content.map(b => b.type)), [['tool_use'], ['tool_result']]);
+});

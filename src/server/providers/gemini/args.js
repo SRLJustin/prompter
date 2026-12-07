@@ -1,7 +1,8 @@
 'use strict';
 // Building `gemini` arguments from the run options the UI sends. Every value is validated; options
-// the Gemini CLI doesn't have (effort, fast mode, output style, instructions, free-form flags and
-// environment variables, ...) are ignored.
+// the Gemini CLI doesn't have (fast mode, output style, agents, budgets, fallback models) are
+// ignored. Extra flags are the ones ./flags.js offers; reasoning effort and extra instructions go
+// in through a per-run settings layer (runDefaults); environment variables are added by index.js.
 //
 // Flags used (packages/cli/src/config/config.ts, v0.71): -m/--model, --approval-mode
 // default|auto_edit|yolo|plan, -r/--resume <uuid>, --include-directories, -o/--output-format.
@@ -13,6 +14,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { ID_RE } = require('./sessions');
+const { flagArgs } = require('./flags');
 
 // Must start with a letter or digit: a leading "-" would be read by the CLI as another flag.
 const MODEL_RE = /^[A-Za-z0-9][\w.:\/-]{0,99}$/;
@@ -34,7 +36,8 @@ const PERMISSION_MODES = [
 // Temp files handed to running CLIs: removed when the CLI exits, and at the latest when Prompter does.
 const liveTempFiles = new Set();
 process.once('exit', () => { for (const f of liveTempFiles) { try { fs.unlinkSync(f); } catch {} } });
-function removeTempFiles(files) { for (const f of files || []) { try { fs.unlinkSync(f); } catch {} liveTempFiles.delete(f); } }
+// An entry may be a folder made here (the memory folder of extra instructions): removed once it is empty.
+function removeTempFiles(files) { for (const f of files || []) { try { fs.unlinkSync(f); } catch { try { fs.rmdirSync(f); } catch {} } liveTempFiles.delete(f); } }
 
 /** The "system defaults" settings file the CLI would load for this environment (settings.ts). */
 function systemDefaultsPath(env) {
@@ -62,28 +65,80 @@ function systemDefaultsPath(env) {
  *
  * @returns {Object<string,string>} Environment variables to add ({} when nothing was written).
  */
-function mcpDefaults(mcpServers, tempFiles, env = process.env) {
+function mcpDefaults(mcpServers, tempFiles, env = process.env) { return runDefaults({ mcpServers }, tempFiles, env); }
+
+// Reasoning effort. The CLI has no flag, ACP option or command for it; what it has is its model
+// configuration (settings `modelConfigs`, core/services/modelConfigService.ts): every chat model
+// is an alias that extends "chat-base-3" (thinkingConfig.thinkingLevel: HIGH) or "chat-base-2.5"
+// (thinkingConfig.thinkingBudget: 8192) (core/config/defaultModelConfigs.ts), and
+// `modelConfigs.customOverrides` ("Custom model config overrides. These are merged with (and
+// added to) the built-in overrides") are matched against a model's whole alias chain and merged
+// deeply. So one override per family sets the level for whatever model the turn runs, routing
+// by `auto` included. The levels are the API's ThinkingLevel values (googleapis/js-genai
+// src/types.ts: MINIMAL, LOW, MEDIUM, HIGH); the budgets for the 2.5 models are Prompter's own
+// steps around the CLI's default of 8192. Read from the source, not tried against a CLI. A
+// `customOverrides` in the user's own settings replaces this lower layer (arrays are not merged).
+const EFFORTS = ['minimal', 'low', 'medium', 'high'];
+const BUDGET = { minimal: 512, low: 2048, medium: 8192, high: 24576 };
+const thinkingOverrides = effort => [
+  { match: { model: 'chat-base-3' }, modelConfig: { generateContentConfig: { thinkingConfig: { thinkingLevel: effort.toUpperCase() } } } },
+  { match: { model: 'chat-base-2.5' }, modelConfig: { generateContentConfig: { thinkingConfig: { thinkingBudget: BUDGET[effort] } } } },
+];
+
+/**
+ * The settings layer of one run, as the "system defaults" file described above mcpDefaults:
+ * `o.mcpServers` (for a run that cannot be handed them over its protocol), `o.effort` (see
+ * EFFORTS) and `o.memoryFromDirs` (extra instructions: memoryDir below). Nothing to say: no file.
+ * @returns {Object<string,string>} Environment variables to add ({} when nothing was written).
+ */
+function runDefaults(o, tempFiles, env = process.env) {
   const servers = {};
-  for (const [name, s] of Object.entries(mcpServers && typeof mcpServers === 'object' ? mcpServers : {})) {
+  for (const [name, s] of Object.entries(o.mcpServers && typeof o.mcpServers === 'object' ? o.mcpServers : {})) {
     if (!SERVER_RE.test(name) || !s || typeof s.command !== 'string' || !s.command) continue;
     const e = {};
     for (const [k, v] of Object.entries(s.env && typeof s.env === 'object' ? s.env : {})) if (typeof v === 'string') e[k] = v;
     // Gemini's `type` is only for remote servers ('sse' | 'http'); a stdio server is command + args.
     servers[name] = { command: s.command, args: (Array.isArray(s.args) ? s.args : []).filter(a => typeof a === 'string'), env: e };
   }
-  if (!Object.keys(servers).length) return {};
+  const effort = typeof o.effort === 'string' && EFFORTS.includes(o.effort) ? o.effort : null;
+  if (!Object.keys(servers).length && !effort && !o.memoryFromDirs) return {};
   let base = {};
   const existing = systemDefaultsPath(env);
   if (fs.existsSync(existing)) {
     try { base = JSON.parse(fs.readFileSync(existing, 'utf8')); } catch { return {}; }
     if (!base || typeof base !== 'object' || Array.isArray(base)) return {};
   }
-  const merged = { ...base, mcpServers: { ...(base.mcpServers && typeof base.mcpServers === 'object' ? base.mcpServers : {}), ...servers } };
+  const obj = v => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+  const merged = { ...base };
+  if (Object.keys(servers).length) merged.mcpServers = { ...obj(base.mcpServers), ...servers };
+  if (effort) merged.modelConfigs = { ...obj(base.modelConfigs), customOverrides: [...(Array.isArray(obj(base.modelConfigs).customOverrides) ? base.modelConfigs.customOverrides : []), ...thinkingOverrides(effort)] };
+  if (o.memoryFromDirs) merged.context = { ...obj(base.context), loadMemoryFromIncludeDirectories: true };
   const file = path.join(os.tmpdir(), `prompter-gemini-defaults-${crypto.randomUUID()}.json`);
   fs.writeFileSync(file, JSON.stringify(merged), { mode: 0o600, flag: 'wx' }); // wx: never through an existing file or link
   liveTempFiles.add(file);
   tempFiles.push(file);
   return { GEMINI_CLI_SYSTEM_DEFAULTS_PATH: file };
+}
+
+/**
+ * Extra instructions on top of the CLI's own system prompt, which can be replaced
+ * (GEMINI_SYSTEM_MD) but not added to. What the CLI does add to its prompt is the user's memory:
+ * the context files (GEMINI.md) of the workspace's folders. So the text goes into a context file
+ * in a private temp folder, the folder is added to the workspace (--include-directories) and the
+ * run's settings layer turns on `context.loadMemoryFromIncludeDirectories` (cli/config/config.ts:
+ * `settings.context?.loadMemoryFromIncludeDirectories || false`). `fileName`: the name the user's
+ * settings give context files (`context.fileName`), else GEMINI.md. Read from the source, not
+ * tried against a CLI; a user setting that turns that key off wins, and the text is then not read.
+ * @returns {string} The folder to include.
+ */
+function memoryDir(text, tempFiles, fileName) {
+  const name = typeof fileName === 'string' && /^[\w.-]{1,80}$/.test(fileName) ? fileName : 'GEMINI.md';
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-gemini-memory-'));
+  const file = path.join(dir, name);
+  fs.writeFileSync(file, text, { mode: 0o600, flag: 'wx' });
+  liveTempFiles.add(file);
+  tempFiles.push(file, dir); // the file first: the folder is removed once empty
+  return dir;
 }
 
 /**
@@ -105,8 +160,9 @@ function systemPromptEnv(text, tempFiles) {
  * Arguments shared by chat turns and the interactive terminal: model, approval mode, resume.
  * @param {object} opts  Untrusted request fields.
  * @param {{ defaultModel?: string }} cfg  The provider's settings.
+ * @param {string[]} [own]  Names of the MCP servers Prompter adds itself (flags.js).
  */
-function settingArgs(opts, cfg) {
+function settingArgs(opts, cfg, own = []) {
   const o = opts && typeof opts === 'object' ? opts : {};
   const args = [];
   const model = o.model || (cfg && cfg.defaultModel) || '';
@@ -124,27 +180,27 @@ function settingArgs(opts, cfg) {
     if (typeof o.sessionId !== 'string' || !ID_RE.test(o.sessionId)) throw new Error('bad session id');
     args.push('--resume', o.sessionId); // sessions belong to a folder: the cwd must be the session's
   }
+  if (o.effort != null && o.effort !== '' && (typeof o.effort !== 'string' || !EFFORTS.includes(o.effort))) throw new Error('bad effort');
+  args.push(...flagArgs(o.extraFlags, { own }));
   return args;
 }
 
 /**
  * @param {object} opts    The request body of POST /api/send (untrusted).
  * @param {{ addDirs?: string[], mcpServers?: object }} extras  From the back end.
- * @returns {{ args: string[], env: Object<string,string>, input: string, tempFiles: string[] }}
+ * @returns {{ args: string[], input: string, tempFiles: string[] }}  The run's settings layer (MCP servers, effort) is index.js's: runDefaults.
  */
 function turnArgs(opts, extras, cfg) {
   const o = opts && typeof opts === 'object' ? opts : {};
   if (typeof o.text !== 'string' || !o.text.trim()) throw new Error('empty message');
   if (Buffer.byteLength(o.text) > MAX_STDIN) throw new Error('message too long (the Gemini CLI reads at most 8 MB)');
-  const args = ['--output-format', 'stream-json', ...settingArgs(o, cfg)];
+  const args = ['--output-format', 'stream-json', ...settingArgs(o, cfg, Object.keys(extras && extras.mcpServers && typeof extras.mcpServers === 'object' ? extras.mcpServers : {}))];
   for (const d of (extras && Array.isArray(extras.addDirs) ? extras.addDirs : [])) {
     // The CLI splits this option's value on commas, so such a folder can't be passed.
     if (typeof d !== 'string' || !path.isAbsolute(d) || /[,\0\r\n]/.test(d)) continue;
     args.push('--include-directories', d);
   }
-  const tempFiles = [];
-  const env = extras && extras.mcpServers ? mcpDefaults(extras.mcpServers, tempFiles) : {};
-  return { args, env, input: o.text, tempFiles };
+  return { args, input: o.text, tempFiles: [] };
 }
 
 /**
@@ -163,11 +219,13 @@ function acpArgs(opts, extras, cfg, { legacyFlag = false } = {}) {
   }
   if (o.permissionMode != null && o.permissionMode !== '' && (typeof o.permissionMode !== 'string' || !Object.hasOwn(APPROVAL, o.permissionMode))) throw new Error('bad permission mode');
   if (o.sessionId != null && o.sessionId !== '' && (typeof o.sessionId !== 'string' || !ID_RE.test(o.sessionId))) throw new Error('bad session id');
+  if (o.effort != null && o.effort !== '' && (typeof o.effort !== 'string' || !EFFORTS.includes(o.effort))) throw new Error('bad effort');
+  args.push(...flagArgs(o.extraFlags, { own: Object.keys(extras && extras.mcpServers && typeof extras.mcpServers === 'object' ? extras.mcpServers : {}) }));
   for (const d of (extras && Array.isArray(extras.addDirs) ? extras.addDirs : [])) {
     if (typeof d !== 'string' || !path.isAbsolute(d) || /[,\0\r\n]/.test(d)) continue;
     args.push('--include-directories', d);
   }
-  return { args, model: model || null, permissionMode: o.permissionMode || null, sessionId: o.sessionId || null };
+  return { args, model: model || null, permissionMode: o.permissionMode || null, sessionId: o.sessionId || null, effort: o.effort || null };
 }
 
-module.exports = { acpArgs, settingArgs, turnArgs, mcpDefaults, systemPromptEnv, removeTempFiles, systemDefaultsPath, MODEL_RE, APPROVAL, PERMISSION_MODES };
+module.exports = { acpArgs, settingArgs, turnArgs, mcpDefaults, runDefaults, memoryDir, systemPromptEnv, removeTempFiles, systemDefaultsPath, MODEL_RE, APPROVAL, PERMISSION_MODES, EFFORTS };

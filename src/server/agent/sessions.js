@@ -12,7 +12,8 @@
 //   { t: 'sub', parent, ...as msg }               a message of a sub-agent (the Agent tool, ./turn.js): `parent` is
 //                                                 the Agent call's id. Shown inside that step, counted in the
 //                                                 costs, never sent back: the parent only gets the final answer
-//   { t: 'aux', kind, uuid, ts, model?, usage?, cost? }   a model call that is no message (the suggested reply)
+//   { t: 'aux', kind, uuid, ts, model?, usage?, cost? }   a model call that is no message: the suggested reply ('suggest'), a web
+//                                                 search ('search'), a sub-agent's call whose message was not kept ('sub', with `parent`)
 //   { t: 'ctx', model, contextWindow, system, tools }   what a turn sent besides the messages: the model's context
 //                                                 window (null: unknown) and the sizes, in characters, of the
 //                                                 instructions and the tool definitions. Written when it changes
@@ -123,7 +124,8 @@ function sessionCost(file, priceFor, usd) {
   const unpriced = new Set();
   for (const r of readRecords(file)) {
     // A compaction is a model call too, and is paid like a reply.
-    const sub = isSub(r) && r.m.role === 'assistant';
+    // A sub-agent's calls: its messages, or only their cost when its work was not kept (aux, kind 'sub').
+    const sub = (isSub(r) && r.m.role === 'assistant') || (r.t === 'aux' && r.kind === 'sub');
     if (!(r.t === 'msg' && r.m && r.m.role === 'assistant') && !isCompact(r) && !sub && r.t !== 'aux') continue;
     if (!r.usage) continue;
     const model = r.model || 'unknown', u = r.usage;

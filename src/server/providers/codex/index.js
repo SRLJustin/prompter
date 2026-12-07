@@ -4,7 +4,7 @@
 //
 // Chat turns run the CLI's app-server (`codex app-server`, JSON-RPC) through a bridge process
 // (bridge.js, src/server/agent/bridge.js): live command output, streamed replies and reasoning,
-// approvals asked in the chat, messages sent into a running turn. A CLI older than the app-server's
+// approvals asked in the chat, messages sent into a running turn, a suggested next message. A CLI older than the app-server's
 // v2 API with streamed items (0.59) runs `codex exec --json` instead (args.js, stream.js), which
 // shows each step when it ends and can't ask. Sessions are the CLI's rollout files (sessions.js). Sign-in and sign-out are the CLI's own `codex login` / `codex logout`, run in a
 // terminal; the credential store (auth.json / keychain) is never read.
@@ -27,6 +27,31 @@ const { withAppServer } = require('./appServer');
 const { trustProject } = require('./toml');
 const { COMMANDS } = require('./bridge');
 const { TITLE_PROMPT, cleanTitle } = require('../title');
+const prompts = require('./prompts');
+const settings = require('./settings');
+const { createPlan } = require('./plan');
+const { flagList } = require('./flags');
+const { priceTable } = require('./prices');
+const { FAST_TIER } = require('./models');
+const { checkEnv } = require('../runOptions');
+const crypto = require('crypto');
+
+// Variables the Advanced options may not set: they would run another binary, or move the CLI's
+// home (config, sign-in and the sessions Prompter reads) somewhere else.
+const BLOCKED_ENV = ['CODEX_BIN', 'CODEX_HOME'];
+// A captured base prompt for `codex exec` and the terminal goes in as a file (config.toml's
+// model_instructions_file): private, removed when the CLI exits and at the latest with Prompter.
+const liveTempFiles = new Set();
+process.once('exit', () => { for (const f of liveTempFiles) { try { fs.unlinkSync(f); } catch {} } });
+function removeTempFiles(files) { for (const f of files || []) { try { fs.unlinkSync(f); } catch {} liveTempFiles.delete(f); } }
+function baseFileWriter(tempFiles) {
+  return text => {
+    const f = path.join(os.tmpdir(), `prompter-codex-base-${crypto.randomUUID()}.md`);
+    fs.writeFileSync(f, text, { mode: 0o600, flag: 'wx' }); // wx: never through an existing file or link
+    liveTempFiles.add(f); tempFiles.push(f);
+    return f;
+  };
+}
 
 const AUTH_COMMANDS = { login: ['login'], logout: ['logout'], status: ['login', 'status'] };
 const AGENT_KINDS = new Set(['agent', 'codex', 'claude']); // the UI still says `claude` for "the agent"
@@ -81,6 +106,7 @@ module.exports = {
     const trashRoot = path.join(ctx.dataDir, 'trash');
     let catalogCache = null, versionLine = null, usageCache = null;
     const titleTries = new Map(); // session id -> title requests made
+    const userEnv = opts => { try { return checkEnv(opts && opts.env, BLOCKED_ENV) || {}; } catch (e) { throw new Error('invalid env (' + e.message + ')'); } };
     // A short-lived app-server (./appServer.js) for what is not a chat turn. Needs a CLI with the
     // v2 protocol; the error says so when it is older.
     async function appServer(fn, opts) {
@@ -112,6 +138,8 @@ module.exports = {
       versionLine = d.installed ? d.version : null;
       return versionLine;
     }
+    const plan = createPlan({ appServer, store: ctx.store });
+    const usageMemo = new Map(); // session id -> { mtimeMs, data }: the context estimate, per state of the file
 
     return {
       id: 'codex',
@@ -123,8 +151,39 @@ module.exports = {
       description: 'Your codex CLI, with your ChatGPT plan or OpenAI key.',
       resumeCommand: 'codex resume {id}', authCommands: AUTH_COMMANDS, statsSource: require('./statsSource'),
       instructionsNote: 'Codex CLI keeps its own base prompt and takes these as developer instructions on top of it.',
-      links: [{ id: 'docs', label: 'Codex CLI Documentation', url: 'https://developers.openai.com/codex/cli' }],
-      capabilities: { terminal: true, models: true, auth: true, effort: true, fastMode: true, permissionModes: true, rename: true, fork: true, costs: true, folderTrust: true, trash: true, restore: true, export: true, mcp: true, instructionSets: true, permissionPrompts: true, rateLimits: true, compact: true },
+      ownPromptNote: "Codex CLI's own base prompt for the model; nothing added",
+      promptSources: prompts.PROMPT_SOURCES,
+      links: [
+        { id: 'docs', label: 'Codex CLI Documentation', url: 'https://developers.openai.com/codex/cli' },
+        { id: 'usage', label: 'Open usage page', url: 'https://chatgpt.com/codex/settings/usage' },
+        { id: 'site', label: 'Open Codex', url: 'https://chatgpt.com/codex' },
+      ],
+      capabilities: {
+        terminal: true, models: true, auth: true, effort: true, fastMode: true, permissionModes: true, rename: true, fork: true, costs: true, folderTrust: true, trash: true, restore: true, export: true, mcp: true, instructionSets: true, permissionPrompts: true, rateLimits: true, compact: true,
+        contextUsage: true, planLimits: true, instructions: true, capturedPrompts: true, settingsFile: true, advancedFlags: true,
+        thinkingSummaries: true, subagentText: true, promptSuggestions: true, agentMessages: true,
+      },
+      // Why a capability is not there (docs/PROVIDERS.md, "Provider parity").
+      missing: {
+        modelProbe: "The CLI lists the models the account can use itself (model/list); there is nothing to try out one by one.",
+        customInstructions: 'Has the fuller `instructions`: custom text and extra instructions go in as developer instructions, and its base prompts are captured.',
+        apiKey: 'Signs in through the codex CLI (`codex login`, with a ChatGPT account or an API key); Prompter never holds its credentials.',
+      },
+      // Options of the Advanced window its turns take (args.js, flags.js); buildTurn keeps nothing, so the command preview shows them all.
+      runOptions: ['env', 'extraFlags'], blockedEnv: BLOCKED_ENV, purePreview: true,
+      // source: cli/src/mcp_cmd.rs, "codex mcp add [OPTIONS] <NAME> (--url <URL> | -- <COMMAND>...)".
+      mcpAddCommand: (name, line) => `codex mcp add ${name} -- ${line}`,
+      // Controls for top-level keys of config.toml (config/src/config_toml.rs); the file is TOML, saved as text (settings.js).
+      settingsEditor: { fileName: 'config.toml', format: 'text', backupNote: 'backup: config.toml.prompter-backup', fields: [
+        { key: 'model', label: 'Default model', kind: 'model' },
+        { key: 'model_reasoning_effort', label: 'Reasoning effort', kind: 'options', options: EFFORTS },
+        { key: 'model_reasoning_summary', label: 'Reasoning summaries', kind: 'options', options: ['auto', 'concise', 'detailed', 'none'] },
+        { key: 'approval_policy', label: 'Approvals', kind: 'options', options: ['untrusted', 'on-request', 'never'] },
+        { key: 'sandbox_mode', label: 'Sandbox', kind: 'options', options: ['read-only', 'workspace-write', 'danger-full-access'] },
+        { key: 'service_tier', label: 'Service tier', kind: 'options', options: ['default', FAST_TIER, 'flex'] },
+        { key: 'web_search', label: 'Web search', kind: 'options', options: ['disabled', 'cached', 'indexed', 'live'] },
+      ] },
+      priceTable,
       permissionModes: PERMISSION_MODES,
       defaultPermissionMode: DEFAULT_MODE,
       efforts: EFFORTS,
@@ -135,7 +194,7 @@ module.exports = {
       ],
 
       detect: () => cli.detect(),
-      paths() { return { configDir: codexHome(), settingsFile: configFile() }; },
+      paths() { return { configDir: codexHome(), settingsFile: configFile(), settingsBackup: settings.backupFile() }; },
 
       // ---- sessions
       isValidSessionId: id => typeof id === 'string' && sessions.ID_RE.test(id),
@@ -151,6 +210,18 @@ module.exports = {
         return { meta: sessions.sessionMeta(h), messages, cost: sessions.sessionCost(h, own, owners) };
       },
       sessionCost: h => sessions.sessionCost(h),
+      sessionPrompt: h => prompts.sessionPrompt(h),
+      // The context by category: the CLI's own total for the last model call, split by an
+      // estimate from the rollout (prompts.js contextUsage; `context.note` says so). Read from the
+      // file alone: no process is started and the session is not touched.
+      async sessionUsage(h, id) {
+        const st = fs.statSync(h), hit = usageMemo.get(id);
+        if (hit && hit.mtimeMs === st.mtimeMs) return { data: hit.data };
+        const data = { context: prompts.contextUsage(h), usage: null };
+        usageMemo.set(id, { mtimeMs: st.mtimeMs, data });
+        if (usageMemo.size > 50) usageMemo.delete(usageMemo.keys().next().value);
+        return { data };
+      },
       // The CLI's own rename (source: thread/name/set { threadId, name } -> {}; it works on a
       // stored thread and appends to session_index.jsonl, which sessionMeta reads), so `codex
       // resume` and Prompter show the same name.
@@ -175,22 +246,32 @@ module.exports = {
         }, { timeoutMs: 60000 });
       },
       // The CLI's own fork (source: thread/fork { threadId, lastTurnId?: "fork through, inclusive",
+      // beforeTurnId?: "fork before, excluding that turn and all later turns" (experimental),
       // excludeTurns } -> { thread }; "Persistent forks materialize their own rollout
-      // immediately"). A thread can be cut at the end of a turn only, so a message's id names
-      // its turn (sessions.js, message ids): forking at a reply keeps its whole turn, and at a
-      // user message that message's turn with it.
+      // immediately"). A thread is cut at a turn's end, so a message's id names its turn
+      // (sessions.js forkPoint). At a reply: through its turn. At a user message: through the turn
+      // before it, and the message itself is then appended to the fork's history (thread/inject_items:
+      // "Append raw Responses API items to the thread history without starting a user turn"), so
+      // the fork ends with that message as it does for the other providers. Only the first
+      // message of a session has no turn before it: that cut needs beforeTurnId, and so the
+      // experimental opt-in for this one request. Unverified against a real CLI; one too old for
+      // beforeTurnId would hand back the whole thread, which is noticed (the fork still has turns)
+      // and then nothing is appended.
       async forkSession(h, { atUuid, title } = {}) {
         const id = sessions.idOf(h);
-        const turn = atUuid ? sessions.turnOfUuid(atUuid) : null;
-        if (atUuid && !turn) throw new Error('message not found in this session');
+        const pt = atUuid ? sessions.forkPoint(h, atUuid) : {};
+        if (!pt) throw new Error('message not found in this session');
+        const atStart = !!pt.before && !pt.through;
         return appServer(async rpc => {
-          const r = await rpc.request('thread/fork', { threadId: id, excludeTurns: true, ...(turn ? { lastTurnId: turn } : {}) });
+          const r = await rpc.request('thread/fork', { threadId: id, excludeTurns: !atStart, ...(pt.through ? { lastTurnId: pt.through } : atStart ? { beforeTurnId: pt.before } : {}) });
           const sessionId = r && r.thread && r.thread.id;
           if (typeof sessionId !== 'string' || !sessions.ID_RE.test(sessionId)) throw new Error('Codex did not fork the session');
+          const cut = !atStart || !(Array.isArray(r.thread.turns) && r.thread.turns.length);
+          if (pt.before && cut && pt.text && pt.text.trim()) { try { await rpc.request('thread/inject_items', { threadId: sessionId, items: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: pt.text }] }] }); } catch {} }
           const name = title ? String(title).replace(/\s+/g, ' ').trim().slice(0, 200) : '';
           if (name) { try { await rpc.request('thread/name/set', { threadId: sessionId, name }); } catch {} }
           return { sessionId };
-        }, { timeoutMs: 30000 });
+        }, { timeoutMs: 30000, experimental: atStart });
       },
       trashSession: h => sessions.trashSession(h, trashRoot),
       restoreSession: (id, from, to) => sessions.restoreSession(id, from, to, trashRoot),
@@ -202,23 +283,30 @@ module.exports = {
 
       // ---- chat turns
       async buildTurn(opts, extras) {
-        extras = extras || {};
+        extras = { ...(extras || {}), capturedPrompt: prompts.capturedText };
         const cwd = (opts && typeof opts.cwd === 'string' && opts.cwd) || os.homedir();
+        const env = cleanEnv(userEnv(opts)); // the Advanced options' variables, checked (../runOptions.js)
         if (ctx.agentCommand && versionAtLeast(await cliVersion(), APP_SERVER_MIN)) {
           const built = bridgeArgs(opts, extras, config());
           const approveTool = extras.mcpServers && typeof extras.permissionPromptTool === 'string' && /^mcp__[\w-]+__[\w-]+$/.test(extras.permissionPromptTool) ? extras.permissionPromptTool : null;
           // Fast mode: the service tier the CLI calls Fast, for a model that has it.
           const fast = opts.fast === true && hasFastTier(built.turn.model || '', (saved() || {}).list || null);
-          return bridgeTurn(ctx.agentCommand, {
+          const spec = bridgeTurn(ctx.agentCommand, {
             bridge: 'codex', label: 'Codex CLI', command: cli.commandFor(built.args), cwd, text: opts.text, ...built.turn, fast,
             dataDir: ctx.dataDir, // where pasted files are: the bridge sends a message's images along (attachments.imagesIn)
             // Prompter's MCP server: Codex gets it in its arguments (built.args); the bridge connects
             // to it itself for the approve tool only.
             mcpServers: approveTool ? extras.mcpServers : null, approveTool,
-          }, { env: cleanEnv(), displayArgs: shortArgs(built.displayArgs) });
+          }, { env, displayArgs: shortArgs(built.displayArgs) });
+          // The suggested next message comes a moment after the reply: runs.js keeps the turn's input open for it.
+          if (built.turn.suggest) spec.liveInput.suggest = true;
+          return spec;
         }
-        const built = turnArgs(opts, extras, config());
-        return { command: cli.commandFor(built.args), env: cleanEnv(), cwd, input: opts.text, displayArgs: shortArgs(built.displayArgs) };
+        const tempFiles = [];
+        let built;
+        try { built = turnArgs(opts, { ...extras, baseFile: baseFileWriter(tempFiles), fastTier: opts && opts.fast === true && hasFastTier(opts.model || config().defaultModel || '', (saved() || {}).list || null) ? FAST_TIER : null }, config()); }
+        catch (e) { removeTempFiles(tempFiles); throw e; }
+        return { command: cli.commandFor(built.args), env, cwd, input: opts.text, displayArgs: shortArgs(built.displayArgs), cleanup: () => removeTempFiles(tempFiles) };
       },
       // Bridge turns write Prompter's events; `codex exec --json` turns (an older CLI) its own.
       createTurnParser: () => createBridgeParser(createTurnParser),
@@ -227,15 +315,22 @@ module.exports = {
 
       // ---- interactive terminal
       async buildTerminal({ kind, sessionId, opts, mcpServers } = {}) {
-        let args, displayArgs = null;
+        let args, displayArgs = null, env = {};
+        const tempFiles = [];
         if (kind && !AGENT_KINDS.has(kind)) {
           if (typeof kind !== 'string' || !Object.hasOwn(AUTH_COMMANDS, kind)) throw new Error('unknown terminal kind'); // not inherited keys like 'constructor'
           args = AUTH_COMMANDS[kind];
         } else {
-          const built = terminalArgs({ ...opts, sessionId }, { mcpServers }, config());
+          const o = opts && typeof opts === 'object' ? opts : {};
+          env = userEnv(o);
+          // Fast mode in the terminal: the same service tier a chat turn asks for, as a config override.
+          const fastTier = o.fast === true && hasFastTier(o.model || config().defaultModel || '', (saved() || {}).list || null) ? FAST_TIER : null;
+          let built;
+          try { built = terminalArgs({ ...o, sessionId }, { mcpServers, capturedPrompt: prompts.capturedText, baseFile: baseFileWriter(tempFiles), fastTier }, config()); }
+          catch (e) { removeTempFiles(tempFiles); throw e; }
           args = built.args; displayArgs = shortArgs(built.displayArgs);
         }
-        return { command: cli.commandFor(args), env: cleanEnv({ TERM: 'xterm-256color', COLORTERM: 'truecolor' }), displayArgs, authChange: kind === 'login' || kind === 'logout' };
+        return { command: cli.commandFor(args), env: cleanEnv({ ...env, TERM: 'xterm-256color', COLORTERM: 'truecolor' }), displayArgs, authChange: kind === 'login' || kind === 'logout', cleanup: () => removeTempFiles(tempFiles) };
       },
       // Before the interactive CLI opens in a folder (auto-trust): config.toml's
       // [projects."<path>"] trust_level = "trusted", the CLI's own record of the answer to its
@@ -254,7 +349,7 @@ module.exports = {
         fs.renameSync(tmp, file);
         return true;
       },
-      onAuthChanged() { catalogCache = null; versionLine = null; usageCache = null; if (ctx.store && ctx.store.state && ctx.store.state.codex) delete ctx.store.state.codex.models; },
+      onAuthChanged() { catalogCache = null; versionLine = null; usageCache = null; plan.reset(); if (ctx.store && ctx.store.state && ctx.store.state.codex) delete ctx.store.state.codex.models; },
 
       // ---- plan usage
       // The ChatGPT plan's five-hour and weekly windows and its credits (limits.js): asked of a
@@ -269,6 +364,9 @@ module.exports = {
         usageCache = { at: Date.now(), value };
         return value;
       },
+
+      // The plan, how it is billed and what 1% of each window is worth (plan.js). No model call.
+      plan: force => plan.plan(force),
 
       // ---- account
       async authStatus() { return parseAuthStatus(await cli.run(AUTH_COMMANDS.status, { env: cleanEnv() })); },
@@ -307,6 +405,14 @@ module.exports = {
         return listModels(config(), live);
       },
       isValidModel: id => typeof id === 'string' && MODEL_RE.test(id),
+      // The CLI's flags the Advanced options offer: a list read from its source (flags.js).
+      flags: async () => flagList(),
+      capturedPrompts: () => prompts.capturedPrompts(),
+
+      // ---- settings file (config.toml, edited as text: settings.js)
+      readSettings: () => settings.read(),
+      saveSettingsText(text) { const t = settings.saveText(text); catalogCache = null; return t; },
+      setSettingKeys(set) { const t = settings.setKeys(set); catalogCache = null; return t; },
     };
   },
   parseAuthStatus, // for tests

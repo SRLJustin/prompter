@@ -1,6 +1,7 @@
 'use strict';
 // Building `codex` arguments from the run options the UI sends. Every value is validated; options
-// Codex doesn't have (fast mode, output style, agents, budgets, free-form flags and env) are ignored.
+// Codex doesn't have (output style, agents, budgets, fallback models) are ignored. Extra flags are
+// the ones ./flags.js offers; environment variables are added by index.js.
 //
 // Checked against the CLI source (codex-rs/exec/src/cli.rs, codex-rs/utils/cli, codex-rs/tui/src/cli.rs):
 //  - `codex exec [OPTIONS] [PROMPT]` / `codex exec [OPTIONS] resume <SESSION_ID> [PROMPT]`; a prompt
@@ -19,6 +20,7 @@
 const path = require('path');
 const { override } = require('./toml');
 const { ID_RE } = require('./sessions');
+const { applyFlags } = require('./flags');
 
 // Must start with a letter or digit: a leading "-" would be read as another flag.
 const MODEL_RE = /^[A-Za-z0-9][\w.:\/-]{0,99}$/;
@@ -46,6 +48,30 @@ const MAX_INSTRUCTIONS = 200000;
 const bad = what => { throw new Error('invalid ' + what); };
 const given = v => v !== undefined && v !== null && v !== '';
 
+/**
+ * The instructions of a request as { developer, base }. One of Prompter's sets or the user's own
+ * text, then any extra instructions, are developer instructions: "inserted as a `developer` role
+ * message" (config_toml.rs), on top of the CLI's own base prompt, which stays (the CLI's source
+ * on replacing it: "Users are STRONGLY DISCOURAGED from using this field, as deviating from the
+ * instructions sanctioned by Codex will likely degrade model performance"). A captured prompt is
+ * one of Codex's own base prompts, recorded in another session (./prompts.js), and is put back
+ * where it came from: `base` (thread/start baseInstructions; model_instructions_file elsewhere).
+ */
+function instructionsOf(opts, model, extras) {
+  if (given(opts.appendSystemPrompt) && (typeof opts.appendSystemPrompt !== 'string' || opts.appendSystemPrompt.length > MAX_INSTRUCTIONS)) bad('appendSystemPrompt');
+  const ins = opts.instructions && typeof opts.instructions === 'object' ? opts.instructions : null;
+  let chosen = null, base = null;
+  if (ins && ins.mode === 'captured') {
+    const p = typeof ins.source === 'string' && extras && typeof extras.capturedPrompt === 'function' ? extras.capturedPrompt(ins.source) : null;
+    if (!p) bad('instructions (no captured instructions for ' + String(ins.source).slice(0, 60) + ')');
+    base = p;
+  } else {
+    try { chosen = instructionSets.resolve(opts.instructions, { cwd: typeof opts.cwd === 'string' ? opts.cwd : null, provider: 'Codex CLI', model: typeof model === 'string' ? model : null }); } catch (e) { bad('instructions (' + e.message + ')'); }
+  }
+  const developer = [chosen, given(opts.appendSystemPrompt) ? opts.appendSystemPrompt : ''].filter(t => t && t.trim()).join('\n\n');
+  return { developer: developer || null, base };
+}
+
 /** `-c mcp_servers...` overrides; `secrets` collects env values that must not be displayed. */
 function mcpArgs(mcpServers, secrets) {
   const args = [];
@@ -66,9 +92,12 @@ function mcpArgs(mcpServers, secrets) {
   return args;
 }
 
-/** Options shared by `codex exec` and the interactive `codex`: model, effort, instructions, MCP, dirs. */
-function commonArgs(opts, extras, config, secrets) {
-  const args = [];
+/**
+ * Options shared by `codex exec` and the interactive `codex`: model, effort, Fast mode,
+ * instructions, extra flags, MCP. `flags`: what ./flags.js made of the request's extra flags.
+ */
+function commonArgs(opts, extras, config, secrets, flags) {
+  const args = [...flags.root, ...flags.own, ...flags.terminal];
   const model = given(opts.model) ? opts.model : config.defaultModel;
   if (given(opts.model) && (typeof opts.model !== 'string' || !MODEL_RE.test(opts.model))) bad('model');
   if (given(model) && typeof model === 'string' && MODEL_RE.test(model)) args.push('-m', model); // a bad saved default is skipped, not fatal
@@ -76,16 +105,16 @@ function commonArgs(opts, extras, config, secrets) {
     if (typeof opts.effort !== 'string' || !EFFORTS.includes(opts.effort)) bad('effort');
     args.push('-c', override('model_reasoning_effort', opts.effort));
   }
-  // Instructions: one of Prompter's sets or the user's own text (src/server/instructions), then
-  // any extra instructions. Both go in config.toml's `developer_instructions`: "inserted as a
-  // developer role message", on top of the CLI's own base prompt, which stays. This replaces a
-  // developer_instructions the user set in their own config.toml for this run. The message is
-  // part of the session's history, so a resumed session keeps it without it being sent again.
-  if (given(opts.appendSystemPrompt) && (typeof opts.appendSystemPrompt !== 'string' || opts.appendSystemPrompt.length > MAX_INSTRUCTIONS)) bad('appendSystemPrompt');
-  let chosen = null;
-  try { chosen = instructionSets.resolve(opts.instructions, { cwd: typeof opts.cwd === 'string' ? opts.cwd : null, provider: 'Codex CLI', model: typeof model === 'string' ? model : null }); } catch (e) { bad('instructions (' + e.message + ')'); }
-  const developer = [chosen, given(opts.appendSystemPrompt) ? opts.appendSystemPrompt : ''].filter(t => t && t.trim()).join('\n\n');
-  if (developer) args.push('-c', override('developer_instructions', developer));
+  // Fast mode: config.toml's service_tier ("Optional explicit service tier request id for new
+  // turns (for example `default`, `priority`, or `flex`; legacy `fast` also works)"), for a model
+  // that has the tier (index.js decides, and passes the tier's id: extras.fastTier).
+  if (extras && typeof extras.fastTier === 'string' && /^[a-z_]{1,30}$/.test(extras.fastTier)) args.push('-c', override('service_tier', extras.fastTier));
+  // Instructions (instructionsOf): developer_instructions replaces one the user set in their own
+  // config.toml for this run; the message is part of the session's history, so a resumed session
+  // keeps it without it being sent again. A captured base prompt goes in as the file index.js wrote.
+  const ins = instructionsOf(opts, model, extras);
+  if (ins.developer) args.push('-c', override('developer_instructions', ins.developer));
+  if (ins.base) { if (!extras || typeof extras.baseFile !== 'function') bad('instructions'); args.push('-c', override('model_instructions_file', extras.baseFile(ins.base))); }
   args.push(...mcpArgs(extras && extras.mcpServers, secrets));
   return args;
 }
@@ -103,21 +132,26 @@ function bridgeArgs(opts, extras, config) {
   if (given(opts.model) && (typeof opts.model !== 'string' || !MODEL_RE.test(opts.model))) bad('model');
   const model = given(opts.model) ? opts.model : typeof config.defaultModel === 'string' && MODEL_RE.test(config.defaultModel) ? config.defaultModel : null;
   if (given(opts.effort) && (typeof opts.effort !== 'string' || !EFFORTS.includes(opts.effort))) bad('effort');
-  if (given(opts.appendSystemPrompt) && (typeof opts.appendSystemPrompt !== 'string' || opts.appendSystemPrompt.length > MAX_INSTRUCTIONS)) bad('appendSystemPrompt');
-  let chosen = null;
-  try { chosen = instructionSets.resolve(opts.instructions, { cwd: typeof opts.cwd === 'string' ? opts.cwd : null, provider: 'Codex CLI', model }); } catch (e) { bad('instructions (' + e.message + ')'); }
-  const developer = [chosen, given(opts.appendSystemPrompt) ? opts.appendSystemPrompt : ''].filter(t => t && t.trim()).join('\n\n');
-  const args = [...mcpArgs(extras && extras.mcpServers, secrets), 'app-server'];
-  const addDirs = mode === 'plan' ? [] : (extras && Array.isArray(extras.addDirs) ? extras.addDirs : []).filter(d => typeof d === 'string' && path.isAbsolute(d));
+  const ins = instructionsOf(opts, model, extras), flags = applyFlags(opts.extraFlags);
+  // Root flags and overrides before the subcommand (they are global), the app-server's own after it.
+  const args = [...flags.root, ...flags.overrides.flatMap(o => ['-c', o]), ...mcpArgs(extras && extras.mcpServers, secrets), 'app-server', ...flags.own];
+  const addDirs = mode === 'plan' ? [] : [...(extras && Array.isArray(extras.addDirs) ? extras.addDirs : []), ...flags.dirs].filter(d => typeof d === 'string' && path.isAbsolute(d));
   return {
     args, displayArgs: redact(args, secrets),
-    turn: { sessionId, model, effort: given(opts.effort) ? opts.effort : null, permissionMode: mode, developerInstructions: developer || null, addDirs },
+    turn: {
+      sessionId, model, effort: given(opts.effort) ? opts.effort : null, permissionMode: mode, developerInstructions: ins.developer, baseInstructions: ins.base, addDirs,
+      // Prompter's own settings (docs/PROVIDERS.md): Thinking text, Subagents, Suggested reply.
+      // source: turn/start `summary` is a ReasoningSummary (config_types.rs: auto | concise |
+      // detailed | none, "Option to disable reasoning summaries").
+      summary: opts.thinkingSummaries === false ? 'none' : 'auto', subagentText: opts.subagentText !== false,
+      suggest: opts.promptSuggestions !== false && !!sessionId, // not before a chat's second reply, as with the other providers
+    },
   };
 }
-function addDirArgs(extras, mode) {
+function addDirArgs(extras, mode, more = []) {
   const args = [];
   if (mode === 'plan') return args; // nothing is writable in read-only
-  for (const d of extras && Array.isArray(extras.addDirs) ? extras.addDirs : []) if (typeof d === 'string' && path.isAbsolute(d) && !/[\r\n\0]/.test(d)) args.push('--add-dir', d);
+  for (const d of [...(extras && Array.isArray(extras.addDirs) ? extras.addDirs : []), ...more]) if (typeof d === 'string' && path.isAbsolute(d) && !/[\r\n\0]/.test(d)) args.push('--add-dir', d);
   return args;
 }
 function modeOf(opts, fallback) {
@@ -144,9 +178,11 @@ function turnArgs(opts, extras, config) {
   if (!opts || typeof opts !== 'object') bad('request');
   if (typeof opts.text !== 'string' || !opts.text.trim()) bad('text');
   if (given(opts.cwd) && typeof opts.cwd !== 'string') bad('cwd');
-  const secrets = [], mode = modeOf(opts, DEFAULT_MODE), sessionId = sessionOf(opts);
+  const secrets = [], mode = modeOf(opts, DEFAULT_MODE), sessionId = sessionOf(opts), flags = applyFlags(opts.extraFlags);
   const args = ['exec', '--json', '--skip-git-repo-check', '--sandbox', SANDBOX[mode], '-c', override('approval_policy', 'never'),
-    ...commonArgs(opts, extras, config || {}, secrets), ...addDirArgs(extras, mode)];
+    // Thinking text off: no reasoning summaries are asked for (config.toml model_reasoning_summary).
+    ...(opts.thinkingSummaries === false ? ['-c', override('model_reasoning_summary', 'none')] : []),
+    ...commonArgs(opts, extras, config || {}, secrets, flags), ...addDirArgs(extras, mode, flags.dirs)];
   if (sessionId) args.push('resume', sessionId);
   args.push('-');
   return { args, displayArgs: redact(args, secrets) };
@@ -155,11 +191,11 @@ function turnArgs(opts, extras, config) {
 /** The interactive CLI: `codex [resume <id>] ...`. Sandbox flags only when a mode was chosen. */
 function terminalArgs(opts, extras, config) {
   opts = opts && typeof opts === 'object' ? opts : {};
-  const secrets = [], mode = modeOf(opts, null), sessionId = sessionOf(opts);
+  const secrets = [], mode = modeOf(opts, null), sessionId = sessionOf(opts), flags = applyFlags(opts.extraFlags);
   const args = sessionId ? ['resume', sessionId] : [];
   // Interactive runs can ask: keep the CLI's on-request approvals, except in full access.
   if (mode) args.push('--sandbox', SANDBOX[mode], '--ask-for-approval', APPROVAL[mode]);
-  args.push(...commonArgs(opts, extras, config || {}, secrets), ...addDirArgs(extras, mode));
+  args.push(...commonArgs(opts, extras, config || {}, secrets, flags), ...addDirArgs(extras, mode, flags.dirs));
   return { args, displayArgs: redact(args, secrets) };
 }
 

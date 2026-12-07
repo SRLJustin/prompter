@@ -78,8 +78,8 @@ an **Install** button there (see [Installing tools](#installing-tools)).
   time since you started using Prompter, per day, model and provider, and the
   plan percent used over all windows. Open it with the Stats button next to
   Settings, at the bottom of the sidebar. Kept as counters in `stats.json` in the data folder.
-- **Sessions sidebar**: every Claude Code session from `~/.claude/projects`,
-  grouped by folder, with pinned and archived groups, search, drag to reorder,
+- **Sessions sidebar**: every session of the providers you have on (each
+  CLI's own session files, and the built-in agent's), grouped by folder, with pinned and archived groups, search, drag to reorder,
   rename, export and delete (to a trash folder you can restore from).
 - **Split view**: two chats side by side. Drag a chat from the sidebar onto
   the right half of the chat (or right-click it, **Open to the side**). Each
@@ -92,11 +92,15 @@ an **Install** button there (see [Installing tools](#installing-tools)).
   row, or on a half, to replace the chat there, and drag a row out to
   anywhere else in the list to take that chat out of its group; the
   header's buttons swap the sides or ungroup the two chats.
-- **Model picker**: the models your account offers, favourites, effort, fast
-  mode and the 1M context window, plus advanced options for every other CLI
-  flag with a live command preview.
-- **Questions**: when Claude Code asks you something (its
-  `AskUserQuestion` tool), the reply shows the question with its options to
+- **Model picker**: the models your account offers, favourites, and effort,
+  fast mode and the 1M context window where the provider and model have them.
+  **Advanced options** holds what the provider's replies take besides: for a
+  CLI its other flags and environment variables, with a preview of the
+  command; for API and local models environment variables for the commands
+  the agent runs, fallback models, a spend cap per reply, a step limit and
+  extra request fields (JSON such as `{"temperature": 0.2}`).
+- **Questions**: when an agent asks you something (Claude Code's
+  `AskUserQuestion` tool, Codex CLI's questions, the built-in agent's), the reply shows the question with its options to
   click and a field for your own answer. A single question is answered by the
   click. Several questions come one at a time, with **Previous** and **Next**
   and **Send** on the last one. An option's preview, when it has one, shows
@@ -296,7 +300,21 @@ there is nothing to ask through, and it is refused). The folder limit of
 Edit files is on the agent's file tools, not on the shell: a command runs as
 you and can reach whatever you can, so use Read only when the agent should
 not run anything without asking.
-There is no terminal view, cost or plan-usage display for these. A model
+"Always allow" answers are kept for the folder; the model menu lists them
+under the permission mode, each with **Remove**.
+
+The built-in agent reads, searches, edits (notebook cells too) and runs
+commands, also in the background; fetches web pages; searches the web where
+the service has a search of its own for your key (OpenRouter, Venice, OpenAI,
+DeepSeek, Groq, xAI, Mistral, Google AI Studio; not Ollama or LM Studio);
+keeps a todo list, asks you questions and runs sub-agents, whose rows above
+the message box take a message for that agent. In Read only it presents a
+plan for work that changes things: approve the card and the chat moves to
+Edit files. Replies show their cost where prices are known (the service's
+model list, Prompter's tables for OpenAI, xAI, Google AI Studio, Groq,
+DeepSeek and Mistral Large, or the **Prices** you type on the provider's
+card), and OpenAI, Groq and Venice show their rate limits in the usage menu.
+There is no terminal view: there is no CLI to open. A model
 needs tool calling to act on files; without it, it can only chat. An
 `AGENTS.md` (or `CLAUDE.md`) in the folder is given to the model as project
 instructions.

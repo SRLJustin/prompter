@@ -141,12 +141,13 @@ function baseMeta(file) {
     const tailStart = Math.max(0, st.size - CHUNK);
     tail = tailStart > 0 ? parseLines(readSlice(file, tailStart, st.size - tailStart), true, false) : head;
   }
-  let id = idOf(file), cwd = null, model = null, title = null, subagent = false, parent = null, base = null, agent = null;
+  let id = idOf(file), cwd = null, model = null, title = null, subagent = false, parent = null, base = null, agent = null, origin = null;
   for (const r of head) {
     const p = r.payload && typeof r.payload === 'object' ? r.payload : {};
     if (r.type === 'session_meta') {
       if (!id && ID_RE.test(String(p.id || ''))) id = p.id;
       if (!cwd && typeof p.cwd === 'string') cwd = p.cwd;
+      if (!origin && typeof p.originator === 'string' && p.originator) origin = p.originator.slice(0, 80); // who started it (./prompts.js PROMPT_SOURCES)
       // Threads spawned by another thread (sub-agents) are not shown as sessions of their own.
       const spawn = p.source && typeof p.source === 'object' && p.source.subagent && typeof p.source.subagent === 'object' ? p.source.subagent.thread_spawn : null;
       if (p.parent_thread_id || (p.source && typeof p.source === 'object' && (p.source.subagent || p.source.sub_agent))) subagent = true;
@@ -187,6 +188,7 @@ function baseMeta(file) {
   if (subagent) meta.subagent = true;
   if (parent) meta.parent = parent;
   if (agent) meta.agent = String(agent).slice(0, 80);
+  if (origin) meta.entrypoint = origin;
   const entry = { mtimeMs: st.mtimeMs, size: st.size, meta, prompt: title ? title.slice(0, 2000) : null };
   metaCache.set(file, entry);
   return entry;
@@ -275,6 +277,23 @@ const TURN_RE = /^[\w-]{1,80}$/;
 function turnOfUuid(uuid) {
   const m = /^(?:e|u\d*)-([\w-]{1,80})$/.exec(typeof uuid === 'string' ? uuid : '');
   return m ? m[1] : null;
+}
+
+/**
+ * Where a message id cuts a thread, for a fork. A reply (`e-<turn>`) or a later message of a turn
+ * (`u2-<turn>`: a turn cannot be cut inside): { through } that turn. A turn's first user message:
+ * { through: the turn before it (null for the first), before: its own turn, text: the message },
+ * so the fork can end with that message and nothing after it. Null for an id the session has not.
+ */
+function forkPoint(file, uuid) {
+  const m = /^(e|u(\d*))-([\w-]{1,80})$/.exec(typeof uuid === 'string' ? uuid : '');
+  if (!m) return null;
+  if (m[1] === 'e' || m[2]) return { through: m[3] };
+  let msg = null;
+  try { msg = loadTranscript(file).find(x => x.type === 'user' && x.uuid === uuid); } catch {}
+  if (!msg) return { through: m[3] }; // not in the file as a message of its own: keep its turn
+  const c = msg.message.content, text = typeof c === 'string' ? c : (Array.isArray(c) ? c : []).filter(b => b && b.type === 'text').map(b => b.text).join('\n');
+  return { through: turnOfUuid(msg.parentUuid), before: m[3], text };
 }
 
 /** A persisted file change (protocol.rs FileChange, by path) -> { path, kind, hunks } for the diff view. */
@@ -568,4 +587,4 @@ function lastCompactSummary(file) {
   return null;
 }
 
-module.exports = { cacheTtlMs, usageByModel, sessionUsage, sessionCost, ID_RE, FILE_RE, idOf, parseLines, readText, readRecords, historyRecords, sessionMeta, untitledPrompt, threadNames, forget, listSessionFiles, findSessionFile, findRolloutFile, childFiles, listSessions, loadTranscript, lastCompactSummary, turnOfUuid, userContent, trashSession, restoreSession, isNoise };
+module.exports = { cacheTtlMs, usageOf, usageByModel, sessionUsage, sessionCost, ID_RE, FILE_RE, idOf, parseLines, readText, readRecords, historyRecords, sessionMeta, untitledPrompt, threadNames, forget, listSessionFiles, findSessionFile, findRolloutFile, childFiles, listSessions, loadTranscript, lastCompactSummary, turnOfUuid, forkPoint, userContent, trashSession, restoreSession, isNoise };

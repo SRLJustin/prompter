@@ -8,7 +8,10 @@ if (process.env.NODE_TEST_CONTEXT) process.exit(0);
 // turn spawns a sub-agent, whose thread reports on the same connection. Besides turns it answers
 // what the provider asks a short-lived app-server: model/list, skills/list, thread/name/set (kept
 // in $CODEX_HOME/session_index.jsonl, as the CLI does), thread/fork, review/start, and a turn on
-// an ephemeral thread (the title request).
+// an ephemeral thread (the title request), account/read, thread/inject_items, a prediction fork
+// (thread/fork experimentalPredictionMode, then a turn on it: the suggested next message) and
+// input for a sub-agent's own thread (turn/steer, turn/start; FAKE_KID_INPUT=refuse: the v2
+// multi-agent runtime's refusal). Experimental fields are refused without the opt-in, as the CLI does.
 // Every message it received is logged as JSON lines to the file FAKE_LOG names, for the test to check.
 const log = x => { if (process.env.FAKE_LOG) require('fs').appendFileSync(process.env.FAKE_LOG, JSON.stringify(x) + '\n'); };
 
@@ -18,6 +21,8 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
 let T = 'th-0199'; // the thread in use (a resumed one keeps its id)
 const TURN = 'turn-1', KID = 'th-kid1', FORK = '0199f0f0-0000-7000-8000-00000000f0f0';
 const ephemeral = new Set();
+const PRED = 'th-pred';
+let experimental = false;
 const thread = (id, extra) => ({ id, sessionId: id, forkedFromId: null, parentThreadId: null, preview: '', ephemeral: false, modelProvider: 'openai', model: null, createdAt: 0, updatedAt: 0, status: { type: 'idle' }, path: null, cwd: '/tmp', cliVersion: '0.174.0', source: 'appServer', agentNickname: null, agentRole: null, name: null, turns: [], ...extra });
 let reqId = 1000, active = false, stopped = false;
 const answers = new Map();
@@ -92,7 +97,7 @@ async function playTurn(text) {
       note('item/completed', { threadId: KID, turnId: 'kt1', item: { type: 'agentMessage', id: 'k-m1', text: 'Checked.', phase: 'final_answer' } });
       note('turn/completed', { threadId: KID, turn: { id: 'kt1', status: 'completed', items: [], error: null, durationMs: 300 } });
       note('item/completed', { ...base, item: { type: 'subAgentActivity', id: 'act2', kind: 'completed', agentThreadId: KID, agentPath: '/root/checker', model: null, reasoningEffort: null } });
-    }, 300);
+    }, Number(process.env.FAKE_KID_MS) || 300);
   }
   active = false;
   note('turn/completed', { threadId: T, turn: { id: TURN, status: 'completed', items: [], error: null, durationMs: 400 } });
@@ -111,7 +116,7 @@ process.stdin.on('data', d => {
     if (m.id != null && !m.method) { const r = answers.get(m.id); if (r) { answers.delete(m.id); r(m.result); } continue; }
     if (m.jsonrpc) { out({ id: m.id, error: { code: -32600, message: 'unexpected jsonrpc member' } }); continue; }
     switch (m.method) {
-      case 'initialize': out({ id: m.id, result: { userAgent: 'codex_cli_rs/0.174.0', codexHome: '/tmp/.codex', platformFamily: 'unix', platformOs: 'macos' } }); break;
+      case 'initialize': experimental = !!(m.params.capabilities && m.params.capabilities.experimentalApi); out({ id: m.id, result: { userAgent: 'codex_cli_rs/0.174.0', codexHome: '/tmp/.codex', platformFamily: 'unix', platformOs: 'macos' } }); break;
       case 'initialized': break;
       case 'thread/start': case 'thread/resume': {
         // An ephemeral thread is never written to disk (ThreadStartParams.ephemeral).
@@ -121,8 +126,21 @@ process.stdin.on('data', d => {
         break;
       }
       case 'turn/start':
+        if (m.params.threadId === KID && process.env.FAKE_KID_INPUT === 'refuse') { out({ id: m.id, error: { code: -32600, message: 'direct app-server input is not allowed for multi-agent v2 sub-agents' } }); break; }
         out({ id: m.id, result: { turn: { id: TURN, status: 'inProgress', items: [] } } });
-        if (ephemeral.has(m.params.threadId)) {
+        if (m.params.threadId === PRED) {
+          // The prediction: one line of text on the fork, nothing else.
+          note('turn/started', { threadId: PRED, turn: { id: 'turn-p', status: 'inProgress', items: [] } });
+          setTimeout(() => {
+            note('item/completed', { threadId: PRED, turnId: 'turn-p', item: { type: 'agentMessage', id: 'p1', text: process.env.FAKE_SUGGEST || '"run the tests"', phase: 'final_answer' } });
+            note('turn/completed', { threadId: PRED, turn: { id: 'turn-p', status: 'completed', items: [], error: null, durationMs: 5 } });
+          }, Number(process.env.FAKE_SUGGEST_MS) || 20);
+        } else if (m.params.threadId === KID) {
+          // A message for the sub-agent itself: its next turn.
+          note('turn/started', { threadId: KID, turn: { id: 'kt2', status: 'inProgress', items: [] } });
+          note('item/completed', { threadId: KID, turnId: 'kt2', item: { type: 'agentMessage', id: 'k-m2', text: 'Got it.', phase: 'final_answer' } });
+          note('turn/completed', { threadId: KID, turn: { id: 'kt2', status: 'completed', items: [], error: null, durationMs: 5 } });
+        } else if (ephemeral.has(m.params.threadId)) {
           // The title request: one short answer, nothing else.
           note('turn/started', { threadId: m.params.threadId, turn: { id: TURN, status: 'inProgress', items: [] } });
           note('item/completed', { threadId: m.params.threadId, turnId: TURN, item: { type: 'agentMessage', id: 'm1', text: process.env.FAKE_TITLE || '**Title: "Fix Utils Test".**', phase: 'final_answer' } });
@@ -162,7 +180,17 @@ process.stdin.on('data', d => {
       case 'thread/fork':
         // A persistent fork has its rollout at once; turns are left out on request (excludeTurns).
         if (m.params.lastTurnId === 'no-such-turn') { out({ id: m.id, error: { code: -32600, message: 'turn not found: no-such-turn' } }); break; }
-        out({ id: m.id, result: { thread: thread(FORK, { forkedFromId: m.params.threadId }), model: 'gpt-5.5', modelProvider: 'openai', cwd: '/tmp' } });
+        for (const k of ['beforeTurnId', 'experimentalPredictionMode']) if (m.params[k] && !experimental) { out({ id: m.id, error: { code: -32600, message: `thread/fork.${k} requires experimentalApi capability` } }); m.params = null; break; }
+        if (!m.params) break;
+        if (m.params.experimentalPredictionMode) {
+          // source: needs `ephemeral: true`, a loaded parent, no overrides and no cutoff.
+          if (!m.params.ephemeral || m.params.lastTurnId || m.params.model || m.params.threadId !== T) { out({ id: m.id, error: { code: -32600, message: '`experimentalPredictionMode` requires `ephemeral: true`' } }); break; }
+          out({ id: m.id, result: { thread: thread(PRED, { forkedFromId: m.params.threadId, ephemeral: true }), model: 'gpt-5.5', modelProvider: 'openai', cwd: '/tmp' } });
+          note('thread/started', { thread: thread(PRED, { forkedFromId: m.params.threadId, ephemeral: true }) });
+          break;
+        }
+        // With turns asked for, a cut before the first turn leaves none (FAKE_OLD_FORK: a CLI that ignores the cut).
+        out({ id: m.id, result: { thread: thread(FORK, { forkedFromId: m.params.threadId, turns: m.params.excludeTurns || (m.params.beforeTurnId && !process.env.FAKE_OLD_FORK) ? [] : [{ id: 'turn-old', status: 'completed', items: [] }] }), model: 'gpt-5.5', modelProvider: 'openai', cwd: '/tmp' } });
         note('thread/started', { thread: thread(FORK, { forkedFromId: m.params.threadId }) });
         break;
       case 'thread/compact/start':
@@ -180,8 +208,16 @@ process.stdin.on('data', d => {
       case 'account/rateLimits/read':
         out({ id: m.id, result: { rateLimits: { limitId: 'codex', limitName: null, primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: 1797000000 }, secondary: { usedPercent: 41, windowDurationMins: 10080, resetsAt: 1797300000 }, credits: { hasCredits: true, unlimited: false, balance: '7.50' }, planType: 'plus' }, rateLimitsByLimitId: null } });
         break;
+      case 'thread/inject_items': out({ id: m.id, result: {} }); break;
+      case 'account/read':
+        // source: GetAccountResponse { account: { type: "chatgpt", email, planType } | { type: "apiKey" } | null, requiresOpenaiAuth }.
+        out({ id: m.id, result: { account: process.env.FAKE_ACCOUNT === 'apiKey' ? { type: 'apiKey' } : { type: 'chatgpt', email: 'someone@example.com', planType: 'plus', workspaceName: null }, userId: null, requiresOpenaiAuth: true } });
+        break;
       case 'turn/steer':
-        if (!active) out({ id: m.id, error: { code: -32600, message: 'no active turn to steer' } });
+        if (m.params.threadId === KID) {
+          if (process.env.FAKE_KID_INPUT === 'refuse') out({ id: m.id, error: { code: -32600, message: 'direct app-server input is not allowed for multi-agent v2 sub-agents' } });
+          else out({ id: m.id, result: { turnId: m.params.expectedTurnId } });
+        } else if (!active) out({ id: m.id, error: { code: -32600, message: 'no active turn to steer' } });
         else out({ id: m.id, result: { turnId: TURN } });
         break;
       case 'turn/interrupt':

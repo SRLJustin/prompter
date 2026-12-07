@@ -703,7 +703,9 @@ function usageList() {
   // The plan (S.plan) is the open chat's provider's (capability planLimits); S.limits holds its last reply's figures.
   const cur = PROV(), caps = cur.capabilities || {};
   const live = caps.planLimits ? usageWindows() : caps.rateLimits ? { ws: S.limits?.windows || [], at: S.limits?.at } : { ws: [] };
-  const list = (S.usage || []).map(u => (u.id === cur.id && live.ws.length ? { ...u, limits: [...live.ws, ...(u.limits || []).filter(isBalance)], at: live.at, plan: live.plan } : u));
+  // Request-rate windows (`rate`) come with every reply and sit beside the provider's other figures; plan windows replace them.
+  const rateOnly = live.ws.length > 0 && live.ws.every(w => w.rate);
+  const list = (S.usage || []).map(u => (u.id === cur.id && live.ws.length ? { ...u, limits: [...live.ws, ...(u.limits || []).filter(w => (rateOnly ? !w.rate : isBalance(w)))], at: live.at, plan: live.plan } : u));
   if (live.ws.length && !list.some(u => u.id === cur.id)) list.unshift({ id: cur.id, name: cur.displayName, limits: live.ws, at: live.at, plan: live.plan });
   const on = new Set((APP?.providers || []).map(p => p.id));
   return list.filter(u => (!on.size || on.has(u.id)) && u.limits?.length);
@@ -1224,6 +1226,7 @@ function toolInfo(name, inp) {
     case 'WebFetch': return { ic: 'globe', verb: 'Fetched', arg: inp.url };
     case 'WebSearch': return { ic: 'globe', verb: 'Searched web', arg: inp.query };
     case 'TodoWrite': return { ic: 'list', verb: 'Updated todos', arg: '' };
+    case 'ExitPlanMode': return { ic: 'list', verb: 'Plan', arg: String(inp.plan || '').replace(/^[#\s]+/, '').split('\n')[0] };
     case 'AskUserQuestion': { const qs = Array.isArray(inp.questions) ? inp.questions : []; return { ic: 'help', verb: qs.length > 1 ? `Asked ${qs.length} questions` : 'Asked', arg: qs.map(q => q?.header || q?.question || '').filter(Boolean).join(', ') }; }
     case 'Task': case 'Agent': return { ic: 'bot', verb: 'Agent', arg: inp.description || inp.subagent_type };
     case 'Skill': return { ic: 'spark', verb: 'Skill', arg: inp.skill || inp.name };
@@ -1325,6 +1328,8 @@ function toolBody(name, inp) {
     const todos = inp.todos || [];
     return { html: `<div class="todos">${todos.map(t => `<div class="todo ${esc(t.status)}"><span class="box"></span><span>${esc(t.status === 'in_progress' && t.activeForm ? t.activeForm : t.content)}</span></div>`).join('')}</div>`, stat: `${todos.filter(t => t.status === 'completed').length}/${todos.length}`, open: true };
   }
+  // A plan put up for approval, as it was written (Markdown).
+  if (name === 'ExitPlanMode' && typeof inp.plan === 'string') return { html: `<div class="md">${DOMPurify.sanitize(marked.parse(inp.plan))}</div>`, open: true };
   if (name === 'AskUserQuestion' && Array.isArray(inp.questions)) {
     // The questions as text, with the answers once they are in (the CLI adds them to the input).
     const ans = inp.answers && typeof inp.answers === 'object' ? inp.answers : {};
@@ -1851,6 +1856,9 @@ const permArg = ev => { const inp = ev.input || {}; return String(typeof inp.com
 // and sends), so a slip of the pointer is not an answer. Several questions are shown one at a time,
 // with Previous and Next, and Send on the last one. Skip tells the agent to carry on without an
 // answer. Once answered, the card shows every question with its answer and stays in the chat.
+// What you picked and typed in a question that is still open, by its id: the card is built again
+// when you leave the chat and come back, and gets these back.
+const QDRAFTS = new Map();
 function addQuestion(ev, runId, questions) {
   const d = document.createElement('div'); d.className = 'permask qask';
   d.setAttribute('role', 'group'); d.setAttribute('aria-label', 'Question from the agent');
@@ -1871,6 +1879,19 @@ function addQuestion(ev, runId, questions) {
   const blocks = [...d.querySelectorAll('.qq')];
   const labels = questions.map(q => optsOf(q).map(o => o.label));
   let at = 0;
+  const draft = QDRAFTS.get(ev.id);
+  if (draft) {
+    blocks.forEach((b, i) => {
+      b.querySelector('.qother').value = String(draft.own[i] || '');
+      (draft.on[i] || []).forEach(j => { const o = b.querySelector(`.qopt[data-o="${j}"]`); if (o) { o.classList.add('on'); o.setAttribute('aria-checked', 'true'); } });
+    });
+    at = Math.max(0, Math.min(questions.length - 1, draft.at | 0));
+  }
+  const keep = () => {
+    QDRAFTS.delete(ev.id); // back in as the newest
+    QDRAFTS.set(ev.id, { at, own: blocks.map(b => b.querySelector('.qother').value), on: blocks.map(b => [...b.querySelectorAll('.qopt.on')].map(o => +o.dataset.o)) });
+    if (QDRAFTS.size > 50) QDRAFTS.delete(QDRAFTS.keys().next().value);
+  };
   // One question's answer: your own text when there is some (added to the picks of a multi-select), else the picked label(s).
   const answerOf = i => {
     const picked = [...blocks[i].querySelectorAll('.qopt.on')].map(b => labels[i][+b.dataset.o]);
@@ -1886,6 +1907,7 @@ function addQuestion(ev, runId, questions) {
     next.disabled = busy || !answerOf(at) || (last() && questions.some((q, i) => !answerOf(i)));
     if (prev) prev.disabled = busy || at === 0;
     d.querySelector('.qhint').textContent = many ? `Question ${at + 1} of ${questions.length}` : '';
+    keep();
   };
   // The preview of the option pointed at, else of the one picked, else of the first one that has
   // one. The box is always there and keeps its size: only its text changes.
@@ -1949,7 +1971,7 @@ function addPermission(ev, runId) {
   const d = document.createElement('div'); d.className = 'permask';
   d.setAttribute('role', 'group'); d.setAttribute('aria-label', `Permission request: ${tool}`);
   const body = tool !== 'Bash' && typeof inp.command === 'string' ? `<pre class="term"><span class="cmd">${esc(inp.command)}</span></pre>` : toolBody(tool, inp).html;
-  d.innerHTML = `<div class="tool open"><div class="head" tabindex="0">${icon(toolInfo(tool, inp).ic, 'i ico')}<span class="verb">Allow ${esc(tool)}?</span><span class="arg">${esc(permArg(ev))}</span>${icon('chev', 'i chev')}</div><div class="body">${body}</div></div>`
+  d.innerHTML = `<div class="tool open"><div class="head" tabindex="0">${icon(toolInfo(tool, inp).ic, 'i ico')}<span class="verb">${tool === 'ExitPlanMode' ? 'Approve this plan?' : `Allow ${esc(tool)}?`}</span><span class="arg">${esc(permArg(ev))}</span>${icon('chev', 'i chev')}</div><div class="body">${body}</div></div>`
     + `<div class="permacts"><button class="pill primary" data-pa="once">Allow once</button><button class="pill" data-pa="turn" title="Allow this and every other tool call the agent asks about until this reply ends (questions still wait for you)">Allow all this turn</button>${!ev.rule ? '' : ev.scope === 'session' ? '<button class="pill" data-pa="always" title="Calls this rule matches are not asked about again in this session">Always allow in this session</button>' : ev.scope === 'folder' ? '<button class="pill" data-pa="always" title="Calls this rule matches are not asked about again in this folder">Always allow in this folder</button>' : `<button class="pill" data-pa="always" title="${ev.scope === 'folder' ? 'Calls this rule matches are not asked about again in this folder' : `Adds this rule${PROV().permissionRuleFile ? ' to ' + esc(PROV().permissionRuleFile) : ''} in the session folder, so the CLI stops asking for calls it matches`}">Always allow in this folder</button>`}<input class="fi" maxlength="500" placeholder="Reason for denying (optional)" aria-label="Reason for denying (optional)"><button class="pill danger" data-pa="deny">Deny</button></div>`
     + (!ev.rule ? '' : ev.scope === 'session' ? `<div class="note">Always allow stops asking about <code>${esc(ev.rule)}</code> for the rest of this session.</div>` : ev.scope === 'folder' ? `<div class="note">Always allow stops asking about <code>${esc(ev.rule)}</code> in this folder.</div>` : ev.scope === 'folder' ? `<div class="note">Always allow stops asking about <code>${esc(ev.rule)}</code> in this folder.</div>` : `<div class="note">Always allow adds the rule <code>${esc(ev.rule)}</code> ${PROV().permissionRuleFile ? `to this folder's ${esc(PROV().permissionRuleFile)}` : 'for this folder'}.</div>`);
   const head = d.querySelector('.head'); head.onclick = () => head.parentElement.classList.toggle('open');
@@ -1983,6 +2005,7 @@ function addPermission(ev, runId) {
   scrollDown();
 }
 function settlePermission(ev) {
+  QDRAFTS.delete(ev.id);
   const p = S.perms.get(ev.id); if (!p || !p.el.classList.contains('permask')) return;
   const allow = ev.behavior === 'allow';
   const n = document.createElement('div');
@@ -1998,6 +2021,8 @@ function settlePermission(ev) {
   n.innerHTML = `<span class="dot ${allow ? 'ok' : 'bad'}"></span><span class="st">${allow ? (ev.always ? 'Always allowed' : ev.auto ? 'Allowed by itself (Bypass permissions)' : ev.turn ? 'Allowed (all this turn)' : 'Allowed') : 'Denied'} ${esc(p.tool)}</span><span class="sm" title="${esc(text)}">${esc(text.slice(0, 300))}</span>`;
   }
   p.el.replaceWith(n); p.el = n;
+  // An approved plan ends the read-only part: the chat's mode moves on with the agent's, where the provider has that mode.
+  if (allow && p.tool === 'ExitPlanMode' && !S.replaying && curPerm() === 'plan' && permModes().some(m => m.id === 'acceptEdits')) setPerm('acceptEdits');
   if (![...S.perms.values()].some(x => x.el.classList.contains('permask'))) setWork(p.work || 'Thinking');
 }
 const thread = () => S.renderTarget || $('#thread');
@@ -3080,7 +3105,26 @@ function permSectionHtml(sel) {
   const d = S.catalog?.permissionMode, off = permUnavailable(sel);
   const list = permList(), cur = curPerm();
   if (!list.length) return '';
-  return `<div class="mrow"><div class="lbl"><span>Permission mode</span><span>${esc(list.find(p => p[0] === cur)?.[2] || '')}${!cur && d ? ` (${esc(permName(d))})` : ''}</span></div><div class="seg wrap perms">${list.map(([v, , desc, tiny, danger]) => `<button data-perm="${v}" class="${cur === v ? 'on' : ''} ${danger ? 'danger' : ''}" ${off[v] ? 'disabled' : ''} title="${esc(off[v] || desc)}">${esc(tiny)}</button>`).join('')}</div></div>`;
+  return `<div class="mrow"><div class="lbl"><span>Permission mode</span><span>${esc(list.find(p => p[0] === cur)?.[2] || '')}${!cur && d ? ` (${esc(permName(d))})` : ''}</span></div><div class="seg wrap perms">${list.map(([v, , desc, tiny, danger]) => `<button data-perm="${v}" class="${cur === v ? 'on' : ''} ${danger ? 'danger' : ''}" ${off[v] ? 'disabled' : ''} title="${esc(off[v] || desc)}">${esc(tiny)}</button>`).join('')}</div></div>` + folderRulesHtml();
+}
+// "Always allow in this folder" answers, for a provider whose agent keeps them itself (folderRules):
+// listed under the permission mode, each with a button that takes it back.
+const rulesCwd = () => (S.current ? S.cwd : CFG.newCwd) || '';
+function folderRulesHtml() {
+  const cwd = rulesCwd(); if (!PROV().folderRules || !cwd || cwd === '__nofolder') return '';
+  const key = provId() + '\n' + cwd;
+  // Asked again when the list is a few seconds old: a reply may have added a rule meanwhile.
+  if (S.rules?.key !== key || Date.now() - S.rules.at > 5000) {
+    S.rules = { key, list: S.rules?.key === key ? S.rules.list : [], at: Date.now() };
+    getJSON(pq('/api/rules?cwd=' + encodeURIComponent(cwd))).then(r => { if (S.rules?.key !== key) return; const was = JSON.stringify(S.rules.list); S.rules.list = r.rules || []; S.rules.at = Date.now(); if (was !== JSON.stringify(S.rules.list) && menuOpen('modelMenu')) RENDER.modelMenu(true); }).catch(() => {});
+  }
+  if (!S.rules.list.length) return '';
+  return `<div class="mrow"><div class="lbl"><span>Always allowed in this folder</span></div>${S.rules.list.map((r, i) => `<div class="lbl"><code>${esc(r.ruleContent ? `${r.toolName}(${r.ruleContent})` : r.toolName)}</code><button class="linkbtn" data-rmrule="${i}" title="Ask again for this">Remove</button></div>`).join('')}</div>`;
+}
+async function removeFolderRule(i) {
+  const rule = S.rules?.list[i]; if (!rule) return;
+  try { const r = await postJSON(pq('/api/rules'), { cwd: rulesCwd(), rule }); S.rules.list = r.rules || []; } catch (e) { toast(e.message); }
+  if (menuOpen('modelMenu')) RENDER.modelMenu(true);
 }
 // Bypass runs every tool unasked: confirm once per session (and once for a new session).
 async function setPerm(v) {
@@ -3343,6 +3387,8 @@ RENDER.modelMenu = (fromPoll) => {
 $('#modelMenu').addEventListener('click', e => {
   if (e.target.closest('#customModelInput')) return;
   if (instrClick(e)) return;
+  const rr = e.target.closest('[data-rmrule]');
+  if (rr) { removeFolderRule(+rr.dataset.rmrule); return; }
   const pb = e.target.closest('[data-perm]');
   if (pb) { if (!pb.disabled) setPerm(pb.dataset.perm).then(() => { syncPills(); if (menuOpen('modelMenu')) RENDER.modelMenu(true); }); return; }
   const xm = e.target.closest('[data-xmodel]');
@@ -3369,14 +3415,16 @@ $('#modelMenu').addEventListener('click', e => {
 });
 // The Advanced options, kept per provider (CFG.advBy[provider id]): one provider's flags and
 // environment are never sent to another. Before they were kept per provider there was one set,
-// made in the one provider that had the window: it goes to the provider with the flag list.
-const ADV_DEFAULTS = () => ({ outputStyle: '', agent: '', fallback: [], budget: '', env: '', flags: {}, flagText: '' });
+// made in the one provider that had the window then. It goes to the provider that takes every
+// kind of option that set held (agent and output style among them), never to one that would
+// refuse them: several providers have a flag list now.
+const ADV_DEFAULTS = () => ({ outputStyle: '', agent: '', fallback: [], budget: '', steps: '', fields: '', env: '', flags: {}, flagText: '' });
 function ADV() {
   const id = provId();
   if (!APP || !id) return ADV_DEFAULTS();
   if (!CFG.advBy) {
     CFG.advBy = {};
-    const owner = APP.providers.find(p => p.capabilities?.advancedFlags);
+    const owner = APP.providers.find(p => p.capabilities?.advancedFlags && ['agent', 'outputStyle', 'fallbackModel', 'maxBudgetUsd', 'extraFlags', 'env'].every(o => (p.runOptions || []).includes(o)));
     if (owner) CFG.advBy[owner.id] = { ...ADV_DEFAULTS(), ...Object.fromEntries(Object.keys(ADV_DEFAULTS()).filter(k => CFG[k] != null).map(k => [k, CFG[k]])) };
   }
   const a = CFG.advBy[id] || (CFG.advBy[id] = ADV_DEFAULTS());
@@ -3401,6 +3449,8 @@ function advSummary() {
   if (ADV().agent) p.push('agent ' + ADV().agent.split(':').pop());
   if (ADV().outputStyle) p.push(ADV().outputStyle + ' style');
   if (ADV().budget) p.push('$' + ADV().budget + ' cap');
+  if (advOpt('maxSteps') && ADV().steps) p.push(ADV().steps + ' steps');
+  if (advOpt('requestFields') && ADV().fields.trim()) p.push('request fields');
   const n = PROV().flagList ? Object.values(ADV().flags).filter(f => f.on).length : 0; if (n) p.push(n + ' flag' + (n > 1 ? 's' : ''));
   if (ADV().env.trim()) p.push('env');
   return p.join(` ${GL.dot} `);
@@ -3442,6 +3492,8 @@ function settingsBody() {
   if (advOpt('agent') && adv.agent) b.agent = adv.agent;
   if (advOpt('fallbackModel') && adv.fallback.length) b.fallbackModel = adv.fallback.join(',');
   if (advOpt('maxBudgetUsd') && adv.budget) b.maxBudgetUsd = Number(adv.budget);
+  if (advOpt('maxSteps') && adv.steps) b.maxSteps = Number(adv.steps);
+  if (advOpt('requestFields') && adv.fields.trim()) b.requestFields = adv.fields.trim(); // JSON as typed: the provider checks it
   if (advOpt('env')) {
     const env = {};
     for (const line of adv.env.split('\n')) { const i = line.indexOf('='); if (i > 0) env[line.slice(0, i).trim()] = line.slice(i + 1); }
@@ -3554,6 +3606,8 @@ function renderAdvanced() {
   if (agentBox || styleBox) html += `<section class="${agentBox && styleBox ? 'two' : ''}" data-search="agent output style">${agentBox}${styleBox}</section>`;
   const budgetBox = advOpt('maxBudgetUsd') ? `<div><h4>Spend cap per reply <span>USD</span></h4><input class="fi" id="aBudget" type="number" min="0" step="0.5" placeholder="No cap" value="${esc(adv.budget)}"></div>` : '';
   const exampleId = models[0]?.id || '';
+  if (advOpt('maxSteps')) html += `<section data-search="max steps limit"><h4>Max steps per reply <span>model calls; empty for the default</span></h4><input class="fi" id="aSteps" type="number" min="1" step="1" placeholder="Default" value="${esc(adv.steps)}"></section>`;
+  if (advOpt('requestFields')) html += `<section data-search="extra request fields json temperature"><h4>Extra request fields <span>JSON, added to every request</span></h4><textarea class="fi mono" id="aFields" rows="3" placeholder='{"temperature": 0.2}' spellcheck="false">${esc(adv.fields)}</textarea></section>`;
   html += `<section class="${budgetBox ? 'two' : ''}" data-search="spend cap budget custom model id">${budgetBox}<div><h4>Custom model ID <span>overrides the picker</span></h4><input class="fi mono" id="aCustom" placeholder="${esc(exampleId ? 'e.g. ' + exampleId : 'exact model ID')}" value="${esc(CFG.customModel)}" list="modelIds" autocomplete="off" spellcheck="false"></div></section>`;
   if (advOpt('env')) html += `<section data-search="environment variables env"><h4>Environment variables <span>KEY=value per line, for ${esc(pv.cliName || pv.displayName)}</span></h4><textarea class="fi mono" id="aEnv" rows="3" placeholder="NAME=value" spellcheck="false">${esc(adv.env)}</textarea></section>`;
   if (advOpt('extraFlags') && !listed) html += `<section data-search="extra cli flags"><h4>Extra CLI flags <span>one per line, as ${esc(pv.cliName || 'the CLI')} takes them</span></h4><textarea class="fi mono" id="aFlagText" rows="3" placeholder="--flag value" spellcheck="false">${esc(adv.flagText)}</textarea></section>`;
@@ -3608,7 +3662,7 @@ $('#advBody').addEventListener('change', e => {
   saveCfg(); syncPills(); loadPreview();
 });
 $('#advBody').addEventListener('input', e => {
-  const t = e.target, map = { aBudget: 'budget', aEnv: 'env', aFlagText: 'flagText' };
+  const t = e.target, map = { aBudget: 'budget', aSteps: 'steps', aFields: 'fields', aEnv: 'env', aFlagText: 'flagText' };
   if (t.id === 'flagFilter') { applyAdvFilter(); return; }
   if (t.id === 'aCustom') CFG.customModel = t.value;
   else if (map[t.id]) ADV()[map[t.id]] = t.value;
@@ -4352,7 +4406,9 @@ function mergePending() {
   if (!S.pendingRows) return;
   for (const [k, p] of S.pendingRows) {
     // The server lists it now (by its session id), or it never got one: drop the stand-in.
-    if (Date.now() - p.at > 120000 || (!p.id.startsWith('pending:') && S.sessions.some(x => x.id === p.id && !x.stand))) { S.pendingRows.delete(k); continue; }
+    // By its run as well: leaving the new chat before its first event came (another chat opened)
+    // means the stand-in never learns its session id, and the chat was listed twice for two minutes.
+    if (Date.now() - p.at > 120000 || S.sessions.some(x => !x.stand && (x.running === k || (!p.id.startsWith('pending:') && x.id === p.id)))) { S.pendingRows.delete(k); S.sessions = S.sessions.filter(x => !(x.stand && x.running === k)); continue; }
     if (!S.sessions.some(x => x.id === p.id)) S.sessions.unshift({ ...p, stand: true });
   }
 }

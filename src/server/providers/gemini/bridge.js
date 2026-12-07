@@ -102,6 +102,10 @@ function createSession({ spec, rpc, emit, ask, signal }) {
   const queue = []; let inputDone = false, wake = null, prompting = false, cancelNow = false;
   const total = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0 };
   const byModel = {};
+  // Prompter's settings (index.js buildTurn): Thinking text off shows no thoughts (the CLI
+  // streams them whatever is asked: defaultModelConfigs.ts sets includeThoughts for every chat
+  // model, and ACP has no switch); Subagents off keeps a sub-agent's steps but not what it writes.
+  const showThinking = spec.thinking !== false, subText = spec.subagentText !== false;
 
   const assistant = content => emit({ type: 'assistant', message: { role: 'assistant', ...(model ? { model } : {}), content } });
   function flush() {
@@ -185,7 +189,15 @@ function createSession({ spec, rpc, emit, ask, signal }) {
       const end = buf.lastIndexOf(10); if (end < 0) continue; // only whole lines
       sub.seen.set(file, from + end + 1);
       const s = parseSession('{"sessionId":"x","projectHash":""}\n' + buf.toString('utf8', 0, end));
-      for (const m of s ? toMessages(s.messages.filter(r => r.type === 'gemini')) : []) emit({ type: 'sub', parent: sub.id, message: m.message });
+      for (const m of s ? toMessages(s.messages.filter(r => r.type === 'gemini')) : []) {
+        let message = m.message;
+        if (Array.isArray(message.content) && (!subText || !showThinking)) {
+          const content = message.content.filter(b => b && !(b.type === 'thinking' && (!subText || !showThinking)) && !(b.type === 'text' && !subText));
+          if (!content.length) continue;
+          message = { ...message, content };
+        }
+        emit({ type: 'sub', parent: sub.id, message });
+      }
     }
   }
   async function endSub() {
@@ -212,7 +224,7 @@ function createSession({ spec, rpc, emit, ask, signal }) {
     if (replayed) return; // session/load replays the history first: it is already in the chat
     switch (u.sessionUpdate) {
       case 'agent_message_chunk': { const t = textOf(u.content); if (t) chunk('text', t, u._meta); break; }
-      case 'agent_thought_chunk': { const t = textOf(u.content); if (t) chunk('thinking', t, u._meta); break; }
+      case 'agent_thought_chunk': { const t = textOf(u.content); if (t) { if (showThinking) chunk('thinking', t, u._meta); else emit({ type: 'delta', kind: 'tick', chars: t.length }); } break; }
       case 'tool_call':
         if (u.status === 'completed' || u.status === 'failed') { showTool(u); await toolDone(u); } else { showTool(u); if (u.kind === 'think' && u.status === 'in_progress') startSub(str(u.toolCallId)); }
         break;

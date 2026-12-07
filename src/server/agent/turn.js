@@ -25,8 +25,8 @@ const os = require('os');
 const crypto = require('crypto');
 const path = require('path');
 const sessions = require('./sessions');
-const { createTools, specOf, MODES, MODE_NAME, QUESTION_DEF, AGENT_DEF, IMAGE_TYPES } = require('./tools');
-const { streamChat, normalizeUsage, replyUsd } = require('./chat');
+const { createTools, specOf, MODES, MODE_NAME, QUESTION_DEF, AGENT_DEF, SEARCH_DEF, PLAN_DEF, IMAGE_TYPES } = require('./tools');
+const { streamChat, webSearch, normalizeUsage, replyUsd } = require('./chat');
 const { connectAll } = require('./mcpClient');
 const { runBridge, readLines } = require('./bridge');
 const attachments = require('../attachments');
@@ -49,6 +49,13 @@ const LINGER_MS = 300;
 // summary is text. An image whose file is gone is left out the same way.
 const MAX_LIVE_IMAGES = 8, IMAGE_BATCH = 4;
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+
+// A message the user wrote for one sub-agent, as the window wraps it (src/web/app.js messageTask;
+// the same text goes to a CLI whose main agent passes it on with a tool). Here the turn itself
+// hands it to that agent while it runs: its next user message (see runAgent).
+const AGENT_MSG_RE = /^Message from me for the agent "([^\n]*)" \(agent id ([^)\n]+)\):\n\n([\s\S]*)\n\nPass this on to that agent now with SendMessage \(to: "[^"\n]*"\), word for word\.[^\n]*$/;
+// Errors that say the model is not to be had right now (busy, overloaded, gone): the next fallback model is tried.
+const modelUnavailable = e => [429, 498, 500, 502, 503, 529].includes(e.status) || ((e.status === 404 || e.status === 400) && /model/i.test(String(e.message)) && /not found|does not exist|doesn't exist|unavailable|not available|overloaded|no access|deprecated|decommissioned|retired|capacity/i.test(String(e.message)));
 
 const SUB_PROMPT = 'You are a sub-agent: another agent handed you the task in the next message and will get your last message as the result, nothing else. Work by yourself until the task is done; you cannot ask questions. End with one message that reports what was asked for, with the paths, names and facts the other agent needs.';
 // The suggested next message (the `suggestion` event; Tab in the message box takes it): asked for
@@ -82,7 +89,8 @@ function systemPrompt(spec, mode, sys = {}, canAsk = false) {
   if (sys.custom) return sys.custom + (sys.append ? '\n\n' + sys.append : '');
   const can = mode === 'plan' ? 'You can read and search but not change files or run commands.'
     : `You can read and search, change files ${mode === 'acceptEdits' ? 'inside the working folder' : 'anywhere'}${spec.noShell ? ', but not run shell commands' : mode === 'acceptEdits' ? ' with the file tools, and run shell commands (they start in the working folder)' : ' and run shell commands'}.`;
-  const ask = canAsk && mode !== 'bypassPermissions' ? ' A call outside these limits is not refused outright: the user is asked and can allow or deny it. So make the call when the task needs it, instead of asking in text or telling the user to do it.' : '';
+  const ask = (canAsk && mode !== 'bypassPermissions' ? ' A call outside these limits is not refused outright: the user is asked and can allow or deny it. So make the call when the task needs it, instead of asking in text or telling the user to do it.' : '')
+    + (canAsk && mode === 'plan' ? ' For work that changes files, first work out a plan and present it with ExitPlanMode (if you have that tool): once the user approves it, the session switches to "Edit files" and you carry it out.' : '');
   const permissions = `${MODE_NAME[mode]}. ${can}${ask}`;
   const lines = [instructionSets.render(instructionSets.has(sys.set) ? sys.set : instructionSets.DEFAULT_SET, {
     cwd: spec.cwd, platform: `${process.platform} (${os.release()})`, provider: spec.providerName || spec.providerId, model: spec.model, permissions,
@@ -151,6 +159,21 @@ function addFolderRule(file, folder, rule) {
   fs.renameSync(tmp, file);
 }
 
+/** Takes one rule of a folder back (the user is asked again). False when it was not there. */
+function removeFolderRule(file, folder, rule) {
+  let j = null; try { j = JSON.parse(fs.readFileSync(file, 'utf8')); } catch {}
+  const list = j && j.folders && Object.hasOwn(j.folders, folder) && Array.isArray(j.folders[folder]) ? j.folders[folder] : null;
+  if (!list || !rule || typeof rule.toolName !== 'string') return false;
+  const same = r => r && r.toolName === rule.toolName && (r.ruleContent == null ? null : r.ruleContent) === (rule.ruleContent == null ? null : rule.ruleContent);
+  if (!list.some(same)) return false;
+  j.folders[folder] = list.filter(r => !same(r));
+  if (!j.folders[folder].length) delete j.folders[folder];
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(j, null, 2) + '\n', { mode: 0o600 });
+  fs.renameSync(tmp, file);
+  return true;
+}
+
 /**
  * The files of Prompter's attachments folder a message names in its <attachments> block (the
  * composer writes one "[label-N]: <path>" line each). Only these are opened to the agent's file
@@ -189,6 +212,8 @@ function createInbox(lines, signal) {
   let ended = !lines;
   const api = {
     onNow: null, onMode: null,
+    /** route(text): true when the message was handed on elsewhere (to a running sub-agent) and is not the turn's to take up. */
+    route: null,
     get pending() { return queue.length; }, get ended() { return ended; },
     take: () => queue.splice(0),
     /** A message that is not the user's (a background command ended): taken up like one sent in. */
@@ -210,7 +235,7 @@ function createInbox(lines, signal) {
     try {
       for await (const line of lines) {
         let m; try { m = JSON.parse(line); } catch { continue; }
-        if (m && m.type === 'user' && typeof m.text === 'string' && m.text.trim()) { queue.push({ text: m.text, pushed: true }); if (m.priority === 'now' && api.onNow) api.onNow(); wake(); }
+        if (m && m.type === 'user' && typeof m.text === 'string' && m.text.trim()) { if (api.route && api.route(m.text)) continue; queue.push({ text: m.text, pushed: true }); if (m.priority === 'now' && api.onNow) api.onNow(); wake(); }
         else if (m && m.type === 'mode' && typeof m.mode === 'string' && api.onMode) api.onMode(m.mode);
       }
     } catch {}
@@ -249,7 +274,11 @@ async function runTurn(spec, { apiKey, emit, signal, lines = null }) {
     sys = { t: 'system', set, custom, append: spec.appendSystemPrompt || null };
     sessions.append(file, sys);
   }
-  const tools = createTools({ cwd: spec.cwd, mode, addDirs: spec.addDirs || [], signal, deny: spec.denyDirs || [], shell: !spec.noShell });
+  const tools = createTools({ cwd: spec.cwd, mode, addDirs: spec.addDirs || [], signal, deny: spec.denyDirs || [], shell: !spec.noShell, env: spec.env || null });
+  // Prompter's settings: Thinking text (Hide: the thinking is neither shown nor kept) and Subagents (Result only).
+  const showThinking = spec.thinking !== false, showSubs = spec.subagentText !== false;
+  const fallbacks = (Array.isArray(spec.fallbacks) ? spec.fallbacks : []).filter(f => f && typeof f.model === 'string' && f.model);
+  const search = spec.search && typeof spec.search === 'object' && typeof spec.search.kind === 'string' && typeof spec.search.model === 'string' ? spec.search : null;
   // Attachments the session's messages name are open to the file tools; nothing else of the data dir is.
   const attRoot = spec.dataDir ? realOf(attachments.root(spec.dataDir)) : null;
   const openAttachments = text => { for (const f of attachedFiles(spec.dataDir, text)) tools.allowFile(f); };
@@ -301,6 +330,43 @@ async function runTurn(spec, { apiKey, emit, signal, lines = null }) {
     if (!answers.length) return { text: 'The answer did not arrive. Ask again in plain text.', isError: true };
     return { text: `The user answered: ${answers.map(([q, a]) => `"${q}" = "${a}"`).join('; ')}. Carry on with these answers.`, isError: false };
   }
+  // The plan before the work (Read only): the user sees it as a card and approves or rejects it,
+  // as with Claude Code's ExitPlanMode. Approved, the turn goes on in Edit files (the window moves
+  // the chat's mode along when it sees the approval).
+  async function exitPlan(args) {
+    const plan = typeof args.plan === 'string' ? args.plan.trim() : '';
+    if (!plan) return { text: 'plan is required: the plan, in Markdown.', isError: true };
+    if (mode !== 'plan') return { text: `This session is in "${MODE_NAME[mode]}" mode, so the plan needs no approval: carry it out.`, isError: false };
+    const r = await mcp.run(approve, { tool_name: PLAN_DEF.name, input: { plan: plan.slice(0, 50000) } });
+    let d = null; try { d = JSON.parse(r.text); } catch {}
+    if (r.isError || !d || typeof d !== 'object') return { text: 'The plan could not be put to the user. Present it in plain text instead.', isError: true };
+    if (d.behavior !== 'allow') return { text: `The user did not approve the plan${typeof d.message === 'string' && d.message ? `: ${d.message}` : '.'} Stay in "${MODE_NAME.plan}": revise the plan or ask what they want changed.`, isError: true };
+    setMode('acceptEdits');
+    return { text: `The user approved the plan. The session is now in "${MODE_NAME.acceptEdits}" mode: carry the plan out.`, isError: false };
+  }
+  // The service's own web search (spec.search). It sends the query out, so, like WebFetch, Read
+  // only and an agent another agent started ask first. A model call: its cost is recorded.
+  async function searchWeb(args) {
+    const query = typeof args.query === 'string' ? args.query.trim() : '';
+    if (!query || query.length > 2000) return { text: 'query is required (a string of up to 2000 characters).', isError: true };
+    if ((mode === 'plan' || spec.noShell) && mode !== 'bypassPermissions') {
+      const d = await askUser(SEARCH_DEF.name, args);
+      if (!d) return { text: `Searching the web needs the user's permission in this session (${spec.noShell ? 'an agent another agent started' : `"${MODE_NAME.plan}" mode`}). Say what you wanted to look up.`, isError: true };
+      if (!d.allow) return { text: d.message, isError: true };
+    }
+    const domains = k => (Array.isArray(args[k]) ? args[k].filter(x => typeof x === 'string' && /^[A-Za-z0-9.-]{1,200}$/.test(x)).slice(0, 20) : []);
+    try {
+      const r = await webSearch({ kind: search.kind, baseUrl: spec.baseUrl, apiKey, model: search.model, query, allowed: domains('allowed_domains'), blocked: domains('blocked_domains'), signal, extraHeaders: spec.extraHeaders });
+      sessions.append(file, { t: 'aux', kind: 'search', uuid: crypto.randomUUID(), ts: Date.now(), ...account(r, { model: search.model, pricing: search.pricing || null }) });
+      const text = String(r.text || '').trim(), src = Array.isArray(r.sources) ? r.sources : [];
+      if (!text && !src.length) return { text: 'The search came back empty.', isError: true };
+      const out = `${text}${src.length ? `\n\nSources:\n${src.map(x => `- ${x.title && x.title !== x.url ? `${x.title}: ` : ''}${x.url}`).join('\n')}` : ''}`;
+      return { text: out.length > 60000 ? out.slice(0, 60000) + '\n... (cut)' : out, isError: false };
+    } catch (e) {
+      if (e.name === 'AbortError' || signal.aborted) return { text: 'Interrupted.', isError: true };
+      return { text: `The search failed: ${explain(e, spec)}`, isError: true };
+    }
+  }
   // One tool call under the session's mode; what the mode refuses goes to the user first. A shell
   // command's output goes to the chat as it comes (a 'tooloutput' event with what is new: Prompter
   // keeps the tail, ../taskOutput.js), before its result. `sub`: the call is a sub-agent's, which
@@ -308,6 +374,8 @@ async function runTurn(spec, { apiKey, emit, signal, lines = null }) {
   async function callTool(name, args, id, sub = false) {
     if (name === QUESTION_DEF.name && approve && !sub) return askQuestion(args);
     if (name === AGENT_DEF.name && !sub) return runAgent(args, id);
+    if (name === PLAN_DEF.name && approve && !sub) return exitPlan(args);
+    if (name === SEARCH_DEF.name && search) return searchWeb(args);
     if (name !== approve && tools.has(name)) {
       const onOutput = id ? append => emit({ type: 'tooloutput', tool: id, append }) : null;
       // A command left running in the background is the turn's to look after, not a sub-agent's.
@@ -342,13 +410,13 @@ async function runTurn(spec, { apiKey, emit, signal, lines = null }) {
   const system = { role: 'system', content: systemPrompt(spec, mode, sys, !!approve) };
   // What the endpoint turned out not to support, found by its 400 answers and left out afterwards.
   // Images also when the model list says so, or an earlier turn found out (a `cap` record).
-  const without = { usage: false, tools: false, effort: !spec.effort, cache: !spec.cache, order: false,
+  const without = { usage: false, tools: false, effort: !spec.effort, cache: !spec.cache, order: false, tier: !spec.tier,
     images: spec.vision === false || recs.some(r => r.t === 'cap' && r.model === spec.model && r.images === false) };
-  const budget = Math.round((spec.contextWindow > 0 ? spec.contextWindow : 120000) * 3.2 * 0.85);
+  const budget = () => Math.round((spec.contextWindow > 0 ? spec.contextWindow : 120000) * 3.2 * 0.85);
   // The tools offered: the agent's own, a question for the user when there is somebody to ask,
   // sub-agents (not for a sub-agent), and the MCP servers'. The same list in the same order in
   // every request of a session, as is the system prompt: a service's prompt cache reads a prefix.
-  const toolSpecs = sub => [...tools.specs(), ...(sub ? [] : [...(approve ? [specOf(QUESTION_DEF)] : []), ...(spec.noAgents ? [] : [specOf(AGENT_DEF)])]), ...mcp.specs().filter(s => s.function.name !== approve)];
+  const toolSpecs = sub => [...tools.specs(), ...(search ? [specOf(SEARCH_DEF)] : []), ...(sub ? [] : [...(approve ? [specOf(QUESTION_DEF), specOf(PLAN_DEF)] : []), ...(spec.noAgents ? [] : [specOf(AGENT_DEF)])]), ...mcp.specs().filter(s => s.function.name !== approve)];
   // What this turn sends besides the messages, for the context display (sessions.contextUsage).
   const ctx = { t: 'ctx', model: spec.model, contextWindow: spec.contextWindow > 0 ? spec.contextWindow : null, system: system.content.length, tools: JSON.stringify(toolSpecs(false)).length };
   const lastCtx = [...recs].reverse().find(r => r.t === 'ctx');
@@ -357,16 +425,22 @@ async function runTurn(spec, { apiKey, emit, signal, lines = null }) {
   // One reply's figures (a turn has several when messages come in after a reply ended).
   const newRound = () => ({ started: Date.now(), total: { input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 }, cost: null, models: {}, last: '', notes: [] });
   let round = newRound();
-  /** Counts one model call into the reply's totals: { usage, cost, model } for its record. */
-  function account(r) {
-    const usage = normalizeUsage(r.usage), model = r.model || spec.model;
+  /**
+   * Counts one model call into the reply's totals: { usage, cost, model } for its record.
+   * `who`: the call went to another model than the turn's (the one that searches the web), at its prices.
+   */
+  function account(r, who = null) {
+    const picked = who ? who.model : spec.model, window = who ? 0 : spec.contextWindow;
+    const usage = normalizeUsage(r.usage), model = r.model || picked;
+    // The tier it was served on, as the service says; one that does not say served what was asked for.
+    const tier = who ? null : r.tier || (without.tier ? null : spec.tier);
     // What the reply cost, kept with it (prices change): the service's own figure when it sends
     // one (OpenRouter), else the token counts at the model's prices as they were for this turn.
-    const cost = r.usage && typeof r.usage.cost === 'number' && r.usage.cost >= 0 ? r.usage.cost : replyUsd(usage, spec.pricing);
+    const cost = r.usage && typeof r.usage.cost === 'number' && r.usage.cost >= 0 ? r.usage.cost : replyUsd(usage, who ? who.pricing : spec.pricing, tier);
     if (usage) {
       for (const k of Object.keys(usage)) round.total[k] = (round.total[k] || 0) + (usage[k] || 0);
       // By the model the user picked (the service may name a dated variant): its window is what the picker shows.
-      const mu = round.models[spec.model] || (round.models[spec.model] = { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0, ...(spec.contextWindow > 0 ? { contextWindow: spec.contextWindow } : {}) });
+      const mu = round.models[picked] || (round.models[picked] = { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0, ...(window > 0 ? { contextWindow: window } : {}) });
       mu.inputTokens += usage.input_tokens || 0; mu.outputTokens += usage.output_tokens || 0; mu.cacheReadInputTokens += usage.cache_read_input_tokens || 0; mu.cacheCreationInputTokens += usage.cache_creation_input_tokens || 0; mu.costUSD += cost || 0;
     }
     if (cost != null) round.cost = (round.cost || 0) + cost;
@@ -432,22 +506,40 @@ async function runTurn(spec, { apiKey, emit, signal, lines = null }) {
     round.notes.push(`${spec.model} does not take images here, so they were left out.`);
     sessions.append(file, { t: 'cap', model: spec.model, images: false });
   }
+  // The limits the last reply's headers stated (chat.js rateLimitsOf): told to Prompter once per reply.
+  let limits = null, limitsTold = '';
+  const tellLimits = () => { const s = limits ? JSON.stringify(limits) : ''; if (s && s !== limitsTold) { limitsTold = s; emit({ type: 'ratelimits', limits }); } };
   /** One model call for `msgs`, without the optional fields the endpoint turns out not to take. */
   async function request(msgs, onDelta, { sub = false, sig = signal } = {}) {
     for (;;) {
       const specs = without.tools ? [] : toolSpecs(sub);
-      const w = wire(fitContext(msgs, budget));
-      const body = { model: spec.model, messages: w.messages };
+      const w = wire(fitContext(msgs, budget()));
+      // The user's extra request fields first (Advanced options): what the turn sets itself wins.
+      const body = { ...(spec.requestFields && typeof spec.requestFields === 'object' ? spec.requestFields : {}), model: spec.model, messages: w.messages };
+      delete body.tools; delete body.stream; delete body.stream_options; delete body.n;
       if (specs.length) body.tools = specs;
       if (!without.usage) body.stream_options = { include_usage: true };
       if (!without.effort) body.reasoning_effort = spec.effort;
+      // Fast mode: the service's faster tier, at its own prices (see account).
+      if (!without.tier) body.service_tier = spec.tier;
       // OpenAI caches by itself; the key keeps a session's requests on the same cache.
       if (!without.cache && spec.cache === 'key') body.prompt_cache_key = sessionId;
-      try { return await streamChat({ baseUrl: spec.baseUrl, apiKey, body, signal: sig, extraHeaders: spec.extraHeaders, onDelta }); }
+      try { const r = await streamChat({ baseUrl: spec.baseUrl, apiKey, body, signal: sig, extraHeaders: spec.extraHeaders, onDelta }); if (r.rateLimit) limits = r.rateLimit; return r; }
       catch (e) {
-        // Not every server takes every optional field: drop the one it objects to and retry.
         const msg = String(e.message || '');
+        // The model is not to be had: the reply goes on with the next fallback model (Advanced
+        // options), for the rest of the turn.
+        if (fallbacks.length && modelUnavailable(e) && !sig.aborted) {
+          const fb = fallbacks.shift(), was = spec.model;
+          spec.model = fb.model; spec.pricing = fb.pricing || null; spec.contextWindow = fb.contextWindow > 0 ? fb.contextWindow : null;
+          without.tier = true; // a tier is a model's: none was priced for this one
+          round.notes.push(`${was} was not available (${msg.slice(0, 200)}), so this reply went on with ${fb.model}.`);
+          emit({ type: 'init', sessionId, model: spec.model, cwd: spec.cwd, permissionMode: mode });
+          continue;
+        }
+        // Not every server takes every optional field: drop the one it objects to and retry.
         if (e.status !== 400 && e.status !== 422 && !(e.status === 404 && /tool/i.test(msg))) throw e;
+        if (!without.tier && /service_tier|service tier/i.test(msg)) { without.tier = true; round.notes.push(`${spec.model} has no fast tier here; the reply ran at the standard one.`); continue; }
         if (w.images && !without.images && /image|vision|multi-?modal|modalit|unknown variant|content.{0,60}(string|array|list)|(string|array|list).{0,60}content/i.test(msg)) { noImages(); continue; }
         if (!without.usage && /stream_options|include_usage/i.test(msg)) { without.usage = true; continue; }
         if (!without.effort && /reasoning_effort|reasoning effort/i.test(msg)) { without.effort = true; round.notes.push(`${spec.model} does not take a reasoning effort; it was left out.`); continue; }
@@ -510,9 +602,12 @@ async function runTurn(spec, { apiKey, emit, signal, lines = null }) {
         continue;
       }
       await compactIfFull();
-      const rec = userRecord(text);
+      // A message for a sub-agent that is not running (any more) comes to the session's agent
+      // instead, said so; the chat is told it was taken up in the words it was sent in.
+      const am = notice ? null : AGENT_MSG_RE.exec(text.trim());
+      const rec = userRecord(am ? `Message for the sub-agent "${am[1]}", which is not running any more, so it comes to you:\n\n${am[3]}` : text);
       sessions.append(file, rec);
-      if (pushed || notice) emit({ ...sessions.displayMessage(rec), ts: undefined, ...(pushed ? { pushed: true } : {}) });
+      if (pushed || notice) emit({ ...sessions.displayMessage(rec), ts: undefined, ...(am ? { message: { role: 'user', content: text } } : {}), ...(pushed ? { pushed: true } : {}) });
       if (rec.images && without.images && !round.notes.some(n => /does not take images/.test(n))) round.notes.push(`${spec.model} does not take images here, so they were left out.`);
       messages.push(sessions.withImages(rec.m, rec.images));
       answer = true;
@@ -529,30 +624,62 @@ async function runTurn(spec, { apiKey, emit, signal, lines = null }) {
     const prompt = typeof args.prompt === 'string' ? args.prompt.trim() : '';
     if (!prompt) return { text: 'prompt is required: the whole task for the agent.', isError: true };
     const msgs = [{ role: 'system', content: `${system.content}\n\n${SUB_PROMPT}` }, { role: 'user', content: prompt }];
-    const put = (rec, m) => { const r = { ...rec, t: 'sub', parent }; sessions.append(file, r); msgs.push(m); emit(sessions.subMessage(r)); };
-    let text = '';
-    try {
+    // With "Subagents: Result only" its messages are neither shown nor kept; what its calls cost still is.
+    const put = (rec, m) => {
+      msgs.push(m);
+      if (!showSubs) { if (rec.usage) sessions.append(file, { t: 'aux', kind: 'sub', parent, uuid: rec.uuid, ts: rec.ts, model: rec.model, usage: rec.usage, ...(rec.cost != null ? { cost: rec.cost } : {}) }); return; }
+      const r = { ...rec, t: 'sub', parent }; sessions.append(file, r); emit(sessions.subMessage(r));
+    };
+    // The agent as one of the chat's tasks (its row above the message box), and by that id the
+    // one a message from the user can be for (inbox.route): its next user message, after the
+    // step in progress.
+    const id = `agent_${++agentSeq}`, me = { title: String(args.description || prompt).split('\n')[0].slice(0, 200), queue: [] };
+    let text = '', steps = 0, tokens = 0;
+    const task = (status, extra = {}) => emit({ type: 'task', id, status, tool: parent, kind: 'local_agent', agent: 'Agent', tools: steps, ...(tokens ? { tokens } : {}), ...extra });
+    agents.set(id, me);
+    task('started', { description: me.title });
+    const run = async () => {
       for (let step = 0; step < SUB_STEPS; step++) {
         if (signal.aborted) throw abortError();
+        if (overBudget()) return { text: `${text}\n\n(The agent was stopped: the spend cap of this reply was reached.)`.trim(), isError: false };
+        for (const q of me.queue.splice(0)) {
+          emit({ type: 'user', message: { role: 'user', content: q.sent }, pushed: true });
+          put(sessions.msgRecord({ role: 'user', content: q.text }), { role: 'user', content: `A message from the user, sent to you while you work:\n\n${q.text}` });
+        }
         const r = await request(msgs, () => {}, { sub: true });
         const m = { role: 'assistant', content: r.content || null };
         if (r.toolCalls.length) m.tool_calls = r.toolCalls.map(t => ({ id: t.id, type: 'function', function: { name: t.name, arguments: t.arguments } }));
-        put(sessions.msgRecord(r.reasoning ? { ...m, reasoning: r.reasoning } : m, account(r)), spec.echoReasoning && r.reasoning && r.toolCalls.length ? { ...m, reasoning_content: r.reasoning } : m);
+        const a = account(r);
+        if (a.usage) tokens += sessions.usedTokens(a.usage);
+        put(sessions.msgRecord(r.reasoning && showThinking ? { ...m, reasoning: r.reasoning } : m, a), spec.echoReasoning && r.reasoning && r.toolCalls.length ? { ...m, reasoning_content: r.reasoning } : m);
         if (r.content) text = r.content;
-        if (!r.toolCalls.length) return { text: text || '(the agent ended without an answer)', isError: !text };
+        if (!r.toolCalls.length) { if (me.queue.length) continue; return { text: text || '(the agent ended without an answer)', isError: !text }; }
         for (const tc of r.toolCalls) {
-          const a = parsed(tc);
-          const res = signal.aborted ? { text: 'Interrupted before this ran.', isError: true } : !a ? BAD_ARGS : await callTool(tc.name, a, tc.id, true);
+          const a2 = parsed(tc);
+          steps++; task('progress', { description: tc.name });
+          const res = signal.aborted ? { text: 'Interrupted before this ran.', isError: true } : !a2 ? BAD_ARGS : await callTool(tc.name, a2, tc.id, true);
           const t = await toolRecord(tc, res);
           put(t.rec, t.m);
         }
       }
       return { text: `${text}\n\n(The agent was stopped after ${SUB_STEPS} steps.)`.trim(), isError: false };
-    } catch (e) {
+    };
+    let out;
+    try { out = await run(); }
+    catch (e) {
       const stopped = e.name === 'AbortError' || signal.aborted;
-      return { text: stopped ? 'Interrupted.' : `The agent failed: ${explain(e, spec)}${text ? `\n\nIts last message:\n${text}` : ''}`, isError: true };
+      out = { text: stopped ? 'Interrupted.' : `The agent failed: ${explain(e, spec)}${text ? `\n\nIts last message:\n${text}` : ''}`, isError: true, stopped };
     }
+    agents.delete(id);
+    task(out.stopped ? 'stopped' : out.isError ? 'failed' : 'completed');
+    // A message that came too late for it goes to the session's agent (takeUp says so).
+    for (const q of me.queue.splice(0)) inbox.inject({ text: q.sent, pushed: true });
+    return { text: out.text, isError: out.isError };
   }
+  const agents = new Map(); // task id -> { title, queue } of the sub-agents running now
+  let agentSeq = 0;
+  // The spend cap of a reply (Advanced options): reached once what the reply's calls cost adds up to it.
+  const overBudget = () => spec.maxBudgetUsd > 0 && round.cost != null && round.cost >= spec.maxBudgetUsd;
 
   // The suggested next message, after a reply that was read from a warm cache, while the input
   // is open (Prompter waits a moment for it, runs.js settleLive). Given up when a message comes in
@@ -574,7 +701,7 @@ async function runTurn(spec, { apiKey, emit, signal, lines = null }) {
   /** One reply: takes `texts` up, runs the model and its tools until it has nothing more to do, emits the result. Returns the exit code. */
   async function reply(items) {
     round = newRound();
-    const max = spec.maxSteps || MAX_STEPS;
+    const max = Number.isInteger(spec.maxSteps) && spec.maxSteps > 0 ? Math.min(spec.maxSteps, MAX_STEPS) : MAX_STEPS;
     try {
       if (!(await takeUp(items))) {
         emit({ type: 'result', isError: false, result: 'Conversation compacted', ...resultExtra() });
@@ -586,6 +713,9 @@ async function runTurn(spec, { apiKey, emit, signal, lines = null }) {
           // Messages sent into the running turn: the next user messages, after the tool results.
           if (inbox.pending) await takeUp(inbox.take());
           await compactIfFull();
+          // The spend cap: the reply ends here, with what it has done so far. Without a price there is nothing to add up.
+          if (overBudget()) { round.notes.push(`Stopped: this reply reached its spend cap of $${spec.maxBudgetUsd} (it cost $${round.cost.toFixed(2)}). Send another message to continue.`); break; }
+          if (spec.maxBudgetUsd > 0 && round.cost == null && !round.notes.some(n => /spend cap/.test(n))) round.notes.push(`No price is known for ${spec.model}, so the spend cap does not apply.`);
         }
         emit({ type: 'delta', kind: 'start' });
         // "Send now" cuts short what the model is writing (never a tool call that runs).
@@ -593,7 +723,8 @@ async function runTurn(spec, { apiKey, emit, signal, lines = null }) {
         signal.addEventListener('abort', stop, { once: true });
         let partial = '', cut = false, r = null;
         inbox.onNow = () => { cut = true; stepCtl.abort(); };
-        try { r = await request(messages, d => { if (d.kind === 'text') partial += d.text; emit(d.kind === 'tick' ? { type: 'delta', kind: 'tick', chars: d.chars } : { type: 'delta', kind: d.kind, text: d.text }); }, { sig: stepCtl.signal }); }
+        // Thinking text set to Hide: only the counter moves while the model thinks.
+        try { r = await request(messages, d => { if (d.kind === 'text') partial += d.text; emit(d.kind === 'tick' ? { type: 'delta', kind: 'tick', chars: d.chars } : d.kind === 'thinking' && !showThinking ? { type: 'delta', kind: 'tick', chars: d.text.length } : { type: 'delta', kind: d.kind, text: d.text }); }, { sig: stepCtl.signal }); }
         catch (e) { if (!cut || signal.aborted) throw e; }
         finally { inbox.onNow = null; signal.removeEventListener('abort', stop); }
         if (!r) {
@@ -610,7 +741,7 @@ async function runTurn(spec, { apiKey, emit, signal, lines = null }) {
         if (a.usage) { lastUsage = a.usage; lastUsed = sessions.usedTokens(a.usage); }
         const m = { role: 'assistant', content: r.content || null };
         if (r.toolCalls.length) m.tool_calls = r.toolCalls.map(t => ({ id: t.id, type: 'function', function: { name: t.name, arguments: t.arguments } }));
-        const rec = sessions.msgRecord(r.reasoning ? { ...m, reasoning: r.reasoning } : m, a);
+        const rec = sessions.msgRecord(r.reasoning && showThinking ? { ...m, reasoning: r.reasoning } : m, a);
         sessions.append(file, rec);
         // Some services want the thinking text back while a tool loop is still going (never later).
         messages.push(spec.echoReasoning && r.reasoning && r.toolCalls.length ? { ...m, reasoning_content: r.reasoning } : m);
@@ -639,12 +770,14 @@ async function runTurn(spec, { apiKey, emit, signal, lines = null }) {
           emit({ ...sessions.displayMessage(t.rec), ts: undefined, ...(res.background ? { detail: { backgroundTaskId: res.background.id } } : {}) });
           if (res.background) taskStarted(res.background, tc.id);
         }
-        if (step === max - 1) round.notes.push('Stopped after the maximum number of steps for one turn. Send another message to continue.');
+        if (step === max - 1) round.notes.push(`Stopped after ${max} steps, the most for one reply${spec.maxSteps ? ' (Advanced options)' : ''}. Send another message to continue.`);
       }
+      tellLimits();
       emit({ type: 'result', isError: false, result: [round.last, ...round.notes].filter(Boolean).join('\n\n'), notes: round.notes, ...resultExtra() });
       return 0;
     } catch (e) {
       const aborted = e.name === 'AbortError' || signal.aborted;
+      tellLimits();
       emit({ type: 'result', isError: true, subtype: aborted ? 'interrupted' : 'error', result: aborted ? 'Interrupted' : explain(e, spec), ...resultExtra() });
       return aborted ? 130 : 1;
     }
@@ -674,7 +807,10 @@ async function runTurn(spec, { apiKey, emit, signal, lines = null }) {
   tools.onTaskEnd = taskEnded;
   // The permission mode changed while the turn runs: later calls are judged by the new one, and
   // the instructions say so from the next request on.
-  inbox.onMode = m => { if (!MODES.includes(m) || m === mode) return; mode = tools.setMode(m); system.content = systemPrompt(spec, mode, sys, !!approve); };
+  function setMode(m) { if (!MODES.includes(m) || m === mode) return; mode = tools.setMode(m); system.content = systemPrompt(spec, mode, sys, !!approve); }
+  inbox.onMode = setMode;
+  // A message for a sub-agent that is running goes to it, not to the session's agent.
+  inbox.route = text => { const m = AGENT_MSG_RE.exec(String(text).trim()), a = m && agents.get(m[2]); if (!a) return false; a.queue.push({ sent: text, text: m[3] }); return true; };
   try {
     let items = [{ text: spec.text }], code;
     for (;;) {
@@ -756,4 +892,4 @@ function main({ input: stdin = process.stdin, exit = code => process.exit(code) 
 
 if (require.main === module) main();
 
-module.exports = { main, runTurn, systemPrompt, fitContext, allowedByRule, attachedFiles, folderRules, addFolderRule, createInbox, COMPACT_RE, COMPACT_PROMPT, COMPACT_AT, MAX_LIVE_IMAGES, IMAGE_BATCH };
+module.exports = { main, runTurn, systemPrompt, fitContext, allowedByRule, attachedFiles, folderRules, addFolderRule, removeFolderRule, createInbox, MAX_STEPS, AGENT_MSG_RE, COMPACT_RE, COMPACT_PROMPT, COMPACT_AT, MAX_LIVE_IMAGES, IMAGE_BATCH };

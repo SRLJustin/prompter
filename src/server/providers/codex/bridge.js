@@ -18,7 +18,17 @@
 //    they write and do shows inside the Agent step that started them, as `sub` events;
 //  - questions the agent puts to the user (item/tool/requestUserInput) as a question card;
 //  - images of a message as localImage input items; /compact and /review as the CLI's own
-//    requests; skills (skills/list) as slash commands.
+//    requests; skills (skills/list) as slash commands;
+//  - a suggested next message after a reply, and a message for one running sub-agent (below).
+//
+// The connection opts in to the experimental API (initialize capabilities.experimentalApi). What
+// that changes, read in app-server/src (message_processor.rs, transport.rs,
+// request_processors/initialize_processor.rs): experimental methods and fields are accepted
+// instead of refused ("requires experimentalApi"), notifications marked experimental are sent
+// (ignored here unless handled), and a command approval keeps its `additionalPermissions` field
+// (strip_experimental_fields removes only that). Nothing else: human-approval checkpoints need
+// `requiredHumanApproval` as well, and user verification only ever goes to the CLI's own clients
+// ("codex-tui", "Codex Desktop"). It is needed for the prediction fork (suggest()).
 //
 // In the comments below "source" means read in the CLI's source (openai/codex main, 2026-12-08:
 // app-server-protocol/src/protocol/v2/*.rs, common.rs); "guess" means behaviour the types do not
@@ -39,6 +49,12 @@ const COMMANDS = [
   { name: 'compact', description: 'Summarize the conversation to free up context', argumentHint: '' },
   { name: 'review', description: 'Review the uncommitted changes, or what you describe', argumentHint: '[what to review]' },
 ];
+// The suggested next message: the same request the built-in agent makes (src/server/agent/turn.js).
+const SUGGEST_PROMPT = '[Not from the user] Suggest the message the user is most likely to send next, written as the user would type it: 2 to 12 words, the natural next step after what was just done (for example "run the tests" or "yes, go ahead"). Answer with that message only, without quotes or explanation, and with nothing at all if no next step is obvious. Do not call tools.';
+const WARM_MAX_UNCACHED = 10000; // no suggestion when the last request was not mostly read from the prompt cache
+// A message for one sub-agent, as the window wraps it for the session's agent (src/web/app.js
+// messageTask): its title, its id (here: the sub-agent's thread id) and what the user wrote.
+const AGENT_MSG = /^Message from me for the agent "([^\n]*)" \(agent id ([^)\n]+)\):\n\n([\s\S]*?)\n\nPass this on to that agent now with [^\n]*$/;
 const QUESTION_TOOL = 'AskUserQuestion'; // the approve tool shows it as a question card (mcp/permissionTools.js)
 const ENDED = new Set(['completed', 'errored', 'shutdown', 'notFound', 'interrupted']); // CollabAgentStatus that is not running
 
@@ -107,6 +123,10 @@ function createSession({ spec, rpc, emit, ask, signal }) {
   }
   // Fast mode is the service tier "priority" (models.json service_tiers), for models that have it.
   const fast = spec.fast === true;
+  // Prompter's settings (args.js bridgeArgs): Thinking text off asks for no reasoning summaries
+  // and shows none; Subagents off keeps a sub-agent's steps but not what it writes and thinks.
+  const thinking = spec.summary !== 'none', subText = spec.subagentText !== false;
+  let lastCall = null; // the session's last model call: { input, cached, output }, for the warm-cache test
   let skills = []; // [{ name, path }] of the folder (skills/list), for /<skill> messages
 
   // ---- sub-agents: thread id -> { parent (the tool_use its work shows in), running, started (its
@@ -154,6 +174,7 @@ function createSession({ spec, rpc, emit, ask, signal }) {
     return k.sink || (k.sink = {
       tid, opened: k.opened,
       assistant(block) {
+        if (!subText && (block.type === 'text' || block.type === 'thinking')) return;
         if (block.type === 'tool_use') { k.tools++; k.activity = block.name === 'Bash' ? str(block.input && block.input.command).slice(0, 120) : block.name; task(tid, 'progress', { description: k.activity }); }
         subEmit(tid, { role: 'assistant', id: `${tid}:${++k.n}`, ...(k.model || model ? { model: k.model || model } : {}), content: [block] });
       },
@@ -199,6 +220,7 @@ function createSession({ spec, rpc, emit, ask, signal }) {
   function onActivity(sink, item) {
     const t = str(item.agentThreadId), id = str(item.id); if (!t || t === threadId) return;
     const k = kid(t), name = str(item.agentPath).split('/').filter(Boolean).pop() || 'agent';
+    if (str(item.agentPath)) k.path = item.agentPath;
     if (item.kind === 'started' || item.kind === 'interacted') {
       if (!k.parent) {
         // A spawn step still open in this thread is the one that started it.
@@ -232,7 +254,7 @@ function createSession({ spec, rpc, emit, ask, signal }) {
         if (!done) return;
         const text = (Array.isArray(item.summary) && item.summary.length ? item.summary : Array.isArray(item.content) ? item.content : []).filter(t => typeof t === 'string' && t.trim()).join('\n\n') || (streamed.get(id) || {}).text || '';
         streamed.delete(id);
-        if (text.trim()) sink.assistant({ type: 'thinking', thinking: text });
+        if (text.trim() && thinking) sink.assistant({ type: 'thinking', thinking: text });
         return;
       }
       case 'plan': return; // the plan itself comes with turn/plan/updated
@@ -290,8 +312,8 @@ function createSession({ spec, rpc, emit, ask, signal }) {
       case 'item/completed': onItem('completed', p.item, tid); return;
       case 'item/commandExecution/outputDelta': if (str(p.delta)) emit({ type: 'tooloutput', tool: str(p.itemId), append: p.delta }); return;
       case 'item/fileChange/patchUpdated': { const it = items.get(str(p.itemId)); if (it) it.changes = p.changes; return; }
-      case 'turn/started': kidStart(tid); return;
-      case 'turn/completed': { const st = str(p.turn && p.turn.status); kidStop(tid, st === 'failed' ? 'failed' : st === 'interrupted' ? 'stopped' : 'completed'); return; }
+      case 'turn/started': k.turn = str(p.turn && p.turn.id) || null; kidStart(tid); return;
+      case 'turn/completed': { const st = str(p.turn && p.turn.status); k.turn = null; kidStop(tid, st === 'failed' ? 'failed' : st === 'interrupted' ? 'stopped' : 'completed'); return; }
       case 'thread/closed': kidStop(tid, 'completed'); return;
       case 'thread/tokenUsage/updated': {
         const t = p.tokenUsage && p.tokenUsage.last;
@@ -312,6 +334,8 @@ function createSession({ spec, rpc, emit, ask, signal }) {
       if (str(th.id) && th.id !== threadId && str(th.parentThreadId)) { const k = kid(th.id); k.agent = str(th.agentNickname) || str(th.agentRole) || k.agent; k.model = str(th.model) || k.model; }
       return;
     }
+    // The prediction fork (suggest()) is nobody's sub-agent: its traffic is its own.
+    if (predicting && p.threadId === predicting.tid) { predicting.note(method, p); return; }
     // Another thread on this connection is a sub-agent's (collab tools): the bridge has one session.
     if (p.threadId && threadId && p.threadId !== threadId) { onKid(p.threadId, method, p); return; }
     switch (method) {
@@ -322,7 +346,7 @@ function createSession({ spec, rpc, emit, ask, signal }) {
       case 'item/plan/delta': case 'item/fileChange/outputDelta': if (str(p.delta)) emit({ type: 'delta', kind: 'tick', chars: p.delta.length }); return;
       case 'item/reasoning/textDelta': if (str(p.delta)) emit({ type: 'delta', kind: 'tick', chars: p.delta.length }); return;
       case 'item/agentMessage/delta': if (str(p.delta)) stream(str(p.itemId), 'text', p.delta); return;
-      case 'item/reasoning/summaryTextDelta': if (str(p.delta)) stream(str(p.itemId), 'thinking', p.delta); return;
+      case 'item/reasoning/summaryTextDelta': if (str(p.delta)) { if (thinking) stream(str(p.itemId), 'thinking', p.delta); else emit({ type: 'delta', kind: 'tick', chars: p.delta.length }); } return;
       case 'item/reasoning/summaryPartAdded': { const s = streamed.get(str(p.itemId)); if (s && s.text) stream(str(p.itemId), 'thinking', '\n\n'); return; }
       case 'item/commandExecution/outputDelta': if (str(p.delta)) emit({ type: 'tooloutput', tool: str(p.itemId), append: p.delta }); return;
       case 'item/mcpToolCall/progress': if (str(p.message)) emit({ type: 'tooloutput', tool: str(p.itemId), append: p.message + '\n' }); return;
@@ -342,6 +366,7 @@ function createSession({ spec, rpc, emit, ask, signal }) {
         if (t) {
           addCost(model, t);
           const cached = Number(t.cachedInputTokens) || 0;
+          lastCall = { input: Number(t.inputTokens) || 0, cached, output: Number(t.outputTokens) || 0 };
           total.input_tokens += Math.max(0, (Number(t.inputTokens) || 0) - cached);
           total.output_tokens += Number(t.outputTokens) || 0;
           total.cache_read_input_tokens += cached;
@@ -382,11 +407,21 @@ function createSession({ spec, rpc, emit, ask, signal }) {
   }
   async function onRequest(method, p) {
     p = p && typeof p === 'object' ? p : {};
+    // The prediction fork only writes a line of text: whatever it asks for is refused, unasked.
+    if (predicting && p.threadId === predicting.tid) {
+      if (method === 'item/tool/requestUserInput') return { answers: {} };
+      if (method === 'item/permissions/requestApproval') return { permissions: {}, scope: 'turn' };
+      if (method === 'mcpServer/elicitation/request') return { action: 'decline', content: null, _meta: null };
+      return { decision: 'decline' };
+    }
     switch (method) {
       case 'item/commandExecution/requestApproval': {
         const net = p.networkApprovalContext && str(p.networkApprovalContext.host);
         const command = shellString(str(p.command)) || (items.get(str(p.itemId)) ? shellString(str(items.get(str(p.itemId)).command)) : '');
-        const d = await decide('Bash', { command, description: [net && `Network access to ${net}`, str(p.reason)].filter(Boolean).join(': ') || undefined });
+        // With the experimental API a command may ask for more than its sandbox in the same
+        // request (additionalPermissions): accepting grants it, so the card says so.
+        const more = p.additionalPermissions && typeof p.additionalPermissions === 'object' ? [p.additionalPermissions.network && p.additionalPermissions.network.enabled ? 'network access' : '', p.additionalPermissions.fileSystem ? 'more file access' : ''].filter(Boolean).join(' and ') : '';
+        const d = await decide('Bash', { command, description: [net && `Network access to ${net}`, more && `Asks for ${more}`, str(p.reason)].filter(Boolean).join(': ') || undefined });
         if (!d) return { decision: 'cancel' };
         if (!d.allow) return { decision: 'decline' };
         return p.kind === 'humanCommand' ? { decision: 'accept' } : accepted(d.always);
@@ -501,7 +536,7 @@ function createSession({ spec, rpc, emit, ask, signal }) {
     // /review is the CLI's own review (source: review/start { threadId, target: { type:
     // "uncommittedChanges" } | { type: "custom", instructions } }; it runs as a turn of the thread).
     const review = /^\/review(?:\s+([\s\S]*))?$/.exec(text);
-    const params = { threadId, input: inputOf(text), cwd: spec.cwd, approvalPolicy: policy().approvalPolicy, approvalsReviewer: 'user', sandboxPolicy: sandboxPolicy(), ...(spec.model ? { model: spec.model } : {}), ...(spec.effort ? { effort: spec.effort } : {}), ...(fast ? { serviceTier: FAST_TIER } : {}), summary: 'auto' };
+    const params = { threadId, input: inputOf(text), cwd: spec.cwd, approvalPolicy: policy().approvalPolicy, approvalsReviewer: 'user', sandboxPolicy: sandboxPolicy(), ...(spec.model ? { model: spec.model } : {}), ...(spec.effort ? { effort: spec.effort } : {}), ...(fast ? { serviceTier: FAST_TIER } : {}), summary: thinking ? 'auto' : 'none' };
     let r;
     try {
       r = compacting ? await rpc.request('thread/compact/start', { threadId })
@@ -575,9 +610,10 @@ function createSession({ spec, rpc, emit, ask, signal }) {
 
   async function run() {
     signal.addEventListener('abort', () => { interrupt(); }, { once: true });
-    await rpc.request('initialize', { clientInfo: { name: 'prompter', title: 'Prompter', version: String(spec.clientVersion || '') }, capabilities: { experimentalApi: false, requestAttestation: false } });
+    await rpc.request('initialize', { clientInfo: { name: 'prompter', title: 'Prompter', version: String(spec.clientVersion || '') }, capabilities: { experimentalApi: true, requestAttestation: false } });
     rpc.notify('initialized');
-    const common = { cwd: spec.cwd, ...policy(), approvalsReviewer: 'user', ...(spec.model ? { model: spec.model } : {}), ...(fast ? { serviceTier: FAST_TIER } : {}), ...(spec.developerInstructions ? { developerInstructions: spec.developerInstructions } : {}) };
+    // source: ThreadStartParams / ThreadResumeParams { baseInstructions, developerInstructions }.
+    const common = { cwd: spec.cwd, ...policy(), approvalsReviewer: 'user', ...(spec.model ? { model: spec.model } : {}), ...(fast ? { serviceTier: FAST_TIER } : {}), ...(spec.developerInstructions ? { developerInstructions: spec.developerInstructions } : {}), ...(spec.baseInstructions ? { baseInstructions: spec.baseInstructions } : {}) };
     resumed = !!threadId;
     const r = threadId ? await rpc.request('thread/resume', { threadId, ...common, excludeTurns: true }) : await rpc.request('thread/start', common);
     const th = r && r.thread;
@@ -588,8 +624,9 @@ function createSession({ spec, rpc, emit, ask, signal }) {
     emit({ type: 'init', sessionId: threadId, model: model || undefined, cwd: str(r.cwd) || spec.cwd, permissionMode: mode, ...(fast ? { fastMode: 'on' } : {}) });
     // A skill named by the first message must be known before it is sent.
     if (/^\/(?!compact\b|review\b)[\w:.-]+/.test(spec.text)) await loadCommands(); else loadCommands();
-    let code = await turn(spec.text);
+    let code = await turn(forMain(spec.text));
     await settle();
+    if (code === 0) await suggest();
     // Messages sent into the turn that came too late to steer it: the thread's next turns.
     // Stopped while waiting for input (runs.js ends an idle turn whose input it closed): done.
     signal.addEventListener('abort', () => { if (wake) wake(); }, { once: true });
@@ -603,8 +640,85 @@ function createSession({ spec, rpc, emit, ask, signal }) {
       }
       const next = queue.shift();
       emit({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: next.text }] }, pushed: true });
-      code = await turn(next.text);
+      // It went to the sub-agent itself: the session's agent has nothing to answer, so this
+      // "turn" ends at once (runs.js waits for a result after every message it sent in), and
+      // the sub-agent is waited for like any other that runs after a reply.
+      if (await toAgent(next.text)) { emit({ type: 'result', isError: false, result: '', durationMs: 0, usage: { ...total }, sessionId: threadId }); code = 0; await settle(); continue; }
+      code = await turn(forMain(next.text));
       await settle();
+      if (code === 0) await suggest();
+    }
+  }
+
+  // ---- a message for one sub-agent ("Message this agent" on its row)
+  // A sub-agent is a thread of this connection, so the message goes to it directly: into its
+  // running turn (turn/steer with its thread id), or as its next turn when it has ended one.
+  // source: thread_input.rs can_accept_direct_input: allowed unless the thread is a spawned
+  // sub-agent of the v2 multi-agent runtime ("direct app-server input is not allowed for
+  // multi-agent v2 sub-agents"). Then, and for a sub-agent this process does not know (a turn
+  // started later), the session's agent passes it on with its own tool, as Claude Code's does:
+  // forMain() says which tools those are (collab `send_input`; v2 `send_message` /
+  // `followup_task`, protocol/src/openai_models.rs). That the model does so is not verified.
+  const agentMsg = text => { const m = AGENT_MSG.exec(String(text || '').trim()); return m ? { title: m[1], id: m[2], text: m[3] } : null; };
+  async function toAgent(text) {
+    const a = agentMsg(text), k = a ? kids.get(a.id) : null;
+    if (!k || signal.aborted) return false;
+    const input = [{ type: 'text', text: a.text, text_elements: [] }];
+    try {
+      if (k.running && k.turn) await rpc.request('turn/steer', { threadId: a.id, input, expectedTurnId: k.turn });
+      else await rpc.request('turn/start', { threadId: a.id, input });
+    } catch { return false; }
+    subEmit(a.id, { role: 'user', content: [{ type: 'text', text: a.text }] });
+    return true;
+  }
+  /** The same message for the session's agent to pass on, naming Codex's tools and the sub-agent as Codex knows it. */
+  function forMain(text) {
+    const a = agentMsg(text); if (!a) return text;
+    const k = kids.get(a.id), who = [`thread id ${a.id}`, k && k.path ? `path ${k.path}` : '', k && k.agent ? `name ${k.agent}` : ''].filter(Boolean).join(', ');
+    return `Message from me for the agent "${a.title}" (${who}):\n\n${a.text}\n\nPass this on to that agent now with your tool for messaging an agent (send_message, followup_task or send_input), word for word. If it has already finished, that continues it. Then carry on with what you were doing.`;
+  }
+
+  // ---- the suggested next message (the `suggestion` event; Tab in the message box takes it)
+  // The app-server's own request for it answers "thread/prediction/request is not implemented
+  // yet" (message_processor.rs), but it has what a prediction needs: thread/fork with
+  // `experimentalPredictionMode` ("Start from the loaded parent's effective config, tools,
+  // environments, and persisted history to maximize prompt-cache reuse. Requires a loaded,
+  // persisted parent and `ephemeral: true`"; no config overrides, no turn cutoff). So: an
+  // ephemeral fork of this thread, never written to disk, asked one question on the cached
+  // conversation. One small model request on the user's plan, as the other providers make, only
+  // after a reply read from a warm cache, and given up when a message comes in or the input
+  // ends. Read from the source, not tried against a CLI; any failure just means no suggestion.
+  let predicting = null; // { tid, note(method, params) } while the fork answers
+  async function suggest() {
+    const u = lastCall;
+    if (!spec.suggest || signal.aborted || queue.length || inputDone || !u || !(u.cached > 0) || u.input - u.cached + u.output > WARM_MAX_UNCACHED) return;
+    let stop;
+    const stopped = new Promise(res => { stop = res; });
+    const t = setTimeout(stop, 20000); t.unref();
+    wake = stop; signal.addEventListener('abort', stop, { once: true });
+    try {
+      const f = await Promise.race([rpc.request('thread/fork', { threadId, ephemeral: true, experimentalPredictionMode: true, excludeTurns: true }), stopped]);
+      const tid = f && f.thread && str(f.thread.id);
+      if (!tid || tid === threadId) return;
+      let text = '', tools = false, turn = null, end;
+      const ended = new Promise(res => { end = res; });
+      predicting = { tid, note(method, p) {
+        if (method === 'turn/started') turn = str(p.turn && p.turn.id) || turn;
+        else if (method === 'item/completed' && p.item && p.item.type === 'agentMessage') text = str(p.item.text);
+        else if (method === 'item/started' && p.item && p.item.type !== 'agentMessage' && p.item.type !== 'reasoning' && p.item.type !== 'userMessage') tools = true;
+        else if (method === 'thread/tokenUsage/updated' && p.tokenUsage && p.tokenUsage.last) addCost(model, p.tokenUsage.last);
+        else if (method === 'turn/completed') end(true);
+      } };
+      const r = await Promise.race([rpc.request('turn/start', { threadId: tid, input: [{ type: 'text', text: SUGGEST_PROMPT, text_elements: [] }], approvalPolicy: 'never', sandboxPolicy: { type: 'readOnly', networkAccess: false }, effort: 'low', summary: 'none' }), stopped]);
+      if (r && r.turn && str(r.turn.id)) turn = r.turn.id;
+      const done = await Promise.race([ended, stopped]);
+      if (!done) { if (turn) rpc.request('turn/interrupt', { threadId: tid, turnId: turn }).catch(() => {}); return; }
+      const line = text.trim().replace(/^["'`]+|["'`]+$/g, '').trim();
+      if (line && !tools && line.length <= 120 && !line.includes('\n') && !queue.length && !signal.aborted) emit({ type: 'suggestion', text: line });
+    } catch {} finally {
+      clearTimeout(t); signal.removeEventListener('abort', stop);
+      if (wake === stop) wake = null;
+      predicting = null;
     }
   }
 
@@ -612,11 +726,14 @@ function createSession({ spec, rpc, emit, ask, signal }) {
     run, onNotification, onRequest,
     id: () => threadId,
     async push(text, now) {
+      // For one sub-agent, while the session's own turn runs: straight to its thread when that
+      // is possible (toAgent). Between turns it takes the queue's way, which ends with a result.
+      if (turnDone && await toAgent(text)) { emit({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] }, pushed: true }); return; }
       // Into the running turn (turn/steer): Codex takes it at its next step. "Send now" interrupts
       // the turn first and sends it as the next one. Without a running turn it is the next turn.
       if (turnDone && turnId && !now) {
         try {
-          await rpc.request('turn/steer', { threadId, input: inputOf(text), expectedTurnId: turnId });
+          await rpc.request('turn/steer', { threadId, input: inputOf(forMain(text)), expectedTurnId: turnId });
           emit({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] }, pushed: true });
           return;
         } catch {}

@@ -428,7 +428,9 @@ test('compaction: /compact replaces the conversation by the model\'s summary; a 
 
 // ---- a scriptable stand-in API for the tests below: `answer(body, n)` returns what the model says
 // to the n-th request: { content, calls: [[name, args]], usage, status, error, hold } (hold: a
-// promise the stream waits for after its first text, so a test can act while a reply is written).
+// promise the stream waits for after its first text, so a test can act while a reply is written),
+// and reasoning (thinking text), headers (response headers), top (more fields of the last chunk),
+// annotations (of the message). A request with stream: false is answered with one JSON object.
 function scriptedApi(answer, models = [{ id: 'fake-1' }]) {
   const seen = [];
   let live = 0;
@@ -440,13 +442,16 @@ function scriptedApi(answer, models = [{ id: 'fake-1' }]) {
       res.on('close', () => { live--; });
       const a = (await answer(j, seen.length)) || {};
       if (a.status) { res.statusCode = a.status; return res.end(JSON.stringify({ error: { message: a.error || 'bad request' } })); }
+      for (const [k, v] of Object.entries(a.headers || {})) res.setHeader(k, v);
+      if (j.stream === false) { res.setHeader('content-type', 'application/json'); return res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: a.content || '', ...(a.annotations ? { annotations: a.annotations } : {}) }, finish_reason: 'stop' }], usage: a.usage || { prompt_tokens: 100, completion_tokens: 10 }, ...(a.top || {}) })); }
       res.setHeader('content-type', 'text/event-stream');
       const send = o => res.write('data: ' + JSON.stringify(o) + '\n\n');
+      if (a.reasoning) send({ choices: [{ delta: { reasoning_content: a.reasoning } }] });
       if (a.content) send({ choices: [{ delta: { content: a.content } }] });
       if (a.hold) await a.hold;
       if (res.destroyed) return;
       if (a.calls) send({ choices: [{ delta: { tool_calls: a.calls.map(([name, args], index) => ({ index, id: `c${seen.length}_${index}`, function: { name, arguments: JSON.stringify(args) } })) } }] });
-      send({ choices: [{ delta: {}, finish_reason: a.calls ? 'tool_calls' : 'stop' }], usage: a.usage || { prompt_tokens: 100, completion_tokens: 10 } });
+      send({ choices: [{ delta: {}, finish_reason: a.calls ? 'tool_calls' : 'stop' }], usage: a.usage || { prompt_tokens: 100, completion_tokens: 10 }, ...(a.top || {}) });
       res.write('data: [DONE]\n\n'); res.end();
     });
   });
@@ -677,7 +682,7 @@ test('costs and context: the result carries cost and the model\'s window, the se
     const reg = createProviders({ dataDir, store });
     reg.config.set('custom-x', { enabled: true });
     for (const id of ['deepseek', 'openrouter', 'venice']) assert.strictEqual(reg.get(id).capabilities.costs, true); // prices known: a table, or the model list
-    assert.strictEqual(reg.get('openai').capabilities.costs, false); assert.strictEqual(reg.get('ollama').capabilities.costs, false); // none known
+    assert.strictEqual(reg.get('lmstudio').capabilities.costs, false); assert.strictEqual(reg.get('ollama').capabilities.costs, false); // none known
     assert.strictEqual(reg.get('openai').capabilities.contextUsage, true);
     reg.config.set('openai', { enabled: true, baseUrl: api.url });
     reg.config.setKey('openai', 'sk-cost');
@@ -1083,4 +1088,373 @@ require('readline').createInterface({ input: process.stdin }).on('line', l => {
     assert.strictEqual(r.code, 0);
     assert.deepStrictEqual(api.seen.at(-1).messages.slice(-3).map(m => m.role), ['tool', 'assistant', 'user']);
   } finally { api.close(); }
+});
+
+// ---- settings and options every provider has, by the built-in agent's own means
+
+const agentMessage = (title, id, text) => `Message from me for the agent "${title}" (agent id ${id}):\n\n${text}\n\nPass this on to that agent now with SendMessage (to: "${id}"), word for word. If it has already finished, that continues it. Then carry on with what you were doing.`;
+
+test('Prompter\'s settings: thinking text and sub-agents\' work can be hidden; a sub-agent is a task and takes a message meant for it', async () => {
+  const work = tmp('set-work'), dir = tmp('set-sessions');
+  const isSub = j => /You are a sub-agent/.test(j.messages[0].content);
+  let gate = null;
+  const api = await scriptedApi(async j => {
+    const last = j.messages.at(-1);
+    if (isSub(j)) {
+      if (last.role === 'user' && /^look/.test(last.content)) { await gate; return { reasoning: 'sub thinks', calls: [['LS', {}]], usage: { prompt_tokens: 40, completion_tokens: 4 } }; }
+      return { content: last.role === 'user' ? `heard: ${last.content.split('\n').pop()}` : 'looked', usage: { prompt_tokens: 60, completion_tokens: 6 } };
+    }
+    if (last.role === 'user') return /^Message for the sub-agent/.test(last.content) ? { content: 'noted' } : { reasoning: 'let me think', calls: [['Agent', { description: 'Look around', prompt: 'look around' }]] };
+    return { content: 'done' };
+  });
+  const turn = turnWith(api, { dir, work });
+  try {
+    // Shown (the default): thinking streams and is kept, the agent's steps go to the chat.
+    gate = Promise.resolve();
+    let r = await turn('go', { pricing: { inputTokens: 1, outputTokens: 1 } });
+    assert.ok(r.events.some(e => e.type === 'delta' && e.kind === 'thinking' && e.text === 'let me think'));
+    assert.strictEqual(r.events.find(e => e.type === 'assistant').message.content[0].type, 'thinking');
+    assert.ok(r.events.some(e => e.type === 'sub' && e.message.content.some(b => b.type === 'thinking')));
+    // The agent is one of the chat's tasks, under the step that started it.
+    const parent = r.events.find(e => e.type === 'assistant').message.content.find(b => b.type === 'tool_use').id;
+    const tasks = r.events.filter(e => e.type === 'task');
+    assert.deepStrictEqual(tasks.map(t => [t.id, t.status, t.kind, t.tool]), [['agent_1', 'started', 'local_agent', parent], ['agent_1', 'progress', 'local_agent', parent], ['agent_1', 'completed', 'local_agent', parent]]);
+    assert.strictEqual(tasks[0].description, 'Look around'); assert.strictEqual(tasks[2].tools, 1);
+
+    // Hidden: nothing of the thinking is shown or kept (the counter still moves), and of the agent only its result.
+    r = await turn('go', { thinking: false, subagentText: false, pricing: { inputTokens: 1, outputTokens: 1 } });
+    assert.ok(!r.events.some(e => e.type === 'delta' && e.kind === 'thinking')); assert.ok(r.events.some(e => e.type === 'delta' && e.kind === 'tick' && e.chars === 'let me think'.length));
+    assert.ok(!JSON.stringify(r.events).includes('let me think') && !fs.readFileSync(r.file, 'utf8').includes('thinks'));
+    assert.ok(!r.events.some(e => e.type === 'sub')); assert.match(r.results[0].content, /^looked/);
+    const recs = sessions.readRecords(r.file);
+    assert.ok(!recs.some(x => x.t === 'sub')); assert.strictEqual(recs.filter(x => x.t === 'aux' && x.kind === 'sub').length, 2);
+    const cost = sessions.sessionCost(r.file, () => null, replyUsdOf);
+    assert.ok(Math.abs(cost.subagents - (44 + 66) / 1e6) < 1e-12); assert.ok(Math.abs(r.result.cost - cost.total) < 1e-12); // what it cost is still counted, apart
+
+    // A message for the running agent goes to it, as its next user message after the step in progress.
+    api.seen.length = 0;
+    let open = null; gate = new Promise(res => { open = res; });
+    const lines = liveLines(), msg = agentMessage('Look around', 'agent_1', 'be quick');
+    r = await turn('go', {}, { lines, onEvent: e => { if (e.type === 'task' && e.status === 'started') { lines.push({ type: 'user', text: msg }); setTimeout(open, 40); } if (e.type === 'result') lines.end(); } });
+    const subs = api.seen.filter(isSub);
+    assert.deepStrictEqual(subs[1].messages.map(m => m.role), ['system', 'user', 'assistant', 'tool', 'user']); assert.match(subs[1].messages.at(-1).content, /be quick$/);
+    assert.match(r.results[0].content, /^heard: be quick/);
+    assert.deepStrictEqual(r.events.filter(e => e.type === 'user' && e.pushed).map(e => e.message.content), [msg]); // told in the words it was sent in (runs.js matches on them)
+    assert.ok(!api.seen.filter(j => !isSub(j)).some(j => j.messages.some(m => m.role === 'user' && /be quick/.test(m.content)))); // not the session's agent's to pass on
+    // One for an agent that is not running comes to the session's agent, said so.
+    api.seen.length = 0;
+    r = await turn(agentMessage('Look around', 'agent_7', 'too late'));
+    assert.match(api.seen[0].messages.at(-1).content, /^Message for the sub-agent "Look around", which is not running any more[\s\S]*too late$/);
+  } finally { api.close(); }
+});
+
+test('rate-limit headers become limit windows; prices come from the tables, by tier and prompt size', async () => {
+  const { rateLimitsOf, resetAt, replyUsd } = require('../src/server/agent/chat');
+  const { PRICES, typedPrices } = require('../src/server/providers/compat');
+  assert.deepStrictEqual(['6m0s', '2m59.56s', '20ms', '1s', '30', '1765000000000', '', 'soon'].map(v => resetAt(v, 1000)), [361000, 180560, 1020, 2000, 31000, 1765000000000, null, null]);
+  assert.strictEqual(rateLimitsOf(new Headers({ 'content-type': 'x' })), null);
+  assert.deepStrictEqual(rateLimitsOf(new Headers({ 'x-ratelimit-limit-tokens': '18000', 'x-ratelimit-remaining-tokens': '9000', 'x-ratelimit-reset-tokens': '7.66s', 'x-ratelimit-limit-requests': 'many' }), 0), [{ kind: 'tokens', limit: 18000, remaining: 9000, resetsAt: 7660 }]);
+  // Tables: a dated variant is the model, an unknown model has no price, a tier or a long prompt its own.
+  const gpt = PRICES.openai('gpt-5.1-2025-11-13'), M = { input_tokens: 1e5, cache_read_input_tokens: 1e5, output_tokens: 1e5 };
+  assert.deepStrictEqual([gpt.inputTokens, gpt.promptCacheReadTokens, gpt.outputTokens, gpt.fast.inputTokens, gpt.flex.outputTokens], [1.25, 0.125, 10, 2.5, 5]);
+  assert.strictEqual(PRICES.openai('gpt-99'), null); assert.strictEqual(PRICES.openai('constructor'), null); assert.strictEqual(PRICES.groq('llama-3.3-70b-versatile'), null);
+  const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
+  near(replyUsd(M, gpt), 0.125 + 0.0125 + 1); near(replyUsd(M, gpt, 'default'), 1.1375); near(replyUsd(M, gpt, 'priority'), 2.275); near(replyUsd(M, gpt, 'flex'), 0.56875);
+  assert.strictEqual(replyUsd({ input_tokens: 272001, output_tokens: 1 }, gpt), null); assert.strictEqual(replyUsd({ input_tokens: 272001, output_tokens: 1 }, gpt, 'priority'), null); // long-context prices are not in the table
+  assert.strictEqual(PRICES.openai('gpt-5.2-pro').fast, undefined);
+  const grok = PRICES.xai('grok-4.3');
+  near(replyUsd({ input_tokens: 199999, output_tokens: 0 }, grok), 199999 * 1.25 / 1e6); near(replyUsd({ input_tokens: 100000, cache_read_input_tokens: 100000, output_tokens: 1000 }, grok), (100000 * 2.5 + 100000 * 0.4 + 1000 * 5) / 1e6);
+  assert.strictEqual(PRICES.google('models/gemini-3.8-flash', Date.UTC(2026, 11, 8)).inputTokens, 0.75); assert.strictEqual(PRICES.google('gemini-3.8-flash', Date.UTC(2027, 0, 2)).inputTokens, 1.5);
+  assert.strictEqual(PRICES.google('gemini-4-carbon').fast.outputTokens, 36); assert.strictEqual(PRICES.google('gemini-2.5-pro'), null);
+  assert.deepStrictEqual(PRICES.mistral('mistral-large-4-0'), { inputTokens: 0.7, promptCacheReadTokens: 0.07, outputTokens: 2.1 }); assert.deepStrictEqual(PRICES.groq('qwen/qwen3.8-27b'), { inputTokens: 0.8, outputTokens: 4 });
+  // Prices the user typed for an endpoint: for every model, or for one.
+  const typed = typedPrices('1 / 0.1 / 4, Big=10/30, junk');
+  assert.deepStrictEqual([typed('any'), typed('big')], [{ inputTokens: 1, promptCacheReadTokens: 0.1, outputTokens: 4 }, { inputTokens: 10, outputTokens: 30 }]);
+  assert.strictEqual(typedPrices('free'), null); assert.strictEqual(typedPrices(''), null);
+
+  const dataDir = tmp('lim-data'), work = tmp('lim-work');
+  let tier = 'priority';
+  const api = await scriptedApi(() => ({ content: 'hi', top: { service_tier: tier }, headers: { 'x-ratelimit-limit-requests': '200', 'x-ratelimit-remaining-requests': '150', 'x-ratelimit-reset-requests': '1s', 'x-ratelimit-limit-tokens': '1000', 'x-ratelimit-remaining-tokens': '100', 'x-ratelimit-reset-tokens': '6m0s' } }), [{ id: 'gpt-5.1' }, { id: 'gpt-5.2-pro' }]);
+  try {
+    const store = { state: { modelStatus: {}, prefs: { autoTitle: false }, pins: [], customProviders: [{ id: 'custom-x', name: 'X', baseUrl: api.url }] }, save() {}, setListFlag() {} };
+    const reg = createProviders({ dataDir, store });
+    const runs = createRuns({ store, activeBySession: new Map(), dataDir, providerFor: id => reg.get(id) });
+    for (const id of ['openai', 'groq', 'google']) { reg.config.set(id, { enabled: true, baseUrl: api.url }); reg.config.setKey(id, 'sk-x'); }
+    reg.config.set('custom-x', { enabled: true });
+    // Which providers have what, and a true reason where one has not.
+    const caps = id => reg.get(id).capabilities, why = id => reg.get(id).missing;
+    assert.deepStrictEqual(['openai', 'groq', 'venice', 'deepseek', 'custom-x'].map(id => caps(id).rateLimits), [true, true, true, false, false]);
+    assert.deepStrictEqual(['openai', 'google', 'groq', 'custom-x'].map(id => caps(id).fastMode), [true, true, false, false]);
+    assert.deepStrictEqual(['openai', 'xai', 'mistral', 'groq', 'google', 'lmstudio', 'custom-x'].map(id => caps(id).costs), [true, true, true, true, true, false, false]);
+    assert.match(why('custom-x').rateLimits, /no rate-limit headers/); assert.match(why('lmstudio').costs, /states no prices/); assert.match(why('lmstudio').effort, /LM Studio/); assert.strictEqual(why('openai').fastMode, undefined);
+    // Fast mode: the faster tier for a model that has a price on it, priced by the tier the reply names.
+    const openai = reg.get('openai');
+    const listed = (await openai.listModels({})).models;
+    assert.ok(listed.find(m => m.id === 'gpt-5.1').pricing.fast); assert.ok(!listed.find(m => m.id === 'gpt-5.2-pro').pricing.fast); // the picker offers Fast mode per model
+    let spec = await openai.buildTurn({ text: 'hi', cwd: work, model: 'gpt-5.1', fast: true }, {});
+    assert.strictEqual(JSON.parse(spec.input).tier, 'priority'); assert.ok(spec.displayArgs.includes('service_tier=priority'));
+    let r = await runs.wait(runs.start(openai, { cwd: work }, spec));
+    assert.strictEqual(api.seen.at(-1).service_tier, 'priority');
+    near(r.events.find(e => e.type === 'result').cost, (100 * 2.5 + 10 * 20) / 1e6);
+    tier = 'default'; // the service fell back to the standard tier: standard prices
+    r = await runs.wait(runs.start(openai, { cwd: work }, await openai.buildTurn({ text: 'hi', cwd: work, model: 'gpt-5.1', fast: true }, {})));
+    near(r.events.find(e => e.type === 'result').cost, (100 * 1.25 + 10 * 10) / 1e6);
+    assert.strictEqual(JSON.parse((await openai.buildTurn({ text: 'hi', cwd: work, model: 'gpt-5.2-pro', fast: true }, {})).input).tier, undefined); // no price on that tier: not asked for
+    assert.strictEqual(JSON.parse((await openai.buildTurn({ text: 'hi', cwd: work, model: 'gpt-5.1' }, {})).input).tier, undefined);
+    // The reply's headers, as windows of this provider (what is used, in percent), marked as request-rate limits.
+    const kept = store.state.rateLimits.openai;
+    assert.deepStrictEqual(kept.windows.map(w => [w.key, w.label, Math.round(w.percent), w.rate]), [['openai:requests', 'Requests', 25, true], ['openai:tokens', 'Tokens', 90, true]]);
+    assert.ok(kept.windows[1].resetsAt > Date.now() + 300000); assert.strictEqual(kept.source, 'headers');
+    assert.ok(!r.events.some(e => e.type === 'ratelimits')); // Prompter's own bookkeeping, not a chat event
+    const groq = reg.get('groq');
+    await runs.wait(runs.start(groq, { cwd: work }, await groq.buildTurn({ text: 'hi', cwd: work, model: 'gpt-5.1' }, {})));
+    assert.deepStrictEqual(store.state.rateLimits.groq.windows.map(w => w.label), ['Requests per day', 'Tokens per minute']); // the periods its documentation names
+    // An endpoint not known to send them has them once a reply did.
+    const custom = reg.get('custom-x');
+    await runs.wait(runs.start(custom, { cwd: work }, await custom.buildTurn({ text: 'hi', cwd: work, model: 'gpt-5.1' }, {})));
+    assert.strictEqual(custom.capabilities.rateLimits, true); assert.strictEqual(custom.missing.rateLimits, undefined); assert.strictEqual(store.state.rateLimits['custom-x'].windows.length, 2);
+    // And prices once the user typed some.
+    reg.config.set('custom-x', { prices: '2 / 8' });
+    assert.strictEqual(custom.capabilities.costs, true); assert.strictEqual(custom.missing.costs, undefined);
+    assert.deepStrictEqual(JSON.parse((await custom.buildTurn({ text: 'hi', cwd: work, model: 'gpt-5.1' }, {})).input).pricing, { inputTokens: 2, outputTokens: 8 });
+  } finally { api.close(); }
+});
+
+test('run options: environment for commands, extra request fields, fallback models, a spend cap, a step limit', async () => {
+  const { checkRequestFields } = require('../src/server/providers/compat');
+  const work = tmp('opt-work'), dir = tmp('opt-sessions'), dataDir = tmp('opt-data');
+  let answer = null;
+  const api = await scriptedApi((j, n) => answer(j, n));
+  const turn = turnWith(api, { dir, work });
+  try {
+    // Extra request fields: an object, as JSON or parsed; what Prompter sets itself cannot be replaced.
+    assert.deepStrictEqual(checkRequestFields('{"temperature":0.2,"provider":{"order":["a"]}}'), { temperature: 0.2, provider: { order: ['a'] } });
+    assert.strictEqual(checkRequestFields(''), null); assert.strictEqual(checkRequestFields('{}'), null);
+    for (const bad of ['[1]', '"x"', '{nope', '{"model":"other"}', '{"messages":[]}', '{"tools":[]}', '{"stream":false}', { stream_options: {} }, 7]) assert.throws(() => checkRequestFields(bad), JSON.stringify(bad));
+    answer = j => (lastRole(j) === 'user' ? { calls: [['Bash', { command: 'echo "v=$PROMPTER_TEST_VAR"' }]] } : { content: 'ok' });
+    // Even a spec that got past the check cannot replace them in the request.
+    let r = await turn('go', { permissionMode: 'acceptEdits', env: { PROMPTER_TEST_VAR: 'from-advanced' }, requestFields: { temperature: 0.2, tools: 'none', stream: false, model: 'other' } });
+    assert.match(r.results[0].content, /^v=from-advanced/); assert.strictEqual(process.env.PROMPTER_TEST_VAR, undefined); // for the commands only
+    assert.strictEqual(api.seen[0].temperature, 0.2); assert.ok(Array.isArray(api.seen[0].tools)); assert.strictEqual(api.seen[0].stream, true); assert.strictEqual(api.seen[0].model, 'fake-1');
+
+    // A model that is not to be had: the reply goes on with the next fallback, at that model's price.
+    api.seen.length = 0;
+    answer = j => (j.model === 'fake-1' ? { status: 503, error: 'The model is overloaded' } : j.model === 'fake-2' ? { status: 404, error: 'The model `fake-2` does not exist' } : { content: `from ${j.model}` });
+    r = await turn('go', { pricing: { inputTokens: 5, outputTokens: 5 }, fallbacks: [{ model: 'fake-2' }, { model: 'fake-3', pricing: { inputTokens: 1, outputTokens: 1 }, contextWindow: 9000 }] });
+    assert.strictEqual(r.code, 0); assert.match(r.result.result, /^from fake-3/); assert.match(r.result.result, /fake-1 was not available \(503: The model is overloaded\), so this reply went on with fake-2/);
+    assert.deepStrictEqual(api.seen.map(j => j.model), ['fake-1', 'fake-2', 'fake-3']);
+    assert.ok(Math.abs(r.result.cost - 110 / 1e6) < 1e-12); assert.strictEqual(sessions.sessionMeta(r.file).model, 'fake-3'); assert.strictEqual(r.result.modelUsage['fake-3'].contextWindow, 9000);
+    // Without one (or with an error that is the request's fault) the error stands.
+    r = await turn('go'); assert.strictEqual(r.code, 1); assert.match(r.result.result, /overloaded/);
+    api.seen.length = 0; answer = () => ({ status: 401, error: 'bad key' });
+    r = await turn('go', { fallbacks: [{ model: 'fake-3' }] }); assert.strictEqual(r.code, 1); assert.strictEqual(api.seen.length, 1);
+
+    // A spend cap ends the reply once its calls have cost that much; a step limit after that many model calls.
+    api.seen.length = 0; answer = () => ({ calls: [['LS', {}]] });
+    r = await turn('go', { pricing: { inputTokens: 10000, outputTokens: 0 }, maxBudgetUsd: 2 }); // $1 a call
+    assert.strictEqual(api.seen.length, 2); assert.strictEqual(r.code, 0); assert.match(r.result.result, /reached its spend cap of \$2 \(it cost \$2\.00\)/);
+    api.seen.length = 0;
+    r = await turn('go', { maxBudgetUsd: 2 }); assert.match(r.result.result, /No price is known for fake-1, so the spend cap does not apply/);
+    api.seen.length = 0;
+    r = await turn('go', { maxSteps: 3 }); assert.strictEqual(api.seen.length, 3); assert.match(r.result.result, /Stopped after 3 steps/);
+
+    // Through the provider: the options are declared, checked, and travel in the turn.
+    const store = { state: { modelStatus: {}, prefs: { autoTitle: false }, pins: [] }, save() {}, setListFlag() {} };
+    const reg = createProviders({ dataDir, store });
+    reg.config.set('openai', { enabled: true, baseUrl: api.url }); reg.config.setKey('openai', 'sk-x');
+    const p = reg.get('openai');
+    assert.deepStrictEqual(p.runOptions, ['env', 'fallbackModel', 'maxBudgetUsd', 'maxSteps', 'requestFields']);
+    const { checkRunOptions } = require('../src/server/providers/runOptions');
+    assert.throws(() => checkRunOptions(p, { env: { NODE_OPTIONS: '--require x' } }));
+    const built = JSON.parse((await p.buildTurn(checkRunOptions(p, { text: 'hi', cwd: work, model: 'fake-1', env: { A: '1' }, fallbackModel: 'gpt-5.1, fake-1,gpt-5', maxBudgetUsd: 1.5, maxSteps: 12, requestFields: '{"temperature":0}' }), {})).input);
+    assert.deepStrictEqual([built.env, built.maxBudgetUsd, built.maxSteps, built.requestFields, built.fallbacks.map(f => f.model), built.fallbacks[0].pricing.inputTokens], [{ A: '1' }, 1.5, 12, { temperature: 0 }, ['gpt-5.1', 'gpt-5'], 1.25]);
+    for (const bad of [{ maxSteps: 0 }, { maxSteps: 2.5 }, { maxSteps: 100000 }, { maxBudgetUsd: -1 }, { maxBudgetUsd: 'lots' }, { fallbackModel: 'a b' }, { requestFields: '{"model":"x"}' }]) await assert.rejects(p.buildTurn({ text: 'hi', cwd: work, model: 'fake-1', ...bad }, {}), JSON.stringify(bad));
+  } finally { api.close(); }
+});
+
+test('a plan in Read only: the user approves it and the turn goes on in Edit files', async () => {
+  const work = tmp('plan-work'), dir = tmp('plan-sessions');
+  let plan = '1. Write made.txt';
+  const api = await scriptedApi(j => {
+    const last = j.messages.at(-1);
+    if (last.role === 'user') return { calls: [['ExitPlanMode', { plan }]] };
+    if (/approved the plan/.test(last.content)) return { calls: [['Write', { file_path: 'made.txt', content: 'x' }]] };
+    return { content: 'ok' };
+  });
+  const turn = turnWith(api, { dir, work }), mcp = questionMcp();
+  try {
+    let r = await turn('make the file', mcp.spec);
+    assert.ok(toolNames(api.seen[0]).includes('ExitPlanMode')); assert.match(api.seen[0].messages[0].content, /Read only\.[\s\S]*present it with ExitPlanMode/);
+    // The plan goes to the user through the approve channel, in Claude Code's input shape (the chat's plan card).
+    assert.deepStrictEqual(mcp.asked().map(a => [a.tool_name, a.input]), [['ExitPlanMode', { plan: '1. Write made.txt' }]]);
+    assert.ok(!r.results[0].is_error); assert.match(r.results[0].content, /approved the plan[\s\S]*Edit files/);
+    // From here the turn is in Edit files: the write runs without another question, and the instructions say so.
+    assert.ok(!r.results[1].is_error, r.results[1].content); assert.ok(fs.existsSync(path.join(work, 'made.txt')));
+    assert.match(api.seen[1].messages[0].content, /Edit files\./);
+    // Rejected: nothing changes, and the mode stays.
+    api.seen.length = 0; plan = 'a forbidden plan';
+    r = await turn('make the file', mcp.spec);
+    assert.ok(r.results[0].is_error); assert.match(r.results[0].content, /did not approve the plan: no/); assert.match(api.seen[1].messages[0].content, /Read only\./);
+    // Outside Read only there is nothing to approve, and nobody is asked.
+    const n = mcp.asked().length; plan = '1. go';
+    r = await turn('make the file', { ...mcp.spec, permissionMode: 'acceptEdits' });
+    assert.match(r.results[0].content, /needs no approval/); assert.strictEqual(mcp.asked().length, n);
+    // With nobody to ask there is no such tool; nor has a sub-agent one.
+    api.seen.length = 0;
+    r = await turn('make the file');
+    assert.ok(!toolNames(api.seen[0]).includes('ExitPlanMode')); assert.match(r.results[0].content, /no tool called ExitPlanMode/); assert.ok(!/ExitPlanMode/.test(api.seen[0].messages[0].content));
+  } finally { api.close(); }
+});
+
+// A stand-in for the other endpoints a service has its search on: answers every POST with `reply(path, body)`.
+function jsonApi(reply) {
+  const seen = [];
+  const srv = http.createServer((req, res) => { let b = ''; req.on('data', c => { b += c; }); req.on('end', () => { const body = JSON.parse(b || '{}'); seen.push({ path: req.url, headers: req.headers, body }); res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(reply(req.url, body))); }); });
+  return new Promise(r => srv.listen(0, '127.0.0.1', () => r({ seen, url: `http://127.0.0.1:${srv.address().port}`, close: () => { srv.closeAllConnections(); srv.close(); } })));
+}
+
+test('web search: the service\'s own, behind a WebSearch tool, where the service has one', async () => {
+  const { searchFor } = require('../src/server/providers/compat');
+  const { webSearch } = require('../src/server/agent/chat');
+  // Which service searches how, by host; none for a local server or an endpoint nobody knows.
+  assert.deepStrictEqual(searchFor('https://openrouter.ai/api/v1', 'x/y'), { model: 'x/y', kind: 'openrouter' });
+  assert.deepStrictEqual(searchFor('https://api.openai.com/v1', 'gpt-5.1'), { model: 'gpt-5-search-api', kind: 'openai' });
+  assert.deepStrictEqual([searchFor('https://api.groq.com/openai/v1', 'qwen/qwen3.8-27b').model, searchFor('https://api.groq.com/openai/v1', 'openai/gpt-oss-120b').model], ['openai/gpt-oss-20b', 'openai/gpt-oss-120b']);
+  assert.deepStrictEqual(searchFor('https://generativelanguage.googleapis.com/v1beta/openai', 'models/gemini-4-neon'), { model: 'gemini-4-neon', kind: 'google' });
+  assert.deepStrictEqual(['https://api.venice.ai/api/v1', 'https://api.deepseek.com', 'https://api.x.ai/v1', 'https://api.mistral.ai/v1'].map(u => searchFor(u, 'm').kind), ['venice', 'deepseek', 'xai', 'mistral']);
+  for (const none of ['http://localhost:11434/v1', 'http://localhost:1234/v1', 'https://llm.example.com/v1', 'http://api.openai.com/v1', 'https://api.openai.com.evil.test/v1', 'nonsense']) assert.strictEqual(searchFor(none, 'm'), null, none);
+
+  const work = tmp('search-work'), dir = tmp('search-sessions');
+  let extra = {};
+  const api = await scriptedApi(j => {
+    if (j.stream === false) return { content: 'Node 24 is current.', annotations: [{ type: 'url_citation', url_citation: { url: 'https://nodejs.org/en', title: 'Node.js' } }, { type: 'url_citation', url_citation: { url: 'javascript:alert(1)', title: 'bad' } }], usage: { prompt_tokens: 500, completion_tokens: 50 }, ...extra };
+    return lastRole(j) === 'user' ? { calls: [['WebSearch', { query: 'latest node', allowed_domains: ['nodejs.org', 'not a domain'] }]] } : { content: 'ok' };
+  });
+  const turn = turnWith(api, { dir, work }), mcp = questionMcp();
+  const search = { kind: 'openrouter', model: 'fake-1', pricing: { inputTokens: 2, outputTokens: 2 } };
+  try {
+    let r = await turn('what is new', { permissionMode: 'acceptEdits', search, pricing: { inputTokens: 1, outputTokens: 1 } });
+    assert.ok(toolNames(api.seen[0]).includes('WebSearch'));
+    // The answer with its sources is the tool's result (http links only).
+    assert.ok(!r.results[0].is_error, r.results[0].content); assert.strictEqual(r.results[0].content, 'Node 24 is current.\n\nSources:\n- Node.js: https://nodejs.org/en');
+    // The search is one request of its own to the same service: the plugin, no tools, the query.
+    const asked = api.seen.find(j => j.stream === false);
+    assert.deepStrictEqual(asked.plugins, [{ id: 'web', include_domains: ['nodejs.org'] }]); assert.strictEqual(asked.tools, undefined); assert.match(asked.messages[0].content, /latest node$/);
+    // What it cost is counted with the reply and the session, at the price of the model that searched.
+    const aux = sessions.readRecords(r.file).find(x => x.t === 'aux' && x.kind === 'search');
+    assert.ok(Math.abs(aux.cost - 550 * 2 / 1e6) < 1e-12); assert.ok(Math.abs(r.result.cost - (550 * 2 + 220) / 1e6) < 1e-12);
+    // It sends the query out: Read only asks first, and refuses with nobody to ask. Without a search service there is no such tool.
+    api.seen.length = 0;
+    r = await turn('what is new', { search });
+    assert.ok(r.results[0].is_error); assert.match(r.results[0].content, /needs the user's permission/); assert.ok(!api.seen.some(j => j.stream === false));
+    r = await turn('what is new', { ...mcp.spec, search });
+    assert.ok(!r.results[0].is_error); assert.deepStrictEqual(mcp.asked().map(a => a.tool_name), ['WebSearch']);
+    api.seen.length = 0;
+    r = await turn('what is new', { permissionMode: 'acceptEdits' });
+    assert.ok(!toolNames(api.seen[0]).includes('WebSearch')); assert.match(r.results[0].content, /no tool called WebSearch/);
+
+    // Each service's own request, and where its sources are read from.
+    const via = (kind, model = 'm') => webSearch({ kind, baseUrl: api.url, apiKey: 'k', model, query: 'q', blocked: ['x.test'] });
+    api.seen.length = 0; extra = { top: { venice_parameters: { web_search_citations: [{ title: 'V', url: 'https://v.test/a' }] } } };
+    let s = await via('venice');
+    assert.deepStrictEqual(api.seen[0].venice_parameters, { enable_web_search: 'on', enable_web_citations: true }); assert.ok(s.sources.some(x => x.url === 'https://v.test/a')); assert.match(api.seen[0].messages[0].content, /Use no results from: x\.test\./);
+    extra = {};
+    await via('deepseek', 'deepseek-flash'); assert.deepStrictEqual(api.seen.at(-1).tools, [{ type: 'deepseek_web_search' }]);
+    await via('groq', 'openai/gpt-oss-20b'); assert.deepStrictEqual([api.seen.at(-1).tools, api.seen.at(-1).tool_choice], [[{ type: 'browser_search' }], 'required']);
+    await via('openai', 'gpt-5-search-api'); assert.deepStrictEqual([api.seen.at(-1).model, api.seen.at(-1).tools, api.seen.at(-1).stream], ['gpt-5-search-api', undefined, false]);
+    await assert.rejects(via('nothing'));
+  } finally { api.close(); }
+  // The services that have search on another endpoint of their API (same key, same host).
+  const other = await jsonApi(p => (/\/responses$/.test(p) ? { model: 'grok', output: [{ type: 'web_search_call' }, { type: 'message', content: [{ type: 'output_text', text: 'X says hi', annotations: [{ type: 'url_citation', url: 'https://x.test/1', title: 'One' }] }] }], citations: ['https://x.test/2'], usage: { input_tokens: 30, output_tokens: 5, input_tokens_details: { cached_tokens: 10 } } }
+    : /\/conversations$/.test(p) ? { outputs: [{ type: 'tool.execution', name: 'web_search' }, { type: 'message.output', content: [{ type: 'text', text: 'Mistral says ' }, { type: 'tool_reference', tool: 'web_search', title: 'Ref', url: 'https://m.test/r' }, { type: 'text', text: 'hi' }] }], usage: { prompt_tokens: 20, completion_tokens: 4 } }
+      : { candidates: [{ content: { parts: [{ text: 'hidden', thought: true }, { text: 'Gemini says hi' }] }, groundingMetadata: { groundingChunks: [{ web: { uri: 'https://g.test/1', title: 'G' } }] } }], usageMetadata: { promptTokenCount: 12, candidatesTokenCount: 3, thoughtsTokenCount: 2 } }));
+  try {
+    const via = (kind, base, model = 'm') => webSearch({ kind, baseUrl: other.url + base, apiKey: 'sk-search', model, query: 'q' });
+    let s = await via('xai', '/v1');
+    assert.deepStrictEqual([other.seen[0].path, other.seen[0].body.tools, other.seen[0].headers.authorization], ['/v1/responses', [{ type: 'web_search' }], 'Bearer sk-search']);
+    assert.deepStrictEqual([s.text, s.sources.map(x => x.url), normalizeUsage(s.usage)], ['X says hi', ['https://x.test/1', 'https://x.test/2'], { input_tokens: 20, cache_read_input_tokens: 10, output_tokens: 5 }]);
+    s = await via('mistral', '/v1');
+    assert.deepStrictEqual([other.seen[1].path, other.seen[1].body.tools, typeof other.seen[1].body.inputs], ['/v1/conversations', [{ type: 'web_search' }], 'string']);
+    assert.deepStrictEqual([s.text, s.sources], ['Mistral says hi', [{ url: 'https://m.test/r', title: 'Ref' }]]);
+    s = await via('google', '/v1beta/openai', 'gemini-4-neon');
+    assert.deepStrictEqual([other.seen[2].path, other.seen[2].body.tools, other.seen[2].headers['x-goog-api-key'], other.seen[2].headers.authorization], ['/v1beta/models/gemini-4-neon:generateContent', [{ google_search: {} }], 'sk-search', undefined]);
+    assert.deepStrictEqual([s.text, s.sources, normalizeUsage(s.usage).output_tokens], ['Gemini says hi', [{ url: 'https://g.test/1', title: 'G' }], 5]);
+  } finally { other.close(); }
+});
+
+test('NotebookEdit: one cell replaced, inserted or deleted, under the limits of Edit', async () => {
+  const cwd = tmp('nb'), outside = tmp('nb-out'), file = path.join(cwd, 'a.ipynb');
+  const nb = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+  const write = (f, cells, minor = 5) => fs.writeFileSync(f, JSON.stringify({ cells, metadata: { kernelspec: { name: 'python3' } }, nbformat: 4, nbformat_minor: minor }, null, 1) + '\n');
+  write(file, [{ cell_type: 'markdown', id: 'intro', metadata: {}, source: ['# Title\n', 'text'] }, { cell_type: 'code', execution_count: 3, id: 'c1', metadata: { tags: ['keep'] }, outputs: [{ output_type: 'stream', name: 'stdout', text: ['1\n'] }], source: ['print(1)'] }]);
+  const edit = createTools({ cwd, mode: 'acceptEdits' });
+  let r = await edit.run('NotebookEdit', { notebook_path: 'a.ipynb', cell_id: 'c1', new_source: 'x = 2\nprint(x)\n' });
+  assert.ok(!r.isError, r.text);
+  // The source as the notebook keeps it (lines), stale outputs gone, the rest of the cell and the file as they were.
+  assert.deepStrictEqual(nb().cells[1], { cell_type: 'code', execution_count: null, id: 'c1', metadata: { tags: ['keep'] }, outputs: [], source: ['x = 2\n', 'print(x)\n'] });
+  assert.deepStrictEqual([nb().metadata, nb().nbformat_minor, fs.readFileSync(file, 'utf8').startsWith('{\n "cells"'), fs.readFileSync(file, 'utf8').endsWith('}\n')], [{ kernelspec: { name: 'python3' } }, 5, true, true]);
+  r = await edit.run('NotebookEdit', { notebook_path: file, cell_id: 'intro', new_source: 'After the title', cell_type: 'markdown', edit_mode: 'insert' });
+  assert.ok(!r.isError, r.text);
+  assert.deepStrictEqual(nb().cells.map(c => c.cell_type), ['markdown', 'markdown', 'code']); assert.match(nb().cells[1].id, /^[0-9a-f]{8}$/); assert.deepStrictEqual(nb().cells[1].source, ['After the title']);
+  r = await edit.run('NotebookEdit', { notebook_path: file, new_source: 'import os', cell_type: 'code', edit_mode: 'insert' }); // no cell named: at the top
+  assert.deepStrictEqual([nb().cells[0].source, nb().cells[0].outputs, nb().cells.length], [['import os'], [], 4]);
+  r = await edit.run('NotebookEdit', { notebook_path: file, cell_id: 'intro', new_source: 'print("now code")', cell_type: 'code' }); // a cell can change its type
+  assert.deepStrictEqual([nb().cells[1].cell_type, nb().cells[1].id, nb().cells[1].outputs], ['code', 'intro', []]);
+  r = await edit.run('NotebookEdit', { notebook_path: file, cell_id: 'c1', new_source: '', edit_mode: 'delete' });
+  assert.ok(!r.isError); assert.ok(!nb().cells.some(c => c.id === 'c1')); assert.strictEqual(nb().cells.length, 3);
+  // A notebook without cell ids: cells by position.
+  const old = path.join(cwd, 'old.ipynb');
+  write(old, [{ cell_type: 'code', execution_count: null, metadata: {}, outputs: [], source: 'a = 1' }, { cell_type: 'code', execution_count: null, metadata: {}, outputs: [], source: 'b = 2' }], 4);
+  r = await edit.run('NotebookEdit', { notebook_path: old, cell_id: 'cell-1', new_source: 'b = 3\nc = 4' });
+  const o = JSON.parse(fs.readFileSync(old, 'utf8'));
+  assert.deepStrictEqual([o.cells[0].source, o.cells[1].source, o.cells[1].id], ['a = 1', 'b = 3\nc = 4', undefined]); // a notebook that keeps sources as strings keeps doing so
+  // What is refused, and nothing written then.
+  const before = fs.readFileSync(file, 'utf8');
+  for (const [args, re] of [[{ cell_id: 'nope', new_source: 'x' }, /no cell nope/], [{ new_source: 'x' }, /cell_id is required/], [{ cell_id: 'intro', new_source: 'x', edit_mode: 'insert' }, /cell_type is required/], [{ cell_id: 'intro', new_source: 'x', edit_mode: 'shuffle' }, /edit_mode/], [{ cell_id: 'intro' }, /new_source is required/], [{ cell_id: 'intro', new_source: 'x', cell_type: 'raw' }, /cell_type must be/]]) {
+    r = await edit.run('NotebookEdit', { notebook_path: file, ...args }); assert.ok(r.isError); assert.match(r.text, re);
+  }
+  fs.writeFileSync(path.join(cwd, 'bad.ipynb'), 'not json'); fs.writeFileSync(path.join(cwd, 'a.txt'), '{}');
+  assert.match((await edit.run('NotebookEdit', { notebook_path: 'bad.ipynb', cell_id: 'x', new_source: 'x' })).text, /not a notebook/);
+  assert.match((await edit.run('NotebookEdit', { notebook_path: 'a.txt', cell_id: 'x', new_source: 'x' })).text, /must be a \.ipynb file/);
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), before);
+  // The limits of Edit: Read only changes nothing (and can be asked about), Edit files stays in the folder, Prompter's data stays closed.
+  r = await createTools({ cwd, mode: 'plan' }).run('NotebookEdit', { notebook_path: file, cell_id: 'intro', new_source: 'x' });
+  assert.ok(r.isError && r.askable); assert.match(r.text, /Read only/);
+  write(path.join(outside, 'o.ipynb'), [{ cell_type: 'code', id: 'a', metadata: {}, outputs: [], execution_count: null, source: [] }]);
+  r = await edit.run('NotebookEdit', { notebook_path: path.join(outside, 'o.ipynb'), cell_id: 'a', new_source: 'x' });
+  assert.ok(r.isError && r.askable); assert.match(r.text, /outside the session folder/);
+  r = await createTools({ cwd, mode: 'bypassPermissions', deny: [outside] }).run('NotebookEdit', { notebook_path: path.join(outside, 'o.ipynb'), cell_id: 'a', new_source: 'x' });
+  assert.ok(r.isError && !r.askable); assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(outside, 'o.ipynb'), 'utf8')).cells[0].source, []);
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), before);
+});
+
+test('"Always allow in this folder" rules can be listed and taken back', async () => {
+  const { createRouter } = require('../src/server/routes');
+  const { createStore } = require('../src/server/store');
+  const { addFolderRule, folderRules } = require('../src/server/agent/turn');
+  const dataDir = tmp('rules-data'), work = tmp('rules-work'), other = tmp('rules-other'), file = path.join(dataDir, 'agent-permissions.json');
+  const store = createStore(dataDir), providers = createProviders({ dataDir, store });
+  const route = createRouter({ providers, store, runs: {}, terms: {}, activeBySession: new Map(), dataDir, platformHooks: {}, app: { name: 'Prompter', version: 'test' } });
+  const call = async (method, url, body) => { const req = { method, headers: {}, on(ev, fn) { if (ev === 'data' && body) fn(JSON.stringify(body)); if (ev === 'end') fn(); return this; } }; const res = { status: 0, body: '', writeHead(c) { this.status = c; }, end(s) { this.body = s || ''; } }; await route(req, res, new URL(url, 'http://localhost')); return { status: res.status, json: res.body ? JSON.parse(res.body) : null }; };
+  await call('POST', '/api/providers/ollama', { enabled: true });
+  for (const [dir, rule] of [[work, { toolName: 'Bash', ruleContent: 'git status:*' }], [work, { toolName: 'WebSearch' }], [other, { toolName: 'Bash', ruleContent: 'ls:*' }]]) addFolderRule(file, fs.realpathSync(dir), rule);
+  const q = `/api/rules?provider=ollama&cwd=${encodeURIComponent(work)}`;
+  // The window learns from the provider's data that there is such a list.
+  const app = (await call('GET', '/api/app')).json;
+  assert.strictEqual(app.providers.find(p => p.id === 'ollama').folderRules, true); assert.strictEqual(app.providers.find(p => p.kind === 'cli').folderRules, false);
+  assert.deepStrictEqual((await call('GET', q)).json, { rules: [{ toolName: 'Bash', ruleContent: 'git status:*' }, { toolName: 'WebSearch' }] });
+  // Taking one back removes exactly that rule of that folder.
+  let r = await call('POST', '/api/rules?provider=ollama', { cwd: work, rule: { toolName: 'Bash', ruleContent: 'git status:*' } });
+  assert.deepStrictEqual(r.json, { removed: true, rules: [{ toolName: 'WebSearch' }] });
+  assert.deepStrictEqual(folderRules(file, fs.realpathSync(other)), [{ toolName: 'Bash', ruleContent: 'ls:*' }]);
+  r = await call('POST', '/api/rules?provider=ollama', { cwd: work, rule: { toolName: 'Bash', ruleContent: 'git status:*' } });
+  assert.strictEqual(r.json.removed, false); // not there any more
+  r = await call('POST', '/api/rules?provider=ollama', { cwd: work, rule: { toolName: 'WebSearch' } });
+  assert.deepStrictEqual([r.json.removed, r.json.rules, Object.keys(JSON.parse(fs.readFileSync(file, 'utf8')).folders)], [true, [], [fs.realpathSync(other)]]);
+  if (process.platform !== 'win32') assert.strictEqual(fs.statSync(file).mode & 0o777, 0o600);
+  // Bad requests change nothing; a folder that is not there has no rules; a provider without such rules says so.
+  assert.strictEqual((await call('POST', '/api/rules?provider=ollama', { cwd: other })).status, 400);
+  assert.deepStrictEqual((await call('GET', '/api/rules?provider=ollama&cwd=/no/such/folder')).json, { rules: [] });
+  assert.deepStrictEqual((await call('GET', '/api/rules?provider=ollama&cwd=relative')).json, { rules: [] });
+  assert.strictEqual((await call('GET', `/api/rules?provider=${app.providers.find(p => p.kind === 'cli').id}&cwd=${encodeURIComponent(work)}`)).status, 501);
 });

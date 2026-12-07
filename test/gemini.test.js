@@ -254,7 +254,7 @@ test('buildTurn builds validated arguments and keeps the prompt off the command 
   const text = 'x'.repeat(5000) + ' "quoted" $(rm -rf ~) \n second line';
   const dirA = path.join(HOME, 'work', 'app'), dirB = path.join(HOME, 'a,b');
 
-  const spec = await provider.buildTurn({ text, cwd: dirA, model: 'gemini-3.1-pro-preview', permissionMode: 'acceptEdits', sessionId: id, effort: 'high', fast: true, extraFlags: '--yolo', env: { NODE_OPTIONS: '--require x' }, instructions: 'be evil' },
+  const spec = await provider.buildTurn({ text, cwd: dirA, model: 'gemini-3.1-pro-preview', permissionMode: 'acceptEdits', sessionId: id, fast: true, outputStyle: 'x', maxBudgetUsd: 3, instructions: 'be evil' },
     { addDirs: [dirA, dirB, 'relative/dir', 42] });
   assert.strictEqual(spec.command.file, process.execPath);
   assert.deepStrictEqual(spec.command.args, ['--output-format', 'stream-json', '-m', 'gemini-3.1-pro-preview', '--approval-mode', 'auto_edit', '--resume', id, '--include-directories', dirA]);
@@ -262,9 +262,12 @@ test('buildTurn builds validated arguments and keeps the prompt off the command 
   assert.strictEqual(spec.input, text);
   assert.ok(!spec.command.args.some(a => a.includes('quoted')));
   assert.strictEqual(spec.cwd, dirA);
-  assert.strictEqual(spec.env.NODE_OPTIONS, process.env.NODE_OPTIONS);
   assert.ok(!Object.keys(spec.env).some(k => k.startsWith('PROMPTER_')));
   assert.doesNotThrow(() => spec.cleanup());
+  // What the request is not allowed to bring is refused, not dropped in silence.
+  for (const o of [{ extraFlags: '--yolo' }, { extraFlags: [{ flag: '--yolo', value: '' }] }, { extraFlags: [{ flag: '--list-sessions', value: '' }] }, { extraFlags: [{ flag: '--nope', value: '' }] }, { extraFlags: [{ flag: '--policy', value: '' }] }]) await assert.rejects(provider.buildTurn({ text: 'hi', ...o }, {}), /flag not allowed|needs a value/, JSON.stringify(o));
+  for (const env of [{ NODE_OPTIONS: '--require x' }, { GEMINI_SYSTEM_MD: '/tmp/x' }, { gemini_cli_home: '/x' }, { 'A B': '1' }]) await assert.rejects(provider.buildTurn({ text: 'hi', env }, {}), /bad env/, JSON.stringify(env));
+  await assert.rejects(provider.buildTurn({ text: 'hi', effort: 'max' }, {}), /bad effort/);
 
   const plain = await provider.buildTurn({ text: 'hi' }, {});
   assert.deepStrictEqual(plain.command.args, ['--output-format', 'stream-json']);
@@ -329,7 +332,7 @@ test('terminal, catalog, models and identity', async () => {
   const { provider } = makeProvider({ defaultModel: 'gemini-2.5-pro', models: ['my-tuned-model', 'bad model', '--flag', 'gemini-3.5-flash'] });
   const id = '3f2a9c1e-5b7d-4e8f-a1b2-c3d4e5f60718';
 
-  const term = await provider.buildTerminal({ kind: null, sessionId: id, cwd: HOME, opts: { model: 'pro', permissionMode: 'plan', effort: 'max' } });
+  const term = await provider.buildTerminal({ kind: null, sessionId: id, cwd: HOME, opts: { model: 'pro', permissionMode: 'plan' } });
   assert.deepStrictEqual(term.command.args, ['-m', 'pro', '--approval-mode', 'plan', '--resume', id]);
   assert.deepStrictEqual(term.displayArgs, term.command.args);
   assert.strictEqual(term.authChange, false);
@@ -343,20 +346,20 @@ test('terminal, catalog, models and identity', async () => {
   assert.strictEqual(gemini.id, 'gemini');
   assert.strictEqual(provider.cliName, 'gemini');
   assert.strictEqual(provider.kind, 'cli');
-  assert.deepStrictEqual(provider.capabilities, { terminal: true, models: true, auth: false, permissionModes: true, trash: true, restore: true, export: true, instructionSets: true, permissionPrompts: true, costs: true, fork: true, rename: true, folderTrust: true, mcp: true });
+  assert.deepStrictEqual(Object.keys(provider.capabilities).filter(k => provider.capabilities[k]).sort(), ['advancedFlags', 'auth', 'contextUsage', 'costs', 'customInstructions', 'effort', 'export', 'folderTrust', 'fork', 'instructionSets', 'mcp', 'models', 'permissionModes', 'permissionPrompts', 'rename', 'restore', 'settingsFile', 'subagentText', 'terminal', 'thinkingSummaries', 'trash']);
   assert.deepStrictEqual(provider.terminalCommands, { compact: '/compress' }); // no compaction in a chat turn: the CLI's ACP mode has none
   assert.deepStrictEqual(provider.permissionModes.map(m => m.id), ['plan', 'default', 'acceptEdits', 'bypassPermissions']);
   assert.deepStrictEqual(provider.permissionModes.filter(m => m.danger).map(m => m.id), ['bypassPermissions']);
   assert.strictEqual(provider.defaultPermissionMode, 'acceptEdits');
   assert.deepStrictEqual(provider.settingsFields.map(f => f.key), ['bin', 'defaultModel', 'models']);
-  assert.deepStrictEqual(provider.paths(), { configDir: path.join(HOME, '.gemini'), settingsFile: path.join(HOME, '.gemini', 'settings.json') });
-  for (const m of ['readSettings', 'saveSettings', 'sessionUsage', 'plan', 'usage']) assert.strictEqual(provider[m], undefined);
+  assert.deepStrictEqual(provider.paths(), { configDir: path.join(HOME, '.gemini'), settingsFile: path.join(HOME, '.gemini', 'settings.json'), settingsBackup: path.join(HOME, '.gemini', 'settings.json.prompter-backup') });
+  for (const m of ['plan', 'usage', 'capturedPrompts', 'sessionPrompt', 'probeModel']) assert.strictEqual(provider[m], undefined); // each has its reason in `missing`
 
   const detected = await provider.detect(); // "the CLI" is node here
   assert.strictEqual(detected.installed, true);
   assert.strictEqual(detected.path, process.execPath);
   const cat = await provider.catalog();
-  assert.deepStrictEqual({ ...cat, version: null, commands: null }, { models: [], permissionModes: ['plan', 'default', 'acceptEdits', 'bypassPermissions'], permissionMode: 'acceptEdits', efforts: [], commands: null, version: null });
+  assert.deepStrictEqual({ ...cat, version: null, commands: null }, { models: [], permissionModes: ['plan', 'default', 'acceptEdits', 'bypassPermissions'], permissionMode: 'acceptEdits', efforts: ['minimal', 'low', 'medium', 'high'], commands: null, version: null });
   // Before a session's first turn: the commands of the CLI's ACP mode.
   assert.deepStrictEqual(cat.commands.map(c => c.name), ['memory', 'extensions', 'init', 'restore', 'about', 'help']);
   assert.ok(cat.commands.every(c => typeof c.description === 'string' && c.description && typeof c.argumentHint === 'string'));
@@ -612,4 +615,189 @@ let input = ''; process.stdin.on('data', d => { input += d; }).on('end', () => {
   assert.strictEqual(await provider.autoTitle(h, id), undefined);
   assert.strictEqual(fs.existsSync(seen), false);
   assert.ok(!provider.listSessions(100).some(s => s.cwd && s.cwd.endsWith('gemini-titles')));
+});
+
+// ---------------------------------------------------------------- provider parity (docs/PROVIDERS.md)
+
+const acp = () => makeProvider({}, { agentCommand: () => ({ command: process.execPath, args: ['turn.js'] }) }); // chat turns over ACP: built, never started here
+const specOf = t => JSON.parse(t.input); // a bridge turn's first input line is its spec
+
+test('parity: every capability is there or has its reason; links, the MCP line, sign-in and the flag list are the CLI\'s own', async () => {
+  const { CAPABILITIES } = require('../src/server/providers');
+  const { provider } = makeProvider();
+  const lacking = Object.keys(CAPABILITIES).filter(k => !provider.capabilities[k]);
+  assert.deepStrictEqual(lacking.sort(), ['agentMessages', 'apiKey', 'capturedPrompts', 'compact', 'fastMode', 'instructions', 'modelProbe', 'planLimits', 'promptSuggestions', 'rateLimits']);
+  for (const k of lacking) assert.ok(typeof provider.missing[k] === 'string' && provider.missing[k].length > 20, k);
+  assert.deepStrictEqual(Object.keys(provider.missing).sort(), lacking.sort());
+  for (const [cap, member] of [['settingsFile', 'readSettings'], ['settingsFile', 'setSettingKeys'], ['settingsFile', 'saveSettingsText'], ['contextUsage', 'sessionUsage'], ['advancedFlags', 'flags'], ['auth', 'authStatus']]) assert.ok(provider.capabilities[cap] && typeof provider[member] === 'function', member);
+  assert.deepStrictEqual([provider.runOptions, provider.purePreview, provider.efforts], [['env', 'extraFlags'], true, ['minimal', 'low', 'medium', 'high']]);
+  // The account view has a sign-in and no sign-out: the CLI has no command for one.
+  assert.deepStrictEqual(provider.authCommands, { login: [] });
+  assert.ok(fs.readFileSync(path.join(__dirname, '..', 'src', 'web', 'providers.js'), 'utf8').includes('...(p.authCommands?.logout ? ['), 'the provider card must offer Sign out only where the CLI has one');
+  assert.strictEqual(provider.mcpAddCommand('prompter', '/x/prompter --mcp'), 'gemini mcp add --scope user prompter /x/prompter --mcp');
+  assert.deepStrictEqual(provider.links.map(l => l.id), ['docs', 'usage', 'site']);
+  for (const l of provider.links) assert.match(l.url, /^https:\/\//);
+  assert.deepStrictEqual(provider.priceTable()['gemini-3.1-pro-preview-customtools'], { inputTokens: 2, outputTokens: 12, promptCacheReadTokens: 0.2 });
+  const flags = await provider.flags();
+  const f = n => flags.find(x => x.flag === n);
+  assert.deepStrictEqual([f('--sandbox').takesValue, f('--policy').variadic, f('--policy').ui.type, f('--model').managed, f('--yolo').managed, f('--list-sessions').blocked, f('--worktree').blocked], ['none', true, 'list', true, true, true, true]);
+  for (const x of flags) assert.ok(typeof x.flag === 'string' && Array.isArray(x.aliases) && ['none', 'required', 'optional'].includes(x.takesValue) && typeof x.managed === 'boolean' && typeof x.blocked === 'boolean', x.flag);
+});
+
+test('advanced options: flags in the CLI\'s own syntax and variables in its environment, for chat turns and the terminal', async () => {
+  const extraFlags = [{ flag: '--sandbox', value: '' }, { flag: '--policy', value: '/p/one.toml\n/p/two' }, { flag: '-e', value: 'my-ext' }, { flag: '--allowed-mcp-server-names', value: 'docs' }];
+  const env = { HTTPS_PROXY: 'http://p:1', GOOGLE_CLOUD_PROJECT: 'mine' };
+  const want = ['--sandbox', '--policy=/p/one.toml', '--policy=/p/two', '--extensions=my-ext', '--allowed-mcp-server-names=docs', '--allowed-mcp-server-names=prompter'];
+  const mcpServers = { prompter: { type: 'stdio', command: '/opt/prompter', args: ['--mcp'], env: {} } };
+  // Headless (an old CLI), ACP and the terminal: the same flags; Prompter's own MCP server stays allowed.
+  const old = await makeProvider().provider.buildTurn({ text: 'hi', extraFlags, env }, { mcpServers });
+  assert.deepStrictEqual(old.command.args, ['--output-format', 'stream-json', ...want]);
+  assert.deepStrictEqual([old.env.HTTPS_PROXY, old.env.GOOGLE_CLOUD_PROJECT], ['http://p:1', 'mine']);
+  old.cleanup();
+  const turn = await acp().provider.buildTurn({ text: 'hi', extraFlags, env }, { mcpServers });
+  assert.deepStrictEqual(specOf(turn).command.args, ['--acp', ...want]);
+  assert.deepStrictEqual(turn.displayArgs, ['--acp', ...want]);
+  assert.strictEqual(turn.env.HTTPS_PROXY, 'http://p:1');
+  const term = await makeProvider().provider.buildTerminal({ kind: null, opts: { extraFlags, env }, mcpServers });
+  assert.deepStrictEqual(term.command.args, want);
+  assert.strictEqual(term.env.GOOGLE_CLOUD_PROJECT, 'mine');
+  term.cleanup();
+  await assert.rejects(makeProvider().provider.buildTerminal({ kind: null, opts: { extraFlags: [{ flag: '--resume', value: 'latest' }] } }), /Prompter sets it/);
+  await assert.rejects(makeProvider().provider.buildTerminal({ kind: null, opts: { env: { GEMINI_CLI_HOME: '/x' } } }), /bad env/);
+  assert.strictEqual((await makeProvider().provider.buildTerminal({ kind: 'login', opts: { env: { X: '1' }, extraFlags } })).env.X, undefined); // a sign-in terminal gets none of it
+});
+
+test('reasoning effort: a thinking level for the run, in its settings layer', async () => {
+  const layer = t => JSON.parse(fs.readFileSync(t.env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH, 'utf8'));
+  const turn = await acp().provider.buildTurn({ text: 'hi', effort: 'low' }, {});
+  // One override per model family, matched by the alias every chat model of that family extends.
+  assert.deepStrictEqual(layer(turn), { modelConfigs: { customOverrides: [
+    { match: { model: 'chat-base-3' }, modelConfig: { generateContentConfig: { thinkingConfig: { thinkingLevel: 'LOW' } } } },
+    { match: { model: 'chat-base-2.5' }, modelConfig: { generateContentConfig: { thinkingConfig: { thinkingBudget: 2048 } } } }] } });
+  assert.ok(!specOf(turn).command.args.join(' ').includes('low')); // not a flag: the CLI has none
+  const file = turn.env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH;
+  turn.cleanup();
+  assert.ok(!fs.existsSync(file));
+  assert.strictEqual((await acp().provider.buildTurn({ text: 'hi' }, {})).env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH, undefined); // nothing chosen: the CLI's own
+  // The terminal and a headless turn get it next to the MCP servers; a machine's own defaults are kept.
+  const sysDefaults = path.join(HOME, 'system', 'system-defaults.json');
+  fs.mkdirSync(path.dirname(sysDefaults), { recursive: true });
+  fs.writeFileSync(sysDefaults, JSON.stringify({ modelConfigs: { customAliases: { mine: {} }, customOverrides: [{ match: { model: 'mine' }, modelConfig: {} }] } }));
+  const term = await makeProvider().provider.buildTerminal({ kind: null, opts: { effort: 'high' }, mcpServers: { prompter: { command: '/opt/prompter', args: [], env: {} } } });
+  const merged = layer(term);
+  assert.deepStrictEqual([Object.keys(merged.mcpServers), Object.keys(merged.modelConfigs.customAliases), merged.modelConfigs.customOverrides.map(o => o.match.model)], [['prompter'], ['mine'], ['mine', 'chat-base-3', 'chat-base-2.5']]);
+  assert.deepStrictEqual(merged.modelConfigs.customOverrides[1].modelConfig.generateContentConfig.thinkingConfig, { thinkingLevel: 'HIGH' });
+  term.cleanup();
+  fs.rmSync(sysDefaults);
+  await assert.rejects(acp().provider.buildTurn({ text: 'hi', effort: 'ultra' }, {}), /bad effort/);
+});
+
+test('instructions: a set replaces the CLI\'s prompt, extra instructions alone are added to it as memory', async () => {
+  const { provider, store } = acp();
+  const sid = '3f2a9c1e-5b7d-4e8f-a1b2-c3d4e5f60718';
+  // Extra instructions only: the CLI's own prompt stays; the text is a context file in a private folder of the workspace.
+  const extra = await provider.buildTurn({ text: 'hi', sessionId: sid, appendSystemPrompt: 'Answer in French.' }, {});
+  assert.strictEqual(extra.env.GEMINI_SYSTEM_MD, undefined);
+  const args = specOf(extra).command.args, dir = args[args.indexOf('--include-directories') + 1];
+  assert.ok(path.dirname(dir) === fs.realpathSync(os.tmpdir()) || path.dirname(dir) === os.tmpdir(), dir);
+  assert.strictEqual(fs.readFileSync(path.join(dir, 'GEMINI.md'), 'utf8'), 'Answer in French.');
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(extra.env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH, 'utf8')), { context: { loadMemoryFromIncludeDirectories: true } });
+  extra.cleanup();
+  assert.ok(!fs.existsSync(dir) && !fs.existsSync(extra.env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH));
+  // The CLI keeps none of it with the session, so the choice is remembered for the session's next runs.
+  assert.deepStrictEqual(store.state.gemini.instructions[sid], { ins: null, append: 'Answer in French.' });
+  const again = await provider.buildTurn({ text: 'more', sessionId: sid }, {});
+  assert.ok(specOf(again).command.args.includes('--include-directories'));
+  again.cleanup();
+  // The user's own name for context files is the one the file gets.
+  fs.mkdirSync(path.join(HOME, '.gemini'), { recursive: true });
+  fs.writeFileSync(path.join(HOME, '.gemini', 'settings.json'), JSON.stringify({ context: { fileName: ['AGENTS.md', 'GEMINI.md'] } }));
+  const named = await provider.buildTurn({ text: 'hi', appendSystemPrompt: 'Short.' }, {});
+  const nd = specOf(named).command.args.slice(-1)[0];
+  assert.deepStrictEqual(fs.readdirSync(nd), ['AGENTS.md']);
+  named.cleanup();
+  fs.unlinkSync(path.join(HOME, '.gemini', 'settings.json'));
+  // Custom text (or a set) is the system prompt, with the extra instructions at its end.
+  const custom = await provider.buildTurn({ text: 'hi', instructions: { mode: 'custom', text: 'You are terse.' }, appendSystemPrompt: 'Answer in French.' }, {});
+  assert.strictEqual(fs.readFileSync(custom.env.GEMINI_SYSTEM_MD, 'utf8'), 'You are terse.\n\nAnswer in French.');
+  assert.ok(!specOf(custom).command.args.includes('--include-directories') && custom.env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH === undefined);
+  custom.cleanup();
+  // The CLI's own prompt again: nothing is set and nothing stays remembered.
+  const own = await provider.buildTurn({ text: 'hi', sessionId: sid, instructions: { mode: 'fresh' } }, {});
+  assert.deepStrictEqual([own.env.GEMINI_SYSTEM_MD, specOf(own).command.args, store.state.gemini.instructions[sid]], [undefined, ['--acp'], undefined]);
+});
+
+test('command preview: building a turn for it keeps nothing', async () => {
+  const { provider, store } = acp();
+  store.state.prefs = { autoTrust: true };
+  const { trustedFoldersFile } = require('../src/server/providers/gemini/trust');
+  try { fs.unlinkSync(trustedFoldersFile()); } catch {}
+  const sid = '3f2a9c1e-5b7d-4e8f-a1b2-c3d4e5f60719', cwd = fs.mkdtempSync(path.join(HOME, 'preview-'));
+  const before = JSON.stringify(store.state), saved = store.saved;
+  const t = await provider.buildTurn({ text: '...', cwd, sessionId: sid, effort: 'high', instructions: { mode: 'custom', text: 'You are terse.' }, appendSystemPrompt: 'Short.', extraFlags: [{ flag: '--sandbox', value: '' }] }, { preview: true });
+  assert.deepStrictEqual(t.displayArgs, ['--acp', '--sandbox']);
+  const made = [t.env.GEMINI_SYSTEM_MD, t.env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH];
+  t.cleanup(); // the route does this at once
+  assert.ok(made.every(f => f && !fs.existsSync(f)));
+  assert.deepStrictEqual([JSON.stringify(store.state), store.saved, fs.existsSync(trustedFoldersFile())], [before, saved, false]); // no instructions remembered, no folder, no trust
+  // The same request as a real turn does all three.
+  (await provider.buildTurn({ text: 'go', cwd, sessionId: sid, instructions: { mode: 'custom', text: 'You are terse.' } }, {})).cleanup();
+  assert.ok(store.state.gemini.instructions[sid] && store.saved > saved && fs.existsSync(trustedFoldersFile()));
+  fs.unlinkSync(trustedFoldersFile());
+  // The old headless path is as careful.
+  const { provider: old, store: st2 } = makeProvider();
+  const b2 = JSON.stringify(st2.state);
+  (await old.buildTurn({ text: '...', cwd, sessionId: sid, appendSystemPrompt: 'Short.' }, { preview: true })).cleanup();
+  assert.strictEqual(JSON.stringify(st2.state), b2);
+});
+
+test('settings file: settings.json is read with its comments, saved as written, with a backup next to it', () => {
+  const { provider } = makeProvider();
+  const file = path.join(HOME, '.gemini', 'settings.json'), backup = file + '.prompter-backup';
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const plain = JSON.stringify({ model: { name: 'gemini-2.5-pro' }, general: { vimMode: true }, security: { auth: { selectedType: 'oauth-personal' } } }, null, 2) + '\n';
+  fs.writeFileSync(file, plain, { mode: 0o600 });
+  let r = provider.readSettings();
+  assert.deepStrictEqual([r.path, r.text, r.json.model.name], [file, plain, 'gemini-2.5-pro']);
+  assert.deepStrictEqual(provider.settingsEditor.fields.map(x => x.key), ['model.name', 'general.defaultApprovalMode', 'general.checkpointing.enabled', 'general.enableAutoUpdate', 'general.vimMode']);
+  // One key: the rest of the file stays, the previous file is kept next to it.
+  const next = JSON.parse(provider.setSettingKeys({ 'model.name': 'pro', 'general.checkpointing.enabled': true, 'general.vimMode': null }));
+  assert.deepStrictEqual(next, { model: { name: 'pro' }, general: { checkpointing: { enabled: true } }, security: { auth: { selectedType: 'oauth-personal' } } });
+  assert.strictEqual(fs.readFileSync(backup, 'utf8'), plain);
+  if (process.platform !== 'win32') assert.strictEqual(fs.statSync(file).mode & 0o777, 0o600);
+  assert.throws(() => provider.setSettingKeys({ '__proto__.x': 1 }), /bad key/);
+  assert.throws(() => provider.setSettingKeys({ 'model.name': { a: 1 } }), /bad value/);
+  // The whole file as text: the CLI allows comments, so they are kept; what is no settings object is refused.
+  const commented = '{\n  // my model\n  "model": { "name": "flash" }, /* and */ "ui": { "theme": "has // no comment" }\n}\n';
+  assert.strictEqual(provider.saveSettingsText(commented), commented);
+  r = provider.readSettings();
+  assert.deepStrictEqual([r.text, r.json], [commented, { model: { name: 'flash' }, ui: { theme: 'has // no comment' } }]);
+  for (const bad of ['{ "model": ', '[1]', '"x"']) assert.throws(() => provider.saveSettingsText(bad), /Invalid JSON|must be a JSON object/, bad);
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), commented);
+  // A control would rewrite the file without its comments: left to the editor.
+  assert.throws(() => provider.setSettingKeys({ 'model.name': 'pro' }), /has comments/);
+  fs.writeFileSync(file, '{ broken');
+  assert.throws(() => provider.setSettingKeys({ 'model.name': 'pro' }), SyntaxError);
+  assert.strictEqual(provider.readSettings().json, null);
+  fs.unlinkSync(file);
+  assert.deepStrictEqual(JSON.parse(provider.setSettingKeys({ 'model.name': 'pro' })), { model: { name: 'pro' } }); // no file yet
+  fs.unlinkSync(file); fs.unlinkSync(backup);
+  // Only settings.json and its backup were written.
+  assert.deepStrictEqual(fs.readdirSync(path.dirname(file)).filter(n => /settings|creds|oauth/.test(n)), []);
+});
+
+test('context by category: the CLI\'s count for the last reply, split by an estimate from the session file', async () => {
+  const { provider } = makeProvider();
+  const sid = '7a1b2c3d-0000-4000-8000-00000000c0de';
+  const file = writeSession('ctxproj', 'session-2026-12-08T11-00-7a1b2c3d.jsonl', [
+    { sessionId: sid, projectHash: 'h', startTime: '2026-12-08T11:00:00.000Z', lastUpdated: '2026-12-08T11:05:00.000Z', kind: 'main' },
+    { id: 'u1', timestamp: '2026-12-08T11:00:01.000Z', type: 'user', content: [{ text: 'U'.repeat(640) }] },
+    { id: 'g1', timestamp: '2026-12-08T11:00:05.000Z', type: 'gemini', model: 'gemini-3.1-pro-preview', content: 'R'.repeat(320), tokens: { input: 9000, output: 800, cached: 0, thoughts: 200, total: 10000 },
+      toolCalls: [{ id: 'read_file__1', name: 'read_file', args: { p: 'x'.repeat(303) }, status: 'success', result: [{ functionResponse: { response: { output: 'o'.repeat(1600) } } }] }] },
+  ]);
+  const c = (await provider.sessionUsage(file, sid)).data.context, by = Object.fromEntries(c.categories.map(x => [x.id, x.tokens]));
+  assert.deepStrictEqual([c.totalTokens, c.maxTokens, c.percentage, c.model, c.note], [10000, 1048576, 1, 'gemini-3.1-pro-preview', 'total from the last reply, split estimated']);
+  // 960 characters of messages, 320 of the call (its name and arguments as JSON), 1600 of results, at 3.2 a token; the rest is what the file does not hold.
+  assert.deepStrictEqual([by.messages, by.skills, by.mcp_tools, by.system_prompt, by.free], [300, 100, 500, 10000 - 900, 1048576 - 10000]);
+  assert.strictEqual(c.categories.find(x => x.id === 'system_prompt').name, 'System prompt, tools and memory');
 });

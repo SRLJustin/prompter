@@ -517,4 +517,39 @@ function fileOf(id) {
 
 const usageByModel = messages => costs.sessionCost(messages).byModel;
 
-module.exports = { createSessions, parseSession, toMessages, partsText, usageByModel, sessionCostOf, chatsIn, findToolCall, fileOf, subagentRecords, contextWindowOf, ID_RE };
+// ---- context by category (GET /api/session/<id>/usage), in the shape the other providers give:
+// { totalTokens, maxTokens, percentage, categories: [{ id, name, tokens, kind? }], note }.
+// The total is the CLI's own count for the last model call (a reply's `tokens`: prompt, output
+// and thoughts). How it divides is an estimate from the sizes of what the session file holds
+// (characters / 3.2); the file has neither the system prompt nor the tool definitions nor the
+// memory files, so those are the rest of the total, named as such. When the CLI has compressed
+// the conversation the file still holds all of it: the estimate is then scaled down to the count.
+const CHARS_PER_TOKEN = 3.2, IMAGE_TOKENS = 1000;
+function contextUsage(file) {
+  const { messages } = readSession(file);
+  const c = { messages: 0, calls: 0, results: 0 };
+  let images = 0, measured = 0, model = null;
+  for (const r of messages) {
+    if (r.type === 'user') { c.messages += partsText(r.content).length; images += partsImages(r.content).length; continue; }
+    if (r.type !== 'gemini') continue;
+    c.messages += partsText(r.content).length;
+    if (typeof r.model === 'string' && r.model) model = r.model;
+    for (const tc of Array.isArray(r.toolCalls) ? r.toolCalls : []) {
+      if (!isObj(tc)) continue;
+      try { c.calls += String(tc.name || '').length + JSON.stringify(tc.args == null ? {} : tc.args).length; } catch {}
+      c.results += toolResultText(tc).length;
+    }
+    if (isObj(r.tokens) && Number(r.tokens.input) > 0) measured = Number(r.tokens.input) + (Number(r.tokens.output) || 0) + (Number(r.tokens.thoughts) || 0);
+  }
+  const est = Object.fromEntries(Object.entries(c).map(([k, v]) => [k, v / CHARS_PER_TOKEN]));
+  est.images = images * IMAGE_TOKENS;
+  const sum = Object.values(est).reduce((a, b) => a + b, 0);
+  const k = measured && sum > measured ? measured / sum : 1, total = Math.round(measured || sum), rest = measured ? Math.max(0, measured - sum * k) : 0;
+  const max = contextWindowOf(model);
+  const cat = (id, name, key) => ({ id, name, tokens: Math.round(est[key] * k) });
+  const categories = [{ id: 'system_prompt', name: 'System prompt, tools and memory', tokens: Math.round(rest) }, cat('messages', 'Messages', 'messages'), cat('skills', 'Tool calls', 'calls'), cat('mcp_tools', 'Tool results', 'results'), cat('custom_agents', 'Images', 'images'),
+    { id: 'free', kind: 'free', name: 'Free space', tokens: Math.max(0, max - total) }];
+  return { totalTokens: total, maxTokens: max, percentage: Math.min(100, Math.round(total / max * 100)), categories, model, note: measured ? 'total from the last reply, split estimated' : 'estimated from the session file' };
+}
+
+module.exports = { createSessions, contextUsage, parseSession, toMessages, partsText, usageByModel, sessionCostOf, chatsIn, findToolCall, fileOf, subagentRecords, contextWindowOf, ID_RE };

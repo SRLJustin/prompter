@@ -393,6 +393,8 @@ function createRouter(ctx) {
       runOptions: Array.isArray(p.runOptions) ? p.runOptions : [], flagList: typeof p.flags === 'function',
       // Where the CLI keeps an "Always allow" rule of a permission prompt, for the card's text.
       permissionRuleFile: p.permissionRuleFile || null,
+      // Its agent keeps "Always allow" rules per folder itself: the window lists them (GET /api/rules).
+      folderRules: typeof p.permissionRules === 'function' && typeof p.removePermissionRule === 'function',
       // The fields of its settings file the settings editor offers as controls (capability settingsFile).
       settingsEditor: p.settingsEditor || null,
       // Captured system prompts and sessions by where they came from: { <entrypoint>: { name, origin, note?, pick?, own? } }.
@@ -650,6 +652,16 @@ function createRouter(ctx) {
     // The slash commands this provider's CLI last said it runs in a chat turn: { names, commands }.
     if (req.method === 'GET' && p === '/api/commands') return json(res, 200, runs.commands(provider.id));
     if (req.method === 'GET' && p === '/api/catalog') return lacks('catalog') ? unsupported() : json(res, 200, await provider.catalog(url.searchParams.has('refresh')));
+    // "Always allow" rules a provider's agent keeps for a folder itself (permissionRules): list them, take one back.
+    if (p === '/api/rules') {
+      if (lacks('permissionRules', 'removePermissionRule')) return unsupported();
+      if (req.method === 'GET') return json(res, 200, { rules: provider.permissionRules(String(url.searchParams.get('cwd') || '')) });
+      if (req.method === 'POST') {
+        const b = await readBody(req), r = b && b.rule;
+        if (!r || typeof r.toolName !== 'string' || (r.ruleContent != null && typeof r.ruleContent !== 'string')) return json(res, 400, { error: 'rule required' });
+        return json(res, 200, { removed: provider.removePermissionRule(String(b.cwd || ''), { toolName: r.toolName, ...(r.ruleContent != null ? { ruleContent: r.ruleContent } : {}) }), rules: provider.permissionRules(String(b.cwd || '')) });
+      }
+    }
     if (req.method === 'GET' && p === '/api/flags') return lacks('flags') ? unsupported() : json(res, 200, (await provider.flags()).filter(f => !f.blocked));
     if (req.method === 'GET' && p === '/api/models') {
       if (lacks('listModels')) return unsupported();
@@ -693,6 +705,8 @@ function createRouter(ctx) {
     if (req.method === 'POST' && p === '/api/settings') {
       const b = await readBody(req);
       if (typeof b.text === 'string') {
+        // A settings file that is not JSON (TOML): the provider takes the text and checks it itself.
+        if (typeof provider.saveSettingsText === 'function') { try { return json(res, 200, { text: provider.saveSettingsText(b.text) }); } catch (e) { return json(res, 400, { error: String(e.message || e) }); } }
         if (lacks('saveSettings')) return unsupported();
         let obj; try { obj = JSON.parse(b.text); } catch (e) { return json(res, 400, { error: 'Invalid JSON: ' + e.message }); }
         if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return json(res, 400, { error: 'settings must be a JSON object' });
@@ -938,11 +952,13 @@ function createRouter(ctx) {
         } catch {}
         const rl = caps.rateLimits ? getRateLimit(store, pr.id) : null;
         // What the provider's last reply reported, when that is newer than what it answered.
-        if (rl && rl.windows.length && (!cur || (rl.at || 0) > (cur.at || 0))) cur = { limits: [...rl.windows, ...(cur ? cur.limits.filter(w => w.percent == null && w.amount != null) : [])], at: rl.at || Date.now() };
+        // Request-rate limits (`rate`: an API's per-minute headers) are shown beside what it answered, until they reset.
+        const rateOnly = !!rl && rl.windows.every(w => w.rate), live = rl ? rl.windows.filter(w => !w.rate || !w.resetsAt || w.resetsAt > Date.now()) : [];
+        if (live.length && (rateOnly || !cur || (rl.at || 0) > (cur.at || 0))) cur = { limits: [...live, ...(cur ? cur.limits.filter(w => rateOnly || (w.percent == null && w.amount != null)) : [])], at: rateOnly && cur ? cur.at : rl.at || Date.now() };
         // A provider with no plan windows to show (an API service, Gemini CLI, a local model) gets
         // what its chats used over the last 7 days, as counted from its transcripts (stats.js):
         // the API-priced cost where it is priced, else the tokens.
-        if (!(cur && cur.limits.some(w => w.percent != null)) && typeof stats.recent === 'function') {
+        if (!(cur && cur.limits.some(w => w.percent != null && !w.rate)) && typeof stats.recent === 'function') {
           const r = stats.recent(pr.id, 7);
           if (r.replies > 0) cur = { limits: [...(cur ? cur.limits : []), { label: 'Last 7 days', spent: true, period: '7d', amount: Math.round(r.usd * 100) / 100, currency: 'USD', tokens: r.tokens, replies: r.replies }], at: (cur && cur.at) || Date.now() };
         }

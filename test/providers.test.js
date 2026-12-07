@@ -186,9 +186,9 @@ test('every capability a provider lacks has a reason', () => {
   // Reasons the provider agents still have to write (their `missing` maps): remove an entry here
   // when the provider has the capability or says why not. Nothing may be added.
   const PENDING = {
-    codex: ['modelProbe', 'contextUsage', 'planLimits', 'instructions', 'capturedPrompts', 'customInstructions', 'settingsFile', 'apiKey', 'advancedFlags', 'thinkingSummaries', 'subagentText', 'promptSuggestions', 'agentMessages'],
-    gemini: ['modelProbe', 'contextUsage', 'rateLimits', 'planLimits', 'instructions', 'capturedPrompts', 'customInstructions', 'settingsFile', 'auth', 'apiKey', 'advancedFlags', 'effort', 'fastMode', 'compact', 'thinkingSummaries', 'subagentText', 'promptSuggestions', 'agentMessages'],
-    api: ['terminal', 'modelProbe', 'costs', 'rateLimits', 'planLimits', 'instructions', 'capturedPrompts', 'settingsFile', 'auth', 'advancedFlags', 'effort', 'fastMode', 'folderTrust', 'thinkingSummaries', 'subagentText', 'promptSuggestions', 'agentMessages'],
+    codex: [],
+    gemini: [],
+    api: [],
   };
   const problems = [];
   for (const p of providers.list) {
