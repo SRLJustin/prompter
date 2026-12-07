@@ -42,8 +42,8 @@ test('provider declares its identity, modes and capabilities', () => {
   assert.strictEqual(provider.capabilities.mcp, true);
   assert.strictEqual(provider.capabilities.rename, false);
   assert.strictEqual(provider.renameSession, undefined);
-  assert.deepStrictEqual(provider.permissionModes.map(m => m.id), ['plan', 'acceptEdits', 'bypassPermissions']);
-  assert.strictEqual(provider.permissionModes[2].danger, true);
+  assert.deepStrictEqual(provider.permissionModes.map(m => m.id), ['plan', 'default', 'acceptEdits', 'bypassPermissions']);
+  assert.strictEqual(provider.permissionModes[3].danger, true);
   assert.strictEqual(provider.defaultPermissionMode, 'acceptEdits');
   assert.ok(provider.efforts.includes('high'));
   assert.ok(provider.isValidSessionId(ID));
@@ -268,7 +268,7 @@ test('buildTurn builds codex exec arguments and validates every option', async (
 
   const rejects = [
     { text: '' }, { text: 7 }, { text: 'x', model: '--dangerously-bypass-approvals-and-sandbox' }, { text: 'x', model: 'a b' }, { text: 'x', model: ['gpt'] },
-    { text: 'x', effort: 'extreme' }, { text: 'x', effort: ['high'] }, { text: 'x', permissionMode: 'default' }, { text: 'x', permissionMode: 'constructor' },
+    { text: 'x', effort: 'extreme' }, { text: 'x', effort: ['high'] }, { text: 'x', permissionMode: 'constructor' },
     { text: 'x', sessionId: '--last' }, { text: 'x', sessionId: '../' + ID }, { text: 'x', sessionId: ID + ' --yolo' }, { text: 'x', appendSystemPrompt: { a: 1 } }, { text: 'x', cwd: 5 },
   ];
   for (const opts of rejects) await assert.rejects(provider.buildTurn(opts, {}), /invalid/, JSON.stringify(opts));
@@ -316,7 +316,7 @@ test('auth status, models and catalog', async () => {
   delete settings.defaultModel; delete settings.models;
 
   const cat = await provider.catalog();
-  assert.deepStrictEqual(cat.permissionModes, ['plan', 'acceptEdits', 'bypassPermissions']);
+  assert.deepStrictEqual(cat.permissionModes, ['plan', 'default', 'acceptEdits', 'bypassPermissions']);
   assert.strictEqual(cat.permissionMode, 'acceptEdits');
   assert.deepStrictEqual(cat.models, []);
   assert.ok(/^v\d+/.test(cat.version)); // node's own --version: the stand-in binary

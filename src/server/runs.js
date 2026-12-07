@@ -492,7 +492,8 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
       run.live = { stdin: null, holder, line: spec.liveInput.line, modeLine: spec.liveInput.mode || null, pending: [], bg: 0, idle: false, closed: false, suggest: !!spec.liveInput.suggest && !!sessionId }; // the CLI suggests nothing before a chat's second reply
       if (wfd != null) run.live.stdin = liveStream(run, wfd);
       else { run.live.stdin = child.stdin; child.stdin.on('error', () => { run.live.closed = true; }); }
-      run.live.stdin.write(spec.liveInput.line(spec.input == null ? '' : String(spec.input)));
+      // The turn's first line: its message, or (liveInput.first) something else that starts it, such as a bridge turn's spec (agent/bridge.js).
+      run.live.stdin.write(spec.liveInput.first != null ? String(spec.liveInput.first) : spec.liveInput.line(spec.input == null ? '' : String(spec.input)));
     }
     saveMeta(run);
     tail(run, child);

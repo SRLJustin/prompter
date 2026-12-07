@@ -4,24 +4,29 @@
 //
 // Written from the CLI's source and docs at v0.71 (November 2026), without a CLI to run against:
 // the comments in each file say what was read where and what is unverified. Chat turns run
-// `gemini --output-format stream-json` with the prompt on stdin; sessions are read from the
-// CLI's own files; signing in happens inside the interactive CLI (`/auth`, or GEMINI_API_KEY in
+// `gemini --acp` (the Agent Client Protocol) through a bridge process (bridge.js,
+// src/server/agent/bridge.js): approvals asked in the chat, streamed thinking, edit diffs, token
+// usage, messages sent into a running turn. A CLI older than 0.33 runs
+// `gemini --output-format stream-json` with the prompt on stdin instead. Sessions are read from the
+// CLI's own files (ACP session ids are the same ids); signing in happens inside the interactive CLI (`/auth`, or GEMINI_API_KEY in
 // the environment), so there is no account view and no login / logout terminal: the CLI has no
 // such commands. Its credential files are never read.
 
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { createCli, cleanEnv, shortArgs } = require('../cli');
+const { createCli, cleanEnv, shortArgs, versionAtLeast, bridgeTurn, bridgeInputLine, bridgeModeLine } = require('../cli');
+const { createBridgeParser } = require('../../agent/bridge');
 const { exportMarkdown } = require('../claude/fork');
 const paths = require('./paths');
 const { createSessions, ID_RE } = require('./sessions');
-const { settingArgs, turnArgs, mcpDefaults, systemPromptEnv, removeTempFiles, PERMISSION_MODES } = require('./args');
+const { acpArgs, settingArgs, turnArgs, mcpDefaults, systemPromptEnv, removeTempFiles, PERMISSION_MODES } = require('./args');
 const instructionSets = require('../../instructions');
 const { createTurnParser } = require('./stream');
 const models = require('./models');
 
 const DEFAULT_MODE = 'acceptEdits';
+const ACP_MIN = [0, 33, 0]; // --acp, packages/cli/src/acp/ (before: --experimental-acp, zed-integration/)
 
 /** @type {import('../index').ProviderModule} */
 module.exports = {
@@ -36,7 +41,13 @@ module.exports = {
       configured: () => { const b = config().bin; return typeof b === 'string' ? b : ''; },
     });
     const sessions = createSessions({ store: ctx.store, knownFolders: ctx.knownFolders, trashRoot: path.join(ctx.dataDir, 'trash') });
-    let catalog = null;
+    let catalog = null, versionLine = null;
+    async function cliVersion() {
+      if (versionLine && cli.resolve()) return versionLine;
+      const d = await cli.detect();
+      versionLine = d.installed ? d.version : null;
+      return versionLine;
+    }
 
     // Instructions (src/server/instructions). The CLI takes a system prompt per run and keeps none
     // with the session, so the choice a session was started with is remembered here and applied
@@ -83,7 +94,7 @@ module.exports = {
       vendor: 'Google',
       description: 'Runs your own gemini CLI, signed in with your Google account or a Gemini API key.',
       capabilities: {
-        terminal: true, models: true, auth: false, permissionModes: true, trash: true, restore: true, export: true, instructionSets: true,
+        terminal: true, models: true, auth: false, permissionModes: true, trash: true, restore: true, export: true, instructionSets: true, permissionPrompts: true,
         // Per run, through GEMINI_CLI_SYSTEM_DEFAULTS_PATH: see mcpDefaults in args.js for how and its limits.
         mcp: true,
       },
@@ -117,14 +128,31 @@ module.exports = {
 
       // ---- chat turns
       async buildTurn(opts, extras) {
-        const built = turnArgs(opts, extras, config());
         const cwd = (opts && typeof opts.cwd === 'string' && opts.cwd) || os.homedir();
+        if (ctx.agentCommand && versionAtLeast(await cliVersion(), ACP_MIN)) {
+          const a = acpArgs(opts, extras, config());
+          const tempFiles = [];
+          let command, instr;
+          try { instr = instructionEnv(opts, cwd, tempFiles); command = cli.commandFor(a.args); } catch (e) { removeTempFiles(tempFiles); throw e; }
+          sessions.rememberFolder(cwd);
+          const mcp = extras && extras.mcpServers && typeof extras.mcpServers === 'object' ? extras.mcpServers : null;
+          const approveTool = mcp && typeof extras.permissionPromptTool === 'string' && /^mcp__[\w-]+__[\w-]+$/.test(extras.permissionPromptTool) ? extras.permissionPromptTool : null;
+          return bridgeTurn(ctx.agentCommand, {
+            bridge: 'gemini', label: 'Gemini CLI', command, cwd, text: opts.text,
+            sessionId: a.sessionId, model: a.model, permissionMode: a.permissionMode || DEFAULT_MODE,
+            mcpServers: mcp, approveTool,
+          }, { env: cleanEnv(instr.env), displayArgs: shortArgs(a.args), cleanup: () => removeTempFiles(tempFiles), onSession: instr.onSession || undefined });
+        }
+        const built = turnArgs(opts, extras, config());
         let command, instr;
         try { instr = instructionEnv(opts, cwd, built.tempFiles); command = cli.commandFor(built.args); } catch (e) { removeTempFiles(built.tempFiles); throw e; }
         sessions.rememberFolder(cwd);
         return { command, env: cleanEnv({ ...built.env, ...instr.env }), cwd, input: built.input, displayArgs: shortArgs(built.args), cleanup: () => removeTempFiles(built.tempFiles), ...(instr.onSession ? { onSession: instr.onSession } : {}) };
       },
-      createTurnParser,
+      // Bridge turns write Prompter's events; stream-json turns (an older CLI) the CLI's own.
+      createTurnParser: () => createBridgeParser(createTurnParser),
+      liveInputLine: bridgeInputLine,
+      liveModeLine: bridgeModeLine,
 
       // ---- interactive terminal
       async buildTerminal({ kind, sessionId, cwd, opts, mcpServers } = {}) {
@@ -147,6 +175,7 @@ module.exports = {
       async catalog(force) {
         if (catalog && !force) return catalog;
         const d = await cli.detect();
+        versionLine = d.installed ? d.version : null;
         const c = { models: [], permissionModes: PERMISSION_MODES.map(m => m.id), permissionMode: DEFAULT_MODE, efforts: [], commands: [], version: d.version || null };
         if (d.installed) catalog = c; // not cached while the CLI is missing, so installing it is noticed
         return c;

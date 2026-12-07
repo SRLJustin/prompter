@@ -2,24 +2,30 @@
 // Codex CLI provider: drives the user's own installed `codex` CLI (github.com/openai/codex).
 // Implements the Provider interface documented in ../index.js and docs/PROVIDERS.md.
 //
-// Chat turns run `codex exec --json` (args.js, stream.js); sessions are the CLI's rollout files
-// (sessions.js). Sign-in and sign-out are the CLI's own `codex login` / `codex logout`, run in a
+// Chat turns run the CLI's app-server (`codex app-server`, JSON-RPC) through a bridge process
+// (bridge.js, src/server/agent/bridge.js): live command output, streamed replies and reasoning,
+// approvals asked in the chat, messages sent into a running turn. A CLI older than the app-server's
+// v2 API with streamed items (0.59) runs `codex exec --json` instead (args.js, stream.js), which
+// shows each step when it ends and can't ask. Sessions are the CLI's rollout files (sessions.js). Sign-in and sign-out are the CLI's own `codex login` / `codex logout`, run in a
 // terminal; the credential store (auth.json / keychain) is never read.
 // Written against the CLI's source, without a local install to try it on: see the "unverified"
 // notes in each file.
 
 const os = require('os');
 const path = require('path');
-const { createCli, cleanEnv, shortArgs } = require('../cli');
+const { createCli, cleanEnv, shortArgs, versionAtLeast, bridgeTurn, bridgeInputLine, bridgeModeLine } = require('../cli');
+const { createBridgeParser } = require('../../agent/bridge');
 const { exportMarkdown } = require('../claude/fork'); // works on the provider-neutral message shape
 const sessions = require('./sessions');
-const { turnArgs, terminalArgs, MODEL_RE, EFFORTS, PERMISSION_MODES, DEFAULT_MODE } = require('./args');
+const { turnArgs, terminalArgs, bridgeArgs, MODEL_RE, EFFORTS, PERMISSION_MODES, DEFAULT_MODE } = require('./args');
 const { createTurnParser } = require('./stream');
 const { listModels } = require('./models');
 const { codexHome, configFile } = require('./paths');
 
 const AUTH_COMMANDS = { login: ['login'], logout: ['logout'], status: ['login', 'status'] };
 const AGENT_KINDS = new Set(['agent', 'codex', 'claude']); // the UI still says `claude` for "the agent"
+// The app-server's thread / turn API came in rust-v0.56, streamed item deltas in rust-v0.59.
+const APP_SERVER_MIN = [0, 59, 0];
 
 /** `codex login status` output (it prints to stderr; exit code 0 = signed in) -> { text, json }. */
 function parseAuthStatus(r) {
@@ -44,7 +50,14 @@ module.exports = {
     const config = () => { const c = typeof ctx.config === 'function' ? ctx.config() : null; return c && typeof c === 'object' ? c : {}; };
     const cli = createCli({ name: 'codex', label: 'Codex CLI', envVar: 'CODEX_BIN', installHint: 'Install it in Settings > Providers.', configured: () => config().bin });
     const trashRoot = path.join(ctx.dataDir, 'trash');
-    let catalogCache = null;
+    let catalogCache = null, versionLine = null;
+    // The installed CLI's version (asked once, again after the CLI path changes or a failed check).
+    async function cliVersion() {
+      if (versionLine && cli.resolve()) return versionLine;
+      const d = await cli.detect();
+      versionLine = d.installed ? d.version : null;
+      return versionLine;
+    }
 
     return {
       id: 'codex',
@@ -54,7 +67,7 @@ module.exports = {
       kind: 'cli',
       vendor: 'OpenAI',
       description: 'Runs your own codex CLI, signed in with your ChatGPT plan or an OpenAI API key.',
-      capabilities: { terminal: true, models: true, auth: true, effort: true, permissionModes: true, rename: false, trash: true, restore: true, export: true, mcp: true, instructionSets: true },
+      capabilities: { terminal: true, models: true, auth: true, effort: true, permissionModes: true, rename: false, trash: true, restore: true, export: true, mcp: true, instructionSets: true, permissionPrompts: true },
       permissionModes: PERMISSION_MODES,
       defaultPermissionMode: DEFAULT_MODE,
       efforts: EFFORTS,
@@ -84,10 +97,25 @@ module.exports = {
 
       // ---- chat turns
       async buildTurn(opts, extras) {
-        const built = turnArgs(opts, extras || {}, config());
-        return { command: cli.commandFor(built.args), env: cleanEnv(), cwd: opts.cwd || os.homedir(), input: opts.text, displayArgs: shortArgs(built.displayArgs) };
+        extras = extras || {};
+        const cwd = (opts && typeof opts.cwd === 'string' && opts.cwd) || os.homedir();
+        if (ctx.agentCommand && versionAtLeast(await cliVersion(), APP_SERVER_MIN)) {
+          const built = bridgeArgs(opts, extras, config());
+          const approveTool = extras.mcpServers && typeof extras.permissionPromptTool === 'string' && /^mcp__[\w-]+__[\w-]+$/.test(extras.permissionPromptTool) ? extras.permissionPromptTool : null;
+          return bridgeTurn(ctx.agentCommand, {
+            bridge: 'codex', label: 'Codex CLI', command: cli.commandFor(built.args), cwd, text: opts.text, ...built.turn,
+            // Prompter's MCP server: Codex gets it in its arguments (built.args); the bridge connects
+            // to it itself for the approve tool only.
+            mcpServers: approveTool ? extras.mcpServers : null, approveTool,
+          }, { env: cleanEnv(), displayArgs: shortArgs(built.displayArgs) });
+        }
+        const built = turnArgs(opts, extras, config());
+        return { command: cli.commandFor(built.args), env: cleanEnv(), cwd, input: opts.text, displayArgs: shortArgs(built.displayArgs) };
       },
-      createTurnParser,
+      // Bridge turns write Prompter's events; `codex exec --json` turns (an older CLI) its own.
+      createTurnParser: () => createBridgeParser(createTurnParser),
+      liveInputLine: bridgeInputLine,
+      liveModeLine: bridgeModeLine,
 
       // ---- interactive terminal
       async buildTerminal({ kind, sessionId, opts, mcpServers } = {}) {
@@ -101,7 +129,7 @@ module.exports = {
         }
         return { command: cli.commandFor(args), env: cleanEnv({ TERM: 'xterm-256color', COLORTERM: 'truecolor' }), displayArgs, authChange: kind === 'login' || kind === 'logout' };
       },
-      onAuthChanged() { catalogCache = null; },
+      onAuthChanged() { catalogCache = null; versionLine = null; },
 
       // ---- account
       async authStatus() { return parseAuthStatus(await cli.run(AUTH_COMMANDS.status, { env: cleanEnv() })); },
@@ -110,6 +138,7 @@ module.exports = {
       async catalog(force) {
         if (catalogCache && !force) return catalogCache;
         const d = await cli.detect();
+        versionLine = d.installed ? d.version : null;
         const cat = { models: [], permissionModes: PERMISSION_MODES.map(m => m.id), permissionMode: DEFAULT_MODE, efforts: EFFORTS, commands: [], version: d.version || null };
         if (d.installed) catalogCache = cat; // keep asking until the CLI is there
         return cat;

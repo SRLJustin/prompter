@@ -93,4 +93,36 @@ function cleanEnv(extra, strip = null) {
 
 const shortArgs = args => args.map(a => (a.length < 200 ? a : `<${a.length} chars>`));
 
-module.exports = { createCli, cleanEnv, shortArgs };
+/** Whether a `--version` line ("codex-cli 0.174.0", "0.72.1") is at least `min` ([major, minor, patch]). */
+function versionAtLeast(line, min) {
+  const m = /(\d+)\.(\d+)(?:\.(\d+))?/.exec(String(line || ''));
+  if (!m) return false;
+  const v = [Number(m[1]), Number(m[2]), Number(m[3] || 0)];
+  for (let i = 0; i < 3; i++) { const want = min[i] || 0; if (v[i] !== want) return v[i] > want; }
+  return true;
+}
+
+// Live input of a bridge turn (src/server/agent/bridge.js): a message sent into the running turn,
+// and a change of the permission mode, as lines on its stdin.
+const bridgeInputLine = (text, priority) => JSON.stringify({ type: 'user', text: String(text), ...(priority ? { priority } : {}) }) + '\n';
+const bridgeModeLine = mode => JSON.stringify({ type: 'mode', mode: String(mode) }) + '\n';
+
+/**
+ * The TurnSpec of a turn run through a bridge: Prompter's own turn process (`agentCommand`) with
+ * the turn as its first stdin line, which drives the CLI (`turn.command`) over JSON-RPC.
+ * @param {() => { command:string, args:string[] }} agentCommand
+ * @param {Object} turn  What the bridge needs: { bridge, label, command, cwd, text, ... }.
+ */
+function bridgeTurn(agentCommand, turn, { env, displayArgs, cleanup, onSession } = {}) {
+  const cmd = agentCommand();
+  const first = JSON.stringify(turn) + '\n';
+  return {
+    command: { file: cmd.command, args: cmd.args.slice() },
+    env: env || cleanEnv(), cwd: turn.cwd, input: first,
+    liveInput: { first, line: bridgeInputLine, mode: bridgeModeLine },
+    displayArgs: displayArgs || null,
+    ...(cleanup ? { cleanup } : {}), ...(onSession ? { onSession } : {}),
+  };
+}
+
+module.exports = { createCli, cleanEnv, shortArgs, versionAtLeast, bridgeTurn, bridgeInputLine, bridgeModeLine };

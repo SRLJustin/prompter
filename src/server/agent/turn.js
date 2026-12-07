@@ -17,6 +17,7 @@ const sessions = require('./sessions');
 const { createTools, MODES, MODE_NAME } = require('./tools');
 const { streamChat, normalizeUsage, replyUsd } = require('./chat');
 const { connectAll } = require('./mcpClient');
+const { runBridge, readLines } = require('./bridge');
 const instructionSets = require('../instructions');
 
 const MAX_STEPS = 200;
@@ -243,10 +244,26 @@ function main({ input: stdin = process.stdin, exit = code => process.exit(code) 
   const emit = ev => { try { fs.writeSync(1, JSON.stringify(ev) + '\n'); } catch {} };
   const ctl = new AbortController();
   for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => ctl.abort());
-  let input = '';
+  // The turn is the first line (or all of stdin). A bridge turn (an agent CLI driven over
+  // JSON-RPC: ./bridge.js) keeps reading stdin after it, for live input.
+  let input = '', started = false;
   stdin.setEncoding('utf8');
-  stdin.on('data', d => { input += d; });
-  stdin.on('end', async () => {
+  const onData = d => {
+    input += d;
+    const nl = input.indexOf('\n');
+    if (nl < 0 || started) return;
+    let head = null; try { head = JSON.parse(input.slice(0, nl)); } catch {}
+    if (!head || typeof head.bridge !== 'string') return; // not a bridge turn: wait for the end
+    started = true; stdin.removeListener('data', onData); stdin.removeListener('end', onEnd);
+    const rest = input.slice(nl + 1);
+    stdin.pause();
+    const lines = (async function* () { if (rest) stdin.unshift(rest); yield* readLines(stdin); })();
+    runBridge(head, { emit, lines, signal: ctl.signal })
+      .catch(e => { emit({ type: 'result', isError: true, result: String((e && e.message) || e) }); return 1; })
+      .then(code => exit(code));
+  };
+  const onEnd = async () => {
+    if (started) return;
     let code = 1;
     try {
       const spec = JSON.parse(input);
@@ -256,7 +273,9 @@ function main({ input: stdin = process.stdin, exit = code => process.exit(code) 
       code = await runTurn(spec, { apiKey: key, emit, signal: ctl.signal });
     } catch (e) { emit({ type: 'result', isError: true, result: String((e && e.message) || e) }); }
     exit(code);
-  });
+  };
+  stdin.on('data', onData);
+  stdin.on('end', onEnd);
   return { abort: () => ctl.abort() };
 }
 

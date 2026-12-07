@@ -29,10 +29,14 @@ const SECRET_KEY = /TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|KEY/i;
 // levels the bundled model catalog (codex-rs/models-manager/models.json) lists for current models.
 // Not every model takes every level (the smallest ones stop at max, gpt-5.5 at xhigh).
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
-const SANDBOX = { plan: 'read-only', acceptEdits: 'workspace-write', bypassPermissions: 'danger-full-access' };
+const SANDBOX = { plan: 'read-only', default: 'workspace-write', acceptEdits: 'workspace-write', bypassPermissions: 'danger-full-access' };
+// The approval policy of each mode in the interactive CLI and in chat turns (./bridge.js MODES).
+// Chat turns of a CLI older than the app-server (exec) can't ask: there every mode is `never`.
+const APPROVAL = { plan: 'on-request', default: 'untrusted', acceptEdits: 'on-request', bypassPermissions: 'never' };
 const PERMISSION_MODES = [
-  { id: 'plan', label: 'Read only', tiny: 'Read', description: 'Codex can read files and answer, but not edit files or run commands that change anything (sandbox: read-only).' },
-  { id: 'acceptEdits', label: 'Workspace', tiny: 'Work', description: 'Edits and commands inside the folder, no network (sandbox: workspace-write).' },
+  { id: 'plan', label: 'Read only', tiny: 'Read', description: 'Codex can read files and answer, but not edit files or run commands that change anything (sandbox: read-only). It asks you when it needs more.' },
+  { id: 'default', label: 'Ask', tiny: 'Ask', description: 'Edits and commands inside the folder (sandbox: workspace-write), and Codex asks you before running any command not known to be safe (approval: untrusted).' },
+  { id: 'acceptEdits', label: 'Workspace', tiny: 'Work', description: 'Edits and commands inside the folder, no network (sandbox: workspace-write). Codex asks you when a command needs more (approval: on-request).' },
   { id: 'bypassPermissions', label: 'Full access', tiny: 'Full', description: 'No sandbox: Codex can change any file and use the network without asking (sandbox: danger-full-access).', danger: true },
 ];
 const DEFAULT_MODE = 'acceptEdits';
@@ -85,6 +89,31 @@ function commonArgs(opts, extras, config, secrets) {
   args.push(...mcpArgs(extras && extras.mcpServers, secrets));
   return args;
 }
+
+/**
+ * A chat turn over the app-server (./bridge.js): what goes in the turn's spec, and the CLI's own
+ * arguments (`[-c mcp_servers...] app-server`). Model, effort, instructions and sandbox go in the
+ * protocol's requests rather than in flags.
+ */
+function bridgeArgs(opts, extras, config) {
+  if (!opts || typeof opts !== 'object') bad('request');
+  if (typeof opts.text !== 'string' || !opts.text.trim()) bad('text');
+  if (given(opts.cwd) && typeof opts.cwd !== 'string') bad('cwd');
+  const secrets = [], mode = modeOf(opts, DEFAULT_MODE), sessionId = sessionOf(opts);
+  if (given(opts.model) && (typeof opts.model !== 'string' || !MODEL_RE.test(opts.model))) bad('model');
+  const model = given(opts.model) ? opts.model : typeof config.defaultModel === 'string' && MODEL_RE.test(config.defaultModel) ? config.defaultModel : null;
+  if (given(opts.effort) && (typeof opts.effort !== 'string' || !EFFORTS.includes(opts.effort))) bad('effort');
+  if (given(opts.appendSystemPrompt) && (typeof opts.appendSystemPrompt !== 'string' || opts.appendSystemPrompt.length > MAX_INSTRUCTIONS)) bad('appendSystemPrompt');
+  let chosen = null;
+  try { chosen = instructionSets.resolve(opts.instructions, { cwd: typeof opts.cwd === 'string' ? opts.cwd : null, provider: 'Codex CLI', model }); } catch (e) { bad('instructions (' + e.message + ')'); }
+  const developer = [chosen, given(opts.appendSystemPrompt) ? opts.appendSystemPrompt : ''].filter(t => t && t.trim()).join('\n\n');
+  const args = [...mcpArgs(extras && extras.mcpServers, secrets), 'app-server'];
+  const addDirs = mode === 'plan' ? [] : (extras && Array.isArray(extras.addDirs) ? extras.addDirs : []).filter(d => typeof d === 'string' && path.isAbsolute(d));
+  return {
+    args, displayArgs: redact(args, secrets),
+    turn: { sessionId, model, effort: given(opts.effort) ? opts.effort : null, permissionMode: mode, developerInstructions: developer || null, addDirs },
+  };
+}
 function addDirArgs(extras, mode) {
   const args = [];
   if (mode === 'plan') return args; // nothing is writable in read-only
@@ -129,9 +158,9 @@ function terminalArgs(opts, extras, config) {
   const secrets = [], mode = modeOf(opts, null), sessionId = sessionOf(opts);
   const args = sessionId ? ['resume', sessionId] : [];
   // Interactive runs can ask: keep the CLI's on-request approvals, except in full access.
-  if (mode) args.push('--sandbox', SANDBOX[mode], '--ask-for-approval', mode === 'bypassPermissions' ? 'never' : 'on-request');
+  if (mode) args.push('--sandbox', SANDBOX[mode], '--ask-for-approval', APPROVAL[mode]);
   args.push(...commonArgs(opts, extras, config || {}, secrets), ...addDirArgs(extras, mode));
   return { args, displayArgs: redact(args, secrets) };
 }
 
-module.exports = { turnArgs, terminalArgs, redact, MODEL_RE, EFFORTS, SANDBOX, PERMISSION_MODES, DEFAULT_MODE };
+module.exports = { turnArgs, terminalArgs, bridgeArgs, redact, MODEL_RE, EFFORTS, SANDBOX, APPROVAL, PERMISSION_MODES, DEFAULT_MODE };

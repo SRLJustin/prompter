@@ -196,7 +196,7 @@ function createProviders(ctx) {
     for (const p of all) { if (p.id === self || !config.enabled(p.id)) continue; try { for (const s of p.listSessions(200)) if (s.cwd) out.add(s.cwd); } catch {} }
     return [...out];
   };
-  const cli = CLI_MODULES.map(m => m.create({ dataDir, store, config: () => config.get(m.id), knownFolders: knownFolders(m.id) }));
+  const cli = CLI_MODULES.map(m => m.create({ dataDir, store, config: () => config.get(m.id), knownFolders: knownFolders(m.id), agentCommand }));
   const api = new Map(); // id -> provider; made once per preset or user-added endpoint
   function apiProvider(def) {
     let p = api.get(def.id);

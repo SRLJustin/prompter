@@ -23,10 +23,11 @@ const MAX_STDIN = 8 * 1024 * 1024; // the CLI truncates stdin beyond this (readS
 const APPROVAL = { plan: 'plan', default: 'default', acceptEdits: 'auto_edit', bypassPermissions: 'yolo' };
 const PERMISSION_MODES = [
   { id: 'plan', label: 'Plan', tiny: 'Plan', description: 'Read-only: Gemini explores and writes a plan, and changes nothing. Falls back to Ask when plan mode is turned off in the CLI\'s settings.' },
-  // Verified in config.ts / the policy engine: without a terminal nobody can answer a prompt, so
-  // every "ask the user" decision becomes a denial and the model is told the tool was refused.
-  { id: 'default', label: 'Ask', tiny: 'Ask', description: 'Only read-only tools run in chat. Edits and shell commands need an approval that a chat turn cannot give, so they are denied (the terminal view does ask).' },
-  { id: 'acceptEdits', label: 'Accept edits', tiny: 'Edits', description: 'File edits are applied without asking. Shell commands still need approval, so in chat they are denied unless a policy of yours allows them.' },
+  // Chat turns run over ACP (bridge.js), where Gemini's approvals come to Prompter as
+  // session/request_permission and are put to the user. With a CLI older than 0.33 they run
+  // headless (stream-json), where nobody can answer, so an approval becomes a denial.
+  { id: 'default', label: 'Ask', tiny: 'Ask', description: 'Read-only tools run on their own; Gemini asks you before edits and shell commands.' },
+  { id: 'acceptEdits', label: 'Accept edits', tiny: 'Edits', description: 'File edits are applied without asking; Gemini asks you before shell commands.' },
   { id: 'bypassPermissions', label: 'YOLO', tiny: 'YOLO', description: 'Every tool call, shell commands included, runs without asking. Refused by the CLI when YOLO mode is disabled in its settings.', danger: true },
 ];
 
@@ -146,4 +147,27 @@ function turnArgs(opts, extras, cfg) {
   return { args, env, input: o.text, tempFiles };
 }
 
-module.exports = { settingArgs, turnArgs, mcpDefaults, systemPromptEnv, removeTempFiles, systemDefaultsPath, MODEL_RE, APPROVAL, PERMISSION_MODES };
+/**
+ * A chat turn over ACP (./bridge.js): `gemini --acp` with the model and folders. The approval mode
+ * is set over the protocol (session/set_mode), the session opened with session/load, MCP servers
+ * handed to the session: none of them are flags here. Before 0.33 the flag was --experimental-acp.
+ */
+function acpArgs(opts, extras, cfg, { legacyFlag = false } = {}) {
+  const o = opts && typeof opts === 'object' ? opts : {};
+  if (typeof o.text !== 'string' || !o.text.trim()) throw new Error('empty message');
+  const args = [legacyFlag ? '--experimental-acp' : '--acp'];
+  const model = o.model || (cfg && cfg.defaultModel) || '';
+  if (model) {
+    if (typeof model !== 'string' || !MODEL_RE.test(model)) throw new Error('bad model');
+    args.push('-m', model);
+  }
+  if (o.permissionMode != null && o.permissionMode !== '' && (typeof o.permissionMode !== 'string' || !Object.hasOwn(APPROVAL, o.permissionMode))) throw new Error('bad permission mode');
+  if (o.sessionId != null && o.sessionId !== '' && (typeof o.sessionId !== 'string' || !ID_RE.test(o.sessionId))) throw new Error('bad session id');
+  for (const d of (extras && Array.isArray(extras.addDirs) ? extras.addDirs : [])) {
+    if (typeof d !== 'string' || !path.isAbsolute(d) || /[,\0\r\n]/.test(d)) continue;
+    args.push('--include-directories', d);
+  }
+  return { args, model: model || null, permissionMode: o.permissionMode || null, sessionId: o.sessionId || null };
+}
+
+module.exports = { acpArgs, settingArgs, turnArgs, mcpDefaults, systemPromptEnv, removeTempFiles, systemDefaultsPath, MODEL_RE, APPROVAL, PERMISSION_MODES };

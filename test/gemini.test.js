@@ -336,7 +336,7 @@ test('terminal, catalog, models and identity', async () => {
   assert.strictEqual(gemini.id, 'gemini');
   assert.strictEqual(provider.cliName, 'gemini');
   assert.strictEqual(provider.kind, 'cli');
-  assert.deepStrictEqual(provider.capabilities, { terminal: true, models: true, auth: false, permissionModes: true, trash: true, restore: true, export: true, instructionSets: true, mcp: true });
+  assert.deepStrictEqual(provider.capabilities, { terminal: true, models: true, auth: false, permissionModes: true, trash: true, restore: true, export: true, instructionSets: true, permissionPrompts: true, mcp: true });
   assert.deepStrictEqual(provider.permissionModes.map(m => m.id), ['plan', 'default', 'acceptEdits', 'bypassPermissions']);
   assert.deepStrictEqual(provider.permissionModes.filter(m => m.danger).map(m => m.id), ['bypassPermissions']);
   assert.strictEqual(provider.defaultPermissionMode, 'acceptEdits');

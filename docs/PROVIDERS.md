@@ -4,7 +4,7 @@ A **provider** adapts one way of running a coding agent to Prompter's back end a
 
 There are two kinds:
 
-- **CLI providers** (`kind: 'cli'`) drive an agent CLI the user installed and signed in to. The Claude Code provider in [`src/server/providers/claude/`](../src/server/providers/claude/) is the reference implementation; [`codex/`](../src/server/providers/codex/) and [`gemini/`](../src/server/providers/gemini/) are smaller and closer to what a new CLI needs.
+- **CLI providers** (`kind: 'cli'`) drive an agent CLI the user installed and signed in to. The Claude Code provider in [`src/server/providers/claude/`](../src/server/providers/claude/) is the reference implementation; [`codex/`](../src/server/providers/codex/) and [`gemini/`](../src/server/providers/gemini/) are smaller and closer to what a new CLI needs. A CLI that speaks a JSON-RPC protocol on stdio (an app-server, the Agent Client Protocol) is best run through a bridge, as those two are: see [Bridge turns](#bridge-turns).
 - **API providers** (`kind: 'api'`) talk to an OpenAI-compatible API with the user's own key, through Prompter's built-in agent. They are all one implementation, [`compat/`](../src/server/providers/compat/index.js), instantiated per preset; see [API providers](#api-providers).
 
 Users turn providers on in **Settings, Providers**. Only Claude Code is on by default.
@@ -102,7 +102,7 @@ The Claude provider sets all of these to `true`:
 | `folderTrust` | Auto-trusting a folder before opening the CLI there | `trustFolder` |
 | `rename`, `trash` | Sidebar actions | `renameSession`, `trashSession` |
 | `mcp` | Prompter's built-in MCP server ([MCP.md](MCP.md)) is added to every agent process | `buildTurn(opts, extras)` and `buildTerminal({ ..., mcpServers })` receive `mcpServers` and pass it to the CLI |
-| `permissionPrompts` | Chat turns ask the user before a tool call the CLI would prompt for, with a card in the reply ([MCP.md](MCP.md#permission-prompts-approve)). Needs `mcp`. Claude Code has it (the CLI calls the tool), and the API providers (the built-in agent calls it for what its mode refuses) | `buildTurn`'s `extras.permissionPromptTool`: the MCP tool name (`mcp__prompter__approve`) to hand to the CLI as its permission prompt tool. The tool gets `{ tool_name, input }` and answers with Claude Code's `{ behavior: 'allow', updatedInput }` / `{ behavior: 'deny', message }` JSON |
+| `permissionPrompts` | Chat turns ask the user before a tool call the CLI would prompt for, with a card in the reply ([MCP.md](MCP.md#permission-prompts-approve)). Needs `mcp`. Claude Code has it (the CLI calls the tool), Codex CLI and Gemini CLI (their bridges call it for each approval request of the CLI), and the API providers (the built-in agent calls it for what its mode refuses) | `buildTurn`'s `extras.permissionPromptTool`: the MCP tool name (`mcp__prompter__approve`) to hand to the CLI as its permission prompt tool. The tool gets `{ tool_name, input }` and answers with Claude Code's `{ behavior: 'allow', updatedInput }` / `{ behavior: 'deny', message }` JSON |
 | `compact` | A session is compacted by sending it the message `/compact`. Idle sessions are then compacted before their prompt cache expires ([`autocompact.js`](../src/server/autocompact.js)), which needs `lastApiAt`, `cacheTtlMs` and `contextTokens` in `sessionMeta`. Only Claude Code has it | - |
 | `instructionSets` | Prompter's own instruction sets ([`src/server/instructions`](../src/server/instructions/index.js)) and Custom text in the Instructions picker | `buildTurn` / `buildTerminal` option `instructions`: `{ mode: 'set', id }` or `{ mode: 'custom', text }`; `instructions.resolve(opts.instructions, { cwd, provider, model })` returns the text to pass on (or `null` for the provider's own prompt). A CLI that takes a system prompt per run and does not keep it with the session remembers the choice itself (see `gemini/index.js` and `TurnSpec.onSession`). |
 | `customInstructions` | A custom system prompt and extra instructions, without captured prompts (the built-in agent) | `buildTurn` options `instructions`, `appendSystemPrompt` |
@@ -257,4 +257,16 @@ A turn is one process of the built-in agent ([`src/server/agent/turn.js`](../src
 - Uses `AGENTS.md` (else `CLAUDE.md`) from the session folder as project instructions.
 
 Not there yet: asking the user for approval mid-turn, images, context compaction beyond dropping old tool output, cost figures, and a terminal view.
+
+## Bridge turns
+
+Some CLIs are driven over a JSON-RPC protocol on stdio instead of printing a stream: the Codex CLI's app-server (`codex app-server`) and the Gemini CLI's Agent Client Protocol mode (`gemini --acp`). Such a protocol asks things back while the turn runs (approvals, and for ACP possibly file reads or terminals), so the CLI is not the turn's process itself. A turn is a process of Prompter's own turn runner (`agentCommand`, as for the API providers) that runs a bridge ([`agent/bridge.js`](../src/server/agent/bridge.js)) between `runs.js` and the CLI:
+
+- `buildTurn` returns `bridgeTurn(ctx.agentCommand, turn, ...)` from [`providers/cli.js`](../src/server/providers/cli.js). `turn` is `{ bridge: '<id>', label, command, cwd, text, ...}`: `command` is the CLI's own (`cli.commandFor(args)`); the rest is whatever the provider's bridge needs (session id, model, permission mode, instructions, MCP servers, `approveTool`). It goes to the turn process as its first stdin line (`liveInput.first`).
+- The provider's bridge module (`providers/<id>/bridge.js`) exports `createSession({ spec, rpc, emit, ask, signal })` returning `{ run(), onNotification(method, params), onRequest(method, params), push(text, now), setMode?(mode), inputEnded(), id() }`, and `jsonrpcVersion: false` when the CLI leaves out the `"jsonrpc"` member (Codex). Register it in `BRIDGES` in `agent/bridge.js`.
+- `ask(toolName, input)` asks the user through Prompter's approve tool (`{ allow, always, message }`, or `null` when there is nobody to ask); `emit` writes a UI event (the list above, `tooloutput` included); `signal` aborts on Stop.
+- Later stdin lines are live input (`bridgeInputLine`, `bridgeModeLine`): set `liveInputLine` and `liveModeLine` on the provider so a turn picked up after a restart takes them too.
+- `createTurnParser` returns `createBridgeParser(ownParser)`: a bridge turn's output starts with `{ type: 'bridge' }` and is passed through; anything else goes to the CLI's own parser, for CLIs too old for the protocol.
+
+The bridges are tested against stand-ins that speak the protocols as the CLIs' sources describe them ([`test/fixtures`](../test/fixtures), [`test/bridges.test.js`](../test/bridges.test.js)).
 
