@@ -67,15 +67,17 @@
 
 	// Download the .dmg, clear the quarantine flag, copy the app into Applications and open it.
 	// One && chain so a failed step stops the rest; curl -f so an error page is not saved as the .dmg.
+	// Works in $TMPDIR (macOS's per-user temp folder), not /tmp: uBlock Origin's ClickFix rule blocks
+	// copying any "curl ... -o .../tmp/... &&" command, so with /tmp the Copy button did nothing.
 	function macCommand(b) {
 		return [
-			'curl -fL -o /tmp/' + APP + '.dmg ' + BASE + b.file,
-			'xattr -cr /tmp/' + APP + '.dmg',
-			'hdiutil attach /tmp/' + APP + '.dmg -mountpoint /tmp/' + APP + 'Mount -nobrowse -quiet',
-			'cp -R /tmp/' + APP + 'Mount/' + APP + '.app /Applications/',
-			'hdiutil detach /tmp/' + APP + 'Mount -quiet',
+			'curl -fL -o $TMPDIR/' + APP + '.dmg ' + BASE + b.file,
+			'xattr -cr $TMPDIR/' + APP + '.dmg',
+			'hdiutil attach $TMPDIR/' + APP + '.dmg -mountpoint $TMPDIR/' + APP + 'Mount -nobrowse -quiet',
+			'cp -R $TMPDIR/' + APP + 'Mount/' + APP + '.app /Applications/',
+			'hdiutil detach $TMPDIR/' + APP + 'Mount -quiet',
 			'xattr -cr /Applications/' + APP + '.app',
-			'rm /tmp/' + APP + '.dmg',
+			'rm $TMPDIR/' + APP + '.dmg',
 			'open /Applications/' + APP + '.app',
 		].join(' && ');
 	}
@@ -136,13 +138,13 @@
 		var code = el('code');
 		var copy = el('button', 'btn primary dl-copy');
 		copy.type = 'button';
-		copy.setAttribute('aria-label', 'Select the install command to copy it');
-		var copyLabel = el('span', null, 'Select');
+		copy.setAttribute('aria-label', 'Copy the install command');
+		var copyLabel = el('span', null, 'Copy');
 		copy.appendChild(icon('copy'));
 		copy.appendChild(copyLabel);
 		box.appendChild(code);
 		box.appendChild(copy);
-		var hint = el('p', 'note', 'Select, press Cmd+C, open Terminal (Cmd+Space, type Terminal), paste, press Return. ' + APP + ' is installed and opened. ');
+		var hint = el('p', 'note', 'Open Terminal (Cmd+Space, type Terminal), paste, press Return. ' + APP + ' is installed and opened. ');
 		var dmg = el('a', null, 'Or download the .dmg');
 		hint.appendChild(dmg);
 		hint.appendChild(document.createTextNode('.'));
@@ -227,24 +229,29 @@
 			}
 		});
 
-		// Select the command rather than write it to the clipboard: content blockers (uBlock Origin's
-		// ClickFix rule) block page-made clipboard writes of shell commands like this one and warn the
-		// visitor. Their own Cmd+C is never blocked.
 		var resetTimer = 0;
-		var selectCommand = function () {
-			var range = document.createRange();
-			range.selectNodeContents(code);
-			var sel = window.getSelection();
-			sel.removeAllRanges();
-			sel.addRange(range);
-		};
 		copy.addEventListener('click', function () {
-			selectCommand();
-			copyLabel.textContent = 'Press Cmd+C';
-			clearTimeout(resetTimer);
-			resetTimer = setTimeout(function () { copyLabel.textContent = 'Select'; }, 4000);
+			var text = code.textContent;
+			var done = function (label) {
+				copyLabel.textContent = label;
+				clearTimeout(resetTimer);
+				resetTimer = setTimeout(function () { copyLabel.textContent = 'Copy'; }, 2000);
+			};
+			// Copy blocked (old browser, permissions): select the command so Cmd+C takes it.
+			var select = function () {
+				var range = document.createRange();
+				range.selectNodeContents(code);
+				var sel = window.getSelection();
+				sel.removeAllRanges();
+				sel.addRange(range);
+				done('Selected');
+			};
+			if (navigator.clipboard && navigator.clipboard.writeText) {
+				navigator.clipboard.writeText(text).then(function () { done('Copied'); }, select);
+			} else {
+				select();
+			}
 		});
-		code.addEventListener('click', selectCommand);
 
 		render();
 		host.textContent = '';
