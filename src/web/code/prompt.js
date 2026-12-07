@@ -57,7 +57,7 @@
   // A small box under the selection; Enter adds the note, Escape leaves.
   const noteBox = document.createElement('div');
   noteBox.className = 'cnote';
-  noteBox.innerHTML = `<div class="cnote-head">${icon('note')}<span id="cnoteWhere"></span></div><textarea rows="2" placeholder="Note for the agent about these lines (Enter adds it, Shift+Enter a new line)" spellcheck="true"></textarea><div class="cnote-foot"><span class="note">Goes into the message as its own line.</span><span class="sp"></span><button class="linkbtn" data-n="cancel">Cancel</button><button class="pill" data-n="add">Add note</button></div>`;
+  noteBox.innerHTML = `<div class="cnote-head">${icon('note')}<span id="cnoteWhere"></span></div><textarea rows="2" placeholder="Note on these lines" spellcheck="true"></textarea><div class="cnote-foot"><span class="note">Enter adds it</span><span class="sp"></span><button class="linkbtn" data-n="cancel">Cancel</button><button class="pill" data-n="add">Add note</button></div>`;
   const noteText = noteBox.querySelector('textarea');
   let noteWidget = null, notePos = null;
   function closeNote(refocus = true) {

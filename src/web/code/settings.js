@@ -67,7 +67,7 @@
         ${row('Show whitespace', sel('renderWhitespace', [['none', 'Never'], ['selection', 'In the selection'], ['boundary', 'Except single spaces'], ['trailing', 'At line ends'], ['all', 'Always']]))}
         ${row('Right margin', num('rightMargin', 0, 400, 10, 'columns (0 = none)'))}
         ${row('Caret', sel('cursorStyle', [['line', 'Line'], ['block', 'Block'], ['underline', 'Underline'], ['line-thin', 'Thin line']], 160) + ' ' + sel('cursorBlinking', [['blink', 'Blinking'], ['smooth', 'Fading'], ['phase', 'Phasing'], ['expand', 'Expanding'], ['solid', 'Steady']], 160))}
-        <label></label><div class="cset-list">${chk('minimap', 'Minimap')}${chk('stickyScroll', 'Keep the enclosing function or class in view (sticky lines)')}${chk('indentGuides', 'Indent guides')}${chk('bracketColors', 'Colour matching brackets')}${chk('ligatures', 'Font ligatures')}${chk('wordWrap', 'Wrap long lines')}${chk('smoothScrolling', 'Smooth scrolling')}${chk('semanticColors', 'Colours from the language server (functions, fields, parameters)')}${chk('inlayHints', 'Inlay hints (parameter names, inferred types)')}</div>
+        <label></label><div class="cset-list">${chk('minimap', 'Minimap')}${chk('stickyScroll', 'Sticky lines (enclosing function stays in view)')}${chk('indentGuides', 'Indent guides')}${chk('bracketColors', 'Colour matching brackets')}${chk('ligatures', 'Font ligatures')}${chk('wordWrap', 'Wrap long lines')}${chk('smoothScrolling', 'Smooth scrolling')}${chk('semanticColors', 'Colours from the language server')}${chk('inlayHints', 'Inlay hints')}</div>
       </div></section>
       <section><h4>Keys</h4><div class="sgrid">
         ${row('Keymap', sel('keymap', [['intellij', 'IntelliJ IDEA'], ['vscode', 'VS Code']]))}
@@ -77,17 +77,17 @@
         ${row('Indent with', sel('insertSpaces', [['true', 'Spaces'], ['false', 'Tabs']], 140) + ' ' + `<input class="fi" type="number" data-set="tabSize" data-num min="1" max="16" value="${esc(s.tabSize)}" style="width:70px;display:inline-block"> <span class="note">wide</span>`)}
         ${row('Save', sel('autoSave', [['afterDelay', 'Automatically, after a pause in typing'], ['onFocusChange', 'When the editor loses focus'], ['off', 'Only when asked']], 320))}
         ${row('Pause before saving', num('autoSaveDelay', 200, 60000, 100, 'ms'))}
-        <label></label><div class="cset-list">${chk('detectIndentation', 'Use the indentation a file already has')}${chk('formatOnSave', 'Reformat when saving by hand', 'With the formatter of the language server, where there is one.')}${chk('trimTrailingWhitespace', 'Remove spaces at line ends when saving by hand')}${chk('insertFinalNewline', 'End files with a newline when saving by hand')}</div>
+        <label></label><div class="cset-list">${chk('detectIndentation', 'Use the indentation a file already has')}${chk('formatOnSave', 'Reformat when saving by hand')}${chk('trimTrailingWhitespace', 'Remove spaces at line ends when saving by hand')}${chk('insertFinalNewline', 'End files with a newline when saving by hand')}</div>
       </div></section>
       <section><h4>Behaviour</h4><div class="sgrid">
-        <label></label><div class="cset-list">${chk('previewTabs', 'A single click previews a file in one reused tab', 'Double-click, or edit it, to keep it open.')}${chk('followSession', 'Open the session\'s folder when switching to the Code view')}${chk('revealInTree', 'Select the open file in the project tree')}${chk('changeMarkers', 'Mark lines changed since the last commit in the margin')}</div>
+        <label></label><div class="cset-list">${chk('previewTabs', 'Single click previews a file', 'Double-click or edit to keep it open.')}${chk('followSession', 'Open the session\'s folder when switching to the Code view')}${chk('revealInTree', 'Select the open file in the project tree')}${chk('changeMarkers', 'Mark lines changed since the last commit in the margin')}</div>
       </div></section>
-      <section><h4>Language servers <span>completion, go to declaration, find usages, rename, problems</span></h4>
-        <div class="cset-list" style="margin-bottom:8px">${chk('languageServers', 'Use the language servers on this computer', 'Prompter starts the server for the kind of file you open, in the project folder. A language server reads the project and may run its build tools.')}</div>
+      <section><h4>Language servers <span>completion, navigation, rename, problems</span></h4>
+        <div class="cset-list" style="margin-bottom:8px">${chk('languageServers', 'Use the language servers on this computer', 'A server reads the project and may run its build tools.')}</div>
         <div id="csetLsp">${lspHtml()}</div>
       </section>
       <section><h4>More options <span>the editor's own, as JSON</span></h4>
-        <p class="note">Anything the editor understands, applied over the settings above, for example <code>{ "cursorSurroundingLines": 5, "renderLineHighlight": "gutter" }</code>.</p>
+        <p class="note">For example <code>{ "cursorSurroundingLines": 5 }</code>.</p>
         <textarea class="fi mono" id="csetExtra" rows="5" spellcheck="false">${esc(JSON.stringify(s.extra || {}, null, 2))}</textarea><div class="note" id="csetExtraNote"></div>
       </section>`;
   }
