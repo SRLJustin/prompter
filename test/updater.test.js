@@ -307,7 +307,8 @@ test('install: package commands, AppImage staging path, bundle path', () => {
   assert.strictEqual(install.macBundle('/Applications/Prompter.app/Contents/MacOS/Prompter'), '/Applications/Prompter.app');
   assert.strictEqual(install.macBundle('/usr/bin/prompter'), null);
   assert.ok(install.canSelfInstall('appimage') && !install.canSelfInstall('linux') && !install.canSelfInstall('source'));
-  assert.strictEqual(install.macStagingPath('/Applications/Prompter.app', 42), '/Applications/Prompter.app.update-42');
+  // Not a *.app: macOS would register the staged copy as another Prompter (System Settings).
+  assert.strictEqual(install.macStagingPath('/Applications/Prompter.app', 42), '/Applications/.Prompter.update-42');
 });
 
 test('install: a macOS update swaps whole bundles by rename, and old ones go once unused', async () => {
@@ -323,9 +324,11 @@ test('install: a macOS update swaps whole bundles by rename, and old ones go onc
     assert.ok(!fs.existsSync(staged));
     // A staged copy whose Prompter is gone goes at once; the old bundle stays for a day (bridges
     // of chat turns run from it), then goes.
-    mk(path.join(d, 'Prompter.app.update-999999'), 'stale');
+    assert.ok(!/\.app$/.test(old), 'the kept old copy is not named like an app');
+    mk(path.join(d, '.Prompter.update-999999'), 'stale');
+    mk(path.join(d, 'Prompter.app.update-999998'), 'stale, named the 0.1.16 way');
     let gone = await install.removeOldMacBundles(oldDir, bundle);
-    assert.deepStrictEqual(gone, [path.join(d, 'Prompter.app.update-999999')]);
+    assert.deepStrictEqual(gone.sort(), [path.join(d, '.Prompter.update-999999'), path.join(d, 'Prompter.app.update-999998')].sort());
     assert.ok(fs.existsSync(old));
     gone = await install.removeOldMacBundles(oldDir, bundle, { now: Date.now() + 25 * 3600 * 1000 });
     assert.deepStrictEqual(gone, [old]);

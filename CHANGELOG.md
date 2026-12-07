@@ -4,6 +4,10 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed
+
+- **macOS: "Prompter.app.update-..." appeared as another app in System Settings.** The updater staged each new version as `Prompter.app.update-<number>` in Applications, and macOS registers every app it finds there, so Screen Recording and similar lists showed extra Prompters, and a permission given to one never reached the app you run. Staged and kept-aside copies now have names macOS does not take for apps, and the swap refreshes macOS's app registry.
+
 ## [0.1.16]
 
 ### Fixed

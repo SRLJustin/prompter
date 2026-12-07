@@ -282,9 +282,13 @@ function removeLater(paths) {
 
 const LSREGISTER = '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister';
 const lastLine = r => (r.stderr || (r.error && r.error.message) || '').trim().split('\n').slice(-1)[0];
-const macStagingPath = (bundle, pid = process.pid) => `${bundle}.update-${pid}`;
+// Staged and kept-aside copies get names macOS does not take for apps (hidden, no .app): it
+// registers every *.app it finds in /Applications, so `Prompter.app.update-<pid>` used to show up
+// as another Prompter in System Settings (Screen Recording and the like), where a permission given
+// to it never reached the real app. The staged copy only becomes an app when renamed into place.
+const macStagingPath = (bundle, pid = process.pid) => path.join(path.dirname(bundle), `.${path.basename(bundle, '.app')}.update-${pid}`);
 
-/** Copy Prompter.app out of a verified DMG to <bundle>.update-<pid>. Resolves with { staged }. */
+/** Copy Prompter.app out of a verified DMG to .<name>.update-<pid> beside it. Resolves with { staged }. */
 async function stageMacBundle(dmg, bundle, { pid = process.pid } = {}) {
   if (!path.isAbsolute(dmg) || !path.isAbsolute(bundle)) throw new Error('paths must be absolute');
   const staged = macStagingPath(bundle, pid);
@@ -315,31 +319,33 @@ async function stageMacBundle(dmg, bundle, { pid = process.pid } = {}) {
 }
 
 /**
- * Swap a staged bundle in while the app quits: bundle -> oldDir/Prompter-<time>.app, staged ->
+ * Swap a staged bundle in while the app quits: bundle -> oldDir/Prompter-<time>.old, staged ->
  * bundle (the old one is put back if that fails). The running process keeps its files. Returns
  * where the old bundle went.
  */
 function swapMacBundleSync(bundle, staged, oldDir) {
-  let old = path.join(oldDir, `Prompter-${Date.now()}.app`);
+  let old = path.join(oldDir, `Prompter-${Date.now()}.old`);
   try {
     fs.mkdirSync(oldDir, { recursive: true });
     try { fs.renameSync(bundle, old); }
     catch (e) {
       if (e.code !== 'EXDEV') throw e;
-      old = `${bundle}.old-${process.pid}`; // the updater folder is on another volume: keep it beside
+      old = path.join(path.dirname(bundle), `.${path.basename(bundle, '.app')}.old-${process.pid}`); // the updater folder is on another volume: keep it beside
       fs.renameSync(bundle, old);
     }
     try { fs.renameSync(staged, bundle); }
     catch (e) { try { fs.renameSync(old, bundle); } catch {} throw e; }
   } catch (e) { throw writeError(e, path.dirname(bundle)); }
-  // LaunchServices keeps what it read from the old Info.plist until it looks at the bundle again.
-  try { const r = spawn(LSREGISTER, ['-f', bundle], { detached: true, stdio: 'ignore' }); r.on('error', () => {}); r.unref(); } catch {}
+  // LaunchServices keeps what it read from the old Info.plist until it looks at the bundle again,
+  // and keeps entries for bundles that are gone (the old one, which moved) until collected.
+  try { const r = spawn('/bin/sh', ['-c', '"$0" -f "$1"; "$0" -gc', LSREGISTER, bundle], { detached: true, stdio: 'ignore' }); r.on('error', () => {}); r.unref(); } catch {}
   return old;
 }
 
 /**
- * Delete old bundles (oldDir/Prompter-<time>.app, <bundle>.old-*) moved aside over a day ago, and
- * staged copies (<bundle>.update-<pid>) whose Prompter is gone. Not "nothing runs from it": a
+ * Delete old bundles (oldDir/Prompter-<time>.old, .<name>.old-* beside the app) moved aside over a
+ * day ago, and staged copies (.<name>.update-<pid>) whose Prompter is gone; also those named the
+ * way 0.1.13-0.1.16 named them (Prompter-<time>.app, <bundle>.old-*, <bundle>.update-*). Not "nothing runs from it": a
  * process keeps the path it was started with (ps shows /Applications/Prompter.app for a bridge
  * that runs from the moved bundle), so that cannot be told; a chat turn lasts far less than a day.
  */
@@ -348,13 +354,16 @@ async function removeOldMacBundles(oldDir, bundle, { maxAgeMs = 24 * 3600 * 1000
   const list = [];
   const old = async p => { const st = await fs.promises.lstat(p).catch(() => null); return !!st && now - st.mtimeMs > maxAgeMs; };
   for (const n of await fs.promises.readdir(oldDir).catch(() => [])) {
-    const t = /^Prompter-(\d+)\.app$/.exec(n);
+    const t = /^Prompter-(\d+)\.(?:app|old)$/.exec(n);
     if (t ? now - Number(t[1]) > maxAgeMs : n.endsWith('.app') && await old(path.join(oldDir, n))) list.push(path.join(oldDir, n));
   }
+  const name = path.basename(bundle, '.app');
+  const isOld = n => n.startsWith(base + '.old-') || n.startsWith(`.${name}.old-`);
+  const stagedPid = n => { const m = /^(?:.+\.app|\..+)\.update-(\d+)$/.exec(n); return m && (n.startsWith(base + '.update-') || n.startsWith(`.${name}.update-`)) ? Number(m[1]) : null; };
   for (const n of await fs.promises.readdir(parent).catch(() => [])) {
-    if (n.startsWith(base + '.old-') && await old(path.join(parent, n))) list.push(path.join(parent, n));
-    const m = n.startsWith(base + '.update-') && /^\d+$/.exec(n.slice(base.length + 8));
-    if (m && Number(m[0]) !== process.pid) { let alive = false; try { process.kill(Number(m[0]), 0); alive = true; } catch (e) { alive = e.code === 'EPERM'; } if (!alive) list.push(path.join(parent, n)); }
+    if (isOld(n) && await old(path.join(parent, n))) list.push(path.join(parent, n));
+    const pid = stagedPid(n);
+    if (pid && pid !== process.pid) { let alive = false; try { process.kill(pid, 0); alive = true; } catch (e) { alive = e.code === 'EPERM'; } if (!alive) list.push(path.join(parent, n)); }
   }
   for (const p of list) await fs.promises.rm(p, { recursive: true, force: true }).catch(() => {});
   return list;
