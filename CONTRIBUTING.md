@@ -44,6 +44,7 @@ from a script or an agent, use its MCP server (below).
 Tips:
 
 - Set `PROMPTER_DATA_DIR=/some/tmp/dir` to keep development state away from your real data. It also gives a second instance its own single-instance lock, so it can run next to an installed Prompter.
+- For a throwaway copy to test with (agents: always use this, never start Electron in the background by hand): `npm run instance -- start` starts one from this checkout with its own data folder and DevTools port and prints them as JSON; `npm run instance -- stop <id>` ends it. Stopping kills every process the copy started and deletes its folder; the same happens on its own when Electron exits or crashes, when the launcher is killed, and after a time limit (30 minutes, `--ttl <minutes>`). `npm run instance -- run -- <command>` starts a copy, runs the command (`PROMPTER_TEST_PORT`, `PROMPTER_TEST_DIR`) and stops it; `list` shows what runs; `stop --all` ends all of them. See `scripts/dev-instance.js`.
 - The UI has no build step: edit `src/web/*` and reload the window (Ctrl/Cmd+R, or the `app_reload` MCP tool).
 - Back-end (`src/server/`) and `electron/` changes need a restart.
 - On a machine without a display (CI, SSH), run under `xvfb-run -a npm start`, or pass `--ozone-platform=headless --ozone-override-screen-size=1600,1000` on Linux.
@@ -154,7 +155,7 @@ For a commit that genuinely needs typography in a doc,
 | `src/server/providers/compat/`, `config.js` | API providers (OpenAI-compatible presets and user-added endpoints); provider settings and API key storage. |
 | `src/server/agent/` | The built-in agent the API providers run: one process per turn (`turn.js`), its tools, chat-completions client, transcripts and MCP client. |
 | `src/web/` | The UI, plain JS: `transport.js` (IPC to the back end), `app.js`, `panes.js` (terminal and browser panes), `git.js`, `agent.js` (hooks for the `app_*` tools), `contextmenu/`, `theme.js` and `themes.css`, `helpers.js`. |
-| `scripts/` | `check.js`, `rebuild-native.js`, `setup-hooks.js`, packaging and signing helpers. |
+| `scripts/` | `check.js`, `rebuild-native.js`, `setup-hooks.js`, `dev-instance.js` (throwaway test copies), packaging and signing helpers. |
 | `test/` | Unit tests (`node:test`). |
 | `.githooks/` | The git hooks above. |
 | `docs/` | Design docs, listed below. |
