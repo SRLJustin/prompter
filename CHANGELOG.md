@@ -10,7 +10,7 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
   - **Session names** for Claude Code, Codex CLI, Gemini CLI and API providers alike, in well under a second and without a request on your plan. A provider's own model is asked only when the on-device model gives nothing usable.
   - **Suggested replies** (Tab in the empty message box) after a reply whose provider suggested none: always for Codex CLI and Gemini CLI, and for the others when theirs is skipped.
   - **Code completion** in Code view: grey text at the caret a moment after you stop typing, Tab to accept.
-  - It is a 415 MB download (the model, Qwen2.5-Coder 0.5B, and llama.cpp to run it), checked against fixed checksums, and uses about 150 MB of memory. It is loaded only when something is asked of it and unloaded after 90 seconds without a request. Each of the three uses can be switched off on its own.
+  - It is a 415 MB download (the model, Qwen2.5-Coder 0.5B, and llama.cpp to run it), checked against fixed checksums, and uses about 115 MB of memory on a Mac with Apple silicon (about 350 MB on computers where it runs on the processor). It is loaded only when something is asked of it and unloaded after a minute without a request, and it never outlives Prompter: it ends when Prompter quits, crashes or is killed. Each of the three uses can be switched off on its own.
   - A model this small is quick, not clever: its names and suggestions are plainer than a large model's.
 
 - **Every provider gets the same window.** Prompter no longer treats Claude Code as the default case:

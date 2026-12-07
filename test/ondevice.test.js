@@ -59,7 +59,7 @@ test('a completion stops at a blank line, drops a stray code fence and what the 
   assert.strictEqual(tasks.completionFrom('return 1;', { suffix: '  return 1;\n}' }), null);
   assert.strictEqual(tasks.completionFrom('  \n'), null);
   const req = tasks.infillRequest({ prefix: 'p'.repeat(20000), suffix: 's'.repeat(20000) });
-  assert.ok(req.input_prefix.length <= 6000 && req.input_suffix.length <= 1500);
+  assert.ok(req.input_prefix.length <= 4000 && req.input_suffix.length <= 1000);
 });
 
 test('the last exchange of a chat: the final reply and the message it answered', () => {
@@ -199,7 +199,7 @@ test('the model process: started by the first request, reused, stopped when idle
   const dir = tmp('srv'), bin = path.join(dir, 'llama-server'), log = path.join(dir, 'log');
   fs.writeFileSync(bin, FAKE, { mode: 0o755 });
   process.env.FAKE_LOG = log; process.env.LLAMA_ARG_TOOLS = 'all';
-  const sv = createServer({ dir, bin: () => bin, model: () => '/m.gguf', context: 4096, gpu: false, idleMs: 150 });
+  const sv = createServer({ dir, bin: () => bin, model: () => '/m.gguf', context: 2048, gpu: false, idleMs: 150 });
   try {
     assert.strictEqual(sv.loaded(), false);
     const [r1, r2] = await Promise.all([sv.request('/v1/chat/completions', { n: 1 }), sv.request('/infill', { n: 2 })]);
@@ -211,6 +211,11 @@ test('the model process: started by the first request, reused, stopped when idle
     assert.deepStrictEqual([started[0].tools, started[0].key], [null, true]);
     const args = started[0].args;
     assert.ok(args.includes('--no-ui') && !args.includes('--tools') && !args.some(x => /^0\.0\.0\.0$|^::$/.test(x)));
+    // Small: a 2048-token context, none of the server's own caches, a few threads, and a server
+    // nobody talks to any more unloads the model by itself.
+    const val = k => args[args.indexOf(k) + 1];
+    assert.deepStrictEqual([val('-c'), val('-b'), val('--cache-ram'), val('--ctx-checkpoints'), val('--parallel')], ['2048', '512', '0', '0', '1']);
+    assert.ok(Number(val('-t')) >= 1 && Number(val('-t')) <= 4 && args.includes('--sleep-idle-seconds'));
     assert.ok(args[args.indexOf('--host') + 1].endsWith('.sock') || args[args.indexOf('--host') + 1] === '127.0.0.1');
     assert.ok(!args.join(' ').includes('Bearer') && !args.includes('--api-key')); // the key is not on the command line
     assert.strictEqual(fs.readFileSync(path.join(dir, 'server.pid'), 'utf8'), String(r1.pid));
@@ -218,6 +223,11 @@ test('the model process: started by the first request, reused, stopped when idle
     await new Promise(r => setTimeout(r, 400));
     assert.strictEqual(sv.loaded(), false);
     assert.throws(() => process.kill(r1.pid, 0));
+    assert.deepStrictEqual(fs.readdirSync(dir).filter(f => f === 'server.pid' || f === 'llm.sock'), []); // nothing left lying around
+    // A request given up before its turn does not start the model.
+    const gone = new AbortController(); gone.abort();
+    await assert.rejects(sv.request('/infill', {}, { signal: gone.signal }), /aborted/);
+    assert.strictEqual(sv.loaded(), false);
     const r3 = await sv.request('/infill', { n: 3 });
     assert.notStrictEqual(r3.pid, r1.pid);
     sv.close();
@@ -244,4 +254,65 @@ test('a provider asked for a name asks the on-device model first, and its own mo
   // Named now: not asked again.
   await p.autoTitle(f, id, { name: async q => { asked.push(q); return 'Other'; } });
   assert.strictEqual(asked.length, 1);
+});
+
+test('the model process ends with Prompter, also when Prompter is killed', { skip: process.platform === 'win32' }, async () => {
+  const { spawn } = require('child_process');
+  const dir = tmp('orphan'), bin = path.join(dir, 'llama-server'), log = path.join(dir, 'log');
+  fs.writeFileSync(bin, FAKE, { mode: 0o755 });
+  // A stand-in for Prompter: starts the model, says its pid, then hangs.
+  const parent = spawn(process.execPath, ['-e', `
+    const { createServer } = require(${JSON.stringify(path.join(__dirname, '../src/server/ondevice/server'))});
+    const sv = createServer({ dir: ${JSON.stringify(dir)}, bin: () => ${JSON.stringify(bin)}, model: () => '/m.gguf', idleMs: 600000 });
+    sv.request('/infill', {}).then(r => { console.log(r.pid); setInterval(() => {}, 1000); });
+  `], { env: { ...process.env, FAKE_LOG: log }, stdio: ['ignore', 'pipe', 'inherit'] });
+  const pid = await new Promise((resolve, reject) => { let out = ''; parent.stdout.on('data', c => { out += c; if (out.includes('\n')) resolve(Number(out)); }); parent.on('exit', () => reject(new Error('the stand-in ended early'))); });
+  assert.doesNotThrow(() => process.kill(pid, 0));
+  parent.removeAllListeners('exit');
+  parent.kill('SIGKILL'); // no chance to clean up
+  let alive = true;
+  for (let i = 0; i < 100 && alive; i++) { await new Promise(r => setTimeout(r, 50)); try { process.kill(pid, 0); } catch { alive = false; } }
+  assert.strictEqual(alive, false, 'the model server outlived a killed Prompter');
+  // What it left behind (a pid file) is cleared by the next start, and no other program is touched.
+  fs.writeFileSync(path.join(dir, 'server.pid'), String(process.pid));
+  createServer({ dir, bin: () => bin, model: () => '/m.gguf' }).close();
+  assert.ok(!fs.existsSync(path.join(dir, 'server.pid')));
+});
+
+test('light on disk: only the server and its libraries are kept, and a download turned off midway is deleted', async () => {
+  const dataDir = tmp('lean'), prefs = {}, c = fakeCatalog(dataDir);
+  const extract = async (_a, to) => {
+    const d = path.join(to, 'llama'); fs.mkdirSync(d, { recursive: true });
+    for (const f of ['llama-server', 'llama-server.exe', 'libllama.dylib', 'libggml.so.1', 'ggml.dll', 'LICENSE', 'llama-cli', 'llama-bench', 'llama-connect']) fs.writeFileSync(path.join(d, f), 'x');
+  };
+  const od = createOnDevice({ dataDir, prefs: () => prefs, save() {}, server: fakeServer(), catalog: c.catalog, fetch: { ...c.fetch, extract } });
+  od.set({ enabled: true }); await od._job().promise;
+  assert.deepStrictEqual(fs.readdirSync(path.join(dataDir, 'ondevice', 'runtime-t1', 'llama')).sort(), ['LICENSE', 'ggml.dll', 'libggml.so.1', 'libllama.dylib', 'llama-server', 'llama-server.exe']);
+  // Another computer: the model download hangs, and the user turns the feature off again.
+  const dir2 = tmp('half'), prefs2 = {};
+  const hang = { ...c.fetch, download: o => (o.url.endsWith('/m') ? new Promise((_r, reject) => { fs.writeFileSync(o.dest + '.part', 'half'); o.signal.addEventListener('abort', () => reject(new Error('aborted'))); }) : c.fetch.download(o)) };
+  const od2 = createOnDevice({ dataDir: dir2, prefs: () => prefs2, save() {}, server: fakeServer(), catalog: c.catalog, fetch: hang });
+  od2.set({ enabled: true });
+  for (let i = 0; i < 100 && od2.status().step !== 'model'; i++) await new Promise(r => setTimeout(r, 10));
+  assert.ok(fs.existsSync(path.join(dir2, 'ondevice', 'm.gguf.part')));
+  const j = od2._job().promise;
+  assert.strictEqual(od2.set({ enabled: false }).enabled, false);
+  await j; await new Promise(r => setTimeout(r, 20));
+  assert.deepStrictEqual(fs.readdirSync(path.join(dir2, 'ondevice')), ['runtime-t1']); // the half file is gone, nothing is running
+  assert.deepStrictEqual([od2.status().state, od2.status().error], ['off', null]);
+});
+
+test('code completion: a newer request cancels the one before it', async () => {
+  const dataDir = tmp('code'), prefs = {}, c = fakeCatalog(dataDir);
+  const seen = [];
+  const server = { loaded: () => true, stop() {}, close() {}, request: (p, body, o = {}) => new Promise((resolve, reject) => {
+    if (p !== '/infill') return resolve({ choices: [{ message: { content: 'x' } }] });
+    seen.push(body.input_prefix);
+    const t = setTimeout(() => resolve({ content: 'done(' + body.input_prefix + ');' }), 60);
+    if (o.signal) o.signal.addEventListener('abort', () => { clearTimeout(t); reject(new Error('aborted')); });
+  }) };
+  const od = createOnDevice({ dataDir, prefs: () => prefs, save() {}, server, catalog: c.catalog, fetch: c.fetch });
+  od.set({ enabled: true }); await od._job().promise;
+  const [a, b, d] = await Promise.all([od.complete({ prefix: 'a', suffix: '' }), od.complete({ prefix: 'ab', suffix: '' }), od.complete({ prefix: 'abc', suffix: '' })]);
+  assert.deepStrictEqual([a, b, d], [null, null, 'done(abc);']);
 });

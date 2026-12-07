@@ -58,7 +58,8 @@ function suggestionFrom(text) {
 }
 
 // ---- code between a prefix and a suffix (Code view)
-const PREFIX_MAX = 6000, SUFFIX_MAX = 1500;
+// Sized for the 2048-token context: about 1100 tokens before the caret and 300 after.
+const PREFIX_MAX = 4000, SUFFIX_MAX = 1000;
 function infillRequest({ prefix, suffix }) {
   const p = String(prefix || ''), s = String(suffix || '');
   return { input_prefix: p.slice(-PREFIX_MAX), input_suffix: s.slice(0, SUFFIX_MAX), n_predict: 48, temperature: 0.1, t_max_predict_ms: 1500, cache_prompt: true };

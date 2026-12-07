@@ -94,8 +94,10 @@
         if (/[^\s)\]}>'"`;,]/.test(rest)) return none;
         await new Promise(r => setTimeout(r, 220));
         if (token.isCancellationRequested) return none;
-        const text = model.getValue(), at = model.getOffsetAt(position);
-        const prefix = text.slice(Math.max(0, at - 6000), at), suffix = text.slice(at, at + 1500);
+        // Only the text around the caret is read, not the whole file.
+        const at = model.getOffsetAt(position), a = model.getPositionAt(Math.max(0, at - 4000)), b = model.getPositionAt(at + 1000);
+        const prefix = model.getValueInRange(new M.Range(a.lineNumber, a.column, position.lineNumber, position.column));
+        const suffix = model.getValueInRange(new M.Range(position.lineNumber, position.column, b.lineNumber, b.column));
         if (!prefix.trim()) return none;
         let r; try { r = await postJSON('/api/ondevice/complete', { prefix, suffix }); } catch { return none; }
         if (token.isCancellationRequested || !r || !r.text) return none;

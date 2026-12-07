@@ -6,7 +6,7 @@
 //   code     completion at the caret in Code view.
 // It is off until the user turns it on (the offer on first start, or Settings). Turning it on
 // downloads the runtime and the model (./catalog.js) into <dataDir>/ondevice; turning it off
-// stops it, and Remove deletes the files. Nothing of a chat leaves the computer through it.
+// stops it (and drops a download that had not finished), and Remove deletes the files. Nothing of a chat leaves the computer through it.
 //
 // prefs.onDevice = { enabled, names, replies, code, asked }
 
@@ -18,6 +18,18 @@ const { createServer } = require('./server');
 const tasks = require('./tasks');
 
 const USES = ['names', 'replies', 'code'];
+
+// The archive holds llama.cpp's whole toolbox. Only the server and the libraries are kept: about
+// a quarter of the runtime's size is tools Prompter never starts.
+function prune(dir, depth = 2) {
+  let entries; try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+  for (const e of entries) {
+    const f = path.join(dir, e.name);
+    if (e.isDirectory()) { if (depth > 0) prune(f, depth - 1); continue; }
+    if (/^llama-server(\.exe)?$/i.test(e.name) || /\.(dylib|dll)$|\.so(\.\d+)*$/i.test(e.name) || /^licen[sc]e/i.test(e.name)) continue;
+    try { fs.unlinkSync(f); } catch {}
+  }
+}
 
 function findBin(dir, depth = 2) {
   const name = process.platform === 'win32' ? 'llama-server.exe' : 'llama-server';
@@ -37,7 +49,10 @@ function createOnDevice(o) {
   const net = o.fetch || { download, extract };
   const runtimeDir = runtime ? path.join(dir, `runtime-${runtime.id}`) : null;
   const modelFile = path.join(dir, model.file);
-  const server = o.server || createServer({ dir, bin: () => (runtimeDir ? findBin(runtimeDir) : null), model: () => (modelReady() ? modelFile : null), context: model.context, gpu: !!(runtime && runtime.gpu) });
+  // Where the server program is, looked up once (the folder is searched) and again after an install or a removal.
+  let binAt;
+  const bin = () => { if (binAt === undefined || (binAt && !fs.existsSync(binAt))) binAt = runtimeDir ? findBin(runtimeDir) : null; return binAt; };
+  const server = o.server || createServer({ dir, bin, model: () => (modelReady() ? modelFile : null), context: model.context, gpu: !!(runtime && runtime.gpu) });
 
   let job = null;   // { promise, abort, step, done, total }
   let error = null;
@@ -48,25 +63,26 @@ function createOnDevice(o) {
     return p.onDevice;
   }
   function modelReady() { try { return fs.statSync(modelFile).size === model.size; } catch { return false; } }
-  const installed = () => !!(runtimeDir && findBin(runtimeDir) && modelReady());
+  const installed = () => !!(bin() && modelReady());
   const uses = () => { const c = conf(); return Object.fromEntries(USES.map(k => [k, c[k] !== false])); };
   /** Whether a job can be given to the model right now. */
   const ready = use => !!(conf().enabled && !job && installed() && (!use || uses()[use]));
 
   async function install(signal) {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const total = (findBin(runtimeDir) ? 0 : runtime.size) + (modelReady() ? 0 : model.size);
+    const total = (bin() ? 0 : runtime.size) + (modelReady() ? 0 : model.size);
     let before = 0;
     Object.assign(job, { total, done: 0 });
-    if (!findBin(runtimeDir)) {
+    if (!bin()) {
       job.step = 'runtime';
       const archive = path.join(dir, runtime.file), tmp = runtimeDir + '.tmp';
       await net.download({ url: runtime.url, dest: archive, size: runtime.size, sha256: runtime.sha256, signal, onProgress: n => { job.done = n; } });
       fs.rmSync(tmp, { recursive: true, force: true });
       await net.extract(archive, tmp);
       if (!findBin(tmp)) throw new Error('the runtime download has no llama-server in it');
+      prune(tmp);
       fs.rmSync(runtimeDir, { recursive: true, force: true });
-      fs.renameSync(tmp, runtimeDir);
+      fs.renameSync(tmp, runtimeDir); binAt = undefined;
       try { fs.unlinkSync(archive); } catch {}
       before = runtime.size;
     }
@@ -85,6 +101,11 @@ function createOnDevice(o) {
       if (f === path.basename(runtimeDir) || f === model.file || f === 'server.pid' || f === 'llm.sock') continue;
       if (f.startsWith('runtime-') || f.endsWith('.gguf') || f.endsWith('.part') || f.endsWith('.tmp')) fs.rmSync(path.join(dir, f), { recursive: true, force: true });
     }
+  }
+  function clearPartial() {
+    let names; try { names = fs.readdirSync(dir); } catch { return; }
+    for (const f of names) if (f.endsWith('.part') || f.endsWith('.tmp') || (runtime && f === runtime.file)) fs.rmSync(path.join(dir, f), { recursive: true, force: true });
+    try { if (!fs.readdirSync(dir).length) fs.rmdirSync(dir); } catch {}
   }
   function startInstall() {
     if (job || !runtime || installed()) return;
@@ -115,7 +136,12 @@ function createOnDevice(o) {
       if (b.enabled && !runtime) throw new Error('There is no on-device model for this kind of computer.');
       c.enabled = !!b.enabled; c.asked = true;
       if (c.enabled) startInstall();
-      else { if (job) job.abort(); server.stop(); error = null; }
+      else {
+        const j = job; if (j) j.abort();
+        server.stop(); error = null;
+        // Turned off before it was installed: the half-finished download is not kept around.
+        if (!installed()) Promise.resolve(j && j.promise).then(() => { if (!conf().enabled && !job) clearPartial(); });
+      }
     }
     o.save();
     return status();
@@ -125,15 +151,15 @@ function createOnDevice(o) {
     const c = conf(); c.enabled = false; o.save();
     const j = job; if (j) { j.abort(); await j.promise; }
     server.stop(); error = null;
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true }); binAt = undefined;
     return status();
   }
 
   // ---- the jobs. Each resolves with null when the model is off, busy installing, fails or
   // gives nothing usable: the caller carries on without it.
-  async function ask(use, urlPath, body, timeoutMs) {
+  async function ask(use, urlPath, body, timeoutMs, signal) {
     if (!ready(use)) return null;
-    try { return await server.request(urlPath, body, { timeoutMs }); } catch { return null; }
+    try { return await server.request(urlPath, body, { timeoutMs, signal }); } catch { return null; }
   }
   const chatText = r => (r && r.choices && r.choices[0] && r.choices[0].message && typeof r.choices[0].message.content === 'string' ? r.choices[0].message.content : null);
 
@@ -147,17 +173,17 @@ function createOnDevice(o) {
     if (!last || !String(last.assistant || '').trim()) return null;
     return tasks.suggestionFrom(chatText(await ask('replies', '/v1/chat/completions', tasks.suggestRequest(last), 6000)));
   }
-  // Code completion: only the newest request matters, so one that waited behind another while
-  // the user typed on is dropped unanswered.
-  let codeSeq = 0;
+  // Code completion: only the newest request matters. A new one cancels the one before it,
+  // whether that still waits its turn or is being generated, so the model never works on text
+  // the user has already typed past.
+  let coding = null;
   async function complete(q) {
     if (!q || !ready('code')) return null;
-    const mine = ++codeSeq;
-    await new Promise(r => setImmediate(r));
-    if (mine !== codeSeq) return null;
-    const r = await ask('code', '/infill', tasks.infillRequest(q), 4000);
-    if (mine !== codeSeq) return null;
-    return tasks.completionFrom(r && r.content, q);
+    if (coding) coding.abort();
+    const ctl = coding = new AbortController();
+    const r = await ask('code', '/infill', tasks.infillRequest(q), 4000, ctl.signal);
+    if (coding === ctl) coding = null;
+    return ctl.signal.aborted ? null : tasks.completionFrom(r && r.content, q);
   }
 
   // Turned on before, but the download never finished (Prompter was closed): carry on.

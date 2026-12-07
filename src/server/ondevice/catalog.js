@@ -8,7 +8,8 @@
 //    enough without a graphics card, and they need no driver. The macOS build uses Metal.
 //  - The model is Qwen2.5-Coder 0.5B Instruct (Apache 2.0), 4-bit. Picked by measurement among
 //    the models under 400 MB: it names chats and guesses a next message best, and it is trained
-//    to fill in code between a prefix and a suffix. About 140 MB of memory while loaded.
+//    to fill in code between a prefix and a suffix. About 115 MB of memory while loaded on
+//    Metal; on a CPU build the weights are in memory instead (about 350 MB).
 //
 // To move to a newer build or model: change the entries, with the new sizes and sums, and bump
 // `id` so the old files are replaced.
@@ -39,7 +40,7 @@ const MODEL = {
   file: 'qwen2.5-coder-0.5b-instruct-q4_k_m.gguf',
   size: 397808288,
   sha256: '0128e77564e43d40682f82d7ebe8a9abdf0c24c8f55fa85629f8cc156b1b6560',
-  context: 4096,
+  context: 2048,
 };
 
 /** The runtime archive for a platform, or null where there is none. */

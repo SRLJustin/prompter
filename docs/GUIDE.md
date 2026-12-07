@@ -327,9 +327,12 @@ on: the card in the sidebar on first start, or **Settings, On-device model**.
 
 Turning it on downloads 415 MB once: the model (Qwen2.5-Coder 0.5B, Apache
 2.0) and llama.cpp to run it (MIT), each checked against a fixed checksum. It
-uses about 150 MB of memory, is loaded only when something is asked of it and
-unloaded after 90 seconds without a request. Nothing it reads or writes leaves
-your computer. **Delete files** in Settings removes the download.
+uses about 115 MB of memory on a Mac with Apple silicon (about 350 MB where
+it runs on the processor), is loaded only when something is asked of it and
+unloaded after a minute without a request. It ends with Prompter, also when
+Prompter crashes. Nothing it reads or writes leaves your computer. Turning it
+off mid-download deletes the partial download; **Delete files** in Settings
+removes everything.
 
 It is a very small model: fast, but its names and suggestions are plainer than
 a large model's. Untick a use under **Use it for** to go back to the
