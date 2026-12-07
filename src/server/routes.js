@@ -164,11 +164,15 @@ function createRouter(ctx) {
     if (counting.busy) return;
     Object.assign(counting, { busy: true, done: 0, total: 0, what: 'chats' });
     try { await sweepStats(stats, enabledList, { progress: (d, t) => { counting.done = d; counting.total = t; } }); } catch {} finally { counting.busy = false; }
+    // Claude Code's own daily count in this user's home (it reaches back past the transcripts it
+    // has deleted since). It was only read for other folders (Linux), so on macOS and Windows the
+    // lifetime stats started at the oldest transcript still there, or when Prompter came along.
+    try { const home = os.homedir(); stats.extra(path.join(home, '.claude', 'stats-cache.json'), statsImport.claudeOwnStats(home)); } catch {}
   }
   const claudePrices = () => { try { return require('./providers/claude/globalConfig').priceTable(); } catch { return {}; } };
   async function sweepOther() {
     if (other.busy) return;
-    if (store.state.prefs.statsOtherHomes === false) { other.homes = []; statsImport.dropHomes(stats, Object.keys(otherReaders)); return; }
+    if (store.state.prefs.statsOtherHomes === false) { other.homes = []; statsImport.dropHomes(stats, Object.keys(otherReaders), { keep: path.join(os.homedir(), '.claude', 'stats-cache.json') }); return; }
     other.busy = true; other.done = other.total = 0;
     Object.assign(counting, { busy: true, done: 0, total: 0, what: 'other folders' });
     try {

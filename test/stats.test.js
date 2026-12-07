@@ -80,6 +80,10 @@ test('stats: chats and Claude Code\'s own count from another user folder', async
     // a chat this user has too is counted there, not twice
     const s2 = createStats({});
     assert.strictEqual(await im.sweepHomes({ stats: s2, homes: [home], readers, local: () => true, pause: async () => {} }), 0);
+    // Turning other folders off keeps this user's own Claude Code count (read on every platform).
+    s.extra('/me/.claude/stats-cache.json', { kind: 'claude-stats-cache', provider: 'claude', days: {}, models: {} });
+    im.dropHomes(s, ['claude'], { keep: '/me/.claude/stats-cache.json' });
+    assert.deepStrictEqual([s.summary().days.length, s.summary().extra.map(x => x.file)], [0, ['/me/.claude/stats-cache.json']]);
     im.dropHomes(s, ['claude']);
     assert.deepStrictEqual([s.summary().days.length, s.summary().extra.length], [0, 0]);
   } finally { fs.rmSync(home, { recursive: true, force: true }); }

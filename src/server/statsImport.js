@@ -117,11 +117,11 @@ async function sweepHomes({ stats, homes, readers, local = () => false, progress
   return n;
 }
 
-/** Take everything counted from other folders out again. */
-function dropHomes(stats, providerIds) {
+/** Take everything counted from other folders out again (`keep`: this user's own count stays). */
+function dropHomes(stats, providerIds, { keep = null } = {}) {
   let n = 0;
   for (const pid of providerIds) n += stats.drop(pid, id => id.startsWith('@'));
-  for (const x of stats.summary().extra) stats.extra(x.file, null);
+  for (const x of stats.summary().extra) if (x.file !== keep) stats.extra(x.file, null);
   return n;
 }
 
