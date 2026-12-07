@@ -10,6 +10,10 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 - **Waits check in every minute.** An agent waiting on a command (a build, a deploy, a CI run) is no longer left to sit out the whole timeout: while the command runs, the agent gets a check-in every minute with how long it has run and its latest output, and has to deal with a wait that is stuck, waiting for the wrong thing or already failed. The wait row shows the interval; agents can space check-ins out (up to 30 minutes) for waits known to be long and quiet.
 - **Prompter waits for a workflow run the agent forgot to wait for.** When a reply starts a GitHub Actions run (`gh workflow run`, `gh run rerun`) and ends without setting a wait for it, Prompter sets one itself: the chat shows which workflow and run it is waiting on, and the agent is woken with the result when the run ends. Nothing is added when something already waits for that run, when the run has already finished, or while the agent still has background work going.
 
+### Changed
+
+- **Agents commit finished work.** Prompter's instructions now tell agents to commit a fix or feature locally as soon as it is done and checked, instead of only when asked. Pushing, branches, pull requests and git configuration still wait for you to ask.
+
 ### Fixed
 
 - **macOS updates no longer leave the previous copy registered as a second Prompter.** The old version moved aside during an update stayed registered with macOS under the updater folder, so the Dock and Open With could find two Prompters; it is now unregistered when the new version is put in place.
