@@ -2817,11 +2817,11 @@ RENDER.folderMenu = () => {
   } else {
     const known = [...new Set(S.sessions.map(s => s.cwd).filter(c => c && !isScratch(c)))];
     const q = (m.querySelector('#folderIn')?.value || '').toLowerCase();
-    m.innerHTML = `<div class="mh">Folder for the new session</div><button class="mi ${CFG.newCwd === NOFOLDER ? 'cur' : ''}" data-cwd="${NOFOLDER}">${icon('check', 'i check')}<span class="mt"><b>No folder</b><small>A fresh scratch folder in ${esc(APP ? tilde(APP.paths.scratchRoot) : 'Prompter\'s data folder')}</small></span></button><div class="mrow"><input class="fi mono" id="folderIn" placeholder="/path/to/project ${GL.dot} Enter" value="${esc(q ? m.querySelector('#folderIn').value : '')}"></div><div id="folderList"></div>`;
+    m.innerHTML = `<div class="mh">Folder for the new session</div><button class="mi ${CFG.newCwd === NOFOLDER ? 'cur' : ''}" data-cwd="${NOFOLDER}">${icon('check', 'i check')}<span class="mt"><b>No folder</b><small>A fresh scratch folder in ${esc(APP ? tilde(APP.paths.scratchRoot) : 'Prompter\'s data folder')}</small></span></button><div class="mrow folderrow"><input class="fi mono" id="folderIn" placeholder="/path/to/project ${GL.dot} Enter" value="${esc(q ? m.querySelector('#folderIn').value : '')}">${BRIDGE?.dialog?.openFolder ? `<button class="pill" data-act="browse" title="Pick the folder in your system's folder dialog">${icon('folder')}Browse...</button>` : ''}</div><div id="folderList"></div>`;
     const draw = () => {
       const qq = $('#folderIn').value.toLowerCase();
       $('#folderList').innerHTML = known.filter(c => !qq || c.toLowerCase().includes(qq)).slice(0, 12).map(c =>
-        `<button class="mi ${c === CFG.newCwd ? 'cur' : ''}" data-cwd="${esc(c)}">${icon('folder')}<span class="mt"><b>${esc(base(c))}</b><small>${esc(tilde(c))}</small></span>${icon('check', 'i check')}</button>`).join('') || '<div class="mrow note">Type a full path and press Enter.</div>';
+        `<button class="mi ${c === CFG.newCwd ? 'cur' : ''}" data-cwd="${esc(c)}">${icon('folder')}<span class="mt"><b>${esc(base(c))}</b><small>${esc(tilde(c))}</small></span>${icon('check', 'i check')}</button>`).join('') || `<div class="mrow note">${BRIDGE?.dialog?.openFolder ? 'Browse for a folder, or type' : 'Type'} a full path and press Enter.</div>`;
     };
     draw();
     $('#folderIn').oninput = draw;
@@ -2833,6 +2833,14 @@ function pickFolder(c) { c = String(c || '').trim(); if (!c) return; CFG.newCwd 
 $('#folderMenu').addEventListener('click', async e => {
   const c = e.target.closest('[data-cwd]'); if (c) { pickFolder(c.dataset.cwd); return; }
   const a = e.target.closest('[data-act]'); if (!a) return;
+  // A folder picked in the system's dialog, starting at the one chosen last (else home).
+  if (a.dataset.act === 'browse') {
+    const from = CFG.newCwd && CFG.newCwd !== NOFOLDER && !isScratch(CFG.newCwd) ? CFG.newCwd : APP?.paths?.home;
+    let r = [];
+    try { r = await BRIDGE.dialog.openFolder({ defaultPath: from }); } catch (err) { toast(err.message); return; }
+    if (r && r[0]) pickFolder(r[0]); else $('#folderIn')?.focus();
+    return;
+  }
   closeMenus();
   try {
     if (a.dataset.act === 'copy') copyText(S.cwd, 'path');

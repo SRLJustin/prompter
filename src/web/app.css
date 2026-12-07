@@ -316,6 +316,9 @@ body.busy #sendBtn:hover:not(:disabled) { background: var(--hover); }
 .eye:hover { background: var(--active); color: var(--text); }
 .msep { height: 1px; background: var(--border); margin: 5px 4px; }
 .mrow { padding: 6px 8px; }
+.mrow.folderrow { display: flex; gap: 6px; align-items: center; }
+.mrow.folderrow .fi { flex: 1; min-width: 0; }
+.mrow.folderrow .pill { flex: none; }
 .mrow .lbl { font-size: 11.5px; color: var(--muted); margin-bottom: 5px; display: flex; justify-content: space-between; }
 .mfoot { padding: 4px 8px 2px; }
 #modelMenu { width: 340px; }
