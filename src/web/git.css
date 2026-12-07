@@ -327,14 +327,11 @@ body.gitmode .gtoolbar { padding-right: 12px; } /* the pane toggles are hidden i
 /* ---------- sidebar footer: the mode switch is the same two icon buttons in the same corner in
    both modes, so going to a session's repository and back is a click in one place. Plan usage
    is a Prompting thing and is hidden in the Git view. ---------- */
-#sidefoot .viewseg button, #sidefoot .modeseg button { flex: none; width: 30px; height: 30px; padding: 0; }
 /* The usage bars share the row with two switches: they get the room that's left, never more. */
 /* (not on .limwrap: that would cut off the popover it holds, which opens above it) */
 #sidefoot #limits { overflow: hidden; padding: 3px 4px; }
 #sidefoot .lmini { grid-template-columns: 1fr 28px; gap: 5px; }
 #sidefoot .lmini .ln { display: none; }
-#sidefoot .viewseg svg, #sidefoot .modeseg svg { width: 16px; height: 16px; }
-#sidefoot .modeseg { flex: none; padding: 2px; gap: 2px; }
 body.gitmode .limwrap { display: none; }
 
 /* Repository rows: separated by a small gap, and the open repository is tinted rather than

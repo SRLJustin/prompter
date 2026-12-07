@@ -1354,7 +1354,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { box-shadow: 
 
 /* Footer: plan usage on its own rows (label, bar, %, reset) above one tight row of buttons
    (mode, view, account, settings) that fits the narrowest sidebar. */
-#side #sidefoot { flex-wrap: wrap; row-gap: 6px; column-gap: 4px; padding: 7px 6px; }
+#side #sidefoot { flex-wrap: wrap; row-gap: 6px; column-gap: 4px; padding: 6px; }
 #side #sidefoot .limwrap { order: -1; flex: 1 0 100%; min-width: 0; }
 #side #sidefoot #limits { padding: 3px 2px; gap: 4px; }
 #side #sidefoot .lmini { grid-template-columns: minmax(0, 52px) 1fr 30px minmax(0, auto); gap: 6px; }
@@ -1375,11 +1375,15 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { box-shadow: 
 .lbal { display: inline-flex; gap: 5px; white-space: nowrap; }
 .lbal .ln { color: var(--muted); }
 .lbal .lp { font-variant-numeric: tabular-nums; font-weight: 500; color: var(--text2); }
-#side #sidefoot .modeseg, #side #sidefoot .viewseg { flex: none; padding: 2px; gap: 2px; }
-#side #sidefoot .modeseg button, #side #sidefoot .viewseg button { width: 26px; height: 26px; }
-#side #sidefoot #account { flex: none; margin-left: auto; gap: 2px; }
-#side #sidefoot #account .iconbtn { width: 26px; height: 26px; }
-#side #sidefoot #account .avatar { width: 24px; height: 24px; }
+/* The buttons are one line at every sidebar width: mode (Prompting, Code, Git), view (Chat,
+   Terminal), then Stats and Settings at the right edge. The buttons give way before the row wraps. */
+#side #sidefoot .modeseg, #side #sidefoot .viewseg { flex: 0 1 auto; min-width: 0; padding: 2px; gap: 1px; border: 0; border-radius: 8px; }
+#side #sidefoot .modeseg button, #side #sidefoot .viewseg button { flex: 0 1 24px; width: 24px; min-width: 18px; height: 22px; padding: 0; border-radius: 6px; }
+#side #sidefoot .modeseg svg, #side #sidefoot .viewseg svg { width: 14px; height: 14px; }
+#side #sidefoot #account { flex: 0 1 auto; min-width: 0; margin-left: auto; gap: 0; }
+#side #sidefoot #account .iconbtn { flex: 0 1 24px; width: 24px; min-width: 18px; height: 26px; border-radius: 6px; }
+#side #sidefoot #account .iconbtn .i { width: 15px; height: 15px; }
+#side #sidefoot #account .avatar { width: 22px; height: 22px; }
 /* Narrow sidebar: "New Session" shrinks to its + so the search box keeps room. */
 #side { container-type: inline-size; container-name: side; }
 @container side (max-width: 250px) {

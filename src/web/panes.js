@@ -283,7 +283,9 @@
   mcpEvents.onopen = e => { if (e && e.reconnected && typeof loadSessions === 'function') loadSessions(); };
 
   // ========================================================== browser pane
-  const B = { tabs: [], activeId: null };
+  // `scope`: the open chat (its tabs are the ones shown). `userHid`: chats whose pane the user
+  // closed although it has tabs; coming back to one of those does not open it again.
+  const B = { tabs: [], activeId: null, scope: '', scopeSeq: 0, userHid: new Set() };
   const browserHost = $('#browserHost');
   const browserOpen = () => document.body.classList.contains('browseropen');
 
@@ -322,19 +324,36 @@
 
   function showBrowser() {
     if (!bridge) return;
+    B.userHid.delete(B.scope);
     document.body.classList.add('browseropen');
     store.set('prompter.browserOpen', true);
     renderBrowser();
     requestAnimationFrame(syncBrowserView);
     if (!B.tabs.length) $('#browserUrl').focus();
   }
-  function hideBrowser() {
+  function hideBrowser(auto) {
+    if (auto !== true && B.tabs.length) B.userHid.add(B.scope);
     document.body.classList.remove('browseropen');
     store.set('prompter.browserOpen', false);
     renderBrowser();
     syncBrowserView();
   }
   const toggleBrowser = () => (browserOpen() ? hideBrowser() : showBrowser());
+  // Each chat has its own tabs: tell the pane which chat is open (see electron/browserPane.js).
+  // The pane follows the chat: open for one that has tabs, hidden for a new chat or one without.
+  // `from`: that scope's tabs move to `id` (a new chat got its session id); the pane stays as it is.
+  function setBrowserScope(id, from) {
+    if (!bridge || !bridge.browser.setScope) return;
+    id = id || '';
+    if (from != null && B.userHid.delete(from)) B.userHid.add(id);
+    B.scope = id;
+    const seq = ++B.scopeSeq;
+    bridge.browser.setScope(id, from).then(r => {
+      if (!r || !r.switched || seq !== B.scopeSeq) return;
+      if (r.tabs && !B.userHid.has(id)) { if (!browserOpen()) showBrowser(); }
+      else if (browserOpen()) hideBrowser(true);
+    }).catch(() => {});
+  }
 
   // "localhost:3000" -> http://localhost:3000, "example.com" -> https://example.com.
   function normalizeUrl(text) {
@@ -368,7 +387,7 @@
     $('#browserReload').onclick = () => { const a = activeBrowserTab(); if (a) (a.loading ? bridge.browser.stop(a.id) : bridge.browser.reload(a.id)); };
     $('#browserExternal').onclick = () => { const a = activeBrowserTab(); if (a) bridge.browser.external(a.id); };
     $('#browserNew').onclick = () => bridge.browser.open('about:blank').then(() => $('#browserUrl').focus());
-    $('#browserClose').onclick = hideBrowser;
+    $('#browserClose').onclick = () => hideBrowser();
     $('#browserToggle').onclick = toggleBrowser;
     $('#browserTabs').addEventListener('click', e => {
       const el = e.target.closest('.ptab'); if (!el) return;
@@ -386,10 +405,11 @@
     const mo = new MutationObserver(syncBrowserView);
     $$('.modal').forEach(m => mo.observe(m, { attributes: true, attributeFilter: ['class'] }));
     // The chat that was open before this script ran (app.js tells every later change).
-    try { if (!window.SPLIT && bridge.browser.setScope && typeof S !== 'undefined') bridge.browser.setScope(S.current || ''); } catch {}
+    try { if (!window.SPLIT && bridge.browser.setScope && typeof S !== 'undefined') { B.scope = S.current || ''; bridge.browser.setScope(B.scope); } } catch {}
     bridge.browser.list().then(state => {
       B.tabs = state.tabs || []; B.activeId = state.activeId || null;
-      if (store.get('prompter.browserOpen', false)) showBrowser(); else renderBrowser();
+      // An empty pane is not brought back: it opens again with the chat's first page.
+      if (store.get('prompter.browserOpen', false) && B.tabs.length) showBrowser(); else renderBrowser();
     }).catch(() => {});
   }
 
@@ -401,9 +421,8 @@
     },
     browser: {
       tabs: () => B.tabs.slice(), active: activeBrowserTab, byId: id => B.tabs.find(x => x.id === id) || null,
-      show: showBrowser, hide: hideBrowser, isOpen: browserOpen, normalizeUrl,
-      // Each chat has its own tabs: tell the pane which chat is open (see electron/browserPane.js).
-      scope: (id, from) => { if (bridge && bridge.browser.setScope) bridge.browser.setScope(id || '', from).catch(() => {}); },
+      show: showBrowser, hide: () => hideBrowser(), isOpen: browserOpen, normalizeUrl,
+      scope: setBrowserScope,
     },
   };
 

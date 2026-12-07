@@ -277,10 +277,12 @@ function createBrowserPane({ window, isAppUrl, prefs = () => ({}), devAllowed = 
           for (const c of closed) if (c.scope === from) c.scope = to;
           if (activeBy.has(from)) { if (!activeOf(to)) activeBy.set(to, activeBy.get(from)); activeBy.delete(from); }
         }
+        const switched = from == null && to !== scope;
         scope = to;
         place();
         if (!window.isDestroyed()) host().send('prompter:browser-state', snapshot(false));
-        return;
+        // The window opens the pane for a chat that has tabs and hides it for one that has none.
+        return { switched, tabs: inScope(to).length };
       }
       case 'close': return close(a);
       case 'external': return withTab(a, (_t, wc) => { const u = wc.getURL(); if (isWebUrl(u)) shell.openExternal(u); });
