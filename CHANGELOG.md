@@ -4,6 +4,8 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.19]
+
 ### Fixed
 
 - **Lifetime stats on macOS and Windows missed most of your history.** Claude Code deletes old transcripts but keeps its own daily count (`~/.claude/stats-cache.json`); Prompter only read that count for other user folders (a Windows drive seen from Linux), never your own. Now it is read on every platform, so the days whose transcripts are gone show up again, marked as estimates. Turning off "other folders" no longer hides it.
@@ -377,7 +379,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.18...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.19...HEAD
+[0.1.19]: https://github.com/roe69/prompter/compare/v0.1.18...v0.1.19
 [0.1.18]: https://github.com/roe69/prompter/compare/v0.1.17...v0.1.18
 [0.1.17]: https://github.com/roe69/prompter/compare/v0.1.16...v0.1.17
 [0.1.16]: https://github.com/roe69/prompter/compare/v0.1.15...v0.1.16
