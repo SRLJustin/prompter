@@ -34,10 +34,10 @@ const SANDBOX = { plan: 'read-only', default: 'workspace-write', acceptEdits: 'w
 // Chat turns of a CLI older than the app-server (exec) can't ask: there every mode is `never`.
 const APPROVAL = { plan: 'on-request', default: 'untrusted', acceptEdits: 'on-request', bypassPermissions: 'never' };
 const PERMISSION_MODES = [
-  { id: 'plan', label: 'Read only', tiny: 'Read', description: 'Codex can read files and answer, but not edit files or run commands that change anything (sandbox: read-only). It asks you when it needs more.' },
-  { id: 'default', label: 'Ask', tiny: 'Ask', description: 'Edits and commands inside the folder (sandbox: workspace-write), and Codex asks you before running any command not known to be safe (approval: untrusted).' },
-  { id: 'acceptEdits', label: 'Workspace', tiny: 'Work', description: 'Edits and commands inside the folder, no network (sandbox: workspace-write). Codex asks you when a command needs more (approval: on-request).' },
-  { id: 'bypassPermissions', label: 'Full access', tiny: 'Full', description: 'No sandbox: Codex can change any file and use the network without asking (sandbox: danger-full-access).', danger: true },
+  { id: 'plan', label: 'Read only', tiny: 'Read', description: 'Reads only. Asks for more.' },
+  { id: 'default', label: 'Ask', tiny: 'Ask', description: 'Works in the folder. Asks before unknown commands.' },
+  { id: 'acceptEdits', label: 'Workspace', tiny: 'Work', description: 'Works in the folder, no network. Asks for more.' },
+  { id: 'bypassPermissions', label: 'Full access', tiny: 'Full', description: 'No sandbox. Never asks.', danger: true },
 ];
 const DEFAULT_MODE = 'acceptEdits';
 const instructionSets = require('../../instructions');

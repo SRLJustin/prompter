@@ -67,7 +67,7 @@ module.exports = {
       cliName: 'codex',
       kind: 'cli',
       vendor: 'OpenAI',
-      description: 'Runs your own codex CLI, signed in with your ChatGPT plan or an OpenAI API key.',
+      description: 'Your codex CLI, with your ChatGPT plan or OpenAI key.',
       capabilities: { terminal: true, models: true, auth: true, effort: true, permissionModes: true, rename: false, trash: true, restore: true, export: true, mcp: true, instructionSets: true, permissionPrompts: true, rateLimits: true },
       permissionModes: PERMISSION_MODES,
       defaultPermissionMode: DEFAULT_MODE,

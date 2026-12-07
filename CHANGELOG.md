@@ -27,6 +27,7 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ### Changed
 
+- **Shorter settings text.** Descriptions and hints in Settings are cut to the essentials.
 - **Agents commit finished work.** Prompter's instructions now tell agents to commit a fix or feature locally as soon as it is done and checked, instead of only when asked. Pushing, branches, pull requests and git configuration still wait for you to ask.
 
 ### Fixed

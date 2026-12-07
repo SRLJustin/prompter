@@ -54,7 +54,7 @@ module.exports = {
       assistantName: 'Claude',
       cliName: 'claude',
       kind: 'cli', vendor: 'Anthropic',
-      description: 'Runs your own claude CLI, signed in with your Claude plan or an API key.',
+      description: 'Your claude CLI, with your Claude plan or API key.',
       capabilities: {
         terminal: true, models: true, modelProbe: true, costs: true, contextUsage: true, rateLimits: true,
         instructions: true, capturedPrompts: true, settingsFile: true, auth: true, advancedFlags: true,

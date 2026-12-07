@@ -787,8 +787,8 @@ function renderLimitsPop() {
   if (!list.length) html += `<div class="lh"><span>Usage</span><span></span></div><div class="note">Appears after your next reply.</div>`;
   for (const u of list) {
     html += `<div class="lh"><span>${esc(u.name)}</span><span>${u.at ? 'updated ' + ago(u.at) + (ago(u.at) === 'now' ? '' : ' ago') : ''}</span></div>`;
-    for (const w of u.limits) html += isSpent(w) ? `<div class="lim" title="${w.account ? 'As the service reports it, for everything the account used' : `What its chats used, counted from their transcripts${w.amount > 0 ? ', at API prices' : ''}`}"><span class="ln">${esc(spentWhat(w))}</span><span class="lp">${esc(spentText(w))}${w.amount > 0 && w.tokens ? ` ${GL.dot} ${esc(fmtK(Math.round(w.tokens)))} tok` : ''}</span></div>`
-      : isBalance(w) ? `<div class="lim"><span class="ln">${esc(w.label || 'Balance')} left</span><span class="lp">${esc(balanceText(w))}</span></div>` : limitRow(w, u.plan ? (w.usdPerPercent ? `${GL.approx}${money(w.usdPerPercent)} of API-priced use per 1%` : 'Calibrating: needs a few percent of use in this window') : '');
+    for (const w of u.limits) html += isSpent(w) ? `<div class="lim" title="${w.account ? 'Whole account' : `Counted from your chats${w.amount > 0 ? ', API prices' : ''}`}"><span class="ln">${esc(spentWhat(w))}</span><span class="lp">${esc(spentText(w))}${w.amount > 0 && w.tokens ? ` ${GL.dot} ${esc(fmtK(Math.round(w.tokens)))} tok` : ''}</span></div>`
+      : isBalance(w) ? `<div class="lim"><span class="ln">${esc(w.label || 'Balance')} left</span><span class="lp">${esc(balanceText(w))}</span></div>` : limitRow(w, u.plan ? (w.usdPerPercent ? `${GL.approx}${money(w.usdPerPercent)} per 1%` : 'Calibrating') : '');
     if (u.plan) html += `<div class="lcal">${u.limits.map(w => `<div><span>${esc(w.label)}</span><span>${w.usdPerPercent ? `${GL.approx}${money(w.usdPerPercent)} per 1%` : 'calibrating'}</span></div>`).join('')}</div>`;
   }
   $('#limitsPop').innerHTML = html;
@@ -3000,13 +3000,13 @@ $('#modelMenu').addEventListener('input', e => {
 
 // ---------- permission mode ----------
 const PERMS = [
-  ['', 'Settings default', 'Auto on models that support it when your settings say Ask, else the mode from your settings'],
-  ['default', 'Ask', 'Asks you in the chat before actions that need approval'],
-  ['acceptEdits', 'Accept edits', 'File edits go through; other actions ask you in the chat'],
-  ['plan', 'Plan', 'Read-only: plan without changing anything'],
+  ['', 'Settings default', 'Your settings\' mode (Auto where supported)'],
+  ['default', 'Ask', 'Asks before actions that need approval'],
+  ['acceptEdits', 'Accept edits', 'Edits freely, asks for the rest'],
+  ['plan', 'Plan', 'Read-only planning'],
   ['auto', 'Auto', 'A safety check approves routine actions'],
-  ['dontAsk', 'Don\'t ask', 'Anything not pre-allowed is denied'],
-  ['bypassPermissions', 'Bypass', 'Runs everything without asking'],
+  ['dontAsk', 'Don\'t ask', 'Denies anything not pre-allowed'],
+  ['bypassPermissions', 'Bypass', 'Runs everything unasked'],
 ];
 const PERM_SHORT = { default: 'Ask', acceptEdits: 'Accept edits', plan: 'Plan', auto: 'Auto', dontAsk: 'Don\'t ask', bypassPermissions: 'Bypass' };
 // Providers with their own modes list them (permissionModes); the others get Claude Code's.
@@ -3583,9 +3583,9 @@ function claudeSettingsHtml() {
   const modes = [['', 'Ask (CLI default)'], ['acceptEdits', 'Accept edits'], ['plan', 'Plan'], ['auto', 'Auto'], ['dontAsk', 'Don\'t ask'], ['bypassPermissions', 'Bypass permissions']];
   const styles = [['', 'default'], ...(cat.outputStyles || []).filter(x => x !== 'default').map(x => [x, x])];
   const { plan, ws, at } = usageWindows();
-  const usage = ws.length ? `<div class="psub">Plan usage <span>${at ? 'updated ' + ago(at) + (ago(at) === 'now' ? '' : ' ago') : ''}</span></div><div class="pusage">${ws.map(w => limitRow(w, plan && w.usdPerPercent ? `${GL.approx}${money(w.usdPerPercent)} of API-priced use per 1%` : '')).join('')}</div>` : '';
+  const usage = ws.length ? `<div class="psub">Plan usage <span>${at ? 'updated ' + ago(at) + (ago(at) === 'now' ? '' : ' ago') : ''}</span></div><div class="pusage">${ws.map(w => limitRow(w, plan && w.usdPerPercent ? `${GL.approx}${money(w.usdPerPercent)} per 1%` : '')).join('')}</div>` : '';
   return `${usage}
-    <div class="psub">Defaults <span>saved to ${esc(tilde(st.path))}, used by the CLI, desktop app and Prompter</span></div>
+    <div class="psub">Defaults <span>${esc(tilde(st.path))}</span></div>
       <div class="sgrid">
         <label>Default model</label>${sel('model', j.model, modelOpts)}
         <label>Default permission mode</label>${sel('permissions.defaultMode', j.permissions?.defaultMode, modes)}
@@ -3593,8 +3593,8 @@ function claudeSettingsHtml() {
         <label>Fast mode</label>${sel('fastMode', j.fastMode == null ? '' : String(j.fastMode), [['', 'Not set'], ['true', 'On'], ['false', 'Off']])}
         <label>Theme</label>${sel('theme', j.theme, [['', 'Not set'], ['auto', 'auto'], ['dark', 'dark'], ['light', 'light'], ...(j.theme && !['auto', 'dark', 'light'].includes(j.theme) ? [[j.theme, j.theme]] : [])])}
       </div>
-      ${j.model ? `<div class="note ${c.models?.settingsModelOffered === false ? 'warn' : ''}" style="margin-top:8px">Your settings pick <code>${esc(j.model)}</code> as the default model${c.models?.settingsModelOffered === false ? ', which your account doesn\'t offer. The CLI lists it only because of this setting' : ''}. Choose "CLI default" or a model your account has.</div>` : ''}
-    <div class="psub">settings.json <span>full file; a backup of the previous version is kept next to it as settings.json.prompter-backup</span></div><textarea class="fi mono" id="setText" data-ctx-field="settingsText" rows="14" spellcheck="false">${esc(st.text)}</textarea>
+      ${j.model && c.models?.settingsModelOffered === false ? `<div class="note warn" style="margin-top:8px"><code>${esc(j.model)}</code> isn't available on your account. Pick another model.</div>` : ''}
+    <div class="psub">settings.json <span>backup: settings.json.prompter-backup</span></div><textarea class="fi mono" id="setText" data-ctx-field="settingsText" rows="14" spellcheck="false">${esc(st.text)}</textarea>
       <div style="display:flex;gap:8px;margin-top:8px;align-items:center"><span class="note" id="setMsg"></span><span class="sp"></span><button class="linkbtn" id="setRevert">Revert</button><button class="pill" id="setSave">Save file</button></div>`;
 }
 // A provider was turned on or off, or its settings changed (providers.js): the providers that are
@@ -3614,24 +3614,24 @@ function renderSettings() {
     <section><h4>Prompter</h4>
       <div class="sgrid" style="margin-bottom:10px"><label>Theme</label>${themePicker()}
         <label>Mode</label><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><div class="seg" id="modeSeg" style="width:240px">${[['system', 'System'], ['dark', 'Dark'], ['light', 'Light']].map(([v, t]) => `<button data-modepick="${v}">${t}</button>`).join('')}</div><span class="note" id="modeNote"></span></div>
-        <label>Cache warning shows</label><select class="fi" id="cacheWarn" style="max-width:340px">${[['both', '% of plan limit with $ in brackets'], ['pct', '% of plan limit only'], ['usd', '$ (API prices) only'], ['off', 'Off (no warning)']].map(([v, t]) => `<option value="${v}" ${warnMode() === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
-        <label>Compact before expiry</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="autoCompact" ${S.prefs?.autoCompact !== false ? 'checked' : ''} style="margin-top:3px"><span>Compact an idle session 2 to 5 minutes before its prompt cache expires, so taking it up later re-sends a summary instead of the whole conversation. The agent then continues from the summary. Claude Code sessions with a one-hour cache and at least 40k tokens of context.</span></label>
+        <label>Cache warning shows</label><select class="fi" id="cacheWarn" style="max-width:340px">${[['both', '% of plan ($)'], ['pct', '% of plan'], ['usd', '$ only'], ['off', 'Off']].map(([v, t]) => `<option value="${v}" ${warnMode() === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
+        <label>Compact before expiry</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="autoCompact" ${S.prefs?.autoCompact !== false ? 'checked' : ''} style="margin-top:3px"><span>Compact idle chats just before their cache expires, so resuming costs less<br><span class="note">Claude Code chats with a 1-hour cache and 40k+ tokens.</span></span></label>
         <label>Conversation cost shows</label><select class="fi" id="costShow" style="max-width:340px">${[['both', '% of plan limit ($)'], ['pct', '% only'], ['usd', '$ only'], ['off', 'Hidden']].map(([v, t]) => `<option value="${v}" ${costMode() === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
         <label>Thought process</label><select class="fi" id="thinkingOpen" style="max-width:340px"><option value="open" ${CFG.thinkingOpen !== false ? 'selected' : ''}>Expanded by default</option><option value="closed" ${CFG.thinkingOpen === false ? 'selected' : ''}>Collapsed by default</option></select>
-        <label>Thinking text</label><select class="fi" id="thinkingSummaries" style="max-width:340px"><option value="on" ${CFG.thinkingSummaries !== false ? 'selected' : ''}>Show the model's thinking (summaries)</option><option value="off" ${CFG.thinkingSummaries === false ? 'selected' : ''}>Don't request it</option></select>
-        <label>Subagents</label><select class="fi" id="subagentText" style="max-width:340px"><option value="on" ${CFG.subagentText !== false ? 'selected' : ''}>Show what subagents write and do</option><option value="off" ${CFG.subagentText === false ? 'selected' : ''}>Only their final result</option></select>
-        <label>Suggested reply</label><select class="fi" id="promptSuggestions" style="max-width:340px" title="After a reply, one small extra request on the cached conversation guesses your next message. It shows in the empty input: Tab to use it."><option value="on" ${CFG.promptSuggestions !== false ? 'selected' : ''}>Suggest my next message (Tab to use)</option><option value="off" ${CFG.promptSuggestions === false ? 'selected' : ''}>Off (no extra request)</option></select>
-        <label>Ask before sending when over</label><div style="display:flex;gap:8px;align-items:center"><input class="fi" id="confirmTokens" type="number" min="0" step="10000" style="width:130px" value="${esc(confirmThreshold())}"><span class="note">uncached tokens (0 = never ask)</span></div></div>
-      <div class="sgrid" style="margin-bottom:10px"><label>Terminal folder trust</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="autoTrust" ${S.prefs?.autoTrust !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Treat folders you open from Prompter as trusted, so the terminal doesn't ask again<br><span class="note">Same as answering "Yes, I trust this folder" in the CLI. Chat already runs there without asking.</span></span></label></div>
-      <div class="sgrid" style="margin-bottom:10px"><label>Session names</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="autoTitle" ${S.prefs?.autoTitle !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Have the model name new sessions<br><span class="note">After a session's first reply, one small extra request asks its provider for a short name to show in place of your first message. Off: sessions keep your first message, or a name the provider's own app already saved.</span></span></label></div>
-      <div class="sgrid" style="margin-bottom:10px"><label>Built-in tools</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="mcpServer" ${S.prefs?.mcpServer !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Give sessions Prompter's tools: browser pane, terminal pane and notifications<br><span class="note">Added to every chat turn and Terminal view as the MCP server "prompter", next to your own MCP servers. Applies to turns started after the change.</span></span></label></div>
-      <div class="sgrid" style="margin-bottom:10px"><label>Other providers' agents</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="agentDelegation" ${S.prefs?.agentDelegation !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Let sessions hand work to agents of the other providers that are on<br><span class="note">When you ask for it ("have Codex review this") or another model suits a task better, a session can start an agent of another provider (agent_run tool). It works in the same folder, never with full access, shows up as its own session, and uses that provider's quota or credit. Needs Built-in tools.</span></span></label></div>
-      <div class="sgrid" style="margin-bottom:10px"><label>Window control</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="agentWindowControl" ${S.prefs?.agentWindowControl === true ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Let session agents control the Prompter window<br><span class="note">Lets sessions click, type, press keys, navigate and reload in this window (app_* tools), never inside a terminal. Off: only MCP clients you connect with the command below can. Every action shows a notice.</span></span></label></div>
-      <div class="sgrid" style="margin-bottom:10px"><label>Keep awake</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="keepAwake" ${S.prefs?.keepAwake !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Keep the computer from sleeping while Prompter works<br><span class="note">While a reply runs or a wake-up waits (a build, a CI run). The display can still sleep, and it does not count as activity, so other apps (chat apps, for example) still show you as away.</span></span></label></div>
-      <div class="sgrid" style="margin-bottom:10px"><label></label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="keepAwakeWarm" ${S.prefs?.keepAwakeWarm !== false ? 'checked' : ''} ${S.prefs?.keepAwake === false ? 'disabled' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Also until warm chats are compacted<br><span class="note">After a reply, while a chat's prompt cache is still warm and auto-compact has yet to compact it before the cache runs out. Asleep, the computer would miss that, and the next message would resend the whole conversation at full price.</span></span></label></div>
+        <label>Thinking text</label><select class="fi" id="thinkingSummaries" style="max-width:340px"><option value="on" ${CFG.thinkingSummaries !== false ? 'selected' : ''}>Show</option><option value="off" ${CFG.thinkingSummaries === false ? 'selected' : ''}>Hide</option></select>
+        <label>Subagents</label><select class="fi" id="subagentText" style="max-width:340px"><option value="on" ${CFG.subagentText !== false ? 'selected' : ''}>Show their work</option><option value="off" ${CFG.subagentText === false ? 'selected' : ''}>Result only</option></select>
+        <label>Suggested reply</label><select class="fi" id="promptSuggestions" style="max-width:340px" title="Guesses your next message after a reply. Tab to use it."><option value="on" ${CFG.promptSuggestions !== false ? 'selected' : ''}>On (Tab to use)</option><option value="off" ${CFG.promptSuggestions === false ? 'selected' : ''}>Off</option></select>
+        <label>Ask before sending when over</label><div style="display:flex;gap:8px;align-items:center"><input class="fi" id="confirmTokens" type="number" min="0" step="10000" style="width:130px" value="${esc(confirmThreshold())}"><span class="note">uncached tokens (0 = never)</span></div></div>
+      <div class="sgrid" style="margin-bottom:10px"><label>Terminal folder trust</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="autoTrust" ${S.prefs?.autoTrust !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Trust folders opened from Prompter</span></label></div>
+      <div class="sgrid" style="margin-bottom:10px"><label>Session names</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="autoTitle" ${S.prefs?.autoTitle !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Let the model name new chats<br><span class="note">One small extra request per chat.</span></span></label></div>
+      <div class="sgrid" style="margin-bottom:10px"><label>Built-in tools</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="mcpServer" ${S.prefs?.mcpServer !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Give chats Prompter's tools: browser, terminal, notifications</span></label></div>
+      <div class="sgrid" style="margin-bottom:10px"><label>Other providers' agents</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="agentDelegation" ${S.prefs?.agentDelegation !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Let chats hand work to other providers' agents<br><span class="note">Like "have Codex review this". Needs Built-in tools.</span></span></label></div>
+      <div class="sgrid" style="margin-bottom:10px"><label>Window control</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="agentWindowControl" ${S.prefs?.agentWindowControl === true ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Let agents click and type in this window<br><span class="note">Each action shows a notice.</span></span></label></div>
+      <div class="sgrid" style="margin-bottom:10px"><label>Keep awake</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="keepAwake" ${S.prefs?.keepAwake !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Keep the computer awake while Prompter works<br><span class="note">The display can still sleep.</span></span></label></div>
+      <div class="sgrid" style="margin-bottom:10px"><label></label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="keepAwakeWarm" ${S.prefs?.keepAwakeWarm !== false ? 'checked' : ''} ${S.prefs?.keepAwake === false ? 'disabled' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Also until idle chats are compacted</span></label></div>
       <div class="sgrid" style="margin-bottom:10px"><label>MCP command</label><div id="mcpInfo" class="note">Loading...</div></div>
       ${window.Resize ? Resize.settingsRow() : ''}
-      <div class="acctrow"><div class="note">Prompter's own state (pins, archive, model checks, usage) is in ${esc(APP ? tilde(APP.paths.state) : 'state.json')}. Run options live in this window.</div></div></section>
+      <div class="acctrow"><div class="note">Data: ${esc(APP ? tilde(APP.paths.state) : 'state.json')}</div></div></section>
     ${BRIDGE?.updates ? '<section id="updSection"></section>' : ''}`;
   if (window.renderUpdatesSection) window.renderUpdatesSection();
   ProvidersUI.afterRender();
@@ -3646,12 +3646,12 @@ async function renderMcpInfo() {
   let i;
   try { i = await getJSON('/api/mcp/info'); } catch (e) { box.textContent = 'Could not read the MCP status: ' + e.message; return; }
   if (!$('#mcpInfo')) return;
-  const status = i.state === 'listening' ? (i.enabled ? 'Running' : 'Running, but turned off above: clients are refused')
-    : i.state === 'failed' ? `Not running: ${i.error || 'the socket could not be opened'}. Sessions run without Prompter's tools; restart Prompter to try again.`
+  const status = i.state === 'listening' ? (i.enabled ? 'Running' : 'Running, but off: clients are refused')
+    : i.state === 'failed' ? `Not running: ${i.error || 'socket failed'}. Restart Prompter to retry.`
     : 'Not running';
   const row = (label, text, act) => `<div style="display:flex;gap:8px;align-items:center;margin-top:6px"><input class="fi mono" readonly value="${esc(text)}" aria-label="${esc(label)}" style="flex:1;min-width:0"><button class="pill" data-mcpcopy="${act}">Copy</button></div>`;
   box.innerHTML = `<div style="color:${i.state === 'failed' ? 'var(--err)' : 'var(--text)'}">${esc(status)}</div>`
-    + (i.command ? `<div style="margin-top:6px">For an MCP client outside Prompter (it needs Prompter running). ${i.command.stable ? 'This shim always runs the installed version.' : BRIDGE?.platform === 'win32' ? 'This path changes with every update; copy it again after updating.' : ''}</div>`
+    + (i.command ? `<div style="margin-top:6px">For MCP clients outside Prompter (Prompter must be running).${!i.command.stable && BRIDGE?.platform === 'win32' ? ' Changes with each update.' : ''}</div>`
       + row('Command', i.command.line, 'line') + row('claude mcp add', i.command.claudeAdd, 'claude') : '');
   box.onclick = e => { const b = e.target.closest('[data-mcpcopy]'); if (b) copyText(b.dataset.mcpcopy === 'claude' ? i.command.claudeAdd : i.command.line, b.dataset.mcpcopy === 'claude' ? 'claude mcp add line' : 'command'); };
 }
@@ -3673,7 +3673,7 @@ function syncAppearanceUI() {
   });
   $$('#modeSeg [data-modepick]').forEach(b => { b.classList.toggle('on', single ? b.dataset.modepick === v[0] : b.dataset.modepick === a.mode); b.disabled = single; });
   const note = $('#modeNote');
-  if (note) note.textContent = single ? `${THEMES[a.theme].label} has only a ${v[0]} variant` : 'System follows your OS setting';
+  if (note) note.textContent = single ? `${THEMES[a.theme].label} is ${v[0]} only` : 'System follows your OS';
 }
 window.addEventListener('prompter-theme', () => { if ($('#themePick')) syncAppearanceUI(); });
 async function saveAppearance(change) {
@@ -3694,44 +3694,44 @@ async function saveSetting(key, raw) {
 $('#setModal').addEventListener('change', async e => {
   if (e.target.id === 'thinkingOpen') { setThinkingDefault(e.target.value === 'open'); return; }
   if (e.target.id === 'thinkingSummaries' || e.target.id === 'subagentText' || e.target.id === 'promptSuggestions') { CFG[e.target.id] = e.target.value === 'on'; saveCfg(); toast('Applies from the next reply'); return; }
-  if (e.target.id === 'autoCompact') { try { S.prefs = await postJSON('/api/prefs', { autoCompact: e.target.checked }); toast(S.prefs.autoCompact ? 'Idle sessions are compacted before their cache expires' : 'Sessions are no longer compacted by themselves'); } catch (err) { toast(err.message); } return; }
+  if (e.target.id === 'autoCompact') { try { S.prefs = await postJSON('/api/prefs', { autoCompact: e.target.checked }); toast(S.prefs.autoCompact ? 'Auto-compact on' : 'Auto-compact off'); } catch (err) { toast(err.message); } return; }
   if (e.target.id === 'cacheWarn' || e.target.id === 'confirmTokens' || e.target.id === 'costShow') {
     const body = e.target.id === 'cacheWarn' ? { cacheWarn: e.target.value } : e.target.id === 'costShow' ? { costShow: e.target.value } : { confirmAboveTokens: Number(e.target.value) };
     try { S.prefs = await postJSON('/api/prefs', body); toast('Saved'); updateCache(); renderCost(); } catch (err) { toast(err.message); }
     return;
   }
   if (e.target.id === 'autoTrust') {
-    try { S.prefs = await postJSON('/api/prefs', { autoTrust: e.target.checked }); toast(S.prefs.autoTrust ? 'Prompter folders open trusted in the terminal' : 'The terminal will ask about new folders'); }
+    try { S.prefs = await postJSON('/api/prefs', { autoTrust: e.target.checked }); toast(S.prefs.autoTrust ? 'Folders trusted' : 'Terminal will ask about folders'); }
     catch (err) { toast(err.message); }
     return;
   }
   if (e.target.id === 'mcpServer') {
-    try { S.prefs = await postJSON('/api/prefs', { mcpServer: e.target.checked }); toast(S.prefs.mcpServer ? 'Sessions get Prompter\'s built-in tools' : 'Built-in tools are off for new turns'); renderMcpInfo(); }
+    try { S.prefs = await postJSON('/api/prefs', { mcpServer: e.target.checked }); toast(S.prefs.mcpServer ? 'Built-in tools on' : 'Built-in tools off'); renderMcpInfo(); }
     catch (err) { toast(err.message); }
     return;
   }
   if (e.target.id === 'autoTitle') {
-    try { S.prefs = await postJSON('/api/prefs', { autoTitle: e.target.checked }); toast(S.prefs.autoTitle ? 'New sessions get a name from their model' : 'Sessions keep your first message as their name'); }
+    try { S.prefs = await postJSON('/api/prefs', { autoTitle: e.target.checked }); toast(S.prefs.autoTitle ? 'Auto names on' : 'Auto names off'); }
     catch (err) { toast(err.message); }
     return;
   }
   if (e.target.id === 'agentDelegation') {
-    try { S.prefs = await postJSON('/api/prefs', { agentDelegation: e.target.checked }); toast(S.prefs.agentDelegation ? 'Sessions can hand work to other providers' : 'Sessions keep to their own provider'); }
+    try { S.prefs = await postJSON('/api/prefs', { agentDelegation: e.target.checked }); toast(S.prefs.agentDelegation ? 'Handing work to other agents on' : 'Handing work to other agents off'); }
     catch (err) { toast(err.message); }
     return;
   }
   if (e.target.id === 'keepAwake') {
-    try { S.prefs = await postJSON('/api/prefs', { keepAwake: e.target.checked }); toast(S.prefs.keepAwake ? 'The computer stays awake while Prompter works' : 'The computer may sleep while Prompter works'); const w = $('#keepAwakeWarm'); if (w) w.disabled = !S.prefs.keepAwake; }
+    try { S.prefs = await postJSON('/api/prefs', { keepAwake: e.target.checked }); toast(S.prefs.keepAwake ? 'Keep awake on' : 'Keep awake off'); const w = $('#keepAwakeWarm'); if (w) w.disabled = !S.prefs.keepAwake; }
     catch (err) { toast(err.message); }
     return;
   }
   if (e.target.id === 'keepAwakeWarm') {
-    try { S.prefs = await postJSON('/api/prefs', { keepAwakeWarm: e.target.checked }); toast(S.prefs.keepAwakeWarm ? 'The computer also stays awake until warm chats are compacted' : 'The computer may sleep once replies are done'); }
+    try { S.prefs = await postJSON('/api/prefs', { keepAwakeWarm: e.target.checked }); toast(S.prefs.keepAwakeWarm ? 'Stays awake until compacted' : 'Sleeps after replies'); }
     catch (err) { toast(err.message); }
     return;
   }
   if (e.target.id === 'agentWindowControl') {
-    try { S.prefs = await postJSON('/api/prefs', { agentWindowControl: e.target.checked }); toast(S.prefs.agentWindowControl ? 'Session agents can control this window' : 'Only MCP clients you connect can control this window'); }
+    try { S.prefs = await postJSON('/api/prefs', { agentWindowControl: e.target.checked }); toast(S.prefs.agentWindowControl ? 'Window control on' : 'Window control off'); }
     catch (err) { toast(err.message); }
     return;
   }

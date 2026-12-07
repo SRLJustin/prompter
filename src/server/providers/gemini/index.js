@@ -92,7 +92,7 @@ module.exports = {
       cliName: 'gemini',
       kind: 'cli',
       vendor: 'Google',
-      description: 'Runs your own gemini CLI, signed in with your Google account or a Gemini API key.',
+      description: 'Your gemini CLI, with your Google account or Gemini key.',
       capabilities: {
         terminal: true, models: true, auth: false, permissionModes: true, trash: true, restore: true, export: true, instructionSets: true, permissionPrompts: true,
         // Per run, through GEMINI_CLI_SYSTEM_DEFAULTS_PATH: see mcpDefaults in args.js for how and its limits.

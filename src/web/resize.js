@@ -196,7 +196,7 @@ if (typeof document !== 'undefined') (() => {
   // Settings > Prompter shows this row (app.js renderSettings calls settingsRow).
   function settingsRow() {
     const v = prefs.rightSidebar || 'last';
-    return `<div class="sgrid" style="margin-bottom:10px"><label>Right sidebar</label><div style="display:flex;gap:8px;align-items:center"><select class="fi" id="rightDefault" style="max-width:240px">${[['last', 'Remember last state'], ['show', 'Show by default'], ['hide', 'Hide by default']].map(([k, t]) => `<option value="${k}" ${v === k ? 'selected' : ''}>${t}</option>`).join('')}</select><span class="note">Ctrl+Alt+B shows or hides it</span></div></div>`;
+    return `<div class="sgrid" style="margin-bottom:10px"><label>Right sidebar</label><div style="display:flex;gap:8px;align-items:center"><select class="fi" id="rightDefault" style="max-width:240px">${[['last', 'Remember last state'], ['show', 'Show by default'], ['hide', 'Hide by default']].map(([k, t]) => `<option value="${k}" ${v === k ? 'selected' : ''}>${t}</option>`).join('')}</select><span class="note">Ctrl+Alt+B</span></div></div>`;
   }
   document.addEventListener('change', e => {
     if (e.target.id !== 'rightDefault') return;

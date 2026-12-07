@@ -78,10 +78,9 @@
     const a = s.auth || {};
     const used = { token: 'your saved token', gh: 'your GitHub CLI login', anonymous: 'no sign-in' }[a.lastSource];
     let now;
-    if (a.token) now = 'Saved token (encrypted in the data folder)';
-    else if (a.ghSignedIn) now = 'GitHub CLI login (<code>gh</code>)';
-    else if (a.ghInstalled) now = 'Anonymous: GitHub CLI installed but signed out (run <code>gh auth login</code>)';
-    else now = 'Anonymous (public repository)';
+    if (a.token) now = 'Saved token';
+    else if (a.ghSignedIn) now = 'GitHub CLI (<code>gh</code>)';
+    else now = 'Anonymous';
     return `${now}${used ? `<br><span class="note">The last check used ${used}.</span>` : ''}`;
   }
 
@@ -93,7 +92,7 @@
     // A state push mid-typing must not wipe a half-pasted token.
     const typed = document.getElementById('updToken'), keep = typed ? typed.value : '', hadFocus = typed && document.activeElement === typed;
     if (!s.enabled) {
-      const why = s.offReason === 'local' ? `This is a local build (${esc(s.current)}), so it never offers or installs releases over your changes. Set PROMPTER_UPDATE_REPO to test updates.` : 'Updates are turned off (PROMPTER_UPDATE_DISABLE=1).';
+      const why = s.offReason === 'local' ? `Local build (${esc(s.current)}): no updates.` : 'Updates off (PROMPTER_UPDATE_DISABLE=1).';
       el.innerHTML = `<h4>Updates</h4><div class="note">${why}</div>`; return;
     }
     const kind = s.install ? KIND[s.install.kind] || s.install.kind : '';
@@ -104,18 +103,18 @@
       ? `<div style="display:flex;gap:8px;align-items:center"><span class="note">A token is saved.</span><button class="linkbtn" id="updTokenClear">Remove token</button></div>`
       : a.tokenStorage
         ? `<div style="display:flex;gap:8px;align-items:center"><input class="fi" id="updToken" type="password" autocomplete="off" spellcheck="false" placeholder="github_pat_... (Contents: read on ${esc(s.repo)})" style="max-width:340px"><button class="pill" id="updTokenSave">Save token</button></div>`
-        : '<span class="note">No secure storage on this system for a token; use <code>gh auth login</code>.</span>';
-    el.innerHTML = `<h4>Updates <span>GitHub Releases of ${esc(s.repo)}${s.repoFrom === 'env' ? ' (PROMPTER_UPDATE_REPO)' : ''}</span></h4>
+        : '<span class="note">Use <code>gh auth login</code>.</span>';
+    el.innerHTML = `<h4>Updates <span>${esc(s.repo)}</span></h4>
       <div class="sgrid" style="margin-bottom:10px">
         <label>Version</label><div>${esc(s.current)}${kind ? ` <span class="note">${GL.dot} ${esc(kind)}</span>` : ''}</div>
         <label>Update channel</label><select class="fi" id="updChannel" style="max-width:420px">${CHANNELS.map(([v, t]) => `<option value="${v}" ${s.channel === v ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
         <label>Check automatically</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="updAuto" ${s.autoCheck ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>On launch and every hour</span></label>
-        <label>Install automatically</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="updAutoInstall" ${s.autoInstall ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Download, verify and install updates in the background<br><span class="note">The new version starts the next time you open Prompter, or click Restart now. ${s.install && ['deb', 'rpm', 'mac', 'mac-dmg', 'win-other'].includes(s.install.kind) ? 'This install still asks first, because it needs your permission to replace the app.' : ''}</span></span></label>
+        <label>Install automatically</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="updAutoInstall" ${s.autoInstall ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Install updates in the background<br><span class="note">Applies on next launch or Restart.${s.install && ['deb', 'rpm', 'mac', 'mac-dmg', 'win-other'].includes(s.install.kind) ? ' Asks first on this install.' : ''}</span></span></label>
         <label>GitHub access</label><div>${authLine(s)}</div>
         ${showToken ? `<label>GitHub token</label>${tokenRow}` : ''}
         <label>Last check</label><div class="${lc && !lc.ok ? 'note warn' : ''}">${lc ? `${esc(lc.message)} <span class="note">${GL.dot} ${esc(ago(lc.at))}${s.effectiveChannel ? ` ${GL.dot} ${esc(s.effectiveChannel)} channel` : ''}</span>` : '<span class="note">Not checked yet</span>'}</div>
       </div>
-      <div class="acctrow"><div class="note">${showToken ? `${a.needed === 'rate-limited' ? 'GitHub limits anonymous checks. A token raises the limit:' : 'GitHub did not show the releases of ' + esc(s.repo) + ' without signing in (private repository?).'} Sign in with <code>gh auth login</code>, or paste a fine-grained token with Contents: read on ${esc(s.repo)}. The token is encrypted with the system keychain and only sent to api.github.com.` : 'Updates come from the public GitHub releases; no sign-in needed.'}</div><span class="sp"></span><button class="pill" id="updCheck">${icon('refresh')}${s.phase === 'checking' ? 'Checking...' : 'Check for updates'}</button></div>`;
+      <div class="acctrow"><div class="note">${showToken ? `${a.needed === 'rate-limited' ? 'GitHub is rate-limiting checks.' : 'GitHub wants a sign-in.'} Run <code>gh auth login</code> or paste a token (Contents: read).` : ''}</div><span class="sp"></span><button class="pill" id="updCheck">${icon('refresh')}${s.phase === 'checking' ? 'Checking...' : 'Check for updates'}</button></div>`;
     const again = document.getElementById('updToken');
     if (again && keep) { again.value = keep; if (hadFocus) again.focus(); }
   }

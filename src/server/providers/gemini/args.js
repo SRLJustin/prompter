@@ -22,13 +22,13 @@ const MAX_STDIN = 8 * 1024 * 1024; // the CLI truncates stdin beyond this (readS
 // Prompter's permission mode ids -> --approval-mode values.
 const APPROVAL = { plan: 'plan', default: 'default', acceptEdits: 'auto_edit', bypassPermissions: 'yolo' };
 const PERMISSION_MODES = [
-  { id: 'plan', label: 'Plan', tiny: 'Plan', description: 'Read-only: Gemini explores and writes a plan, and changes nothing. Falls back to Ask when plan mode is turned off in the CLI\'s settings.' },
+  { id: 'plan', label: 'Plan', tiny: 'Plan', description: 'Read-only planning.' },
   // Chat turns run over ACP (bridge.js), where Gemini's approvals come to Prompter as
   // session/request_permission and are put to the user. With a CLI older than 0.33 they run
   // headless (stream-json), where nobody can answer, so an approval becomes a denial.
-  { id: 'default', label: 'Ask', tiny: 'Ask', description: 'Read-only tools run on their own; Gemini asks you before edits and shell commands.' },
-  { id: 'acceptEdits', label: 'Accept edits', tiny: 'Edits', description: 'File edits are applied without asking; Gemini asks you before shell commands.' },
-  { id: 'bypassPermissions', label: 'YOLO', tiny: 'YOLO', description: 'Every tool call, shell commands included, runs without asking. Refused by the CLI when YOLO mode is disabled in its settings.', danger: true },
+  { id: 'default', label: 'Ask', tiny: 'Ask', description: 'Asks before edits and commands.' },
+  { id: 'acceptEdits', label: 'Accept edits', tiny: 'Edits', description: 'Edits freely. Asks before commands.' },
+  { id: 'bypassPermissions', label: 'YOLO', tiny: 'YOLO', description: 'Runs everything unasked.', danger: true },
 ];
 
 // Temp files handed to running CLIs: removed when the CLI exits, and at the latest when Prompter does.

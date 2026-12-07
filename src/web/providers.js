@@ -39,7 +39,7 @@
       html += line(!!st.ok, st.ok ? `Connected to <code>${esc(st.baseUrl)}</code>${dot()}${st.models} model${st.models === 1 ? '' : 's'} listed` : esc(st.error || 'Not reachable') + (st.baseUrl ? ` <span class="note">(${esc(st.baseUrl)})</span>` : ''));
       // A local server (Ollama, LM Studio) that does not answer: not installed, or not started.
       const i = s.install;
-      if (i && !st.ok) html += i.installed ? `<div class="note">${esc(i.label)} is installed but its server is not answering. Start ${esc(i.label)}, then check again.${i.after ? ' ' + esc(i.after.replace(/`/g, '')) : ''}</div>` : installHtml(i);
+      if (i && !st.ok) html += i.installed ? `<div class="note">${esc(i.label)} isn't running. Start it, then check again.</div>` : installHtml(i);
       else if (i && i.installed && st.ok && !st.models && i.after) html += `<div class="note">No models yet. ${esc(i.after.replace(/`/g, '').replace(/^Then d/, 'D'))}</div>`;
     } else {
       const d = s.detect || {};
@@ -68,31 +68,31 @@
     if (!i || i.installed) return '';
     const ms = i.methods || [];
     if (!ms.length) {
-      if (i.needs) return `<div class="pinstall"><button class="pill primary" data-install="${esc(i.needs.id)}">${icon('download')}Install ${esc(i.needs.label)}</button><div class="note">${esc(i.label)} is installed with npm, which comes with ${esc(i.needs.label)}. Install that first, then check again.</div></div>`;
-      return `<div class="pinstall"><div class="note">Prompter has no automatic install for ${esc(i.label)} on this computer. <a href="${esc(i.url)}" target="_blank" rel="noopener">Get it from ${esc(i.url.replace(/^https?:\/\//, '').replace(/\/.*$/, ''))}</a>, then check again.</div></div>`;
+      if (i.needs) return `<div class="pinstall"><button class="pill primary" data-install="${esc(i.needs.id)}">${icon('download')}Install ${esc(i.needs.label)}</button><div class="note">Needs ${esc(i.needs.label)} first.</div></div>`;
+      return `<div class="pinstall"><div class="note"><a href="${esc(i.url)}" target="_blank" rel="noopener">Get ${esc(i.label)}</a>, then check again.</div></div>`;
     }
     const m = ms.find(x => x.id === PS.method[i.id]) || ms[0];
     const pick = ms.length > 1 ? `<select class="fi" data-installm="${esc(i.id)}" aria-label="How to install ${esc(i.label)}">${ms.map(x => `<option value="${esc(x.id)}" ${x === m ? 'selected' : ''}>with ${esc(x.label)}</option>`).join('')}</select>` : '';
     return `<div class="pinstall"><div class="acctrow"><button class="pill primary" data-install="${esc(i.id)}" data-method="${esc(m.id)}">${icon('download')}Install ${esc(i.label)}</button>${pick}</div>
-      <div class="note">Runs <code>${esc(m.command)}</code> in a terminal you can watch.${m.sudo ? ' It asks for your password to install system-wide.' : ''}${m.note ? ' ' + esc(m.note) : ''}</div></div>`;
+      <div class="note">Runs <code>${esc(m.command)}</code> in a terminal.${m.sudo ? ' Asks for your password.' : ''}</div></div>`;
   }
   function keyNote(p) {
     const k = p.key; if (!k) return '';
-    if (k.stored) return k.storage === 'keychain' ? 'A key is saved, encrypted with your system keychain.' : "A key is saved in Prompter's data folder, in a file only your user can read (no system keychain was available).";
-    if (k.env) return `Using the key in the ${k.env} environment variable.`;
+    if (k.stored) return k.storage === 'keychain' ? 'Saved in your keychain.' : "Saved in Prompter's data folder.";
+    if (k.env) return `Using ${k.env}.`;
     return p.keyless ? 'No key needed.' : 'No key yet.';
   }
   function fieldHtml(p, f) {
     const v = p.settings[f.key];
     const help = f.help ? `<div class="note">${esc(f.help)}</div>` : '';
     if (f.type === 'secret') {
-      return `<label>${esc(f.label)}</label><div><div class="pkey"><input class="fi mono" type="password" data-pkey="${esc(p.id)}" placeholder="${esc(p.key?.stored ? 'Saved. Paste a new key to replace it' : f.placeholder || '')}" autocomplete="off" spellcheck="false" aria-label="${esc(p.displayName)} API key"><button class="pill" data-pkeysave="${esc(p.id)}">Save key</button>${p.key?.stored ? `<button class="pill" data-pkeydel="${esc(p.id)}">Remove</button>` : ''}</div><div class="note">${esc(keyNote(p))}${p.keyUrl ? ` Get one at <a href="${esc(p.keyUrl)}" target="_blank" rel="noopener">${esc(p.keyUrl.replace(/^https?:\/\//, ''))}</a>.` : ''}</div></div>`;
+      return `<label>${esc(f.label)}</label><div><div class="pkey"><input class="fi mono" type="password" data-pkey="${esc(p.id)}" placeholder="${esc(p.key?.stored ? 'Saved. Paste a new key to replace it' : f.placeholder || '')}" autocomplete="off" spellcheck="false" aria-label="${esc(p.displayName)} API key"><button class="pill" data-pkeysave="${esc(p.id)}">Save key</button>${p.key?.stored ? `<button class="pill" data-pkeydel="${esc(p.id)}">Remove</button>` : ''}</div><div class="note">${esc(keyNote(p))}${p.keyUrl ? ` <a href="${esc(p.keyUrl)}" target="_blank" rel="noopener">Get a key</a>` : ''}</div></div>`;
     }
     if (f.type === 'adminSecret') {
       // Optional: only for reading the account's balance or spend (see the provider's help text).
       const a = p.adminKey || {};
-      const where = a.stored ? (a.storage === 'keychain' ? 'Saved, encrypted with your system keychain.' : "Saved in Prompter's data folder, in a file only your user can read.") : 'Optional.';
-      return `<label>${esc(f.label)}</label><div><div class="pkey"><input class="fi mono" type="password" data-padmin="${esc(p.id)}" placeholder="${esc(a.stored ? 'Saved. Paste a new key to replace it' : f.placeholder || '')}" autocomplete="off" spellcheck="false" aria-label="${esc(p.displayName)} ${esc(f.label)}"><button class="pill" data-padminsave="${esc(p.id)}">Save</button>${a.stored ? `<button class="pill" data-padmindel="${esc(p.id)}">Remove</button>` : ''}</div><div class="note">${esc(where)} ${esc(f.help || '')}${f.url ? ` Create one at <a href="${esc(f.url)}" target="_blank" rel="noopener">${esc(f.url.replace(/^https?:\/\//, ''))}</a>.` : ''}</div></div>`;
+      const where = a.stored ? (a.storage === 'keychain' ? 'Saved in your keychain.' : "Saved in Prompter's data folder.") : 'Optional.';
+      return `<label>${esc(f.label)}</label><div><div class="pkey"><input class="fi mono" type="password" data-padmin="${esc(p.id)}" placeholder="${esc(a.stored ? 'Saved. Paste a new key to replace it' : f.placeholder || '')}" autocomplete="off" spellcheck="false" aria-label="${esc(p.displayName)} ${esc(f.label)}"><button class="pill" data-padminsave="${esc(p.id)}">Save</button>${a.stored ? `<button class="pill" data-padmindel="${esc(p.id)}">Remove</button>` : ''}</div><div class="note">${esc(where)} ${esc(f.help || '')}${f.url ? ` <a href="${esc(f.url)}" target="_blank" rel="noopener">Create one</a>` : ''}</div></div>`;
     }
     if (f.type === 'list') return `<label>${esc(f.label)}</label><div><textarea class="fi mono" rows="2" data-pf="${esc(f.key)}" placeholder="${esc(f.placeholder || '')}" spellcheck="false">${esc((Array.isArray(v) ? v : []).join('\n'))}</textarea>${help}</div>`;
     if (f.type === 'model') {
@@ -112,7 +112,7 @@
     const acts = [];
     if (!p.enabled && canUse(p)) acts.push(`<button class="pill primary" data-provenable="1">Turn on</button>`);
     if (p.enabled && !api && p.capabilities.auth) acts.push(`<button class="pill" data-provauth="login">${icon('login')}Sign in / switch</button>`, `<button class="pill" data-provauth="logout">${icon('logout')}Sign out</button>`);
-    if (p.enabled && !api && !p.capabilities.auth && p.capabilities.terminal) acts.push(`<span class="note">Sign in inside the CLI itself: open a session's Terminal view.</span>`);
+    if (p.enabled && !api && !p.capabilities.auth && p.capabilities.terminal) acts.push(`<span class="note">Sign in from a chat's Terminal view.</span>`);
     const more = [`<button class="pill" data-provcheck="1">${icon('refresh')}${api ? 'Test connection' : 'Check again'}</button>`];
     if (p.enabled && !p.isDefault) more.push(`<button class="pill" data-provdefault="1">Use for new sessions</button>`);
     if (p.custom) more.push(`<button class="pill danger" data-provremove="1">${icon('trash')}Remove</button>`);
@@ -130,7 +130,7 @@
       <div class="provhead">
         <button class="provopen" data-provopen="1" aria-expanded="${open}" aria-label="${open ? 'Hide' : 'Show'} ${esc(p.displayName)} settings">${icon('chev', 'i chev')}</button>
         <div class="provname" data-provopen="1"><b>${esc(p.displayName)}</b>${p.isDefault && p.enabled ? '<em class="def" title="New sessions start with this provider">default</em>' : ''}<small>${esc(summary(p))}</small></div>
-        <label class="provon" title="${p.enabled ? 'Turn off: hides its sessions and models' : 'Turn on'}"><input type="checkbox" data-provon="1" ${p.enabled ? 'checked' : ''} aria-label="Use ${esc(p.displayName)}"><span>${p.enabled ? 'On' : 'Off'}</span></label>
+        <label class="provon" title="${p.enabled ? 'Turn off (hides its chats)' : 'Turn on'}"><input type="checkbox" data-provon="1" ${p.enabled ? 'checked' : ''} aria-label="Use ${esc(p.displayName)}"><span>${p.enabled ? 'On' : 'Off'}</span></label>
       </div>
       ${open ? `<div class="provbody">${bodyHtml(p)}</div>` : ''}
     </div>`;
@@ -208,7 +208,7 @@
     if (e.target.closest('[data-provcheck]')) { delete PS.status[id]; redraw(id); check(id, true); return; }
     if (e.target.closest('[data-provdefault]')) { if (await post(id, { default: true }, `New sessions start with ${p.displayName}`)) redraw(); return; }
     if (e.target.closest('[data-provremove]')) {
-      if (!(await confirmDialog({ title: `Remove ${p.displayName}?`, body: 'Its sessions stay on disk but are no longer listed, and its saved key is deleted.', ok: 'Remove', danger: true }))) return;
+      if (!(await confirmDialog({ title: `Remove ${p.displayName}?`, body: 'Its chats stay on disk. Its key is deleted.', ok: 'Remove', danger: true }))) return;
       try { await postJSON(`/api/providers/${id}/remove`, {}); PS.open.delete(id); await load(); await changed(id); redraw(); } catch (err) { toast(err.message); }
       return;
     }
