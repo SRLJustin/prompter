@@ -34,13 +34,17 @@ const CodeView = (() => {
   //   saved (the model's version when last saved), mtime, encoding, readonly, dirty, head, hunks,
   //   conflict: null|'changed'|'deleted', diff: bool, blame, pos (where to go once loaded) }
   const C = {
-    on: false, root: store.get('prompter.code.root', null), tabs: [], active: null, recent: [], closed: [],
+    on: false, root: store.get('prompter.code.root', null), extra: [], tabs: [], active: null, recent: [], closed: [],
     projects: store.get('prompter.code.projects', {}), recentProjects: store.get('prompter.code.recentProjects', []),
     git: null, chat: store.get('prompter.code.chat', true), watch: null, watchOk: false, nav: { back: [], fwd: [] }, lastEdit: null, loadingEditor: false,
   };
   const tabOf = p => C.tabs.find(t => t.path === p) || null;
   const cur = () => tabOf(C.active);
-  const rel = p => { const r = C.root ? L.relPath(C.root, p) : null; return r == null ? tilde(p) : r; };
+  // The project's folders: its own, then the ones added next to it (C.extra).
+  const roots = () => (C.root ? [C.root, ...C.extra] : []);
+  const rootOf = p => { let best = null; for (const r of roots()) if (L.isUnder(r, p) && (!best || r.length > best.length)) best = r; return best; };
+  // A path as shown: relative to its folder, with the folder's name in front when there are several.
+  const rel = p => { const top = rootOf(p); if (!top) return tilde(p); const r = L.relPath(top, p); return C.extra.length ? (r ? `${L.baseName(top)}/${r}` : L.baseName(top)) : r; };
   const fail = e => toast((e && e.message) || String(e), { ms: 6000 });
   const sessionCwd = () => { const c = S.current ? S.cwd : (CFG.newCwd && CFG.newCwd !== NOFOLDER ? CFG.newCwd : null); return c && !isScratch(c) ? c : null; };
   const accel = a => (typeof CM !== 'undefined' ? CM.fmtAccel(a) : a);
@@ -50,6 +54,7 @@ const CodeView = (() => {
   side.id = 'codeSide';
   side.innerHTML = `<div class="cside-top">
       <button class="cproj" id="codeProjBtn" title="Switch project" aria-haspopup="listbox"><svg class="i" viewBox="0 0 24 24">${IC.folder}</svg><span class="t"><b id="codeProjName">No project</b><small id="codeProjSub"></small></span><svg class="i chev" viewBox="0 0 24 24">${IC.chev}</svg></button>
+      <button class="iconbtn sm" id="codeAddFolder" title="Add another folder">${icon('folderPlus')}</button>
       <button class="iconbtn sm" id="codeNewFile" title="New file">${icon('filePlus')}</button>
       <button class="iconbtn sm" id="codeLocate" title="Select the open file in the tree">${icon('locate')}</button>
       <button class="iconbtn sm" id="codeCollapse" title="Collapse all folders">${icon('collapse')}</button>
@@ -104,12 +109,13 @@ const CodeView = (() => {
       remove: paths => removePaths(paths),
       renamed: (from, to) => pathMoved(from, to),
       mention: p => api.mention(p),
+      browse: () => E.settings.browseWithArrows,
     },
   });
 
   const palette = CodePalette({
     on: {
-      root: () => C.root,
+      roots, rel,
       open: (p, o) => openFile(p, { ...o, preview: !!o.preview }),
       reveal: p => { tree.reveal(p); tree.toggle(p, true); tree.focus(); },
       recent: () => { const open = C.tabs.map(t => t.path); return [...new Set([...C.recent, ...open])]; },
@@ -144,7 +150,7 @@ const CodeView = (() => {
     snapshotView();
     const pos = {};
     for (const t of C.tabs) if (t.pos) pos[t.path] = t.pos;
-    C.projects[C.root] = { tabs: C.tabs.filter(t => !t.preview && t.kind !== 'missing').map(t => t.path).slice(0, 60), active: C.active, expanded: tree.expanded().slice(0, 400), recent: C.recent.slice(0, 50), pos, at: Date.now() };
+    C.projects[C.root] = { extra: C.extra.slice(0, 12), tabs: C.tabs.filter(t => !t.preview && t.kind !== 'missing').map(t => t.path).slice(0, 60), active: C.active, expanded: tree.expanded().slice(0, 400), recent: C.recent.slice(0, 50), pos, at: Date.now() };
     // The twenty most recent projects are remembered.
     const keys = Object.keys(C.projects).sort((a, b) => (C.projects[b].at || 0) - (C.projects[a].at || 0));
     for (const k of keys.slice(20)) delete C.projects[k];
@@ -161,10 +167,11 @@ const CodeView = (() => {
     C.root = root; store.set('prompter.code.root', root);
     if (root) { C.recentProjects = L.touch(C.recentProjects, root, 15); store.set('prompter.code.recentProjects', C.recentProjects); }
     const st = projectState();
+    C.extra = Array.isArray(st.extra) ? st.extra.filter(x => x && x !== root) : [];
     C.recent = Array.isArray(st.recent) ? st.recent.slice() : [];
     renderSideTop(); renderTabs(); show();
     title();
-    await tree.setRoot(root, st.expanded || []);
+    await tree.setRoot(root, st.expanded || [], C.extra);
     if (!root) return;
     C.restoring = true;
     for (const p of st.tabs || []) C.tabs.push(newTab(p, { pos: st.pos && st.pos[p] }));
@@ -179,7 +186,7 @@ const CodeView = (() => {
   function renderSideTop() {
     $('#codeProjName').textContent = C.root ? L.baseName(C.root) : 'No project';
     const g = C.git;
-    $('#codeProjSub').textContent = C.root ? (g && g.branch ? g.branch : tilde(L.dirName(C.root))) : 'Choose a folder';
+    $('#codeProjSub').textContent = C.root ? (C.extra.length ? `+ ${C.extra.length} more folder${C.extra.length === 1 ? '' : 's'}` : g && g.branch ? g.branch : tilde(L.dirName(C.root))) : 'Choose a folder';
     $('#codeProjBtn').title = C.root ? `${tilde(C.root)}\nSwitch project` : 'Choose a project folder';
   }
   const title = () => { if (C.on) document.title = `${cur() ? cur().name + ' ' + GL.dot + ' ' : ''}${C.root ? L.baseName(C.root) + ' ' + GL.dot + ' ' : ''}Code ${GL.dot} Prompter`; };
@@ -602,19 +609,23 @@ const CodeView = (() => {
 
   // ---------------------------------------------------------------- watching the project
   function syncWatch() {
-    const want = C.on && C.root && !document.hidden ? C.root : null;
-    if (want === C.watchFor && C.watch) return;
-    if (C.watch) { C.watch.close(); C.watch = null; }
-    C.watchFor = want; C.watchOk = false;
-    if (!want) return;
-    const s = C.watch = openStream('/api/code/watch?root=' + enc(want), { reconnectMs: 5000 });
-    s.onmessage = e => { if (C.watch !== s) return; let ev; try { ev = JSON.parse(e.data); } catch { return; } onWatch(ev); };
-    s.onopen = o => { if (C.watch === s && o && o.reconnected) { diskChanged(null); tree.refresh(null); refreshGitSoon(); } };
-    s.onerror = () => { if (C.watch === s) C.watchOk = false; };
+    // One stream per folder of the project.
+    const want = C.on && !document.hidden ? roots() : [];
+    C.watches = C.watches || new Map();
+    for (const [r, w] of [...C.watches]) if (!want.includes(r)) { w.s.close(); C.watches.delete(r); }
+    const ok = () => { C.watchOk = C.watches.size > 0 && [...C.watches.values()].every(w => w.ok); };
+    for (const r of want) {
+      if (C.watches.has(r)) continue;
+      const w = { ok: false, s: openStream('/api/code/watch?root=' + enc(r), { reconnectMs: 5000 }) };
+      C.watches.set(r, w);
+      w.s.onmessage = e => { if (C.watches.get(r) !== w) return; let ev; try { ev = JSON.parse(e.data); } catch { return; } if (ev.ready) { w.ok = !ev.partial; ok(); return; } onWatch(ev); };
+      w.s.onopen = o => { if (C.watches.get(r) === w && o && o.reconnected) { diskChanged(null); tree.refresh(null); refreshGitSoon(); } };
+      w.s.onerror = () => { w.ok = false; ok(); };
+    }
+    ok();
   }
   const pend = { paths: new Set(), all: false, kinds: new Set(), timer: 0 };
   function onWatch(ev) {
-    if (ev.ready) { C.watchOk = !ev.partial; return; }
     for (const k of ev.kinds || []) pend.kinds.add(k);
     if ((ev.kinds || []).includes('worktree')) { if (!ev.paths) pend.all = true; else for (const p of ev.paths) pend.paths.add(p); }
     if (!pend.timer) pend.timer = setTimeout(flushWatch, 80);
@@ -646,10 +657,14 @@ const CodeView = (() => {
     if (!C.root || !C.on) return;
     if (gitBusy) { gitAgain = true; return; }
     gitBusy = true;
-    const root = C.root;
+    const root = C.root, all = roots();
     try {
-      const g = await getJSON(`/api/code/git?root=${enc(root)}`);
-      if (root !== C.root) return;
+      // The branch shown is the project's own; changed files come from every folder's repository.
+      const infos = await Promise.all(all.map(r => getJSON(`/api/code/git?root=${enc(r)}`).catch(() => null)));
+      if (root !== C.root || !infos[0]) return;
+      const seen = new Set(), files = [];
+      for (const i of infos) for (const f of (i && i.files) || []) if (!seen.has(f[0])) { seen.add(f[0]); files.push(f); }
+      const g = { ...infos[0], files };
       const sig = JSON.stringify([g.branch, g.files]);
       if (sig !== C.gitSig) { C.gitSig = sig; C.git = g; tree.setGit(g.files); renderSideTop(); renderTabs(); renderStatus(); }
     } catch {} finally { gitBusy = false; if (gitAgain) { gitAgain = false; refreshGitSoon(); } }
@@ -784,9 +799,9 @@ const CodeView = (() => {
   function renderCrumbs() {
     const t = cur(), el = $('#codeCrumbs');
     if (!t || t.kind !== 'text') { el.innerHTML = ''; return; }
-    const r = C.root ? L.relPath(C.root, t.path) : null;
+    const top = rootOf(t.path), r = top ? L.relPath(top, t.path) : null;
     const parts = r != null ? r.split('/') : L.slash(tilde(t.path)).split('/').filter(Boolean);
-    let acc = r != null ? C.root : null;
+    let acc = r != null ? top : null;
     const segs = parts.map((p, i) => {
       if (acc != null) acc = L.joinPath(acc, p);
       const last = i === parts.length - 1;
@@ -871,6 +886,7 @@ const CodeView = (() => {
     renderTabs(); saveStateSoon(); refreshGitSoon();
   }
   async function removePaths(paths) {
+    paths = paths.filter(p => !roots().includes(p)); // a project folder is taken out of the project, never deleted
     if (!paths.length) return;
     const names = paths.map(p => L.baseName(p));
     const ok = await confirmDialog({ title: paths.length === 1 ? `Delete ${names[0]}?` : `Delete ${paths.length} items?`, body: `${paths.length === 1 ? 'It moves' : 'They move'} to the trash.${paths.length > 1 ? '\n' + names.slice(0, 12).join('\n') + (names.length > 12 ? '\n...' : '') : ''}`, ok: 'Delete', danger: true });
@@ -884,6 +900,8 @@ const CodeView = (() => {
   }
   function treeMenu(e, row, paths) {
     const one = row && paths.length <= 1, dir = row ? (row.dir ? row.path : L.dirName(row.path)) : C.root;
+    const isRoot = !!row && roots().includes(row.path);
+    paths = paths.filter(p => !roots().includes(p) || p === (row && row.path));
     menuAt(e, [
       { id: 'newfile', label: 'New File...', icon: 'filePlus', run: () => tree.startNew(dir, false) },
       { id: 'newdir', label: 'New Folder...', icon: 'folderPlus', run: () => tree.startNew(dir, true) },
@@ -892,9 +910,10 @@ const CodeView = (() => {
       { id: 'prompt', label: paths.length > 1 ? `Add ${paths.length} Items to Prompt` : 'Add to Prompt', icon: 'atSign', visible: !!row, run: () => api.addFiles(paths.length ? paths : [row.path]) },
       { id: 'find', label: 'Find in Files Here...', icon: 'search', visible: !!row && row.dir && one, run: () => findIn(rel(row.path) + '/') },
       CM.sep(),
-      { id: 'rename', label: 'Rename...', icon: 'rename', accel: 'F2', visible: !!row && one, run: () => tree.startRename(row.path) },
-      { id: 'dup', label: 'Duplicate', icon: 'copy', visible: !!row && one, run: async () => { try { const r = await postJSON('/api/code/copy', { from: row.path }); await tree.refresh([r.path]); tree.reveal(r.path); tree.startRename(r.path); } catch (err) { fail(err); } } },
-      { id: 'delete', label: paths.length > 1 ? `Delete ${paths.length} Items` : 'Delete', icon: 'trash', danger: true, visible: !!row, run: () => removePaths(paths.length ? paths : [row.path]) },
+      { id: 'rename', label: 'Rename...', icon: 'rename', accel: 'F2', visible: !!row && one && !isRoot, run: () => tree.startRename(row.path) },
+      { id: 'dup', label: 'Duplicate', icon: 'copy', visible: !!row && one && !isRoot, run: async () => { try { const r = await postJSON('/api/code/copy', { from: row.path }); await tree.refresh([r.path]); tree.reveal(r.path); tree.startRename(r.path); } catch (err) { fail(err); } } },
+      { id: 'delete', label: paths.length > 1 ? `Delete ${paths.length} Items` : 'Delete', icon: 'trash', danger: true, visible: !!row && !isRoot, run: () => removePaths(paths.length ? paths : [row.path]) },
+      { id: 'unroot', label: 'Remove Folder from Project', icon: 'x', visible: isRoot && row.path !== C.root, run: () => removeFolder(row.path) },
       CM.sep(),
       { id: 'copy', label: 'Copy Path', icon: 'copy', visible: !!row && one, run: () => copyText(row.path, 'path') },
       { id: 'copyrel', label: 'Copy Relative Path', visible: !!row && one, run: () => copyText(rel(row.path), 'path') },
@@ -902,8 +921,29 @@ const CodeView = (() => {
       { id: 'term', label: 'Open Terminal Here', icon: 'terminal', visible: one || !row, electronOnly: false, run: () => openTerminalAt(dir) },
       { id: 'session', label: 'New Session Here', icon: 'spark', visible: !!row && row.dir && one, run: () => { GIT.setMode('prompt'); newSession(row.path); } },
       CM.sep(),
+      { id: 'addroot', label: 'Add Folder to Project...', icon: 'folderPlus', run: () => addFolder() },
       { id: 'refresh', label: 'Refresh', icon: 'refresh', run: () => { tree.refresh(null); refreshGit(); } },
     ]);
+  }
+  /** Another folder next to the project's own: in the tree, in search, watched for changes. */
+  async function addFolder(p) {
+    if (!C.root) return p ? setProject(p) : openFolder();
+    if (!p) {
+      if (BRIDGE?.dialog?.openFolder) { const r = await BRIDGE.dialog.openFolder({ defaultPath: L.dirName(C.root) }); p = r && r[0]; }
+      else p = (prompt('Folder to add (absolute path):', L.dirName(C.root)) || '').trim();
+    }
+    p = String(p || '').replace(/[\\/]+$/, '');
+    if (!p) return;
+    if (roots().includes(p)) { toast('That folder is already in the project'); return; }
+    C.extra.push(p);
+    await tree.setExtra(C.extra);
+    renderSideTop(); renderTabs(); saveState(); syncWatch(); refreshGit();
+    tree.reveal(p); toast(`Added ${L.baseName(p)}`, { ms: 1500 });
+  }
+  async function removeFolder(p) {
+    C.extra = C.extra.filter(x => x !== p);
+    await tree.setExtra(C.extra);
+    renderSideTop(); renderTabs(); saveState(); syncWatch(); refreshGit();
   }
   function findIn(include) { palette.open('text'); const inc = document.getElementById('cpalInclude'); if (inc) { inc.value = include; inc.dispatchEvent(new Event('input')); } }
   async function openTerminalAt(dir) {
@@ -912,6 +952,7 @@ const CodeView = (() => {
 
   $('#codeNewFile').onclick = () => { if (!C.root) return openFolder(); const c = tree.cursor(), r = c && tree.row(c); tree.startNew(r ? (r.dir ? r.path : L.dirName(r.path)) : C.root, false); };
   $('#codeCollapse').onclick = () => tree.collapseAll();
+  $('#codeAddFolder').onclick = () => addFolder();
   $('#codeLocate').onclick = () => { const t = cur(); if (t) { tree.reveal(t.path); tree.focus(); } };
   $('#codeProjBtn').onclick = () => palette.open('projects');
   $('#codeSearchBtn').onclick = () => palette.open('files');
@@ -1094,7 +1135,7 @@ const CodeView = (() => {
   // ================================================================ public
   // prompt.js and settings.js add to this (addFiles, addSelection, annotate, openSettings ...).
   const api = {
-    state: C, tree, palette, enter, leave, openFile, openLocation, setProject, openFolder, save, saveAll, closeTab, setChat, cur, tabOf, rel, here,
+    state: C, tree, palette, enter, leave, openFile, openLocation, setProject, openFolder, addFolder, removeFolder, roots, save, saveAll, closeTab, setChat, cur, tabOf, rel, here,
     refreshGit, syncLsp, viewKey, accel, act, renderStatus, menuAt, toggleDiff, gotoChange,
     get editor() { return editor; }, get monaco() { return M; },
     /** How a whole file is named in a prompt: "@path", relative to the session folder when inside it. */

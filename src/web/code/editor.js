@@ -16,7 +16,7 @@ const CodeEditor = (() => {
     indentGuides: true, rightMargin: 120, smoothScrolling: true, cursorBlinking: 'blink', cursorStyle: 'line',
     tabSize: 4, insertSpaces: true, detectIndentation: true,
     autoSave: 'afterDelay', autoSaveDelay: 1000, formatOnSave: false, trimTrailingWhitespace: false, insertFinalNewline: false,
-    previewTabs: true, revealInTree: true, followSession: true, changeMarkers: true, inlayHints: true, semanticColors: true,
+    previewTabs: true, browseWithArrows: true, revealInTree: true, followSession: true, changeMarkers: true, inlayHints: true, semanticColors: true,
     languageServers: true,
     extra: {}, // raw editor options, applied last (anything the editor itself understands)
   };

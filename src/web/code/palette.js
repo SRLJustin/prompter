@@ -5,7 +5,7 @@
 'use strict';
 
 /**
- * @param {Object} o.on  { root(), open(path, { line, col, endCol, preview }), reveal(path), recent(): string[],
+ * @param {Object} o.on  { roots(): string[] (the project's folders), rel(path), open(path, { line, col, endCol, preview }), reveal(path), recent(): string[],
  *                         projects(): [{ path, name, note }], pickProject(path), openFolder(), selection(): string }
  */
 function CodePalette({ on }) {
@@ -27,7 +27,7 @@ function CodePalette({ on }) {
   const $in = el.querySelector('#cpalInput'), $list = el.querySelector('#cpalList'), $foot = el.querySelector('#cpalFoot'), $note = el.querySelector('#cpalNote');
   const $inc = el.querySelector('#cpalInclude'), $exc = el.querySelector('#cpalExclude');
 
-  const rel = p => { const r = on.root(); const x = r ? L.relPath(r, p) : null; return x == null ? tilde(p) : x; };
+  const rel = p => on.rel(p);
   const fileIcon = name => { const b = L.badge(name); return b.text ? `<span class="fic fic-${b.tone}">${esc(b.text)}</span>` : `<svg class="i tfile" viewBox="0 0 24 24">${IC.file}</svg>`; };
   const fileItem = (path, extra = {}) => { const r = rel(path), dir = L.dirName(r); return { kind: 'file', path, icon: fileIcon(L.baseName(path)), title: L.baseName(path), sub: dir && dir !== '/' ? dir : '', ...extra }; };
 
@@ -60,10 +60,10 @@ function CodePalette({ on }) {
   function firstSel() { P.sel = 0; while (P.sel < P.items.length && !selectable(P.sel)) P.sel++; }
 
   // ---------------------------------------------------------------- the lists
-  function stopSearch() { clearTimeout(P.timer); if (P.stream) { try { P.stream.close(); } catch {} P.stream = null; } }
+  function stopSearch() { clearTimeout(P.timer); for (const s of P.streams || []) { try { s.close(); } catch {} } P.streams = []; }
   async function update() {
     stopSearch();
-    const seq = ++P.seq, raw = $in.value, root = on.root();
+    const seq = ++P.seq, raw = $in.value, roots = on.roots();
     P.note = '';
     if (P.mode === 'recent') {
       const q = raw.trim().toLowerCase();
@@ -80,14 +80,20 @@ function CodePalette({ on }) {
       P.items.push({ kind: 'folder', icon: `<svg class="i" viewBox="0 0 24 24">${IC.plus}</svg>`, title: 'Open a folder...', sub: '' });
       P.empty = ''; firstSel(); return draw();
     }
-    if (!root) { P.items = []; P.empty = 'Open a project folder first.'; return draw(); }
+    if (!roots.length) { P.items = []; P.empty = 'Open a project folder first.'; return draw(); }
     if (P.mode === 'files') {
       const m = /^(.*?)(?::(\d+))?(?::(\d+))?$/.exec(raw.trim()), q = m ? m[1] : raw.trim(), line = m && m[2] ? +m[2] : null, col = m && m[3] ? +m[3] : null;
       if (!q) { P.items = on.recent().slice(0, 30).map(p => fileItem(p, { line, col })); P.empty = 'Type a file name.'; P.note = P.items.length ? 'Recent files' : ''; firstSel(); return draw(); }
       const ask = async again => {
-        let r; try { r = await getJSON(`/api/files/search?cwd=${enc(root)}&q=${enc(q)}`); } catch { r = { items: [] }; }
+        // Every folder of the project is asked; the answers are dealt out in turn, best first.
+        const per = await Promise.all(roots.map(root => getJSON(`/api/files/search?cwd=${enc(root)}&q=${enc(q)}`).then(x => ({ root, items: x.items || [], more: x.more }), () => ({ root, items: [], more: false }))));
         if (seq !== P.seq) return;
-        P.items = (r.items || []).map(it => (it.dir
+        const r = { items: [], more: per.some(x => x.more) };
+        for (let i = 0; per.some(x => i < x.items.length) && r.items.length < 60; i++) for (const x of per) if (i < x.items.length) r.items.push({ ...x.items[i], root: x.root });
+        // A file named exactly as typed comes first, whichever folder it is in.
+        const exact = it => (L.baseName(it.path.replace(/\/$/, '')).toLowerCase() === q.toLowerCase() ? 0 : 1);
+        r.items = r.items.map((it, i) => [it, i]).sort((a, b) => exact(a[0]) - exact(b[0]) || a[1] - b[1]).map(x => x[0]);
+        P.items = r.items.map(({ root, ...it }) => (it.dir
           ? { kind: 'dir', path: L.joinPath(root, it.path.replace(/\/$/, '')), icon: `<svg class="i tfolder" viewBox="0 0 24 24">${IC.folder}</svg>`, title: L.baseName(it.path) + '/', sub: L.dirName(it.path.replace(/\/$/, '')) }
           : fileItem(L.joinPath(root, it.path), { line, col })));
         P.empty = r.more ? 'Indexing the project...' : 'No file matches.';
@@ -103,8 +109,11 @@ function CodePalette({ on }) {
       if (seq !== P.seq) return;
       P.items = []; P.empty = 'Searching...'; P.sel = 0; draw();
       const o = P.opts, groups = new Map();
-      let total = 0, drawT = 0;
-      const s = P.stream = openStream(`/api/code/search?root=${enc(root)}&q=${enc(q)}&case=${o.matchCase ? 1 : 0}&word=${o.wholeWord ? 1 : 0}&regex=${o.regex ? 1 : 0}&include=${enc(o.include || '')}&exclude=${enc(o.exclude || '')}&max=3000`);
+      let total = 0, drawT = 0, left = roots.length;
+      const sum = { count: 0, truncated: false, error: '' };
+      for (const root of roots) {
+      const s = openStream(`/api/code/search?root=${enc(root)}&q=${enc(q)}&case=${o.matchCase ? 1 : 0}&word=${o.wholeWord ? 1 : 0}&regex=${o.regex ? 1 : 0}&include=${enc(o.include || '')}&exclude=${enc(o.exclude || '')}&max=3000`);
+      P.streams.push(s);
       const later = () => { if (!drawT) drawT = setTimeout(() => { drawT = 0; if (seq === P.seq) { const keep = P.items[P.sel]; rebuild(); const i = keep ? P.items.indexOf(keep) : -1; if (i >= 0) P.sel = i; else firstSel(); draw(); } }, 60); };
       const rebuild = () => { const out = []; for (const g of groups.values()) { g.head.count = g.rows.length; out.push(g.head, ...g.rows); } P.items = out; };
       s.onmessage = e => {
@@ -125,13 +134,14 @@ function CodePalette({ on }) {
           P.note = `${total} match${total === 1 ? '' : 'es'} in ${groups.size} file${groups.size === 1 ? '' : 's'}...`;
           later();
         } else if (ev.done) {
-          P.note = ev.error ? ev.error : `${ev.count}${ev.truncated ? '+' : ''} match${ev.count === 1 ? '' : 'es'} in ${ev.files} file${ev.files === 1 ? '' : 's'}`;
-          P.empty = ev.error || 'Nothing found.';
-          if (P.stream === s) P.stream = null;
+          sum.count += ev.count || 0; sum.truncated = sum.truncated || !!ev.truncated; sum.error = sum.error || ev.error || '';
+          if (--left > 0) return later();
+          P.note = sum.error && !sum.count ? sum.error : `${sum.count}${sum.truncated ? '+' : ''} match${sum.count === 1 ? '' : 'es'} in ${groups.size} file${groups.size === 1 ? '' : 's'}`;
+          P.empty = sum.error || 'Nothing found.';
           later();
         }
       };
-      s.onerror = () => { if (P.stream === s) P.stream = null; };
+      }
     }, 140);
   }
 

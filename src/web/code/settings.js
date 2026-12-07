@@ -80,7 +80,7 @@
         <label></label><div class="cset-list">${chk('detectIndentation', 'Use the indentation a file already has')}${chk('formatOnSave', 'Reformat when saving by hand')}${chk('trimTrailingWhitespace', 'Remove spaces at line ends when saving by hand')}${chk('insertFinalNewline', 'End files with a newline when saving by hand')}</div>
       </div></section>
       <section><h4>Behaviour</h4><div class="sgrid">
-        <label></label><div class="cset-list">${chk('previewTabs', 'Single click previews a file', 'Double-click or edit to keep it open.')}${chk('followSession', 'Open the session\'s folder when switching to the Code view')}${chk('revealInTree', 'Select the open file in the project tree')}${chk('changeMarkers', 'Mark lines changed since the last commit in the margin')}</div>
+        <label></label><div class="cset-list">${chk('previewTabs', 'Single click previews a file', 'Double-click or edit to keep it open.')}${chk('browseWithArrows', 'Arrow keys in the tree preview files')}${chk('followSession', 'Open the session\'s folder when switching to the Code view')}${chk('revealInTree', 'Select the open file in the project tree')}${chk('changeMarkers', 'Mark lines changed since the last commit in the margin')}</div>
       </div></section>
       <section><h4>Language servers <span>completion, navigation, rename, problems</span></h4>
         <div class="cset-list" style="margin-bottom:8px">${chk('languageServers', 'Use the language servers on this computer', 'A server reads the project and may run its build tools.')}</div>

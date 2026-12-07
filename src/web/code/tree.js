@@ -12,7 +12,9 @@
  */
 function CodeTree({ host, on }) {
   const L = CodeLogic, ROW = 24, enc = encodeURIComponent;
-  const T = { root: null, kids: new Map(), open: new Set(), rows: [], sel: new Set(), cursor: null, anchor: null, git: new Map(), dirGit: new Map(), edit: null, loading: new Set(), active: null };
+  // roots: the project folder first, then any folders added next to it. With more than one,
+  // each is a row of its own at the top level.
+  const T = { root: null, roots: [], kids: new Map(), open: new Set(), rows: [], sel: new Set(), cursor: null, anchor: null, git: new Map(), dirGit: new Map(), edit: null, loading: new Set(), active: null };
   host.classList.add('ctree'); host.tabIndex = 0; host.setAttribute('role', 'tree'); host.setAttribute('aria-label', 'Project files');
   const pad = document.createElement('div'); pad.className = 'ctree-pad';
   const body = document.createElement('div'); body.className = 'ctree-body';
@@ -29,7 +31,7 @@ function CodeTree({ host, on }) {
     } catch (e) {
       // A folder that is gone closes; the root says what is wrong.
       T.kids.delete(dir); T.open.delete(dir);
-      if (dir === T.root) T.error = e.message;
+      if (T.roots.includes(dir)) { if (dir === T.root) T.error = e.message; else T.kids.set(dir, []); }
     } finally { T.loading.delete(dir); }
     return T.kids.get(dir) || null;
   }
@@ -44,11 +46,14 @@ function CodeTree({ host, on }) {
         }
       }
     };
-    if (T.root) walk(T.root, 0);
+    const multi = T.roots.length > 1;
+    if (multi) for (const r of T.roots) { rows.push({ path: r, name: L.baseName(r), dir: true, depth: 0, isRoot: true }); if (T.open.has(r) && T.kids.has(r)) walk(r, 1); }
+    else if (T.root) walk(T.root, 0);
     // The row being named (a new file or folder) sits first in its folder.
     if (T.edit && T.edit.mode !== 'rename') {
-      const at = T.edit.parent === T.root ? 0 : rows.findIndex(r => r.path === T.edit.parent) + 1;
-      const depth = T.edit.parent === T.root ? 0 : (rows[at - 1] ? rows[at - 1].depth + 1 : 0);
+      const top = !multi && T.edit.parent === T.root;
+      const at = top ? 0 : rows.findIndex(r => r.path === T.edit.parent) + 1;
+      const depth = top ? 0 : (rows[at - 1] ? rows[at - 1].depth + 1 : 0);
       rows.splice(at, 0, { path: T.edit.parent + '/\0new', name: '', dir: T.edit.mode === 'dir', depth, editNew: true });
     }
     T.rows = rows;
@@ -63,7 +68,8 @@ function CodeTree({ host, on }) {
       T.git.set(path, kind);
       if (kind === 'deleted') continue; // nothing to colour
       // A folder takes the colour of what changed inside it.
-      for (let d = L.dirName(path); d && T.root && L.isUnder(T.root, d) && d !== T.root; d = L.dirName(d)) {
+      const top = rootOf(path);
+      for (let d = L.dirName(path); d && top && L.isUnder(top, d) && d !== top; d = L.dirName(d)) {
         const cur = T.dirGit.get(d);
         if (cur === 'modified' || cur === kind) { if (cur === 'modified') break; continue; }
         T.dirGit.set(d, cur ? 'modified' : (kind === 'untracked' || kind === 'added' ? kind : 'modified'));
@@ -71,7 +77,10 @@ function CodeTree({ host, on }) {
     }
     draw();
   }
+  /** The project folder a path is in (the innermost, should one contain another). */
+  function rootOf(p) { let best = null; for (const r of T.roots) if (L.isUnder(r, p) && (!best || r.length > best.length)) best = r; return best; }
   function statusOf(r) {
+    if (r.isRoot) return null;
     const s = T.git.get(r.path) || (r.dir ? T.dirGit.get(r.path) : null);
     if (s) return s;
     if (T.untrackedDirs && T.untrackedDirs.some(d => L.isUnder(d, r.path))) return 'untracked';
@@ -84,7 +93,7 @@ function CodeTree({ host, on }) {
   function draw() { if (!raf) raf = requestAnimationFrame(() => { raf = 0; paint(); }); }
   function rowHtml(r, i) {
     const st = statusOf(r);
-    const cls = ['trow', r.dir ? 'dir' : 'file', T.sel.has(r.path) ? 'sel' : '', T.cursor === r.path ? 'cur' : '', T.active === r.path ? 'active' : '', st ? 'st-' + st : '', r.link ? 'link' : ''].filter(Boolean).join(' ');
+    const cls = ['trow', r.dir ? 'dir' : 'file', r.isRoot ? 'root' : '', T.sel.has(r.path) ? 'sel' : '', T.cursor === r.path ? 'cur' : '', T.active === r.path ? 'active' : '', st ? 'st-' + st : '', r.link ? 'link' : ''].filter(Boolean).join(' ');
     const open = r.dir && T.open.has(r.path);
     const editing = T.edit && (r.editNew || (T.edit.mode === 'rename' && T.edit.path === r.path));
     const b = r.dir ? null : L.badge(r.name || (T.edit && T.edit.value) || '');
@@ -139,9 +148,11 @@ function CodeTree({ host, on }) {
   /** Show a file in the tree: open the folders above it, select it and scroll to it. */
   async function reveal(path, { select: sel = true, quiet = false } = {}) {
     T.active = path;
-    if (!T.root || !L.isUnder(T.root, path) || path === T.root) { draw(); return false; }
-    const parts = L.relPath(T.root, path).split('/'); parts.pop();
-    let dir = T.root;
+    const top = rootOf(path);
+    if (!top || path === top) { draw(); return false; }
+    const parts = L.relPath(top, path).split('/'); parts.pop();
+    let dir = top;
+    T.open.add(dir);
     await load(dir);
     for (const p of parts) { dir = L.joinPath(dir, p); T.open.add(dir); await load(dir); }
     if (sel) { T.sel = new Set([path]); T.cursor = path; T.anchor = path; }
@@ -156,18 +167,27 @@ function CodeTree({ host, on }) {
     let dirs;
     if (!paths) dirs = [...T.kids.keys()];
     else { const set = new Set(); for (const p of paths) { const d = L.dirName(p); if (T.kids.has(d)) set.add(d); if (T.kids.has(p)) set.add(p); } dirs = [...set]; }
-    await Promise.all(dirs.filter(d => d === T.root || T.open.has(d)).map(d => load(d, true)));
+    await Promise.all(dirs.filter(d => T.roots.includes(d) || T.open.has(d)).map(d => load(d, true)));
     // Folders that are closed are forgotten, so they are read again when opened.
-    for (const d of dirs) if (d !== T.root && !T.open.has(d)) T.kids.delete(d);
+    for (const d of dirs) if (!T.roots.includes(d) && !T.open.has(d)) T.kids.delete(d);
     draw();
   }
-  async function setRoot(root, expanded) {
-    T.root = root; T.kids = new Map(); T.open = new Set(expanded || []); T.sel = new Set(); T.cursor = null; T.git = new Map(); T.dirGit = new Map(); T.untrackedDirs = []; T.edit = null; T.error = null;
+  async function setRoot(root, expanded, extra = []) {
+    T.root = root; T.roots = root ? [root, ...extra.filter(x => x && x !== root)] : []; T.kids = new Map(); T.open = new Set(expanded || []);
+    if (T.roots.length > 1) for (const r of T.roots) T.open.add(r); T.sel = new Set(); T.cursor = null; T.git = new Map(); T.dirGit = new Map(); T.untrackedDirs = []; T.edit = null; T.error = null;
     host.scrollTop = 0; draw();
     if (!root) return;
-    await load(root);
+    await Promise.all(T.roots.map(r => load(r)));
     await Promise.all([...T.open].map(d => load(d)));
     draw();
+  }
+  /** Add or remove a folder next to the project's own. */
+  async function setExtra(extra) {
+    const was = T.roots;
+    T.roots = T.root ? [T.root, ...extra.filter(x => x && x !== T.root)] : [];
+    for (const r of T.roots) if (!was.includes(r) || was.length === 1) T.open.add(r);
+    await Promise.all(T.roots.map(r => load(r)));
+    draw(); on.changed && on.changed();
   }
 
   // ---------------------------------------------------------------- naming (new, rename)
@@ -179,7 +199,7 @@ function CodeTree({ host, on }) {
     draw();
   }
   function startRename(path) {
-    const r = T.rows.find(x => x.path === path); if (!r) return;
+    const r = T.rows.find(x => x.path === path); if (!r || r.isRoot) return;
     T.edit = { mode: 'rename', path, parent: L.dirName(path), value: r.name, fresh: true, dir: r.dir };
     draw();
   }
@@ -244,15 +264,21 @@ function CodeTree({ host, on }) {
   body.addEventListener('focusout', e => { if (e.target.classList.contains('tedit') && T.edit) setTimeout(() => { if (T.edit && !body.querySelector('.tedit:focus')) commitEdit(); }, 120); });
 
   // ---------------------------------------------------------------- keyboard
-  let typed = '', typedAt = 0;
+  let typed = '', typedAt = 0, peekT = 0;
+  // Moving through the tree with the arrow keys shows each file as it is reached (a setting).
+  function peek() {
+    clearTimeout(peekT);
+    if (!on.browse || !on.browse()) return;
+    peekT = setTimeout(() => { const r = T.rows.find(x => x.path === T.cursor); if (r && !r.dir && T.sel.size === 1) on.open(r.path, { preview: true, keepFocus: true }); }, 140);
+  }
   host.addEventListener('keydown', e => {
     if (e.target.classList.contains('tedit')) return;
     const i = Math.max(0, indexOf(T.cursor)), r = T.rows[i];
     const go = j => { j = Math.max(0, Math.min(T.rows.length - 1, j)); const x = T.rows[j]; if (x) { select(x.path, { range: e.shiftKey }); scrollTo(j); } };
     const mod = e.metaKey || e.ctrlKey;
     let used = true;
-    if (e.key === 'ArrowDown') go(T.cursor == null ? 0 : i + 1);
-    else if (e.key === 'ArrowUp') go(i - 1);
+    if (e.key === 'ArrowDown') { go(T.cursor == null ? 0 : i + 1); peek(); }
+    else if (e.key === 'ArrowUp') { go(i - 1); peek(); }
     else if (e.key === 'PageDown') go(i + Math.floor(host.clientHeight / ROW));
     else if (e.key === 'PageUp') go(i - Math.floor(host.clientHeight / ROW));
     else if (e.key === 'Home') go(0);
@@ -265,7 +291,7 @@ function CodeTree({ host, on }) {
     else if (e.key === 'Enter' && r && !mod) { if (r.dir) toggle(r.path); else { on.open(r.path, { preview: false }); } }
     else if (e.key === ' ' && r && !r.dir) on.open(r.path, { preview: true, keepFocus: true });
     else if ((e.key === 'F2' || (e.key === 'F6' && e.shiftKey)) && r) startRename(r.path);
-    else if ((e.key === 'Delete' || (e.key === 'Backspace' && mod)) && T.sel.size) on.remove && on.remove([...T.sel]);
+    else if ((e.key === 'Delete' || (e.key === 'Backspace' && mod)) && T.sel.size) on.remove && on.remove([...T.sel].filter(p => !T.roots.includes(p)));
     else if (e.key === 'Escape') { if (T.sel.size > 1) { T.sel = new Set(T.cursor ? [T.cursor] : []); draw(); } else on.focusEditor && on.focusEditor(); }
     else if (mod && e.key.toLowerCase() === 'a') { T.sel = new Set(T.rows.map(x => x.path)); draw(); }
     else if (e.key.length === 1 && !mod && !e.altKey && e.key !== ' ') {
@@ -282,7 +308,7 @@ function CodeTree({ host, on }) {
   });
 
   return {
-    setRoot, refresh, setGit, reveal, toggle, select, startNew, startRename, draw,
+    setRoot, setExtra, rootOf, roots: () => T.roots.slice(), refresh, setGit, reveal, toggle, select, startNew, startRename, draw,
     get root() { return T.root; }, expanded: () => [...T.open], selection: () => [...T.sel], cursor: () => T.cursor,
     row: p => T.rows.find(r => r.path === p) || null, statusOf: p => T.git.get(p) || null,
     collapseAll() { T.open = new Set(); draw(); on.changed && on.changed(); },

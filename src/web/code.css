@@ -21,6 +21,8 @@ body.codemode #codeChatSizer { display: block; }
 /* ---------- sidebar: the project ---------- */
 #codeSide { flex: 1; min-height: 0; flex-direction: column; }
 .cside-top { display: flex; align-items: center; gap: 2px; padding: 8px 6px 6px 8px; }
+.cside-top .iconbtn.sm { width: 24px; height: 24px; }
+.ctree:focus-visible { box-shadow: none; }
 .cproj { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 5px 6px; border-radius: var(--pr-radius-sm); text-align: left; color: var(--text); }
 .cproj:hover { background: var(--hover); }
 .cproj > .i:first-child { color: var(--gold); }
@@ -45,6 +47,8 @@ body.codemode #codeChatSizer { display: block; }
 .trow .tname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .trow .tstat { flex: none; font: 600 10.5px var(--mono); opacity: .9; }
 .trow.link .tname { font-style: italic; }
+.trow.root { color: var(--text); font-weight: 600; }
+.trow.root .tfolder { opacity: 1; }
 .trow .tedit { flex: 1; min-width: 40px; height: 20px; font: inherit; padding: 0 4px; border: 1px solid var(--accent); border-radius: 4px; background: var(--surface); color: var(--text); outline: none; }
 .trow.st-modified, .trow.st-renamed, .etab.st-modified .ct, .etab.st-renamed .ct { color: var(--cg-modified); }
 .trow.st-added, .etab.st-added .ct { color: var(--cg-added); }

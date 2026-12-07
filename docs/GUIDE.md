@@ -307,13 +307,15 @@ Ctrl+Shift+E (Cmd on macOS), or the `<>` button in the sidebar footer, opens
 the Code view: the session's folder in an editor. The sidebar becomes the
 project tree, the open files are tabs, the chat stays in a column on the right
 (Cmd+Alt+C hides it) and the terminal pane sits under the editor. Click the
-project name to open another folder or repository.
+project name to open another folder or repository. The folder button above the
+tree adds more folders next to it; search covers all of them. Right-click an
+added folder to take it out again.
 
 **Finding things.** Press Shift twice (or Cmd+Shift+O) and type a file name;
 `name:42` opens at a line. Cmd+E lists the recent files, Cmd+Shift+F searches
 the text of the whole project, with match case, whole words, regular
 expressions and file masks. Cmd+1 moves to the project tree, where typing
-selects by name. These are the IntelliJ keys; Editor settings (the gear above
+selects by name and the arrow keys show each file as you reach it. These are the IntelliJ keys; Editor settings (the gear above
 the editor) switches to VS Code's and lists them all. On Windows and Linux the
 IntelliJ keymap uses its Ctrl forms (Ctrl+Shift+N for a file, and so on).
 
