@@ -79,7 +79,7 @@
       { id: 'unread', label: unread ? 'Mark as read' : 'Mark as unread', icon: 'dot', accel: 'Mod+Shift+U', visible: !isCur, run: () => toggleUnread(s) },
       { id: 'archive', label: s.archived ? 'Unarchive' : 'Archive', icon: 'archive', accel: 'Mod+Shift+A', run: () => setArchived([s.id], !s.archived) },
       CM.sep(),
-      { id: 'rename', label: 'Rename...', icon: 'rename', accel: 'F2', visible: caps().rename !== false, run: () => { S.renaming = s.id; renderList(); } },
+      { id: 'rename', label: 'Rename...', icon: 'rename', accel: 'F2', run: () => { S.renaming = s.id; renderList(); } },
       { id: 'fork', label: 'Fork session', icon: 'plus', visible: !!caps().fork, enabled: !s.running, hint: 'Session is busy', run: () => CMA.fork(s.id, null) },
       { id: 'export', label: 'Export transcript', icon: 'file', visible: !!caps().export, submenu: [
         { id: 'md', label: 'Markdown (.md)...', run: () => CMA.exportSession(s.id, 'md') },
@@ -94,7 +94,7 @@
       { id: 'copy', label: 'Copy', icon: 'copy', submenu: [
         { id: 'title', label: 'Title', run: () => copyText(s.title, 'title') },
         { id: 'id', label: 'Session ID', run: () => copyText(s.id, 'session ID') },
-        { id: 'resume', label: 'Resume command', run: () => copyText(resumeCommand(s.cwd, s.id), 'resume command') },
+        { id: 'resume', label: 'Resume command', visible: !!resumeCommand(s.cwd, s.id, s.provider), run: () => copyText(resumeCommand(s.cwd, s.id, s.provider), 'resume command') },
         { id: 'path', label: 'Folder path', visible: !!s.cwd && !realFolder(s.cwd), run: () => copyText(s.cwd, 'path') },
         { id: 'tpath', label: 'Transcript path', electronOnly: true, run: async () => copyText((await getJSON(`/api/session/${s.id}/file`)).path, 'path') },
       ] },
@@ -174,7 +174,7 @@
       CM.sep(),
       { id: 'new', label: 'New session in this folder', icon: 'plus', visible: real, run: () => newChat(key) },
       { id: 'shell', label: 'Open terminal here', icon: 'terminal', visible: real && !!window.Panes, run: () => Panes.dock.newShell(key) },
-      { id: 'claude', label: `Open ${PROV().cliName} in terminal here`, icon: 'terminal', visible: real && caps().terminal !== false, run: () => { newChat(key); openTerminal(); } },
+      { id: 'agent', label: `Open ${PROV().cliName} in terminal here`, icon: 'terminal', visible: real && caps().terminal !== false, run: () => { newChat(key); openTerminal(); } },
       { id: 'folder', label: 'Open folder', icon: 'folder', visible: real, run: () => CMA.openPath(key, 'default') },
       { id: 'copy', label: 'Copy folder path', icon: 'copy', visible: real, run: () => copyText(key, 'path') },
       CM.sep(), markRead,
@@ -254,7 +254,7 @@
   });
   // Ending the session terminal mid-reply loses that output; ask only when it is likely busy.
   function endConfirm() {
-    if (!S.term || S.term.kind !== 'claude' || !(Date.now() - (S.term.lastOutputAt || 0) < 2000)) return null;
+    if (!S.term || S.term.kind !== 'agent' || !(Date.now() - (S.term.lastOutputAt || 0) < 2000)) return null;
     return { title: `End ${PROV().cliName}?`, body: `${PROV().cliName} is still writing output. Ending it now stops that reply.`, ok: 'End process', danger: true };
   }
   window.CMEndConfirm = endConfirm;
@@ -270,12 +270,14 @@
       { id: 'refresh', label: 'Refresh now', icon: 'refresh', run: () => { loadLimits(); loadPlan(true); if (S.current && !S.runId) loadContext(S.current, true); } },
       { id: 'copy', label: 'Copy usage summary', icon: 'copy', enabled: !!usageSummary(), hint: 'No usage yet', run: () => copyText(usageSummary(), 'usage') },
       CM.sep(),
-      { id: 'page', label: 'Open usage page', icon: 'globe', visible: PROV().id === 'claude', run: () => CMA.openUrl('https://claude.ai/settings/usage') },
-      { id: 'term', label: 'Show /usage in terminal', icon: 'terminal', visible: caps().terminal !== false, run: () => openTerminal({ then: '/usage' }) },
+      ...provLinks('usage'),
+      { id: 'term', label: 'Show /usage in terminal', icon: 'terminal', visible: caps().terminal !== false && hasCommand('usage'), run: () => openTerminal({ then: '/usage' }) },
       CM.sep(),
       { id: 'hide', type: 'checkbox', label: 'Show plan usage', checked: CFG.showLimits !== false, run: () => { CFG.showLimits = CFG.showLimits === false; saveCfg(); renderLimits(); } },
     ],
   });
+  // The provider's own web pages of one kind ('usage', 'site', 'docs'), as menu items.
+  const provLinks = kind => (PROV().links || []).filter(l => l.id === kind).map(l => ({ id: 'link-' + kind, label: l.label, icon: 'globe', run: () => CMA.openUrl(l.url) }));
   const signOutConfirm = () => ({ title: `Sign out of ${PROV().displayName}?`, body: `Signs ${PROV().cliName} out on this computer (runs its own logout in a terminal).`, ok: 'Sign out', danger: true });
   window.CMSignOutConfirm = signOutConfirm;
   CM.register('account', {
@@ -287,10 +289,10 @@
         { id: 'email', label: 'Copy email', icon: 'copy', visible: !!email, run: () => copyText(email, 'email') },
         { id: 'refresh', label: 'Refresh account status', icon: 'refresh', run: () => { loadAuth(); loadCatalog(true); } },
         CM.sep(),
-        { id: 'login', label: 'Sign in / switch account...', icon: 'login', visible: !!caps().auth, run: () => openTerminal({ kind: 'login', label: `${PROV().cliName} auth login` }) },
-        { id: 'logout', label: 'Sign out...', icon: 'logout', visible: !!caps().auth && !!email, confirm: signOutConfirm(), run: () => openTerminal({ kind: 'logout', label: `${PROV().cliName} auth logout` }) },
+        { id: 'login', label: 'Sign in / switch account...', icon: 'login', visible: !!caps().auth, run: () => openTerminal({ kind: 'login', label: PROV().authCommands?.login || 'Sign in' }) },
+        { id: 'logout', label: 'Sign out...', icon: 'logout', visible: !!caps().auth && !!email, confirm: signOutConfirm(), run: () => openTerminal({ kind: 'logout', label: PROV().authCommands?.logout || 'Sign out' }) },
         CM.sep(),
-        { id: 'web', label: 'Open claude.ai', icon: 'globe', visible: PROV().id === 'claude', run: () => CMA.openUrl('https://claude.ai') },
+        ...provLinks('site'),
       ];
     },
   });

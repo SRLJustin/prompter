@@ -29,4 +29,47 @@ function tomlValue(v) {
 /** One `-c` argument value: `dotted.key=<toml>`. */
 const override = (key, value) => `${key}=${tomlValue(value)}`;
 
-module.exports = { tomlValue, tomlString, tomlKey, override };
+// ---- config.toml: marking a project folder trusted
+// The CLI keeps this as (codex-rs/core/src/config/mod.rs set_project_trust_level_inner):
+//   [projects."/path/to/project"]
+//   trust_level = "trusted"          (or "untrusted": protocol/src/config_types.rs TrustLevel)
+// keyed by the folder's canonical path (config/src/loader project_trust_key). The file is the
+// user's: it is edited as text, a line at a time, so comments, order and every other key stay as
+// they are. Forms this can't edit safely (an inline `projects = { ... }`, a dotted key) are left alone.
+
+/** A table header's quoted key ("basic" or 'literal') as the string it stands for, or null. */
+function unquoteKey(q) {
+  if (q.startsWith("'")) return q.slice(1, -1);
+  try { return JSON.parse(q.replace(/\\U([0-9a-fA-F]{8})/g, (m, h) => String.fromCodePoint(parseInt(h, 16)))); } catch { return null; }
+}
+const PROJECT_HEADER = /^\s*\[\s*projects\s*\.\s*("(?:[^"\\]|\\.)*"|'[^']*')\s*\]\s*(?:#.*)?$/;
+
+/**
+ * config.toml text with `dir` marked trusted, or null when nothing is to be changed: it has a
+ * trust level already (a folder the user marked untrusted stays so), or the file keeps its
+ * projects in a form this does not edit.
+ */
+function trustProject(text, dir) {
+  const src = typeof text === 'string' ? text : '';
+  const eol = /\r\n/.test(src) ? '\r\n' : '\n';
+  const lines = src.split(/\r?\n/);
+  if (lines.some(l => /^\s*projects\s*=/.test(l) || /^\s*projects\s*\.\s*["']/.test(l))) return null; // inline table or dotted keys
+  // [projects] with "path" = { ... } entries under it: same.
+  let inProjects = false;
+  for (const l of lines) {
+    if (/^\s*\[/.test(l)) { inProjects = /^\s*\[\s*projects\s*\]/.test(l); continue; }
+    if (inProjects && /^\s*["']/.test(l)) return null;
+  }
+  const at = lines.findIndex(l => { const m = PROJECT_HEADER.exec(l); return !!m && unquoteKey(m[1]) === dir; });
+  const line = 'trust_level = "trusted"';
+  if (at >= 0) {
+    let end = at + 1;
+    while (end < lines.length && !/^\s*\[/.test(lines[end])) { if (/^\s*trust_level\s*=/.test(lines[end])) return null; end++; }
+    lines.splice(at + 1, 0, line);
+    return lines.join(eol);
+  }
+  const body = src.replace(/\s+$/, '');
+  return (body ? body + eol + eol : '') + `[projects.${tomlString(dir)}]` + eol + line + eol;
+}
+
+module.exports = { tomlValue, tomlString, tomlKey, override, trustProject };

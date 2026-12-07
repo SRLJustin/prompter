@@ -17,7 +17,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
-const { findOnPath, fallbackDirs } = require('./providers/claude/bin');
+const { findOnPath, fallbackDirs } = require('./providers/bin');
 const { cleanEnv } = require('./providers/cli');
 
 // Linux package managers, in the order they are tried. `sudo` is part of the shown command.

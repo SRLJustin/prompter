@@ -10,4 +10,8 @@ const codexHome = () => process.env.CODEX_HOME || path.join(os.homedir(), '.code
 const sessionsDir = () => path.join(codexHome(), 'sessions');
 const configFile = () => path.join(codexHome(), 'config.toml');
 
-module.exports = { codexHome, sessionsDir, configFile };
+// Session names: an append-only list of { id, thread_name, updated_at }, the newest entry of an id
+// wins (codex-rs/rollout/src/session_index.rs). thread/name/set appends to it.
+const sessionIndexFile = () => path.join(codexHome(), 'session_index.jsonl');
+
+module.exports = { codexHome, sessionsDir, configFile, sessionIndexFile };

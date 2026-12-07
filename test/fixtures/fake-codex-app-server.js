@@ -3,14 +3,22 @@
 if (process.env.NODE_TEST_CONTEXT) process.exit(0);
 // A stand-in for `codex app-server` (JSON-RPC lines on stdio, no "jsonrpc" member), playing one
 // scripted turn the way the CLI's protocol describes it (codex-rs/app-server-protocol v2). Used by
-// test/bridges.test.js. FAKE_MODE=approve: the command waits for an approval first.
+// test/bridges.test.js and test/codex.test.js. FAKE_MODE=approve: the command waits for an approval
+// first; question: the agent asks the user something (item/tool/requestUserInput); subagent: the
+// turn spawns a sub-agent, whose thread reports on the same connection. Besides turns it answers
+// what the provider asks a short-lived app-server: model/list, skills/list, thread/name/set (kept
+// in $CODEX_HOME/session_index.jsonl, as the CLI does), thread/fork, review/start, and a turn on
+// an ephemeral thread (the title request).
 // Every message it received is logged as JSON lines to the file FAKE_LOG names, for the test to check.
 const log = x => { if (process.env.FAKE_LOG) require('fs').appendFileSync(process.env.FAKE_LOG, JSON.stringify(x) + '\n'); };
 
 const out = m => process.stdout.write(JSON.stringify(m) + '\n');
 const note = (method, params) => out({ method, params, emittedAtMs: Date.now() });
 const wait = ms => new Promise(r => setTimeout(r, ms));
-const T = 'th-0199', TURN = 'turn-1';
+let T = 'th-0199'; // the thread in use (a resumed one keeps its id)
+const TURN = 'turn-1', KID = 'th-kid1', FORK = '0199f0f0-0000-7000-8000-00000000f0f0';
+const ephemeral = new Set();
+const thread = (id, extra) => ({ id, sessionId: id, forkedFromId: null, parentThreadId: null, preview: '', ephemeral: false, modelProvider: 'openai', model: null, createdAt: 0, updatedAt: 0, status: { type: 'idle' }, path: null, cwd: '/tmp', cliVersion: '0.174.0', source: 'appServer', agentNickname: null, agentRole: null, name: null, turns: [], ...extra });
 let reqId = 1000, active = false, stopped = false;
 const answers = new Map();
 function ask(method, params) { const id = reqId++; out({ id, method, params }); return new Promise(r => answers.set(id, r)); }
@@ -25,6 +33,36 @@ async function playTurn(text) {
   note('item/completed', { ...base, item: { type: 'reasoning', id: 'r1', summary: ['Looking around.'], content: [] } });
   const cmd = { type: 'commandExecution', id: 'c1', command: "/bin/zsh -lc 'ls -la'", cwd: '/tmp', processId: null, source: 'agent', status: 'inProgress', commandActions: [], aggregatedOutput: null, exitCode: null, durationMs: null };
   note('item/started', { ...base, item: cmd });
+  if (process.env.FAKE_MODE === 'question') {
+    const r = await ask('item/tool/requestUserInput', { ...base, itemId: 'q1', isBlocking: true, questions: [
+      { id: 'scope', header: 'Scope', question: 'Which files?', isOther: true, isSecret: false, options: [{ label: 'All', description: 'Every file' }, { label: 'Changed', description: 'Only what changed' }] },
+      { id: 'why', header: 'Why', question: 'Which files?', isOther: true, isSecret: false, options: null },
+      { id: 'token', header: 'Token', question: 'API token?', isOther: false, isSecret: true, options: null },
+    ] });
+    log({ answered: r });
+  }
+  if (process.env.FAKE_MODE === 'subagent') {
+    // The spawn, then the new thread and what it does: all on this connection, under its own thread id.
+    const kid = { threadId: KID, turnId: 'kt1' };
+    const spawn = { type: 'collabAgentToolCall', id: 'col1', tool: 'spawnAgent', status: 'inProgress', senderThreadId: T, receiverThreadIds: [], prompt: 'Check the tests\nAll of them', model: 'gpt-6-luna', reasoningEffort: null, agentsStates: {} };
+    note('item/started', { ...base, item: spawn });
+    note('thread/started', { thread: thread(KID, { parentThreadId: T, agentNickname: 'scout', agentRole: 'explorer', model: 'gpt-6-luna' }) });
+    note('turn/started', { threadId: KID, turn: { id: 'kt1', status: 'inProgress', items: [] } });
+    // Its first step comes before the spawn's own item says which thread it started.
+    const kc = { type: 'commandExecution', id: 'k-c1', command: "/bin/zsh -lc 'npm test'", cwd: '/tmp', processId: null, source: 'agent', status: 'inProgress', commandActions: [], aggregatedOutput: null, exitCode: null, durationMs: null };
+    note('item/started', { ...kid, item: kc });
+    note('item/completed', { ...base, item: { ...spawn, status: 'completed', receiverThreadIds: [KID], agentsStates: { [KID]: { status: 'running', message: null } } } });
+    note('item/commandExecution/outputDelta', { ...kid, itemId: 'k-c1', delta: 'ok\n' });
+    note('item/completed', { ...kid, item: { ...kc, status: 'completed', aggregatedOutput: 'ok\n', exitCode: 0, durationMs: 5 } });
+    note('thread/tokenUsage/updated', { ...kid, tokenUsage: { total: { totalTokens: 900, inputTokens: 800, cachedInputTokens: 0, outputTokens: 100, reasoningOutputTokens: 0 }, last: { totalTokens: 900, inputTokens: 800, cachedInputTokens: 0, outputTokens: 100, reasoningOutputTokens: 0 }, modelContextWindow: 272000 } });
+    note('item/agentMessage/delta', { ...kid, itemId: 'k-m1', delta: 'All ' });
+    note('item/completed', { ...kid, item: { type: 'agentMessage', id: 'k-m1', text: 'All tests pass.', phase: 'final_answer' } });
+    await wait(40);
+    note('turn/completed', { threadId: KID, turn: { id: 'kt1', status: 'completed', items: [], error: null, durationMs: 40 } });
+    const waitItem = { type: 'collabAgentToolCall', id: 'col2', tool: 'wait', status: 'inProgress', senderThreadId: T, receiverThreadIds: [KID], prompt: null, model: null, reasoningEffort: null, agentsStates: {} };
+    note('item/started', { ...base, item: waitItem });
+    note('item/completed', { ...base, item: { ...waitItem, status: 'completed', agentsStates: { [KID]: { status: 'completed', message: 'All tests pass.' } } } });
+  }
   if (process.env.FAKE_MODE === 'approve') {
     const r = await ask('item/commandExecution/requestApproval', { kind: 'command', ...base, itemId: 'c1', startedAtMs: Date.now(), command: "/bin/zsh -lc 'ls -la'", cwd: '/tmp', reason: 'needs a look' });
     log({ approval: r });
@@ -45,6 +83,17 @@ async function playTurn(text) {
   note('item/agentMessage/delta', { ...base, itemId: 'm1', delta: 'Done: ' });
   note('item/agentMessage/delta', { ...base, itemId: 'm1', delta: text });
   note('item/completed', { ...base, item: { type: 'agentMessage', id: 'm1', text: 'Done: ' + text, phase: 'final_answer' } });
+  if (process.env.FAKE_MODE === 'activity') {
+    // The newer multi-agent tools: no collab item, the sub-agent is announced by its activity
+    // (ThreadItem::SubAgentActivity), and here it works on after the reply has ended.
+    note('item/completed', { ...base, item: { type: 'subAgentActivity', id: 'act1', kind: 'started', agentThreadId: KID, agentPath: '/root/checker', model: 'gpt-6-luna', reasoningEffort: null } });
+    note('turn/started', { threadId: KID, turn: { id: 'kt1', status: 'inProgress', items: [] } });
+    setTimeout(() => {
+      note('item/completed', { threadId: KID, turnId: 'kt1', item: { type: 'agentMessage', id: 'k-m1', text: 'Checked.', phase: 'final_answer' } });
+      note('turn/completed', { threadId: KID, turn: { id: 'kt1', status: 'completed', items: [], error: null, durationMs: 300 } });
+      note('item/completed', { ...base, item: { type: 'subAgentActivity', id: 'act2', kind: 'completed', agentThreadId: KID, agentPath: '/root/checker', model: null, reasoningEffort: null } });
+    }, 300);
+  }
   active = false;
   note('turn/completed', { threadId: T, turn: { id: TURN, status: 'completed', items: [], error: null, durationMs: 400 } });
 }
@@ -64,12 +113,57 @@ process.stdin.on('data', d => {
     switch (m.method) {
       case 'initialize': out({ id: m.id, result: { userAgent: 'codex_cli_rs/0.174.0', codexHome: '/tmp/.codex', platformFamily: 'unix', platformOs: 'macos' } }); break;
       case 'initialized': break;
-      case 'thread/start': case 'thread/resume':
-        out({ id: m.id, result: { thread: { id: m.params.threadId || T, turns: [] }, model: m.params.model || 'gpt-5.5', modelProvider: 'openai', cwd: m.params.cwd, approvalPolicy: m.params.approvalPolicy, sandbox: { type: 'workspaceWrite' }, reasoningEffort: null } });
+      case 'thread/start': case 'thread/resume': {
+        // An ephemeral thread is never written to disk (ThreadStartParams.ephemeral).
+        const id = m.params.threadId || (m.params.ephemeral ? 'th-eph' : T);
+        if (m.params.ephemeral) ephemeral.add(id); else T = id;
+        out({ id: m.id, result: { thread: thread(id, { ephemeral: !!m.params.ephemeral }), model: m.params.model || 'gpt-5.5', modelProvider: 'openai', cwd: m.params.cwd, approvalPolicy: m.params.approvalPolicy, sandbox: { type: 'workspaceWrite' }, reasoningEffort: null } });
         break;
+      }
       case 'turn/start':
         out({ id: m.id, result: { turn: { id: TURN, status: 'inProgress', items: [] } } });
-        playTurn(m.params.input[0].text);
+        if (ephemeral.has(m.params.threadId)) {
+          // The title request: one short answer, nothing else.
+          note('turn/started', { threadId: m.params.threadId, turn: { id: TURN, status: 'inProgress', items: [] } });
+          note('item/completed', { threadId: m.params.threadId, turnId: TURN, item: { type: 'agentMessage', id: 'm1', text: process.env.FAKE_TITLE || '**Title: "Fix Utils Test".**', phase: 'final_answer' } });
+          note('turn/completed', { threadId: m.params.threadId, turn: { id: TURN, status: 'completed', items: [], error: null, durationMs: 5 } });
+        } else playTurn(m.params.input[0].text);
+        break;
+      case 'review/start':
+        // Runs as a turn of the thread; the review itself is the exitedReviewMode item (v2/review.rs, item.rs).
+        out({ id: m.id, result: { turn: { id: 'turn-r', status: 'inProgress', items: [] }, reviewThreadId: m.params.threadId } });
+        note('turn/started', { threadId: T, turn: { id: 'turn-r', status: 'inProgress', items: [] } });
+        note('item/started', { threadId: T, turnId: 'turn-r', item: { type: 'enteredReviewMode', id: 'rv1', review: 'current changes' } });
+        note('item/completed', { threadId: T, turnId: 'turn-r', item: { type: 'exitedReviewMode', id: 'rv2', review: 'No issues found.' } });
+        note('turn/completed', { threadId: T, turn: { id: 'turn-r', status: 'completed', items: [], error: null, durationMs: 9 } });
+        break;
+      case 'model/list':
+        // Two pages (v2/model.rs ModelListResponse { data, nextCursor }); a hidden model is not for the picker.
+        if (!m.params.cursor) out({ id: m.id, result: { nextCursor: 'p2', data: [
+          { id: 'gpt-6.2-sol', model: 'gpt-6.2-sol', upgrade: null, upgradeInfo: null, availabilityNux: null, displayName: 'GPT-6.2-Sol', description: 'Fast, go-to model.', hidden: false, supportedReasoningEfforts: [{ reasoningEffort: 'low', description: 'Fast' }, { reasoningEffort: 'high', description: 'Deep' }], defaultReasoningEffort: 'low', inputModalities: ['text', 'image'], supportsPersonality: false, multiAgentVersion: 'v2', additionalSpeedTiers: [], serviceTiers: [{ id: 'priority', name: 'Fast', description: '2x speed, increased usage' }], defaultServiceTier: null, isDefault: true },
+          { id: 'codex-auto-review', model: 'codex-auto-review', displayName: 'Codex Auto Review', description: '', hidden: true, supportedReasoningEfforts: [], defaultReasoningEffort: 'medium', serviceTiers: [], isDefault: false },
+        ] } });
+        else out({ id: m.id, result: { nextCursor: null, data: [{ id: 'gpt-7-nova', model: 'gpt-7-nova', displayName: 'GPT-7 Nova', description: 'A model newer than the seed.', hidden: false, supportedReasoningEfforts: [{ reasoningEffort: 'medium', description: '' }], defaultReasoningEffort: 'medium', serviceTiers: [], isDefault: false }] } });
+        break;
+      case 'skills/list':
+        out({ id: m.id, result: { data: [{ cwd: (m.params.cwds || [])[0] || '/tmp', errors: [], skills: [
+          { name: 'release-notes', description: 'Write release notes from the commits since the last tag. Long text.', shortDescription: 'Write release notes', path: '/skills/release-notes/SKILL.md', scope: 'user', enabled: true, pluginId: null },
+          { name: 'off-skill', description: 'Turned off', path: '/skills/off/SKILL.md', scope: 'user', enabled: false, pluginId: null },
+        ] }] } });
+        break;
+      case 'thread/name/set': {
+        // The CLI appends the name to its session index (rollout/src/session_index.rs) and tells its clients.
+        const home = process.env.CODEX_HOME;
+        if (home) { require('fs').mkdirSync(home, { recursive: true }); require('fs').appendFileSync(require('path').join(home, 'session_index.jsonl'), JSON.stringify({ id: m.params.threadId, thread_name: m.params.name, updated_at: new Date().toISOString() }) + '\n'); }
+        out({ id: m.id, result: {} });
+        note('thread/name/updated', { threadId: m.params.threadId, threadName: m.params.name });
+        break;
+      }
+      case 'thread/fork':
+        // A persistent fork has its rollout at once; turns are left out on request (excludeTurns).
+        if (m.params.lastTurnId === 'no-such-turn') { out({ id: m.id, error: { code: -32600, message: 'turn not found: no-such-turn' } }); break; }
+        out({ id: m.id, result: { thread: thread(FORK, { forkedFromId: m.params.threadId }), model: 'gpt-5.5', modelProvider: 'openai', cwd: '/tmp' } });
+        note('thread/started', { thread: thread(FORK, { forkedFromId: m.params.threadId }) });
         break;
       case 'thread/compact/start':
         // Answers {} at once; the compaction then runs as a turn of its own (app-server README).

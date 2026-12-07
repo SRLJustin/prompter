@@ -56,7 +56,7 @@
     build: () => [
       { id: 'cmd', label: 'Copy command', icon: 'copy', visible: !!$('#termLabel').title, run: () => copyText($('#termLabel').title, 'command') },
       { id: 'sid', label: 'Copy session ID', icon: 'id', visible: !!S.term?.sessionId, run: () => copyText(S.term.sessionId, 'session ID') },
-      { id: 'resume', label: 'Copy resume command', icon: 'copy', visible: !!S.term?.sessionId, run: () => copyText(resumeCommand(S.term.cwd, S.term.sessionId), 'resume command') },
+      { id: 'resume', label: 'Copy resume command', icon: 'copy', visible: !!S.term?.sessionId && !!PROV().resumeCommand, run: () => copyText(resumeCommand(S.term.cwd, S.term.sessionId), 'resume command') },
       CM.sep(),
       { id: 'chat', label: 'Switch to chat', icon: 'list', run: () => $('#viewSeg [data-v="chat"]').click() },
       restartItem(), endItem(),
@@ -119,7 +119,7 @@
     build: () => [
       { id: 'new', label: 'New terminal', icon: 'plus', accel: 'Mod+Shift+`', run: () => P().newShell() },
       { id: 'sess', label: 'New terminal in session folder', icon: 'folder', visible: !!P().cwd(), run: () => P().newShell(P().cwd()) },
-      { id: 'claude', label: `New ${PROV().cliName} terminal for this session`, icon: 'terminal', visible: !!S.current && PROV().capabilities?.terminal !== false, run: () => openTerminal() },
+      { id: 'agent', label: `New ${PROV().cliName} terminal for this session`, icon: 'terminal', visible: !!S.current && PROV().capabilities?.terminal !== false, run: () => openTerminal() },
       CM.sep(),
       { id: 'hide', label: 'Hide terminal pane', accel: 'Mod+J', run: () => P().hide() },
     ],
@@ -221,7 +221,7 @@
       { id: 'md', label: 'Copy as Markdown link', icon: 'copy', enabled: !!a && CMA.isWeb(a.url || ''), run: () => copyText(mdLink(a), 'Markdown link') },
     ];
   });
-  // "Ask Claude about..." from a page's native menu: quote it with a source line.
+  // "Ask <assistant> about..." from a page's native menu: quote it with a source line.
   bridge.browser.onAsk(({ text, url, title }) => {
     const src = url && CMA.isWeb(url) ? `\n\nSource: [${(title || url).replace(/[[\]]/g, '')}](${url})` : '';
     CMA.quoteIntoComposer(String(text || '') + src, /^\[.*\]\(.*\)$/.test(String(text)) ? 'raw' : 'quote');

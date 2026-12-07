@@ -4,10 +4,19 @@ A **provider** adapts one way of running a coding agent to Prompter's back end a
 
 There are two kinds:
 
-- **CLI providers** (`kind: 'cli'`) drive an agent CLI the user installed and signed in to. The Claude Code provider in [`src/server/providers/claude/`](../src/server/providers/claude/) is the reference implementation; [`codex/`](../src/server/providers/codex/) and [`gemini/`](../src/server/providers/gemini/) are smaller and closer to what a new CLI needs. A CLI that speaks a JSON-RPC protocol on stdio (an app-server, the Agent Client Protocol) is best run through a bridge, as those two are: see [Bridge turns](#bridge-turns).
+- **CLI providers** (`kind: 'cli'`) drive an agent CLI the user installed and signed in to: [`claude/`](../src/server/providers/claude/) (Claude Code, a CLI that prints a stream), [`codex/`](../src/server/providers/codex/) and [`gemini/`](../src/server/providers/gemini/) (CLIs driven over JSON-RPC). None of them is the model for the others: each implements the interface by its own CLI's means. A CLI that speaks a JSON-RPC protocol on stdio (an app-server, the Agent Client Protocol) is best run through a bridge, as those two are: see [Bridge turns](#bridge-turns).
 - **API providers** (`kind: 'api'`) talk to an OpenAI-compatible API with the user's own key, through Prompter's built-in agent. They are all one implementation, [`compat/`](../src/server/providers/compat/index.js), instantiated per preset; see [API providers](#api-providers).
 
-Users turn providers on in **Settings, Providers**. Only Claude Code is on by default.
+Users turn providers on in **Settings, Providers**. At Prompter's first start every CLI provider whose CLI is installed is on (asked of each provider's `detect()`); with none installed, the first one in the registry is, so there is something to set up. No provider is on by name.
+
+## Provider parity
+
+Prompter is provider agnostic. Two rules follow from that:
+
+- **A feature is built for every provider that can support it**, each by its own CLI's or API's means. A provider that cannot have a capability says why, in its `missing` map (`missing: { compact: 'Its ACP mode has no compress command.' }`), next to its `capabilities`. `/api/app` passes the reasons on, and `test/providers.test.js` fails for a capability that is neither there nor explained.
+- **Shared code never asks which provider it has.** The server outside `src/server/providers/<id>/`, the window (`src/web`) and the desktop shell (`electron`) read `capabilities` and the data a provider supplies (its modes, commands, links, resume command, labels); they do not compare a provider id to a literal and do not require a file from inside a provider's folder. The same test fails when they do; its short allowlist names the few places that may (the bridge registry, the install catalog, one migration).
+
+Where a control cannot apply to the current provider, the window hides it from a capability or from provider data, and a Prompter-wide setting that only some providers can apply says which, from their capabilities.
 
 ## Rules every provider must follow
 
@@ -68,53 +77,104 @@ What `src/server/providers/<id>/index.js` exports.
 | Member | Type | Used for |
 | --- | --- | --- |
 | `id` | `string` | Same as the module id. |
-| `displayName` | `string` | Shown in the UI ("New session - runs your own `claude` CLI (Claude Code)"). |
-| `assistantName` | `string` | Input placeholder ("Message Claude..."). |
+| `displayName` | `string` | Shown in the UI ("New session - runs your own `codex` CLI (Codex CLI)"). |
+| `assistantName` | `string` | Input placeholder ("Message Codex..."), the browser pane's "Ask Codex about...". |
 | `cliName` | `string \| null` | The command name, shown in the UI and used in "copy resume command". `null` for API providers. |
 | `kind` | `'cli' \| 'api'` | Default `'cli'`. |
 | `vendor`, `description` | `string` | Shown on the provider's card in Settings. |
-| `permissionModes` | `PermissionMode[]` | The modes this provider offers in the message bar: `{ id, label, tiny, description, danger? }`. Reuse the ids `plan`, `acceptEdits` and `bypassPermissions` where they fit (delegated agents are started with `plan` or `defaultPermissionMode`, and with `extras.noShell` set, which the built-in agent honours); `danger` makes the UI confirm before switching. Absent means Claude Code's modes. |
+| `permissionModes` | `PermissionMode[]` | The modes this provider offers in the message bar: `{ id, label, tiny, description, danger? }`. Every provider lists its own. Reuse the ids `plan`, `acceptEdits` and `bypassPermissions` where they fit (delegated agents are started with `plan` or `defaultPermissionMode`, and with `extras.noShell` set, which the built-in agent honours); `danger` makes the UI confirm before switching. A mode with id `''` and `settings: true` leaves the mode to the CLI's own settings (the catalog's `permissionMode` says what that is); `modelFlag` names a flag of the model's catalog entry the mode needs; `preferred` makes it the mode when nothing is picked and the settings leave it at Ask. |
 | `defaultPermissionMode` | `string` | The mode used, and sent, when the user picked none. |
 | `efforts` | `string[]` | Reasoning effort levels for the Effort control (capability `effort`). |
 | `settingsFields` | `SettingsField[]` | Rows on the provider's card: `{ key, label, type: 'text' \| 'model' \| 'list' \| 'secret', placeholder?, help? }`. Values are validated by the back end (`model` and `list` entries with `isValidModel`) and arrive in `ctx.config()`. `secret` is the API key field: it is stored by `config.js`, never in the settings. |
 | `capabilities` | `Object<string, boolean>` | Feature flags, sent to the UI in `/api/app`. |
+| `missing` | `Object<string, string>` | Why each capability it lacks is not there (see [Provider parity](#provider-parity)). |
+| `resumeCommand` | `string` | The shell command that resumes a session in the CLI, with `{id}`: `codex resume {id}`. Absent: no "Copy resume command". |
+| `links` | `{ id, label, url }[]` | Its web pages (https only): `docs` (Help menu), `usage` (plan usage menu), `site` (account menu). |
+| `authCommands` | `Object<string, string[]>` | The arguments of its sign-in commands (`{ login: ['login'], logout: ['logout'] }`), for labels. `buildTerminal` runs them. |
+| `runOptions` | `string[]` | Options of the Advanced options window its turns take: `env` and `extraFlags` (checked by [`runOptions.js`](../src/server/providers/runOptions.js) before `buildTurn`, dropped for a provider that does not list them), `fallbackModel`, `agent`, `outputStyle`, `maxBudgetUsd`. |
+| `purePreview` | `boolean` | Its `buildTurn` keeps nothing (no remembered choices), so the command preview (`POST /api/preview`, `extras.preview`) may pass it every option; without it the preview leaves the instructions out. |
+| `permissionRuleFile` | `string` | Where its CLI writes an "Always allow" rule (`.claude/settings.local.json`), for the permission card's text. |
+| `mcpAddCommand(name, line)` | `=> string` | The line that registers an MCP server with its CLI, shown in Settings for MCP clients outside Prompter. |
+| `settingsEditor` | `Object` | With `settingsFile`: controls for keys of the file, `{ fileName, backupNote, fields: [{ key, label, kind: 'model' \| 'permissionMode' \| 'outputStyle' \| 'boolean' \| 'options', options?, aliases? }] }`. |
+| `promptSources`, `ownPromptNote`, `instructionsNote` | | Names for the Instructions picker: where captured prompts and sessions come from (`{ <entrypoint>: { name, origin, note?, pick?, own? } }`), what its own prompt is, and what it does with instructions when they are not simply its system prompt. |
+| `modelIdPattern` | `string` | A regular expression with the named groups `family`, `major`, `minor`, `long` that reads its model IDs, for naming a reply's exact model. |
+| `terminalCommands` | `Object<string, string>` | A command it has only in its terminal UI, under its own name: `{ compact: '/compress' }`. |
+| `statsSource`, `priceTable()` | | For the lifetime stats: its folder in a user's home and the chats there (`{ dir, chats(home), own?(home) }`; `file` of a chat is passed to `sessionCost` / `sessionStats` as the handle), and its price list (USD per million tokens by model). |
 | `paths()` *(optional)* | `() => Object` | Paths shown in the UI, e.g. `{ configDir, settingsFile, settingsBackup }`. Not in the JSDoc typedef yet; `/api/app` calls it when present. |
 
 ### Capability flags
 
-The Claude provider sets all of these to `true`:
+What each provider has (from the providers' `capabilities`; `CAPABILITIES` in [`providers/index.js`](../src/server/providers/index.js) is the list of flags). A "no" has its reason in that provider's `missing` map.
+
+| Flag | Feature | Claude Code | Codex CLI | Gemini CLI | API providers |
+| --- | --- | --- | --- | --- | --- |
+| `terminal` | Terminal view running the interactive CLI | yes | yes | yes | no |
+| `models` | Model picker | yes | yes | yes | yes |
+| `modelProbe` | Per-model access checks | yes | no | no | no |
+| `costs` | Cost of a chat at API prices | yes | yes | yes | no |
+| `contextUsage` | Context breakdown by category | yes | no | no | yes |
+| `rateLimits` | Plan usage from each reply | yes | yes | no | no |
+| `planLimits` | Plan windows with cost per percent | yes | no | no | no |
+| `instructions` | System prompt choice with captured prompts | yes | no | no | no |
+| `capturedPrompts` | Captured system prompts | yes | no | no | no |
+| `customInstructions` | Custom system prompt without captured prompts | no | no | no | yes |
+| `instructionSets` | Prompter's instruction sets | yes | yes | yes | yes |
+| `settingsFile` | Editor for the CLI's settings file | yes | no | no | no |
+| `auth` | Account view, sign in and out | yes | yes | no | no |
+| `apiKey` | API key in Settings | no | no | no | yes |
+| `advancedFlags` | The CLI's flag list in Advanced options | yes | no | no | no |
+| `effort` | Reasoning effort | yes | yes | no | yes |
+| `fastMode` | Fast mode | yes | yes | no | no |
+| `permissionModes` | Permission modes | yes | yes | yes | yes |
+| `permissionPrompts` | Permission prompts in the chat | yes | yes | yes | yes |
+| `folderTrust` | Trusting a folder before the terminal opens | yes | yes | yes | no |
+| `rename` | Session names in the provider's own record | yes | yes | yes | yes |
+| `trash` | Deleting sessions to the trash | yes | yes | yes | yes |
+| `restore` | Restoring deleted sessions | yes | yes | yes | yes |
+| `fork` | Forking a session | yes | yes | yes | yes |
+| `export` | Exporting a session | yes | yes | yes | yes |
+| `mcp` | Prompter's built-in tools | yes | yes | yes | yes |
+| `compact` | Compacting a conversation | yes | yes | no | yes |
+| `thinkingSummaries` | Thinking text setting | yes | no | no | no |
+| `subagentText` | Sub-agents' work in the chat | yes | no | no | no |
+| `promptSuggestions` | Suggested next message | yes | no | no | no |
+| `agentMessages` | Messaging a running sub-agent | yes | no | no | no |
+
+The members behind each flag:
 
 | Flag | Feature | Provider members behind it |
 | --- | --- | --- |
 | `terminal` | Terminal view running the interactive CLI | `buildTerminal` |
-| `models` | Model picker | `catalog`, `listModels`, `isValidModel`, `markModelUnavailable` |
+| `models` | Model picker | `catalog`, `listModels`, `isValidModel`; `markModelUnavailable` where the provider keeps that record itself (Prompter keeps it otherwise, [`modelMarks.js`](../src/server/modelMarks.js)) |
 | `modelProbe` | Per-model access checks | `probeModel` |
 | `costs` | API-equivalent cost display | `transcript().cost`, `sessionCost` |
-| `contextUsage` | Context usage ring | `sessionUsage` |
+| `contextUsage` | The context breakdown by category in the context menu | `sessionUsage`. The ring itself and "X of Y tokens" need only `contextTokens` and `contextWindow` in `sessionMeta`, for every provider |
 | `rateLimits` | Plan usage bars | `rateLimit` from the turn parser (a bridge emits `{ type: 'ratelimits', windows }`), `sessionUsage`, or `usage`. Kept per provider (`state.rateLimits[id]`, see `limitsStore.js`), so one provider's figures never replace another's |
 | `planLimits` | Plan usage from the provider, and the cold-cache warning as "~X% of your limit" | `plan` |
 | `instructions` | Instruction sets / system prompt choice | `buildTurn` options |
 | `capturedPrompts` | Captured system prompts | `capturedPrompts`, `sessionPrompt` |
-| `settingsFile` | Settings editor | `readSettings`, `saveSettings`, `setSettingKeys` |
+| `settingsFile` | Editor for the CLI's settings file in the provider's card | `readSettings`, `saveSettings`, `setSettingKeys`, `settingsEditor` |
 | `auth` | Account, sign in / out | `authStatus`, `buildTerminal` kinds `login` / `logout` |
-| `advancedFlags` | Advanced options modal | `flags` |
+| `advancedFlags` | A control per CLI flag in Advanced options (every provider has the window: `runOptions`) | `flags` |
 | `effort`, `fastMode`, `permissionModes` | Message-bar controls | `buildTurn` / `buildTerminal` options, `catalog` |
 | `folderTrust` | Auto-trusting a folder before opening the CLI there | `trustFolder` |
-| `rename`, `trash` | Sidebar actions | `renameSession`, `trashSession` |
+| `rename`, `trash` | Sidebar actions | `renameSession` (its own rename record; without it Prompter keeps the name, so Rename works for every provider), `trashSession` |
+| `thinkingSummaries`, `subagentText`, `promptSuggestions` | The Settings choices Thinking text, Subagents and Suggested reply | `buildTurn` options of the same names (sent to every provider) |
+| `agentMessages` | Messaging a running sub-agent from its row | the provider's main agent can pass a message on (Claude Code: its SendMessage tool) |
 | `mcp` | Prompter's built-in MCP server ([MCP.md](MCP.md)) is added to every agent process | `buildTurn(opts, extras)` and `buildTerminal({ ..., mcpServers })` receive `mcpServers` and pass it to the CLI |
-| `permissionPrompts` | Chat turns ask the user before a tool call the CLI would prompt for, with a card in the reply ([MCP.md](MCP.md#permission-prompts-approve)). Needs `mcp`. Claude Code has it (the CLI calls the tool), Codex CLI and Gemini CLI (their bridges call it for each approval request of the CLI), and the API providers (the built-in agent calls it for what its mode refuses) | `buildTurn`'s `extras.permissionPromptTool`: the MCP tool name (`mcp__prompter__approve`) to hand to the CLI as its permission prompt tool. The tool gets `{ tool_name, input }` and answers with Claude Code's `{ behavior: 'allow', updatedInput }` / `{ behavior: 'deny', message }` JSON |
+| `permissionPrompts` | Chat turns ask the user before a tool call the CLI would prompt for, with a card in the reply ([MCP.md](MCP.md#permission-prompts-approve)). Needs `mcp`. Claude Code has it (the CLI calls the tool), Codex CLI and Gemini CLI (their bridges call it for each approval request of the CLI), and the API providers (the built-in agent calls it for what its mode refuses) | `buildTurn`'s `extras.permissionPromptTool`: the MCP tool name (`mcp__prompter__approve`) to hand to the CLI as its permission prompt tool. The tool gets `{ tool_name, input, scope? }` and answers with `{ behavior: 'allow', updatedInput }` / `{ behavior: 'deny', message }` JSON |
 | `compact` | A session is compacted by sending it the message `/compact`; how is the provider's business. Claude Code: the CLI's own command. Codex CLI: the bridge calls `thread/compact/start`. API providers: the built-in agent asks the model for a summary and continues from it (a `compact` record). Gemini CLI does not have it: its ACP mode has no compress command (it has `terminalCommands: { compact: '/compress' }` instead, which the window types into the Terminal view). Idle sessions are then compacted before their prompt cache expires ([`autocompact.js`](../src/server/autocompact.js)), which needs `lastApiAt`, `cacheTtlMs` and `contextTokens` in `sessionMeta`: a provider gives `cacheTtlMs` only where the lifetime is known (Claude Code from the transcript, Codex CLI 30 minutes for OpenAI models, API providers from the preset's `cacheMinutes` or the user's Cache lifetime setting) | `buildTurn` / the bridge, `sessionMeta` |
 | `instructionSets` | Prompter's own instruction sets ([`src/server/instructions`](../src/server/instructions/index.js)) and Custom text in the Instructions picker | `buildTurn` / `buildTerminal` option `instructions`: `{ mode: 'set', id }` or `{ mode: 'custom', text }`; `instructions.resolve(opts.instructions, { cwd, provider, model })` returns the text to pass on (or `null` for the provider's own prompt). A CLI that takes a system prompt per run and does not keep it with the session remembers the choice itself (see `gemini/index.js` and `TurnSpec.onSession`). |
 | `customInstructions` | A custom system prompt and extra instructions, without captured prompts (the built-in agent) | `buildTurn` options `instructions`, `appendSystemPrompt` |
 | `apiKey` | The provider takes an API key in Settings | a `secret` entry in `settingsFields` |
 
-The UI shows a control only when its flag is set, so a provider without a flag simply doesn't have that feature: no Effort row, no Instructions section, no Terminal view, no cost chip, no plan bars, no Advanced options.
+The UI shows a control only when its flag is set, so a provider without a flag simply doesn't have that feature: no Effort row, no Instructions section, no Terminal view, no plan bars.
 
 ## `Provider`: required members
 
 ### `detect() => Promise<{ installed, path?, version?, error? }>`
 
-Is the CLI installed? Served at `GET /api/provider/detect`. Resolve, don't reject: report problems in `error`. Look the binary up on `PATH`, honour an override variable (the Claude provider uses `CLAUDE_BIN`), and on Windows handle `.exe` and npm `.cmd` shims (see `claude/bin.js`).
+Is the CLI installed? Served at `GET /api/provider/detect`. Resolve, don't reject: report problems in `error`. Look the binary up on `PATH`, honour an override variable (`CODEX_BIN`, `CLAUDE_BIN`), and on Windows handle `.exe` and npm `.cmd` shims ([`providers/cli.js`](../src/server/providers/cli.js) `createCli` does all of it; the lookup itself is [`providers/bin.js`](../src/server/providers/bin.js)).
 
 When the CLI is missing, the provider's card offers to install it if `TOOLS` in [`src/server/install.js`](../src/server/install.js) has an entry under the provider's id: the command name and, per platform, the install commands (the vendor's own installer, or a package manager). Add one for a new CLI. Commands there must be fixed strings from the vendor's documentation; nothing from the window or from settings goes into them.
 
@@ -132,7 +192,7 @@ Locates a session. Routes call `isValidSessionId` first, but validate here too a
 
 ### `sessionMeta(handle) => Object`
 
-At least `{ id, cwd, title, mtime }`. The Claude provider also returns `model`, `entrypoint`, `contextTokens`, `lastApiAt`, `cacheTtlMs`, `size` and `empty`. `cwd` is used for "open folder", new terminals and resumes.
+At least `{ id, cwd, title, mtime }`. Also, where the provider knows them: `model`, `contextTokens` and `contextWindow` (the context ring), `lastApiAt` and `cacheTtlMs` (the cache countdown and warning: only where the lifetime is known), `entrypoint`, `size`, `empty`. `cwd` is used for "open folder", new terminals and resumes.
 
 ### `transcript(handle) => { meta, messages, cost }`
 
@@ -151,9 +211,11 @@ Builds the process for one chat turn (`POST /api/send`). `extras` comes from the
 | `text` | The user's message. |
 | `sessionId` | Session to resume, absent for a new session. |
 | `cwd` | Working folder. `__nofolder` has already been replaced with a fresh scratch folder, and the back end has checked that the folder exists. |
-| `model`, `effort`, `fast`, `permissionMode`, `outputStyle`, `agent`, `fallbackModel`, `maxBudgetUsd` | Message-bar and advanced options. |
+| `model`, `effort`, `fast`, `permissionMode` | Message-bar options. |
+| `outputStyle`, `agent`, `fallbackModel`, `maxBudgetUsd` | Advanced options, sent to a provider that lists them in `runOptions`. |
+| `thinkingSummaries`, `subagentText`, `promptSuggestions` | Prompter's own settings (booleans), sent to every provider: apply the ones your CLI can and set the capability of the same name. |
 | `instructions`, `appendSystemPrompt` | Instruction set and extra instructions. |
-| `extraFlags`, `env` | Free-form CLI flags and environment variables from the advanced options. |
+| `extraFlags`, `env` | Free-form CLI flags (`[{ flag, value }]`) and environment variables from the advanced options, for a provider that lists them in `runOptions`. They arrive checked (flag names only; no variable that changes how the process is loaded: `runOptions.js`); decide yourself which flags you pass on. |
 
 **Validate every field**; the request comes from the UI, but treat it as untrusted. Ignore options your CLI doesn't have. Throwing rejects the request with HTTP 400 and the error message.
 
@@ -179,8 +241,8 @@ Returns a parser for one turn. The back end splits stdout into lines and calls i
 | --- | --- |
 | `events` | UI events to broadcast, in order (below). |
 | `sessionId` | The session id once the CLI reports it. For a new session the back end pins it and marks it busy. |
-| `commands` | Slash commands the CLI supports in this mode (`GET /api/commands`). |
-| `rateLimit` | Plan usage: `{ windows: LimitWindow[], source }`, every `percent` on a 0..100 scale (convert fractions yourself; never mix scales in one field). Stored in `state.rateLimit` and shown in the sidebar. `LimitWindow` is documented in `src/server/providers/index.js`. |
+| `commands` | Slash commands the CLI runs in a chat turn: names, or `{ name, description, argumentHint }`. Kept per provider (`GET /api/commands?provider=`); a bridge emits `{ type: 'commands', commands }`. Once known, the provider's other catalog commands count as terminal-only. |
+| `rateLimit` | Plan usage: `{ windows: LimitWindow[], source }`, every `percent` on a 0..100 scale (convert fractions yourself; never mix scales in one field). Stored per provider (`state.rateLimits[id]`) and shown in the sidebar. `LimitWindow` is documented in `src/server/providers/index.js`. |
 
 UI events:
 
@@ -193,7 +255,7 @@ UI events:
 | `result` | End of the turn: `isError`, `result`, `cost`, `durationMs`, `subtype`, `usage`, `modelUsage`. |
 | `tooloutput` | A shell command's output while it runs, before its `tool_result`: `tool` (the step's `tool_use` id) and `append` (what was printed since the last one) or `text` (all of it so far). The back end keeps the tail, passes it to the window and does not store it with the run's events. Emit it if your CLI reports output as it comes. If your CLI writes it to a file instead, implement `taskOutputFile` (below). |
 
-The back end itself adds `ratelimit`, `error` (spawn failures and stderr on a non-zero exit) and `end` events, and for providers with `permissionPrompts` the pair `permission` (`id`, `tool`, `input`, `rule`, `scope?`: a tool call waits for the user's answer; `scope: 'session'` when "Always allow" lasts for the session instead of becoming a rule in the folder's settings) and `permission_result` (`id`, `behavior`, `always?`, `message?`). Skip sub-agent traffic (the Claude parser drops events with a `parent_tool_use_id`).
+The back end itself adds `ratelimit`, `error` (spawn failures and stderr on a non-zero exit) and `end` events, and for providers with `permissionPrompts` the pair `permission` (`id`, `tool`, `input`, `rule`, `scope?`: a tool call waits for the user's answer; `scope: 'session'` when "Always allow" lasts for the session instead of becoming a rule in the folder's settings) and `permission_result` (`id`, `behavior`, `always?`, `message?`). `scope: 'folder'` likewise when the caller keeps it for the folder. A sub-agent's messages go out as `sub` events (`parent`: the `tool_use` id of the step that started it, `message`), which the chat shows inside that step.
 
 ## `Provider`: optional members
 
@@ -203,20 +265,22 @@ Leave out what your CLI can't do and set the matching capability to `false`. A r
 | --- | --- | --- |
 | `sessionCost(h)` | `GET /api/session/<id>/cost` | `{ total, main, subagents, subagentFiles, byModel, unpriced, perReply }`, API-equivalent USD. |
 | `sessionPrompt(h)` | `GET /api/session/<id>/prompt` | The system prompt the session used: `{ version, timestamp, blocks, tools }`, or `null`. |
-| `sessionUsage(h, id, { refresh })` | `GET /api/session/<id>/usage` | `{ data: { context, usage }, rateLimit? }`. Context window and plan usage. Not called while the session is busy. |
-| `renameSession(h, id, title)` | `POST /api/session/<id>/rename` | Title is already trimmed to 200 characters. Prefer the CLI's own rename record so the CLI shows it too. |
+| `sessionUsage(h, id, { refresh })` | `GET /api/session/<id>/usage` | `{ data: { context, usage }, rateLimit? }`: the context by category (`context: { totalTokens, maxTokens, percentage, categories, note? }`) and, where it has one, plan usage. Not called while the session is busy. Without it the route answers from `sessionMeta` (`contextTokens`, `contextWindow`). |
+| `sessionStats(h)` | lifetime stats | `{ byModel, byDay }`: a chat's tokens per model, for a provider without `sessionCost` (which is used when there). |
+| `renameSession(h, id, title)` | `POST /api/session/<id>/rename` | Title is already trimmed to 200 characters. For a CLI with a rename record of its own, so the CLI shows the name too. Without it Prompter keeps the name ([`titles.js`](../src/server/titles.js)) and puts it on the session list and metadata. |
+| `autoTitle(h, id)` | `runs.js`, after a turn | Give a session nobody named a short generated name. Record it yourself, or (without `renameSession`) return it and Prompter keeps it; a name the user gives wins. |
 | `trashSession(h)` | `POST /api/session/<id>/trash` | Move the transcript to `<dataDir>/trash/<providerId>/...` and return the new path. Don't delete. |
-| `buildTerminal({ kind, sessionId, cwd, opts, mcpServers })` | `POST /api/term` | Spec for the interactive CLI in a pseudo-terminal: `{ command, env, displayArgs, authChange?, cleanup? }`. `mcpServers` as in `buildTurn`'s `extras` (only for the agent itself, never for auth kinds). `kind` is `null` for the agent itself (resume `sessionId` if given) or an auth command (`login`, `logout`, `status`); throw on unknown kinds. Set `authChange: true` for login / logout. |
+| `buildTerminal({ kind, sessionId, cwd, opts, mcpServers })` | `POST /api/term` | Spec for the interactive CLI in a pseudo-terminal: `{ command, env, displayArgs, authChange?, cleanup? }`. `mcpServers` as in `buildTurn`'s `extras` (only for the agent itself, never for auth kinds). `kind` is `null` for the agent itself (the window's kind `agent`; resume `sessionId` if given) or an auth command (`login`, `logout`, `status`); throw on unknown kinds. Set `authChange: true` for login / logout. |
 | `trustFolder(dir)` | `POST /api/term` | Mark a folder trusted before opening the interactive CLI there, when the user enabled auto-trust. Receives a real path. |
 | `scrubShellEnv(env)` | `POST /api/term` (shell tabs) | Remove variables that would confuse your CLI when the user types it in a plain shell. Called for every provider. |
 | `onAuthChanged()` | Terminal exit | A login / logout terminal finished: refresh account-dependent caches. |
-| `catalog(force)` | Server start, `GET /api/catalog` | CLI and account info for the UI. The Claude provider returns, among others, `models`, `permissionModes`, `efforts`, `outputStyles`, `agents`, `commands`, `subscriptionType`, `version` and an `accountKey` (a one-way hash used only to notice an account switch; no email is kept). Cache it. |
+| `catalog(force)` | Server start, `GET /api/catalog` | CLI and account info for the UI. `models`, `permissionModes`, `permissionMode`, `efforts`, `version`, and `commands`: the slash commands that make sense for this provider, `[{ name, description, argumentHint, terminal?, conversation? }]` (`terminal`: only in the CLI's terminal UI, so Prompter opens the Terminal view for it; `conversation`: it changes the conversation, so it waits for a running reply). The slash menu shows these and Prompter's own. Optional: `outputStyles`, `agents`, `subscriptionType`, `spinnerVerbs` (`{ mode: 'append' \| 'replace', verbs }`), `cacheWriteRatio`, an `accountKey` (a one-way hash used only to notice an account switch; no email is kept). Cache it. |
 | `listModels({ recheck, probe })` | `GET /api/models` | Model picker list. |
 | `isValidModel(id)` | `POST /api/models/mark`, `/probe` | Strict model id validation. |
-| `markModelUnavailable(id, error)` | `POST /api/models/mark` | A reply failed because the model isn't available to this account. |
+| `markModelUnavailable(id, error)` | `POST /api/models/mark` | A reply failed because the model isn't available to this account. Optional: Prompter keeps the mark itself for a provider without it and puts it on the model list as `status`. |
 | `taskOutputFile(sessionId, taskId)` | `runs.js`, while a turn runs | The file the CLI writes a running shell command's output to, or `null` while there is none. Followed after a `task` event with `status: 'started'`, `kind: 'local_bash'` and `tool` (the step's `tool_use` id), and stopped at the task's end. See [`taskOutput.js`](../src/server/taskOutput.js). |
 | `probeModel(id)` | `POST /api/models/probe` | Queue an access check. Must go through the user's own CLI. |
-| `flags()` | `GET /api/flags` | CLI flags for the advanced options modal: `[{ flag, aliases, arg, description, takesValue, variadic, managed, blocked }]`. Flags with `blocked` are filtered out. |
+| `flags()` | `GET /api/flags` | CLI flags for the advanced options modal: `[{ flag, aliases, arg, description, takesValue, variadic, managed, blocked, ui? }]`. Flags with `blocked` are filtered out. `ui` says how a flag is presented (`{ sec, type, label, hint, ph, options }`). A CLI without such a list takes extra flags as typed (`runOptions: ['extraFlags']`). |
 | `capturedPrompts()` | `GET /api/prompts` | Captured system prompts, with a `label` each. |
 | `plan(force)` | `GET /api/plan` | `{ billing: 'subscription' \| 'api' \| 'unknown', subscriptionType, limits: LimitWindow[], at }`. Each limit may carry `usdPerPercent`, the API-priced dollars that use 1% of it, calibrated from the user's own local history; leave it `null` until there is enough signal. `scopeMatch` names the model-id part a model-scoped window applies to. Must not make a model call. Cache it. |
 | `authStatus()` | `GET /api/auth` | `{ text, json }` from the CLI's own status command. Never read credential files to work this out. |
@@ -229,7 +293,7 @@ Leave out what your CLI can't do and set the matching capability to `false`. A r
 | Member | Called by | Meaning |
 | --- | --- | --- |
 | `status(force)` | `GET /api/providers/<id>/status` | API providers: `{ ok, error?, models, baseUrl, key }`, whether the endpoint answers with this key. CLI providers are checked with `detect()` and `authStatus()` instead. |
-| `usage(force)` | `GET /api/usage` | What is left on the account: `{ limits: [...], at }`, or `null`. API presets with `admin` also read an optional admin / management key (a settings field of type `adminSecret`, stored by `config.js` in the `admin` slot; `ADMIN` in `compat/index.js`) for what an ordinary key can't see: spend (`{ spent: true, period: 'month', account: true }`), spending limits as windows, balances. A limit is a plan window (`{ label, percent, resetsAt, ... }`, the shape of `makeWindow` in `claude/limits.js`) or a balance (`{ label, amount, currency }`). API presets name a reader with `balance`, and an endpoint the user added is matched by host (see `BALANCES` and `balanceFor` in `compat/index.js`); Codex CLI asks its app-server (`codex/limits.js`). Windows from the provider's last reply replace older ones from here. A provider with no windows also gets a "Last 7 days" line from the stats (`spent: true`: cost at API prices, tokens, replies). Shown in the sidebar and kept in `state.usage`. |
+| `usage(force)` | `GET /api/usage` | What is left on the account: `{ limits: [...], at }`, or `null`. API presets with `admin` also read an optional admin / management key (a settings field of type `adminSecret`, stored by `config.js` in the `admin` slot; `ADMIN` in `compat/index.js`) for what an ordinary key can't see: spend (`{ spent: true, period: 'month', account: true }`), spending limits as windows, balances. A limit is a plan window (`{ label, percent, resetsAt, ... }`, the shape of `makeWindow` in [`providers/limitWindow.js`](../src/server/providers/limitWindow.js)) or a balance (`{ label, amount, currency }`). API presets name a reader with `balance`, and an endpoint the user added is matched by host (see `BALANCES` and `balanceFor` in `compat/index.js`); Codex CLI asks its app-server (`codex/limits.js`). Windows from the provider's last reply replace older ones from here. A provider with no windows also gets a "Last 7 days" line from the stats (`spent: true`: cost at API prices, tokens, replies). Shown in the sidebar and kept in `state.usage`. |
 | `onConfigChanged()` | `POST /api/providers/<id>` | The user changed this provider's settings: drop caches that depend on them. |
 
 ## API providers
@@ -251,14 +315,24 @@ Endpoints the user adds in Settings get the id `custom-<name>` and the same impl
 A turn is one process of the built-in agent ([`src/server/agent/turn.js`](../src/server/agent/turn.js)), started the way a CLI would be: `buildTurn` returns the command (`prompter --agent-turn`, or `node turn.js` outside the desktop app), and the turn as JSON for stdin, API key included (so it is in neither the arguments nor the environment). The process writes UI events as JSON lines, so `createTurnParser` only parses them. What the agent does:
 
 - Streams `POST <baseUrl>/chat/completions` and assembles text, thinking (`reasoning_content` or `reasoning`) and tool calls. Optional request fields a server rejects with HTTP 400 (`stream_options`, `reasoning_effort`, `tools`) are dropped and the request retried, each at most once.
-- Runs its tools ([`agent/tools.js`](../src/server/agent/tools.js)): `Read`, `LS`, `Glob`, `Grep`, `Write`, `Edit`, `Bash`, named and shaped like Claude Code's so the chat view renders them the same way. The permission mode decides what is refused: `plan` reads only, `acceptEdits` also writes inside the session folder and runs shell commands (started in that folder; the folder rule binds the file tools, not the shell), `bypassPermissions` also writes anywhere. A turn built with `extras.noShell` (one `agent_run` started) has no `Bash` in any mode. Each reply is recorded with what it cost (`cost`, USD): the service's own figure when its `usage` has one, else the token counts at the model's prices, which come from the service's model list (Venice, OpenRouter) or a preset's table (`prices`: DeepSeek, by the time of day); `sessionCost` adds them up in the Claude provider's shape. A call the mode refuses is put to the user through the `approve` tool when the turn has it (`spec.approveTool`), and runs once if they allow it; "Always allow" becomes a `{ t: 'allow', rule }` record of the session. Otherwise it is answered with the reason.
+- Runs its tools ([`agent/tools.js`](../src/server/agent/tools.js)): `Read`, `LS`, `Glob`, `Grep`, `Write`, `Edit`, `Bash` and more (below), named and shaped like Claude Code's so the chat view renders them the same way. The permission mode decides what is refused: `plan` reads only, `acceptEdits` also writes inside the session folder and runs shell commands (started in that folder; the folder rule binds the file tools, not the shell), `bypassPermissions` also writes anywhere. A turn built with `extras.noShell` (one `agent_run` started) has no `Bash` in any mode. Each reply is recorded with what it cost (`cost`, USD): the service's own figure when its `usage` has one, else the token counts at the model's prices, which come from the service's model list (Venice, OpenRouter) or a preset's table (`prices`: DeepSeek, by the time of day); `sessionCost` adds them up in the shape every provider's has. A call the mode refuses is put to the user through the `approve` tool when the turn has it (`spec.approveTool`), and runs once if they allow it; "Always allow" is kept for the folder (below), or as a `{ t: 'allow', rule }` record of the session when the turn has no rules file. Otherwise it is answered with the reason.
 - Connects to the MCP servers it was handed (Prompter's own) and offers their tools as `mcp__<server>__<tool>`.
 - Appends every message to `<dataDir>/sessions/<providerId>/<sessionId>.jsonl` ([`agent/sessions.js`](../src/server/agent/sessions.js)) as it goes, in the shape the API takes back, so resuming is replaying the file. Old tool output is replaced by a stub when the request would outgrow the model's context window.
 - Uses `AGENTS.md` (else `CLAUDE.md`) from the session folder as project instructions.
 
-- Compacts the conversation: on the message `/compact` (optionally followed by what to keep in mind), and by itself at the start of a turn when the last reply used 80% of the model's context window. The model writes a summary; a `compact` record holds it, and what is sent from then on starts with it. The request is the conversation as it was sent before plus the instruction, so it reads the prompt cache.
+- Compacts the conversation: on the message `/compact` (optionally followed by what to keep in mind), and by itself, at the start of a reply or between its steps, when the last reply used 80% of the model's context window. The model writes a summary; a `compact` record holds it, and what is sent from then on starts with it. The request is the conversation as it was sent before plus the instruction, so it reads the prompt cache.
 
-Not there yet: images and a terminal view.
+- Takes live input: the turn is the first line on stdin (`liveInput.first`, API key included), and stdin stays open for the same lines a bridge turn takes (`bridgeInputLine`, `bridgeModeLine`). A message sent into the running turn becomes the next user message after the tool results of the step in progress (a `user` event with `pushed: true`); **Send now** also cuts short what the model is writing, and what it had written stays as its message. A mode change applies to the calls after it. The process ends when the reply has ended and stdin is closed, or nothing came for a moment after the reply (a message not taken up goes back to the queue).
+- Opens the attachments a session's messages name, and nothing else of Prompter's data dir: `denyDirs` stays the whole data dir, and the turn exempts the single files (by real path, inside `<dataDir>/attachments`) that the `<attachments>` blocks of the session's user messages list.
+- Sends images as images: a message's image attachments as `image_url` parts (data URLs) of the user message; an image `Read` returns, or an MCP tool (a screenshot, saved beside the attachments), in a user-role message after that step's tool results, since a tool result is text in this API. The transcript keeps paths (`images` on the record), never the bytes. Images are sent again with every request while they are among the newest 8 of the conversation; older ones leave four at a time (so the prompt cache breaks once per batch, not per image) with a note that the file can be read again, and a compaction drops them all. An endpoint that answers 400 to image content is asked again without (a note in the reply, and a `cap` record so the session does not try again with that model); a model list that says a model takes no images (OpenRouter's `input_modalities`) is believed.
+- Has, beside the file tools: `MultiEdit`, `WebFetch` (asks first in Read only and for an agent another agent started), `TodoWrite` (the chat's todo list), `AskUserQuestion` (the question card, through the approve tool; offered only when the turn has one), `Agent`, and background commands (`Bash` with `run_in_background`, `BashOutput`, `KillShell`: `task` and `bgtasks` events, the end told to the model as a `<task-notification>` message; they end with the turn's process, which stays while one runs and stdin is open).
+- Runs sub-agents (`Agent`): a conversation of its own with the same system prompt, tools (without `Agent` and `AskUserQuestion`), mode and rules as the turn, so it can do nothing the turn could not. Several in one reply run at the same time. Their messages are `sub` events (`parent`: the Agent call's id) and `sub` records in the transcript, which a saved session shows again inside the step; they are never sent back to the model, and their cost is `subagents` in `sessionCost`.
+- Keeps "Always allow" for the folder: with `spec.rulesFile` the approve tool is called with `scope: 'folder'` and the rule goes to `<dataDir>/agent-permissions.json`, `{ "version": 1, "folders": { "<folder's real path>": [{ "toolName", "ruleContent"? }] } }`, read by every API provider's sessions in that folder. Delete an entry there to be asked again. A rule covers what `allowedByRule` says and no more: a command prefix only for a command without shell syntax, never the shell as a whole.
+- Reports costs and context: the `result` event has `cost` and `modelUsage` (with `contextWindow`, when the model list states it), `sessionMeta` has `contextWindow`, and `sessionUsage` gives the context by category from the transcript alone: the total is the service's count for the last reply, its split an estimate by size (`sessions.contextUsage`; `context.note` says which). The `costs` capability is on where prices are known (`prices`, `listPrices`, or a model list that turned out to state them).
+- Keeps requests cache-friendly: system prompt and tool list are the same bytes in every request of a session (the system prompt changes with the date, the mode, the instructions and `AGENTS.md`), and history goes back as recorded. Where a service has to be asked (`cacheStyle`): `prompt_cache_key` (the session id) for OpenAI, `cache_control` breakpoints on the system prompt and the last message for Anthropic models through OpenRouter; dropped if the endpoint refuses them. Cache writes a service reports are counted (`cache_creation_input_tokens`) and priced.
+- Suggests the next message (`suggestion` event) after a reply that was read from a warm cache, as one more request on the same prefix (an `aux` record, counted in the costs), unless suggestions are off.
+
+Not there yet: a terminal view, web search (no search service to call with the user's key), notebook editing, and a plan the user approves before edits (in Read only each change is asked about instead).
 
 ## Bridge turns
 

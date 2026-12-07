@@ -58,6 +58,13 @@ function toolUseFromCall(p) {
   if (name === 'update_plan') return { type: 'tool_use', id, name: 'TodoWrite', input: { todos: todosFromPlan(a.plan) } };
   if (name === 'apply_patch') return { type: 'tool_use', id, name: 'apply_patch', input: { patch: String(a.input ?? a.patch ?? p.arguments ?? '') } };
   if (name === 'web_search') return { type: 'tool_use', id, name: 'WebSearch', input: { query: String(a.query ?? '') } };
+  // Starting a sub-agent is an Agent step, so what the sub-agent did shows inside it (sessions.js
+  // attaches its rollout). The argument names are the collab tool's as far as they are known
+  // (prompt / message, agent_type, model): unverified, anything else is shown as given.
+  if (name === 'spawn_agent') {
+    const prompt = String(a.prompt ?? a.message ?? a.task ?? a.input ?? '');
+    return { type: 'tool_use', id, name: 'Agent', input: { description: prompt.split('\n')[0].slice(0, 120) || 'Sub-agent', prompt, subagent_type: String(a.agent_type ?? a.agent_role ?? a.role ?? 'agent'), ...(typeof a.model === 'string' && a.model ? { model: a.model } : {}) } };
+  }
   return { type: 'tool_use', id, name: mcpName(name, p.namespace) || name, input: args || (p.arguments ? { arguments: String(p.arguments) } : {}) };
 }
 

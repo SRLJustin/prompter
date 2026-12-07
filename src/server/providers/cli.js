@@ -1,16 +1,14 @@
 'use strict';
 // Finding and launching a user-installed agent CLI (Codex CLI, Gemini CLI, ...), shared by the CLI
-// providers. Same rules as providers/claude/bin.js, whose Windows handling this reuses: only the
-// binary the user installed is run, unmodified; npm .cmd shims are resolved to their JS entry
-// point, with an escaped cmd.exe line as the last resort.
+// providers. Only the binary the user installed is run, unmodified; npm .cmd shims are resolved to
+// their JS entry point, with an escaped cmd.exe line as the last resort (./bin.js).
 
 const path = require('path');
 const { execFile } = require('child_process');
-const { findOnPath, escapeCmdArg, unsafeForCmd, parseCmdShim, fallbackDirs, isFile } = require('./claude/bin');
+const { findOnPath, escapeCmdArg, unsafeForCmd, parseCmdShim, fallbackDirs, isFile, META } = require('./bin');
 const { stripAppImageEnv } = require('../hostEnv');
 
 const IS_WIN = process.platform === 'win32';
-const META = /([()\][%!^"`<>&|;, *?])/g;
 
 /**
  * @param {Object} o

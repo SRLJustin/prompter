@@ -16,8 +16,8 @@ const sessions = require('../../agent/sessions');
 const { MODES } = require('../../agent/tools');
 const { listModels: fetchModels, streamChat, getJson, replyUsd } = require('../../agent/chat');
 const { cleanTitle, TITLE_PROMPT } = require('../title');
-const { exportMarkdown } = require('../claude/fork');
-const { cleanEnv } = require('../cli');
+const { exportMarkdown } = require('../exportMarkdown');
+const { cleanEnv, bridgeInputLine, bridgeModeLine } = require('../cli');
 const { checkBaseUrl } = require('../config');
 const instructionSets = require('../../instructions');
 
@@ -182,6 +182,7 @@ const PERMISSION_MODES = [
  *   it says so. Idle sessions are compacted just before that (../../autocompact.js). The user can
  *   set it for any endpoint (settings field cacheMinutes), which also covers the services that
  *   cache but name no time.
+ * @property {boolean} [listPrices]   Its model list states each model's prices (chat.js pricingOf).
  * @property {string} description
  */
 /** @type {Preset[]} */
@@ -192,8 +193,8 @@ const PRESETS = [
     cacheMinutes: 30, description: 'GPT models, billed per token. For a ChatGPT plan, use Codex CLI.' },
   { id: 'deepseek', name: 'DeepSeek', vendor: 'DeepSeek', baseUrl: 'https://api.deepseek.com', keyEnv: 'DEEPSEEK_API_KEY', keyUrl: 'https://platform.deepseek.com/api_keys', models: ['deepseek-chat', 'deepseek-reasoner'], echoReasoning: true, balance: 'deepseek', prices: 'deepseek', description: 'DeepSeek models.' },
   { id: 'ollama', name: 'Ollama', vendor: 'Ollama', baseUrl: 'http://localhost:11434/v1', keyless: true, models: [], description: 'Local models via Ollama. Pick one that supports tools.' },
-  { id: 'openrouter', admin: 'openrouter', name: 'OpenRouter', vendor: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', keyEnv: 'OPENROUTER_API_KEY', keyUrl: 'https://openrouter.ai/keys', models: [], effort: true, balance: 'openrouter', description: 'Hundreds of models, one key.' },
-  { id: 'venice', name: 'Venice', vendor: 'Venice.ai', baseUrl: 'https://api.venice.ai/api/v1', keyEnv: 'VENICE_API_KEY', keyUrl: 'https://venice.ai/settings/api', models: [], effort: true, balance: 'venice', description: 'Open and uncensored models. Keeps no prompts.' },
+  { id: 'openrouter', admin: 'openrouter', name: 'OpenRouter', vendor: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', keyEnv: 'OPENROUTER_API_KEY', keyUrl: 'https://openrouter.ai/keys', models: [], effort: true, balance: 'openrouter', listPrices: true, description: 'Hundreds of models, one key.' },
+  { id: 'venice', name: 'Venice', vendor: 'Venice.ai', baseUrl: 'https://api.venice.ai/api/v1', keyEnv: 'VENICE_API_KEY', keyUrl: 'https://venice.ai/settings/api', models: [], effort: true, balance: 'venice', listPrices: true, description: 'Open and uncensored models. Keeps no prompts.' },
   { id: 'google', name: 'Google AI Studio', vendor: 'Google', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', keyEnv: 'GEMINI_API_KEY', keyUrl: 'https://aistudio.google.com/apikey', models: ['gemini-2.5-pro', 'gemini-2.5-flash'], effort: true, description: 'Gemini models, billed per token. For a Google account, use Gemini CLI.' },
   { id: 'xai', admin: 'xai', name: 'xAI', vendor: 'xAI', baseUrl: 'https://api.x.ai/v1', keyEnv: 'XAI_API_KEY', keyUrl: 'https://console.x.ai', models: [], description: 'Grok models.' },
   { id: 'mistral', admin: 'mistral', name: 'Mistral', vendor: 'Mistral AI', baseUrl: 'https://api.mistral.ai/v1', keyEnv: 'MISTRAL_API_KEY', keyUrl: 'https://console.mistral.ai/api-keys', models: ['mistral-large-latest', 'codestral-latest', 'devstral-medium-latest'], description: 'Mistral and Codestral models.' },
@@ -207,6 +208,21 @@ const family = id => {
   const m = s.match(/^[a-z]+/);
   return m ? m[0] : 'other';
 };
+// How a service is asked to cache the prompt, where it has to be asked (agent/turn.js adds the
+// fields, and drops them again if the endpoint refuses them). By host, so an endpoint the user
+// added for the same service gets it too. Checked against each service's guide (December 2026):
+//   key      OpenAI caches by itself; `prompt_cache_key` keeps a session's requests on the same cache.
+//   control  Anthropic models take `cache_control` breakpoints on content parts; OpenRouter passes
+//            them on (and to no other vendor's models, which cache by themselves or not at all).
+function cacheStyle(base, model) {
+  let host = ''; try { host = new URL(base).hostname; } catch {}
+  if (host === 'api.openai.com') return 'key';
+  if (/(^|\.)openrouter\.ai$/.test(host) && /^anthropic\//i.test(String(model))) return 'control';
+  return null;
+}
+/** The folder-wide "Always allow" rules of the built-in agent: <dataDir>/agent-permissions.json (agent/turn.js). */
+const rulesFile = dataDir => path.join(dataDir, 'agent-permissions.json');
+
 const modelEntry = (m, i, pricing = null) => ({ id: m.id, label: m.name || m.id, aliases: [], family: family(m.id), version: m.created || 0, order: i, contextWindow: m.contextWindow || null, pricing });
 
 /**
@@ -281,7 +297,9 @@ function createCompat(def, ctx) {
     vendor: def.vendor || def.name, description: def.description || 'An OpenAI-compatible endpoint you added.',
     keyUrl: def.keyUrl || null, keyless: !!def.keyless,
     capabilities: {
-      terminal: false, models: true, modelProbe: false, costs: false, contextUsage: false, rateLimits: false, planLimits: false,
+      // Costs where prices are known: a preset's table, or a model list that states them (also an
+      // added endpoint's, once it was read).
+      terminal: false, models: true, modelProbe: false, get costs() { return !!def.prices || !!def.listPrices || !!(modelCache && modelCache.live.some(m => m.pricing)); }, contextUsage: true, rateLimits: false, planLimits: false,
       instructions: false, customInstructions: true, instructionSets: true, capturedPrompts: false, settingsFile: false, auth: false, apiKey: true, advancedFlags: false,
       effort: !!def.effort || !!def.custom, fastMode: false, permissionModes: true, folderTrust: false,
       rename: true, trash: true, restore: true, fork: true, export: true, mcp: true, permissionPrompts: true, compact: true,
@@ -342,6 +360,18 @@ function createCompat(def, ctx) {
     sessionMeta: h => metaOf(h),
     transcript(h) { return { meta: metaOf(h), messages: sessions.transcript(sessions.readRecords(h)), cost: sessions.sessionCost(h, priceFor, replyUsd) }; },
     sessionCost: h => sessions.sessionCost(h, priceFor, replyUsd),
+    // Context use, from the transcript alone (no request): see sessions.contextUsage for what is
+    // counted and what is estimated. A session from before windows were recorded gets today's.
+    sessionUsage(h) {
+      const context = sessions.contextUsage(h);
+      const live = context.model && modelCache && modelCache.live.find(m => m.id === context.model);
+      if (/window assumed/.test(context.note) && live && live.contextWindow > 0) {
+        context.maxTokens = live.contextWindow; context.percentage = Math.round(context.totalTokens / live.contextWindow * 100);
+        context.categories.find(c => c.kind === 'free').tokens = Math.max(0, live.contextWindow - context.totalTokens);
+        context.note = context.note.replace('; window assumed', '');
+      }
+      return { data: { context, usage: null } };
+    },
     renameSession(h, id, title) { sessions.append(h, { t: 'title', title }); },
     // A short name from the session's own model once its first answer is in: one small request.
     async autoTitle(h, id) {
@@ -387,6 +417,10 @@ function createCompat(def, ctx) {
       const live = modelCache && modelCache.live.find(m => m.id === model);
       const spec = {
         text: opts.text, sessionId: opts.sessionId || null, cwd, sessionsDir: dir, denyDirs: [ctx.dataDir],
+        // Prompter's data dir stays closed to the agent's file tools, except the attachments the
+        // session's own messages name (found under dataDir by the turn), and the turn keeps the
+        // folder's "Always allow" rules there.
+        dataDir: ctx.dataDir, rulesFile: rulesFile(ctx.dataDir),
         apiKey: k.key || null,
         providerId: def.id, providerName: def.name, baseUrl: baseUrl(), model, permissionMode: mode,
         effort: provider.capabilities.effort && opts.effort ? opts.effort : null,
@@ -400,17 +434,29 @@ function createCompat(def, ctx) {
         approveTool: extras.mcpServers && typeof extras.permissionPromptTool === 'string' && /^mcp__[\w-]+__[\w-]+$/.test(extras.permissionPromptTool) ? extras.permissionPromptTool : null,
         addDirs: Array.isArray(extras.addDirs) ? extras.addDirs.filter(d => typeof d === 'string' && path.isAbsolute(d)) : [],
         contextWindow: (live && live.contextWindow) || null, pricing: priceFor(model, Date.now()), echoReasoning: !!def.echoReasoning, extraHeaders: extraHeaders(),
+        // false: the model list says it takes no images. Otherwise they are sent, and left out if refused.
+        vision: live && live.vision === false ? false : null,
+        cache: cacheStyle(baseUrl(), model),
+        // A suggested next message after the reply (one small request, only on a warm prompt cache),
+        // unless the user turned suggestions off. Not before a chat's second reply, as with the CLIs.
+        suggest: opts.promptSuggestions !== false && !!opts.sessionId,
       };
       const cmd = ctx.agentCommand();
+      // The turn is the first line on stdin, which then stays open: messages sent into the running
+      // turn and changes of the permission mode follow as lines (agent/turn.js).
+      const first = JSON.stringify(spec) + '\n';
       return {
         command: { file: cmd.command, args: cmd.args.slice() },
         // The key travels on stdin; a key that came from the environment is not passed on to the
         // process (and so not to the commands it runs).
         env: cleanEnv({}, name => name === keyEnv()),
-        cwd: spec.cwd, input: JSON.stringify(spec),
+        cwd: spec.cwd, input: first,
+        liveInput: { first, line: bridgeInputLine, mode: bridgeModeLine, suggest: spec.suggest },
         displayArgs: ['POST', `${spec.baseUrl}/chat/completions`, `model=${model}`, `mode=${mode}`, ...(spec.effort ? [`effort=${spec.effort}`] : [])],
       };
     },
+    // For a turn picked up after a restart of Prompter (runs.js recover).
+    liveInputLine: bridgeInputLine, liveModeLine: bridgeModeLine,
     // The turn process already writes UI events, one JSON object per line.
     createTurnParser() {
       return line => {
@@ -429,4 +475,4 @@ function createCompat(def, ctx) {
   return provider;
 }
 
-module.exports = { createCompat, PRESETS, PERMISSION_MODES, MODEL_RE, BALANCES, ADMIN, balanceFor };
+module.exports = { createCompat, PRESETS, PERMISSION_MODES, MODEL_RE, BALANCES, ADMIN, balanceFor, cacheStyle, rulesFile };

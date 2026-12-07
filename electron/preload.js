@@ -79,6 +79,8 @@ contextBridge.exposeInMainWorld('prompter', {
   openExternal: url => invoke('prompter:open-external', String(url || '')),
   /** Match the native window background and title bar to the Theme and Mode settings. */
   setTheme: a => invoke('prompter:theme', { theme: String((a && a.theme) || ''), mode: String((a && a.mode) || '') }),
+  /** What the native menus say about providers: the open chat's assistant name, and each enabled provider's documentation link. */
+  setProviderInfo: o => invoke('prompter:provider-info', { assistant: String((o && o.assistant) || ''), docs: Array.isArray(o && o.docs) ? o.docs.slice(0, 20).map(d => ({ label: String((d && d.label) || ''), url: String((d && d.url) || '') })) : [] }),
   /** Menu commands (toggle-terminal, new-terminal, toggle-browser, check-updates) sent by the app menu. */
   onCommand,
 
@@ -143,7 +145,7 @@ contextBridge.exposeInMainWorld('prompter', {
     /** { index, entries: [{ url, title }] } for back/forward history menus. */
     history: id => browser('history', String(id)),
     goToIndex: (id, i) => browser('goTo', String(id), Number(i)),
-    /** "Ask Claude about..." from a page's own context menu: cb({ text, url, title }). */
+    /** "Ask <assistant> about..." from a page's own context menu: cb({ text, url, title }). */
     onAsk: cb => subscribe('prompter:browser-ask', cb),
     navigate: (id, url) => browser('navigate', String(id), String(url || '')),
     back: id => browser('back', String(id)),

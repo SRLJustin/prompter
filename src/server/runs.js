@@ -14,6 +14,7 @@ const { spawn, spawnSync } = require('child_process');
 const { stopProcess } = require('./proc');
 const { createTaskTails } = require('./taskOutput');
 const { setRateLimit } = require('./limitsStore');
+const { createTitles } = require('./titles');
 
 const RUN_ID_RE = /^[0-9a-f-]{36}$/;
 const POLL_MS = 80;
@@ -66,7 +67,20 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
   // Agents commit under Prompter's commit checks (src/server/commitGuard): git finds its hooks through the environment.
   const withGit = env => (gitEnv ? gitEnv(env) : env);
   const runs = new Map();
-  let lastCommands = [];
+  // The slash commands each provider's CLI last said it runs in a chat turn (a turn's first
+  // events), by provider id: { names, commands } (`commands`: the entries that came with a description).
+  const lastCommands = new Map();
+  function noteCommands(providerId, list) {
+    const names = [], commands = [];
+    for (const c of Array.isArray(list) ? list.slice(0, 500) : []) {
+      const name = typeof c === 'string' ? c : c && typeof c.name === 'string' ? c.name : null;
+      if (!name || !/^[\w:.-]{1,80}$/.test(name) || names.includes(name)) continue;
+      names.push(name);
+      if (c && typeof c === 'object') commands.push({ name, description: String(c.description || '').slice(0, 300), argumentHint: String(c.argumentHint || '').slice(0, 100) });
+    }
+    lastCommands.set(providerId, { names, commands });
+  }
+  const titles = createTitles(store);
   // Called when a turn ends, before 'end' goes out: (info) -> Promise<{ runId, text } | null>.
   // Queued messages use it to start the session's next turn; the 'end' event carries that run as
   // `next` so a UI watching the session can follow it (src/server/queue.js).
@@ -135,9 +149,9 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
         run.sessionId = r.sessionId; activeBySession.set(r.sessionId, run.id); saveMeta(run);
         if (run.onSession && !run.replaying) { try { run.onSession(r.sessionId); } catch {} }
       }
-      if (r.commands) lastCommands = r.commands;
+      if (r.commands) noteCommands(run.provider, r.commands);
       if (r.rateLimit && !run.replaying) {
-        // Each provider's figures by themselves: a Codex reply's never replace Claude's.
+        // Each provider's figures by themselves: one provider's reply never replaces another's.
         const info = setRateLimit(store, run.provider, r.rateLimit);
         if (info) broadcast(run, { type: 'ratelimit', provider: run.provider, info });
       }
@@ -168,8 +182,8 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
   // nothing left to do: its reply ended (a result), no message sent in is still to be taken up,
   // and no background task is running. Closing too early is not harmless: nothing can be sent
   // into the turn any more, and a CLI whose input has ended stops the background tasks (agents,
-  // workflows, commands) that still run ten minutes after a reply (the claude provider sets
-  // CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 against that).
+  // workflows, commands) that still run some time after a reply (a provider that knows a switch
+  // against that sets it in its turn's environment).
   // The last background task ending is not the end: the CLI wakes the agent with its result
   // (an init, then a reply that may start more background work). So the pipe is closed at a
   // result with nothing running, and after a task's end only when no reply follows (bgGraceMs).
@@ -385,7 +399,7 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
     const run = runs.get(runId);
     if (!run || run.done || run.finishing) return false;
     run.permissionMode = String(mode || ''); run.modeSet = true;
-    // The CLI itself switches too where it can take that on its input (claude: set_permission_mode),
+    // The CLI itself switches too where it can take that on its input (spec.liveInput.mode),
     // so it stops asking at all instead of each prompt being answered here.
     const L = run.live;
     if (L && !L.closed && L.modeLine && run.permissionMode) { try { L.stdin.write(L.modeLine(run.permissionMode)); } catch {} }
@@ -419,7 +433,9 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
     if (run.sessionId && !next && providerFor && !(store.state.prefs && store.state.prefs.autoTitle === false)) {
       try {
         const p = providerFor(run.provider), h = p && p.autoTitle && p.findSession(run.sessionId);
-        if (h) Promise.resolve(p.autoTitle(h, run.sessionId)).catch(() => {});
+        // A provider with no name record of its own returns the name: Prompter keeps it (./titles.js).
+        const sid = run.sessionId;
+        if (h) Promise.resolve(p.autoTitle(h, sid)).then(t => { if (typeof t === 'string' && typeof p.renameSession !== 'function') titles.generated(sid, t); }).catch(() => {});
       } catch {}
     }
     for (const w of run.waiters || []) w({ events: run.events, sessionId: run.sessionId, code });
@@ -600,7 +616,9 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
   const sessionOf = runId => { const r = runs.get(runId); return (r && r.sessionId) || null; };
   return { sessionOf, start, attach, stop, stopAll, canPush, push, unsent, waiting, endSuggestWait, onIdle: fn => { idleHook = fn; }, onReply: fn => { replyHook = fn; }, onSuggestWait: fn => { suggestHook = fn; },
     /** The turns running now: [{ runId, pid, sessionId }]. */
-    active: () => [...runs.values()].filter(r => !r.done && r.pid).map(r => ({ runId: r.id, pid: r.pid, sessionId: r.sessionId || null })), detachAll, recover, forSession, resumeAfterStop, wait, ask, answer, hold, setMode, asking, onEnd: fn => { endHook = fn; }, commands: () => lastCommands };
+    active: () => [...runs.values()].filter(r => !r.done && r.pid).map(r => ({ runId: r.id, pid: r.pid, sessionId: r.sessionId || null })), detachAll, recover, forSession, resumeAfterStop, wait, ask, answer, hold, setMode, asking, onEnd: fn => { endHook = fn; },
+    /** What a provider's CLI last listed as its chat-turn commands: { names, commands }. */
+    commands: providerId => lastCommands.get(providerId) || { names: [], commands: [] } };
 }
 
 module.exports = { createRuns };

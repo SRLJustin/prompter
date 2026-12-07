@@ -62,7 +62,7 @@
       { id: 'edit', label: 'Edit and resend...', icon: 'edit', accel: 'E', visible: forkable, enabled: idle(), hint: busyHint, run: () => startEdit(el) },
       { id: 'resend', label: 'Resend', icon: 'refresh', visible: forkable, enabled: idle(), hint: busyHint, title: 'Creates a new session; this one is kept', run: () => CMA.resendFrom(el, text) },
       { id: 'fork', label: 'Fork from here', icon: 'plus', visible: forkable, enabled: idle(), hint: busyHint, run: async () => CMA.fork(S.current, (await CMA.idsForUser(el)).uuid) },
-      { id: 'rewind', label: 'Rewind to here (terminal)', icon: 'terminal', visible: !!S.current && caps().terminal !== false, enabled: idle(), hint: busyHint, title: `${PROV().cliName}'s own /rewind, which can also restore files`, run: () => openTerminal({ then: '/rewind' }) },
+      { id: 'rewind', label: 'Rewind to here (terminal)', icon: 'terminal', visible: !!S.current && caps().terminal !== false && hasCommand('rewind'), enabled: idle(), hint: busyHint, title: `${PROV().cliName}'s own /rewind, which can also restore files`, run: () => openTerminal({ then: '/rewind' }) },
     ];
   }
   CM.register('user', { priority: 40, match: t => t.closest('#thread .msg.user'), label: 'Message', build: ctx => userItems(ctx.el) });

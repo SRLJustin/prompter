@@ -101,13 +101,14 @@ an **Install** button there (see [Installing tools](#installing-tools)).
   click. Several questions come one at a time, with **Previous** and **Next**
   and **Send** on the last one. An option's preview, when it has one, shows
   beside the options while you point at it or have it picked. **Skip** tells the model to carry on without an answer.
-- **Permission prompts**: when Claude Code wants to run something its
+- **Permission prompts**: when an agent wants to run something its
   permission mode does not allow by itself (a shell command in Ask or Accept
   edits, a web fetch), the reply shows a card with the command, file or URL
   and **Allow once**, **Allow all this turn** (this and every other tool call
   until the reply ends go through without asking; questions still wait),
-  **Always allow in this folder** (adds the rule shown on
-  the card to the folder's `.claude/settings.local.json`) and **Deny**, with
+  **Always allow** (in this folder, where the CLI keeps such rules in the
+  folder's settings, as Claude Code does in `.claude/settings.local.json`;
+  else in this session) and **Deny**, with
   an optional reason for the model. The turn waits for your answer; a session
   that is not in view gets a toast and a dot in the sidebar. Needs Built-in
   tools on (the default). API and local models ask the same way for what
@@ -141,11 +142,12 @@ an **Install** button there (see [Installing tools](#installing-tools)).
 - **Themes**: RoeLite (near-black and gold, the default), Claude, Midnight,
   Paper, High contrast, Nord and Solarized, in dark and light. See
   [docs/THEMES.md](THEMES.md).
-- **Providers**: Claude Code by default, plus Codex CLI, Gemini CLI and API
-  or local models you turn on. See [Providers](#providers).
-- **Settings editor** for `~/.claude/settings.json` (in Claude Code's card
-  under Settings, Providers), with a backup before every
-  change.
+- **Providers**: Claude Code, Codex CLI, Gemini CLI and API or local
+  models; the agent CLIs you have installed are on from the first start.
+  See [Providers](#providers).
+- **Settings editor** for a CLI's own settings file, in its provider's card
+  under Settings, Providers (Claude Code's `~/.claude/settings.json`), with a
+  backup before every change.
 - **Automatic updates** with checksum (and on Windows, signature) checks.
 
 ## How to use
@@ -231,8 +233,9 @@ cache (the cache warning says so before you send).
 
 ## Providers
 
-**Settings, Providers** lists where your models can come from. Claude Code is
-on by default; everything else is off until you turn it on. Open a provider's card to see
+**Settings, Providers** lists where your models can come from. At the first
+start the agent CLIs found on your computer are on; everything else is off
+until you turn it on. Open a provider's card to see
 what it needs, install or set that up, then turn it on.
 
 - **Agent CLIs** (Claude Code, Codex CLI, Gemini CLI): the card shows whether the CLI was found and whether you are signed in,

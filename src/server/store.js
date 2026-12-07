@@ -33,6 +33,8 @@ const DEFAULT_PREFS = { keepAwake: true, keepAwakeWarm: true, statsOtherHomes: t
 function createStore(dataDir) {
   const file = path.join(dataDir, 'state.json');
   let state = DEFAULTS();
+  // No state file yet: Prompter's first start with this data folder (providers/index.js seeds which providers are on).
+  const fresh = !fs.existsSync(file);
   try { state = Object.assign(state, JSON.parse(fs.readFileSync(file, 'utf8'))); } catch {}
   state.pinnedAt = state.pinnedAt || {};
   // pins = Favourites (the sidebar's top group); tops = chats pinned to the top of their own folder.
@@ -91,7 +93,7 @@ function createStore(dataDir) {
   }
   function forgetTrash(id) { if (state.trash[id]) { delete state.trash[id]; save(); } }
 
-  return { get state() { return state; }, file, save, setListFlag, expirePins, rememberTrash, forgetTrash };
+  return { get state() { return state; }, file, fresh, save, setListFlag, expirePins, rememberTrash, forgetTrash };
 }
 
 module.exports = { createStore, DEFAULT_PREFS };

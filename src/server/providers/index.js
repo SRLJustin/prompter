@@ -11,8 +11,14 @@
 // Methods a provider can't support may be left out; set the matching `capabilities` flag to false
 // and the UI hides that feature. See docs/PROVIDERS.md.
 //
-// The user turns providers on and sets them up in Settings > Providers (./config.js). Only Claude
-// Code is on by default.
+// The user turns providers on and sets them up in Settings > Providers (./config.js). At the first
+// start every CLI provider whose CLI is installed is on; none of them is the default case.
+//
+// Provider parity: a feature is built for every provider that can support it, each by its own
+// CLI's or API's means. A capability a provider does not have needs a reason, in its `missing`
+// map (shown in Settings > Providers and docs/PROVIDERS.md; test/providers.test.js checks it).
+// Shared code never asks which provider it has (`id === '...'`): it reads capabilities and the
+// data a provider supplies.
 //
 // Rules every provider must follow:
 //  - CLI providers launch only the user's own installed, unmodified CLI, signed in with the
@@ -71,7 +77,7 @@
  * @typedef {Object} ParsedLine
  * @property {Object[]} events             UI events (init, delta, assistant, user, result).
  * @property {string} [sessionId]          Session id, once the CLI reports it.
- * @property {Object[]} [commands]         Slash commands available in print mode.
+ * @property {(string|Object)[]} [commands] Slash commands the CLI runs in a chat turn: names, or { name, description, argumentHint }.
  * @property {RateLimitSnapshot} [rateLimit]  Plan usage, stored and shown in the sidebar.
  */
 
@@ -112,8 +118,27 @@
  * @property {'cli'|'api'} [kind]          Default 'cli'.
  * @property {string} [vendor]             Who makes the models, for the provider list.
  * @property {string} [description]        One line for Settings > Providers.
- * @property {PermissionMode[]} [permissionModes]  Absent = Claude Code's modes.
+ * @property {PermissionMode[]} [permissionModes]  The modes it offers in the message bar. An entry with id '' and
+ *                                         `settings: true` leaves the mode to the CLI's own settings; `modelFlag` names
+ *                                         a flag of the model's catalog entry the mode needs; `preferred`: used when
+ *                                         nothing is picked and the settings leave it at Ask.
  * @property {string} [defaultPermissionMode]
+ * @property {Object<string,string>} [missing]  Why each capability it lacks is not there (see CAPABILITIES).
+ * @property {string} [resumeCommand]      Shell command that resumes a session in the CLI, with {id}: "codex resume {id}".
+ * @property {{id:string,label:string,url:string}[]} [links]  Its web pages: id 'docs' (Help menu), 'usage', 'site'.
+ * @property {Object<string,string[]>} [authCommands]  Its sign-in commands' arguments ({ login, logout, status }), for labels.
+ * @property {string[]} [runOptions]       Options of the Advanced window its turns take: 'env', 'extraFlags' (checked by
+ *                                         ./runOptions.js before buildTurn), 'fallbackModel', 'agent', 'outputStyle', 'maxBudgetUsd'.
+ * @property {boolean} [purePreview]       buildTurn keeps nothing, so the command preview may pass it every option.
+ * @property {string} [permissionRuleFile] Where its CLI writes an "Always allow" rule, for the permission card's text.
+ * @property {(name:string, line:string) => string} [mcpAddCommand]  The line that registers an MCP server with its CLI.
+ * @property {Object} [settingsEditor]     Controls for keys of its settings file: { fileName, backupNote, fields: [{ key, label, kind, options?, aliases? }] }.
+ * @property {Object<string,{name:string,origin:string,note?:string,pick?:boolean,own?:boolean}>} [promptSources]  Where sessions and captured prompts come from, by entrypoint.
+ * @property {string} [instructionsNote]   What it does with instructions when they are not simply its system prompt.
+ * @property {string} [modelIdPattern]     Regular expression (named groups family, major, minor, long) that reads its model IDs.
+ * @property {{dir:string, chats:(home:string) => {id:string,file:string}[], own?:(home:string) => {file:string,record:Object|null}}} [statsSource]  Its folder in a user's home, for the lifetime stats of other user folders.
+ * @property {() => Object} [priceTable]   USD per million tokens by model ID, for estimates in the lifetime stats.
+ * @property {(h:any) => {byModel:Object, byDay?:Object}} [sessionStats]  A chat's tokens per model for the lifetime stats, for a provider without sessionCost.
  * @property {string[]} [efforts]          Reasoning effort levels (capability `effort`).
  * @property {SettingsField[]} [settingsFields]
  * @property {(force?:boolean) => Promise<{ok:boolean, error?:string}>} [status]  Settings > Providers "Test".
@@ -128,8 +153,8 @@
  * @property {(h:any) => Object} [sessionCost]
  * @property {(h:any) => Object} [sessionPrompt]
  * @property {(h:any, id:string, o:{refresh?:boolean}) => Promise<{data:Object, rateLimit?:RateLimitSnapshot}>} [sessionUsage]
- * @property {(h:any, id:string, title:string) => void} [renameSession]
- * @property {(h:any, id:string) => Promise<void>} [autoTitle]  After a turn: give a session nobody named a short generated name.
+ * @property {(h:any, id:string, title:string) => void} [renameSession]  Its own rename record. Without it Prompter keeps the name (../titles.js).
+ * @property {(h:any, id:string) => Promise<string|void>} [autoTitle]  After a turn: give a session nobody named a short generated name. A provider without renameSession returns the name and Prompter keeps it (../titles.js).
  * @property {(h:any) => string} [trashSession]             Returns where the transcript went.
  * @property {(id:string, from:string, to:string) => string} [restoreSession]  Undo trashSession (from = trashed path, to = original).
  * @property {(h:any, o:{atUuid?:string, title?:string}) => {sessionId:string}} [forkSession]  Copy a session, optionally only up to one message.
@@ -163,6 +188,44 @@
  * @property {(ctx: ProviderContext) => Provider} create
  */
 
+// Every capability flag, with what it gives the user. A provider sets the ones it has to true and
+// says in `missing` why each of the others is not there. docs/PROVIDERS.md lists them per
+// provider, Settings > Providers shows the reasons, and test/providers.test.js fails for a
+// capability that is neither there nor explained.
+const CAPABILITIES = {
+  terminal: 'Terminal view running the interactive CLI',
+  models: 'Model picker',
+  modelProbe: 'Per-model access checks',
+  costs: 'Cost of a chat at API prices',
+  contextUsage: 'Context breakdown by category',
+  rateLimits: 'Plan usage from each reply',
+  planLimits: 'Plan windows with cost per percent',
+  instructions: 'System prompt choice with captured prompts',
+  capturedPrompts: 'Captured system prompts',
+  customInstructions: 'Custom system prompt without captured prompts',
+  instructionSets: "Prompter's instruction sets",
+  settingsFile: "Editor for the CLI's settings file",
+  auth: 'Account view, sign in and out',
+  apiKey: 'API key in Settings',
+  advancedFlags: "The CLI's flag list in Advanced options",
+  effort: 'Reasoning effort',
+  fastMode: 'Fast mode',
+  permissionModes: 'Permission modes',
+  permissionPrompts: 'Permission prompts in the chat',
+  folderTrust: 'Trusting a folder before the terminal opens',
+  rename: "Session names in the provider's own record",
+  trash: 'Deleting sessions to the trash',
+  restore: 'Restoring deleted sessions',
+  fork: 'Forking a session',
+  export: 'Exporting a session',
+  mcp: "Prompter's built-in tools",
+  compact: 'Compacting a conversation',
+  thinkingSummaries: 'Thinking text setting',
+  subagentText: "Sub-agents' work in the chat",
+  promptSuggestions: 'Suggested next message',
+  agentMessages: 'Messaging a running sub-agent',
+};
+
 const path = require('path');
 const { createProviderConfig } = require('./config');
 const { createCompat, PRESETS } = require('./compat');
@@ -186,7 +249,7 @@ const defaultAgentCommand = () => ({ command: process.execPath, args: [path.join
  */
 function createProviders(ctx) {
   const { dataDir, store } = ctx;
-  const config = createProviderConfig({ store, dataDir, secrets: ctx.secrets || null });
+  const config = createProviderConfig({ store, dataDir, secrets: ctx.secrets || null, defaultOn: () => [CLI_MODULES[0].id] });
   const agentCommand = ctx.agentCommand || defaultAgentCommand;
   const sessionOwner = new Map(); // session id -> provider id, learned from session lists
   let all = [];
@@ -229,9 +292,26 @@ function createProviders(ctx) {
     return null;
   }
 
+  /**
+   * First start with this data folder: turn on every CLI provider whose CLI is installed (asked
+   * of each provider's own detect()). Resolves once decided; does nothing on any later start.
+   */
+  let seeding = null;
+  function seedEnabled(timeoutMs = 5000) {
+    if (!config.unseeded()) return Promise.resolve(false);
+    if (seeding) return seeding;
+    const found = cli.map(p => Promise.resolve().then(() => p.detect()).then(d => !!(d && d.installed), () => false));
+    const late = new Promise(res => { const t = setTimeout(() => res(null), timeoutMs); if (t.unref) t.unref(); });
+    seeding = Promise.race([Promise.all(found), late]).then(r => {
+      if (!r) return false; // a CLI that does not answer: decided at the next start instead
+      return config.seed(cli.filter((p, i) => r[i]).map(p => p.id), cli.filter((p, i) => !r[i]).map(p => p.id));
+    });
+    return seeding;
+  }
+
   return {
     get list() { return all; },
-    get, enabled, forSession, config,
+    get, enabled, forSession, config, seedEnabled,
     isEnabled: id => config.enabled(id),
     default: def,
     noteSession: (id, providerId) => { sessionOwner.set(id, providerId); },
@@ -240,4 +320,4 @@ function createProviders(ctx) {
   };
 }
 
-module.exports = { createProviders, CLI_MODULES };
+module.exports = { createProviders, CLI_MODULES, CAPABILITIES };

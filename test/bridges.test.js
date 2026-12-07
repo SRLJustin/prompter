@@ -82,9 +82,10 @@ test('codex bridge: a turn over the app-server, with live command output, diffs,
   // What Codex was sent: no "jsonrpc" member, the thread's settings, the turn's overrides.
   const got = r.logged.filter(x => x.got).map(x => x.got);
   assert.ok(got.every(m => !('jsonrpc' in m)));
-  assert.deepStrictEqual(got.map(m => m.method), ['initialize', 'initialized', 'thread/start', 'turn/start', 'account/rateLimits/read']);
+  // (skills/list: the folder's skills, for the slash commands; it does not hold the turn up.)
+  assert.deepStrictEqual(got.map(m => m.method), ['initialize', 'initialized', 'thread/start', 'skills/list', 'turn/start', 'account/rateLimits/read']);
   assert.deepStrictEqual(got[2].params, { cwd: os.tmpdir(), approvalPolicy: 'never', sandbox: 'workspace-write', approvalsReviewer: 'user', model: 'gpt-5.5', developerInstructions: 'Be brief.' });
-  const t = got[3].params;
+  const t = got[4].params;
   assert.deepStrictEqual(t.input, [{ type: 'text', text: 'hello', text_elements: [] }]);
   assert.strictEqual(t.effort, 'high'); assert.strictEqual(t.sandboxPolicy.type, 'workspaceWrite'); assert.strictEqual(t.approvalPolicy, 'never'); // nobody to ask
   // The provider's parser passes the bridge's events on and learns the session id.
@@ -168,21 +169,26 @@ test('gemini bridge: a turn over ACP, with a permission asked in the chat, think
   assert.strictEqual(ev.find(e => e.type === 'init').sessionId, 'c0ffee00-1111-4222-8333-444455556666');
   assert.ok(ev.some(e => e.type === 'delta' && e.kind === 'thinking'));
   const u = uses(ev);
-  assert.deepStrictEqual(u[0], { type: 'tool_use', id: 'run_shell_command-1', name: 'Bash', input: { command: 'ls -la', description: 'List files' } });
+  assert.deepStrictEqual(u[0], { type: 'tool_use', id: 'run_shell_command__run_shell_command_1765188000000_0', name: 'Bash', input: { command: 'ls -la', description: 'List files' } });
   // Asked, allowed for the session.
   assert.deepStrictEqual(r.logged.find(x => x.asked).asked, { tool_name: 'Bash', input: { command: 'ls -la', description: 'List files' }, scope: 'session' });
   assert.deepStrictEqual(r.logged.find(x => x.permission).permission, { outcome: { outcome: 'selected', optionId: 'proceed_always' } });
   const res = results(ev);
-  assert.deepStrictEqual([res[0].tool_use_id, res[0].content, res[0].is_error], ['run_shell_command-1', 'a.txt\nb.txt', false]);
+  assert.deepStrictEqual([res[0].tool_use_id, res[0].content, res[0].is_error], ['run_shell_command__run_shell_command_1765188000000_0', 'a.txt\nb.txt', false]);
   // The edit shows with its result, as an Edit with the old and new text.
-  assert.deepStrictEqual(u[1], { type: 'tool_use', id: 'replace-2', name: 'Edit', input: { file_path: '/tmp/a.txt', old_string: 'keep\nold\n', new_string: 'keep\nnew\n' } });
+  assert.deepStrictEqual(u[1], { type: 'tool_use', id: 'replace__replace_1765188000000_1', name: 'Edit', input: { file_path: '/tmp/a.txt', old_string: 'keep\nold\n', new_string: 'keep\nnew\n' } });
   // The text before the tool and after it are messages of their own.
   const texts = ev.filter(e => e.type === 'assistant').flatMap(e => e.message.content).filter(b => b.type === 'text').map(b => b.text);
   assert.deepStrictEqual(texts, ['Let me look.', 'Done: hello']);
   const result = ev.find(e => e.type === 'result');
   assert.strictEqual(result.result, 'Done: hello');
   assert.deepStrictEqual(result.usage, { input_tokens: 400, output_tokens: 200, cache_read_input_tokens: 600 });
-  assert.deepStrictEqual(result.modelUsage, { 'gemini-2.5-pro': { inputTokens: 1000, outputTokens: 200 } });
+  // Per model, with the cached part and the window the CLI reported (usage_update). No price is known for this model: no cost.
+  assert.deepStrictEqual(result.modelUsage, { 'gemini-2.5-pro': { inputTokens: 1000, outputTokens: 200, cacheReadInputTokens: 600, contextWindow: 1048576 } });
+  assert.strictEqual(result.cost, undefined);
+  // The account's models and the session's commands, for the provider and the composer.
+  assert.deepStrictEqual(ev.find(e => e.type === 'models').models.map(m => m.modelId), ['auto', 'gemini-3.1-pro-preview', 'gemini-2.5-pro', 'bad id']);
+  assert.deepStrictEqual(ev.find(e => e.type === 'commands').commands[1], { name: 'about', description: 'Show version and environment info', argumentHint: '' });
   const got = r.logged.filter(x => x.got).map(x => x.got);
   assert.ok(got.every(m => m.jsonrpc === '2.0'));
   assert.deepStrictEqual(got.filter(m => m.method).map(m => m.method), ['initialize', 'session/new', 'session/prompt']); // already in default mode: no set_mode
@@ -212,8 +218,69 @@ test('gemini bridge: a tool call rebuilt from its ACP kind, title and content', 
   assert.deepStrictEqual(t({ kind: 'read', title: 'src/a.js', locations: [{ path: '/p/src/a.js' }] }), { name: 'Read', input: { file_path: '/p/src/a.js' } });
   assert.deepStrictEqual(t({ kind: 'execute', title: 'npm test' }), { name: 'Bash', input: { command: 'npm test' } });
   assert.deepStrictEqual(t({ kind: 'edit', title: 'new.txt', content: [{ type: 'diff', path: '/p/new.txt', oldText: null, newText: 'hi', _meta: { kind: 'add' } }] }), { name: 'Write', input: { file_path: '/p/new.txt', content: 'hi' } });
+  // The tool's name is the start of its call id; a sub-agent comes as `think`.
+  assert.strictEqual(geminiBridge.toolNameOf('read_many_files__read_many_files_1765188000000_7'), 'read_many_files');
+  assert.strictEqual(geminiBridge.toolNameOf('resolve-prompt-/a/b-1234'), '');
+  assert.deepStrictEqual(t({ toolCallId: 'ask_user__ask_user_1_0', kind: 'other', title: 'Which one?' }), { name: 'ask_user', input: { description: 'Which one?' } });
+  assert.deepStrictEqual(t({ toolCallId: 'generalist__generalist_1_0', kind: 'think', title: 'Do it' }), { name: 'Task', input: { description: 'Do it', prompt: 'Do it', subagent_type: 'generalist' } });
   assert.deepStrictEqual(t({ kind: 'other', title: 'query (docs MCP Server)', _meta: { 'gemini-cli': { mcp: { server_name: 'docs', tool_name: 'query' } } } }), { name: 'mcp__docs__query', input: { description: 'query (docs MCP Server)' } });
   assert.deepStrictEqual(geminiBridge.acpServers({ s: { command: 'x', args: ['--a'], env: { K: 'v', N: null } } }), [{ name: 's', command: 'x', args: ['--a'], env: [{ name: 'K', value: 'v' }] }]);
+});
+
+test('gemini bridge: images go in as ACP image blocks, commands answer as the reply', async () => {
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-gemini-att-'));
+  const dir = path.join(data, 'attachments', '2026-12-08');
+  fs.mkdirSync(dir, { recursive: true });
+  const png = path.join(dir, 'abcd1234-shot.png'), txt = path.join(dir, 'abcd1234-notes.txt');
+  fs.writeFileSync(png, Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]));
+  fs.writeFileSync(txt, 'notes');
+  const text = `What is this?\n\n<attachments>\n[image-1]: ${png}\n[file-1]: ${txt}\n[image-2]: /etc/hosts.png\n</attachments>`;
+  const spec = { bridge: 'gemini', command: node('fake-gemini-acp.js'), cwd: os.tmpdir(), text, permissionMode: 'bypassPermissions', dataDir: data };
+  const r = await runTurn(spec, { push: [{ at: 300, line: JSON.stringify({ type: 'user', text: '/about' }) + '\n' }, { at: 500, line: JSON.stringify({ type: 'user', text: '/init' }) + '\n' }], endAt: 700 });
+  assert.strictEqual(r.code, 0, r.err);
+  const prompts = r.logged.filter(x => x.got && x.got.method === 'session/prompt').map(x => x.got.params.prompt);
+  // The text as it was, then only the image inside the attachments folder (promptCapabilities.image).
+  assert.deepStrictEqual(prompts[0], [{ type: 'text', text }, { type: 'image', mimeType: 'image/png', data: fs.readFileSync(png).toString('base64') }]);
+  assert.deepStrictEqual(prompts[1], [{ type: 'text', text: '/about' }]);
+  // A command's output is the reply, with no usage of its own; one that prints nothing does not repeat the last answer.
+  const res = r.events.filter(e => e.type === 'result');
+  assert.deepStrictEqual(res.map(e => e.result), [`Done: ${text}`, 'Gemini CLI 0.72.1', '']);
+  assert.deepStrictEqual(res[1].usage, res[0].usage);
+  assert.ok(r.events.some(e => e.type === 'assistant' && e.message.content.some(b => b.text === 'Gemini CLI 0.72.1')));
+  // An agent that takes no images gets the text alone.
+  const r2 = await runTurn(spec, { env: { FAKE_NO_IMAGES: '1' } });
+  assert.deepStrictEqual(r2.logged.find(x => x.got && x.got.method === 'session/prompt').got.params.prompt, [{ type: 'text', text }]);
+});
+
+test('gemini bridge: the todo list, empty results and a sub-agent\'s steps come from the CLI\'s session files', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-gemini-home-'));
+  const r = await runTurn({ bridge: 'gemini', command: node('fake-gemini-acp.js'), cwd: os.tmpdir(), text: 'plan it', permissionMode: 'bypassPermissions' }, { env: { GEMINI_CLI_HOME: home, FAKE_AGENT_MS: '700' } });
+  assert.strictEqual(r.code, 0, r.err);
+  const ev = r.events, u = uses(ev.filter(e => e.type === 'assistant')), res = results(ev);
+  const T = 'write_todos__write_todos_1765188000000_2', A = 'codebase_investigator__codebase_investigator_1765188000000_3', R = 'read_file__read_file_1765188000000_4';
+  // ACP said "Set 2 todo(s)"; the items are the recorded arguments, as a TodoWrite step.
+  assert.deepStrictEqual(u[0], { type: 'tool_use', id: T, name: 'TodoWrite', input: { todos: [
+    { content: 'Read the code', status: 'completed', activeForm: 'Read the code' }, { content: 'Write the fix', status: 'in_progress', activeForm: 'Write the fix' }] } });
+  assert.deepStrictEqual([res[0].tool_use_id, res[0].content], [T, 'Successfully updated the todo list.']);
+  // A read whose result the terminal UI would not print.
+  assert.deepStrictEqual(u[1], { type: 'tool_use', id: R, name: 'Read', input: { file_path: '/tmp/a.txt' } });
+  assert.deepStrictEqual([res[1].tool_use_id, res[1].content], [R, 'keep\nold\n']);
+  // The sub-agent: a Task step, its own steps inside it while it runs, its answer as the result.
+  assert.deepStrictEqual(u[2], { type: 'tool_use', id: A, name: 'Task', input: { description: 'Find where the bug is', prompt: 'Find where the bug is', subagent_type: 'codebase_investigator' } });
+  const subs = ev.filter(e => e.type === 'sub');
+  assert.ok(subs.length >= 2 && subs.every(e => e.parent === A));
+  assert.deepStrictEqual(subs[0].message.content, [{ type: 'text', text: 'Looking at b.js.' }, { type: 'tool_use', id: 'grep_search__1', name: 'Grep', input: { pattern: 'bug' } }]);
+  assert.deepStrictEqual(subs[1].message.content, [{ type: 'tool_result', tool_use_id: 'grep_search__1', content: 'b.js:3', is_error: false }]);
+  assert.ok(ev.indexOf(subs[0]) < ev.findIndex(e => e.type === 'user' && e.message.content[0].tool_use_id === A), 'steps show before the agent ends');
+  assert.deepStrictEqual([res[2].tool_use_id, res[2].content], [A, 'The bug is in b.js line 3.']);
+  // Usage: thinking counts as output, the cached part is split off, and a priced model gives the turn's cost.
+  const result = ev.find(e => e.type === 'result');
+  assert.deepStrictEqual(result.usage, { input_tokens: 1000, output_tokens: 150, cache_read_input_tokens: 1000 });
+  assert.deepStrictEqual(result.modelUsage, { 'gemini-3.1-flash-lite': { inputTokens: 2000, outputTokens: 150, cacheReadInputTokens: 1000, contextWindow: 1048576 } });
+  assert.ok(Math.abs(result.cost - (1000 * 0.25 + 150 * 1.5 + 1000 * 0.025) / 1e6) < 1e-12);
+  // Without the session file there is still a step for each call.
+  const r2 = await runTurn({ bridge: 'gemini', command: node('fake-gemini-acp.js'), cwd: os.tmpdir(), text: 'plan it', permissionMode: 'bypassPermissions' }, { env: { GEMINI_CLI_HOME: fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-gemini-empty-')), FAKE_NO_FILE: '1' } });
+  assert.deepStrictEqual(uses(r2.events.filter(e => e.type === 'assistant')).map(b => [b.name, b.input.description]), [['write_todos', 'Set 2 todo(s)'], ['Read', undefined], ['Task', 'Find where the bug is']]);
 });
 
 test('bridge: Stop interrupts the turn (turn/interrupt, session/cancel) and ends it as interrupted', async () => {
@@ -311,7 +378,7 @@ test('codex limits: plan windows and credits from the app-server, after each tur
   assert.strictEqual(rl.limits[1].resetsAt, Date.parse('2026-12-08T10:05:00Z') + 3000 * 1000);
 });
 
-test('limits store: each provider keeps its own figures; Claude Code\'s also in the old place', () => {
+test('limits store: each provider keeps its own figures; the old single slot is read once', () => {
   const { setRateLimit, getRateLimit, clearRateLimit } = require('../src/server/limitsStore');
   const store = { state: { rateLimit: null }, saved: 0, save() { this.saved++; } };
   const w = p => ({ windows: [{ label: 'Weekly', percent: p }], source: 'x' });
@@ -319,11 +386,14 @@ test('limits store: each provider keeps its own figures; Claude Code\'s also in 
   setRateLimit(store, 'codex', w(40));
   assert.strictEqual(getRateLimit(store, 'claude').windows[0].percent, 10);
   assert.strictEqual(getRateLimit(store, 'codex').windows[0].percent, 40);
-  assert.strictEqual(store.state.rateLimit.windows[0].percent, 10); // not Codex's
+  assert.strictEqual(store.state.rateLimit, null); // no provider has a slot of its own outside rateLimits
   assert.strictEqual(getRateLimit(store, 'gemini'), null);
   clearRateLimit(store, 'claude');
   assert.strictEqual(getRateLimit(store, 'claude'), null);
   assert.strictEqual(getRateLimit(store, 'codex').windows[0].percent, 40);
-  // A store from before: only state.rateLimit, Claude Code's.
-  assert.strictEqual(getRateLimit({ state: { rateLimit: w(7) } }, 'claude').windows[0].percent, 7);
+  // A store from before there were several providers: only state.rateLimit. Read once, then emptied.
+  const old = { state: { rateLimit: w(7) } };
+  assert.strictEqual(getRateLimit(old, 'claude').windows[0].percent, 7);
+  assert.strictEqual(old.state.rateLimit, null);
+  assert.strictEqual(getRateLimit(old, 'codex'), null);
 });

@@ -2,7 +2,8 @@
 // Settings > Providers: where models come from. One card per provider (agent CLIs you installed,
 // API services you have a key for, local servers, endpoints you added) with what each needs:
 // on/off, whether it is installed / reachable / signed in, sign-in, API key, base URL, models.
-// Claude Code's card also holds its own defaults and settings.json editor (app.js builds that part).
+// A provider with a settings file of its own (capability settingsFile) also gets that file's
+// editor and defaults in its card (app.js builds that part: provSettingsHtml).
 //
 // API keys go to the back end once and are never sent back: the card only knows that one is set.
 
@@ -121,7 +122,7 @@
     const fields = rest.length ? `<div class="sgrid pfields">${rest.map(f => fieldHtml(p, f)).join('')}</div>` : '';
     if (api) html += `<details class="pmore" data-pmore="1" ${PS.more.has(p.id) ? 'open' : ''}><summary>More settings</summary><div class="acctrow pacts">${more.join('')}</div>${fields}</details>`;
     else html += fields;
-    if (p.id === 'claude' && window.claudeSettingsHtml) html += `<div id="claudeSet">${claudeSettingsHtml()}</div>`;
+    if (p.enabled && p.capabilities.settingsFile && window.provSettingsHtml) html += `<div class="provset" data-setprov="${esc(p.id)}">${provSettingsHtml(p)}</div>`;
     return html;
   }
   function cardHtml(p) {
@@ -200,7 +201,7 @@
     const id = card.dataset.prov, p = byId(id); if (!p) return;
     if (e.target.closest('[data-provon]')) return; // the change event handles it
     if (e.target.closest('[data-provopen]')) {
-      if (PS.open.has(id)) PS.open.delete(id); else { PS.open.add(id); check(id); if (id === 'claude' && window.loadClaudeSettings) loadClaudeSettings().then(() => redraw(id)); }
+      if (PS.open.has(id)) PS.open.delete(id); else { PS.open.add(id); check(id); if (p.enabled && p.capabilities.settingsFile && window.loadProvSettings) loadProvSettings(id).then(() => redraw(id)); }
       redraw(id); return;
     }
     const a = e.target.closest('[data-provauth]'); if (a) { auth(id, a.dataset.provauth); return; }

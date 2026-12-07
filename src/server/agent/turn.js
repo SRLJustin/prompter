@@ -9,19 +9,52 @@
 // or the arguments, which commands the agent runs could read), and the folder that stdin file
 // lives in is closed to the agent's tools. PROMPTER_AGENT_KEY is only a fallback, removed from the
 // environment at once.
+//
+// Stdin: the turn is the first line (or all of stdin, when it ends without a line break). What
+// follows it is live input, the same lines a bridge turn takes (../providers/cli.js):
+// { type: 'user', text, priority? } is a message sent into the running turn, taken up before the
+// model's next step (after the tool calls in progress; priority 'now' also cuts short what the
+// model is writing), and { type: 'mode', mode } changes the permission mode. A message that comes
+// after the reply ended starts the next reply in the same process. The process ends when the reply
+// has ended and the input is closed, or nothing more came for a moment (see LINGER_MS). While a
+// background command of the turn still runs (Bash with run_in_background) and the input is open,
+// the process stays: the command's end is told to the model, which answers it with a new reply.
 
 const fs = require('fs');
 const os = require('os');
 const crypto = require('crypto');
 const path = require('path');
 const sessions = require('./sessions');
-const { createTools, MODES, MODE_NAME } = require('./tools');
+const { createTools, specOf, MODES, MODE_NAME, QUESTION_DEF, AGENT_DEF, IMAGE_TYPES } = require('./tools');
 const { streamChat, normalizeUsage, replyUsd } = require('./chat');
 const { connectAll } = require('./mcpClient');
 const { runBridge, readLines } = require('./bridge');
+const attachments = require('../attachments');
 const instructionSets = require('../instructions');
 
 const MAX_STEPS = 200;
+const SUB_STEPS = 100; // of one sub-agent
+// After a reply, with the input still open: how long to wait for a message that was sent just as
+// the reply ended. Prompter closes the input at the reply's end, but a process that reads a named
+// pipe does not always see that (macOS 27, see runs.js closeLive), and nothing is lost by ending:
+// a message that was not taken up goes back to the session's queue (runs.js finish, `unsent`).
+const LINGER_MS = 300;
+
+// Images in a request. A message's images (the user's attachments, an image a tool returned) are
+// kept in the transcript by path and sent as image_url parts (data URLs), read from the files when
+// the request is built. They are sent again with every request while they are among the newest
+// MAX_LIVE_IMAGES of the conversation; older ones are left out, IMAGE_BATCH at a time so that the
+// request's beginning (and with it the prompt cache) changes once per batch and not with every new
+// image, and the model is told it can Read the file again. A compaction drops them all: the
+// summary is text. An image whose file is gone is left out the same way.
+const MAX_LIVE_IMAGES = 8, IMAGE_BATCH = 4;
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+
+const SUB_PROMPT = 'You are a sub-agent: another agent handed you the task in the next message and will get your last message as the result, nothing else. Work by yourself until the task is done; you cannot ask questions. End with one message that reports what was asked for, with the paths, names and facts the other agent needs.';
+// The suggested next message (the `suggestion` event; Tab in the message box takes it): asked for
+// after a reply, as one more message of the same conversation so that it is read from the cache.
+const SUGGEST_PROMPT = '[Not from the user] Suggest the message the user is most likely to send next, written as the user would type it: 2 to 12 words, the natural next step after what was just done (for example "run the tests" or "yes, go ahead"). Answer with that message only, without quotes or explanation, and with nothing at all if no next step is obvious. Do not call tools.';
+const WARM_MAX_UNCACHED = 10000; // as the CLI: no suggestion when the last request was not mostly read from the cache
 
 // Compaction: the conversation so far is replaced by a summary the model writes of it, and the
 // session carries on from that summary (a { t: 'compact' } record, ./sessions.js). Asked for with
@@ -73,21 +106,67 @@ function mcpAllowed(mcp, full, mode) {
   return !/^app_/.test(mcp.toolName(full) || '');
 }
 
-// "Always allow" answers of a session ({ t: 'allow', rule } records): calls the user is not asked
-// about again there. A rule is the approve tool's (../mcp/permissionTools.js): { toolName } for a
-// whole tool, or with ruleContent for a command line, "git status:*" (that prefix) or the exact
-// line. A prefix only covers a plain command: with shell syntax in it, more could run than it names.
-const validRule = r => !!r && typeof r === 'object' && typeof r.toolName === 'string' && !!r.toolName && (r.ruleContent == null || typeof r.ruleContent === 'string');
+// "Always allow" answers: calls the user is not asked about again. A rule is the approve tool's
+// (../mcp/permissionTools.js): { toolName } for a whole tool, or with ruleContent for a command
+// line, "git status:*" (that prefix) or the exact line, or for WebFetch "domain:<host>". A prefix
+// only covers a plain command: with shell syntax in it, more could run than it names. A rule for
+// the whole shell is not one (the approve tool never offers it; a file edited by hand could).
+// Kept per folder in <dataDir>/agent-permissions.json when the turn has that file (spec.rulesFile):
+//   { "version": 1, "folders": { "<the session folder's real path>": [{ toolName, ruleContent? }] } }
+// which every API provider's sessions in that folder read; remove an entry there to be asked
+// again. Without the file (and in sessions from before it) a rule is a { t: 'allow', rule } record
+// of the session.
+const SHELL_TOOLS = new Set(['Bash']);
+const validRule = r => !!r && typeof r === 'object' && typeof r.toolName === 'string' && !!r.toolName && (r.ruleContent == null || typeof r.ruleContent === 'string') && !(SHELL_TOOLS.has(r.toolName) && !r.ruleContent);
 function allowedByRule(rules, name, args) {
   const cmd = args && typeof args.command === 'string' ? args.command.trim() : '';
   return rules.some(r => {
     if (r.toolName !== name) return false;
-    if (r.ruleContent == null) return true;
+    if (r.ruleContent == null) return !SHELL_TOOLS.has(name);
+    if (name === 'WebFetch') { try { return r.ruleContent === `domain:${new URL(String(args && args.url)).hostname}`; } catch { return false; } }
     if (!cmd) return false;
     if (!r.ruleContent.endsWith(':*')) return cmd === r.ruleContent;
     const head = r.ruleContent.slice(0, -2);
     return !/[;&|`$<>(){}\\\r\n]/.test(cmd) && (cmd === head || cmd.startsWith(head + ' '));
   });
+}
+const realOf = p => { try { return fs.realpathSync(p); } catch { return null; } };
+const isInside = (child, parent) => { const rel = path.relative(parent, child); return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel); };
+function folderRules(file, folder) {
+  try { const j = JSON.parse(fs.readFileSync(file, 'utf8')); const l = j && j.folders && Object.hasOwn(j.folders, folder) ? j.folders[folder] : null; return Array.isArray(l) ? l.filter(validRule).map(r => ({ toolName: r.toolName, ...(r.ruleContent != null ? { ruleContent: r.ruleContent } : {}) })) : []; }
+  catch { return []; }
+}
+/** Adds one rule for a folder. The file is read again first: other turns write it too. */
+function addFolderRule(file, folder, rule) {
+  let j = null; try { j = JSON.parse(fs.readFileSync(file, 'utf8')); } catch {}
+  if (!j || typeof j !== 'object' || Array.isArray(j)) j = {};
+  if (!j.folders || typeof j.folders !== 'object' || Array.isArray(j.folders)) j.folders = {};
+  j.version = 1;
+  const list = Array.isArray(j.folders[folder]) ? j.folders[folder] : (j.folders[folder] = []);
+  if (list.some(r => r && r.toolName === rule.toolName && (r.ruleContent == null ? null : r.ruleContent) === (rule.ruleContent == null ? null : rule.ruleContent))) return;
+  list.push({ toolName: rule.toolName, ...(rule.ruleContent != null ? { ruleContent: rule.ruleContent } : {}) });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(tmp, JSON.stringify(j, null, 2) + '\n', { mode: 0o600 });
+  fs.renameSync(tmp, file);
+}
+
+/**
+ * The files of Prompter's attachments folder a message names in its <attachments> block (the
+ * composer writes one "[label-N]: <path>" line each). Only these are opened to the agent's file
+ * tools: the folder is inside Prompter's data dir, which stays closed, other chats' attachments
+ * included. Real paths, so a link in the folder leads nowhere else.
+ */
+function attachedFiles(dataDir, text) {
+  const out = [], root = dataDir ? realOf(attachments.root(dataDir)) : null;
+  const block = root && /<attachments>\n([\s\S]*?)<\/attachments>/.exec(typeof text === 'string' ? text : '');
+  if (!block) return out;
+  for (const line of block[1].split('\n')) {
+    const m = /^\[[a-z]+-\d+\]: (.+)$/.exec(line.trim());
+    const real = m && path.isAbsolute(m[1].trim()) ? realOf(m[1].trim()) : null;
+    if (real && isInside(real, root)) out.push(real);
+  }
+  return out;
 }
 
 // Keep the request inside the model's context: the oldest tool outputs are replaced by a stub.
@@ -103,9 +182,56 @@ function fitContext(messages, budgetChars) {
   return messages;
 }
 
-async function runTurn(spec, { apiKey, emit, signal }) {
-  const started = Date.now();
-  const mode = MODES.includes(spec.permissionMode) ? spec.permissionMode : 'acceptEdits';
+// Live input: the lines after the turn on stdin, read as they come. take() gives the messages not
+// taken up yet; next(ms) waits for one (false: the input ended, or none came in that time).
+function createInbox(lines, signal) {
+  const queue = [], wakers = new Set();
+  let ended = !lines;
+  const api = {
+    onNow: null, onMode: null,
+    get pending() { return queue.length; }, get ended() { return ended; },
+    take: () => queue.splice(0),
+    /** A message that is not the user's (a background command ended): taken up like one sent in. */
+    inject(item) { queue.push(item); wake(); },
+    /** Resolves when a message came, the input ended, the turn was stopped or `ms` passed. */
+    changed(ms = 0) {
+      if (queue.length || ended || signal.aborted) return Promise.resolve();
+      return new Promise(resolve => {
+        let timer = null;
+        const done = () => { wakers.delete(done); clearTimeout(timer); signal.removeEventListener('abort', done); resolve(); };
+        wakers.add(done); signal.addEventListener('abort', done, { once: true });
+        if (ms > 0) timer = setTimeout(done, ms);
+      });
+    },
+    async next(ms = 0) { await api.changed(ms); return queue.length > 0 && !signal.aborted; },
+  };
+  const wake = () => { for (const w of [...wakers]) w(); };
+  if (lines) (async () => {
+    try {
+      for await (const line of lines) {
+        let m; try { m = JSON.parse(line); } catch { continue; }
+        if (m && m.type === 'user' && typeof m.text === 'string' && m.text.trim()) { queue.push({ text: m.text, pushed: true }); if (m.priority === 'now' && api.onNow) api.onNow(); wake(); }
+        else if (m && m.type === 'mode' && typeof m.mode === 'string' && api.onMode) api.onMode(m.mode);
+      }
+    } catch {}
+    ended = true; wake();
+  })();
+  return api;
+}
+
+const abortError = () => Object.assign(new Error('Interrupted'), { name: 'AbortError' });
+
+/**
+ * @param {Object} spec  The turn, as ../providers/compat builds it.
+ * @param {Object} o
+ * @param {string} o.apiKey
+ * @param {(ev:Object) => void} o.emit       Writes one UI event.
+ * @param {AbortSignal} o.signal             Stop.
+ * @param {AsyncIterable<string>} [o.lines]  Live input (see the top of this file); none: one reply.
+ * @returns {Promise<number>} The exit code.
+ */
+async function runTurn(spec, { apiKey, emit, signal, lines = null }) {
+  let mode = MODES.includes(spec.permissionMode) ? spec.permissionMode : 'acceptEdits';
   const dir = spec.sessionsDir;
   const sessionId = spec.sessionId || sessions.create(dir, { provider: spec.providerId, cwd: spec.cwd });
   const file = sessions.fileFor(dir, sessionId);
@@ -123,38 +249,72 @@ async function runTurn(spec, { apiKey, emit, signal }) {
     sys = { t: 'system', set, custom, append: spec.appendSystemPrompt || null };
     sessions.append(file, sys);
   }
-  const compactCmd = COMPACT_RE.exec(spec.text.trim());
-  const userRec = compactCmd ? null : sessions.msgRecord({ role: 'user', content: spec.text });
-  if (userRec) sessions.append(file, userRec);
   const tools = createTools({ cwd: spec.cwd, mode, addDirs: spec.addDirs || [], signal, deny: spec.denyDirs || [], shell: !spec.noShell });
+  // Attachments the session's messages name are open to the file tools; nothing else of the data dir is.
+  const attRoot = spec.dataDir ? realOf(attachments.root(spec.dataDir)) : null;
+  const openAttachments = text => { for (const f of attachedFiles(spec.dataDir, text)) tools.allowFile(f); };
+  for (const r of recs) if (r.t === 'msg' && r.m && r.m.role === 'user') openAttachments(sessions.textOf(r.m.content));
+  /** The record of a message from the user, with the images it attaches. */
+  function userRecord(text) {
+    openAttachments(text);
+    const images = (attRoot ? attachments.imagesIn(spec.dataDir, text) : []).map(i => ({ ...i, path: realOf(i.path) })).filter(i => i.path && isInside(i.path, attRoot));
+    return sessions.msgRecord({ role: 'user', content: text }, images.length ? { images } : {});
+  }
   const mcp = await connectAll(spec.mcpServers);
   // Prompter's approve tool, when this turn has one: a call the mode refuses is put to the user
   // in the chat instead. It is the turn's own channel, never a tool for the model.
   const approve = typeof spec.approveTool === 'string' && mcp.has(spec.approveTool) ? spec.approveTool : null;
-  const rules = recs.filter(r => r.t === 'allow' && validRule(r.rule)).map(r => r.rule);
+  const folder = realOf(spec.cwd) || path.resolve(spec.cwd);
+  const rulesFile = typeof spec.rulesFile === 'string' && path.isAbsolute(spec.rulesFile) ? spec.rulesFile : null;
+  const rules = [...recs.filter(r => r.t === 'allow' && validRule(r.rule)).map(r => r.rule), ...(rulesFile ? folderRules(rulesFile, folder) : [])];
   // { allow, message } from the user, or null when there was nobody to ask (no approve tool, or
   // the connection to Prompter is gone): the refusal then stands as it is.
   async function askUser(name, args) {
     if (!approve) return null;
     if (allowedByRule(rules, name, args)) return { allow: true };
-    const r = await mcp.run(approve, { tool_name: name, input: args, scope: 'session' });
+    const r = await mcp.run(approve, { tool_name: name, input: args, scope: rulesFile ? 'folder' : 'session' });
     let d = null; try { d = JSON.parse(r.text); } catch {}
     if (r.isError || !d || typeof d !== 'object') return null;
     if (d.behavior !== 'allow') return { allow: false, message: typeof d.message === 'string' && d.message ? d.message : 'The user denied this action.' };
+    // "Always allow": the rule the approve tool made for this very call, kept for the folder
+    // (where the destination is the caller's business: `scope`), else for the session.
     const rule = d.updatedPermissions && d.updatedPermissions[0] && d.updatedPermissions[0].rules && d.updatedPermissions[0].rules[0];
-    if (validRule(rule)) { rules.push(rule); sessions.append(file, { t: 'allow', rule }); }
+    if (validRule(rule)) {
+      rules.push(rule);
+      let kept = false;
+      if (rulesFile) { try { addFolderRule(rulesFile, folder, rule); kept = true; } catch {} }
+      if (!kept) sessions.append(file, { t: 'allow', rule });
+    }
     return { allow: true };
+  }
+  // The user is asked a question (the same card as Claude Code's AskUserQuestion, through the
+  // approve tool, which hands the answers back in the allowed input).
+  async function askQuestion(args) {
+    const qs = Array.isArray(args.questions) ? args.questions : null;
+    const ok = qs && qs.length >= 1 && qs.length <= 4 && qs.every(q => q && typeof q === 'object' && typeof q.question === 'string' && q.question.trim() && Array.isArray(q.options) && q.options.length >= 2 && q.options.length <= 8 && q.options.every(o => o && typeof o.label === 'string' && o.label.trim()));
+    if (!ok) return { text: 'questions must be one to four of { question, header, options: [{ label, description }], multiSelect }, each with at least two options.', isError: true };
+    const r = await mcp.run(approve, { tool_name: QUESTION_DEF.name, input: { questions: qs } });
+    let d = null; try { d = JSON.parse(r.text); } catch {}
+    if (r.isError || !d || typeof d !== 'object') return { text: 'The question could not be put to the user. Ask it in plain text instead.', isError: true };
+    if (d.behavior !== 'allow') return { text: typeof d.message === 'string' && d.message ? d.message : 'The user did not answer.', isError: true };
+    const answers = d.updatedInput && d.updatedInput.answers && typeof d.updatedInput.answers === 'object' ? Object.entries(d.updatedInput.answers).filter(([, a]) => typeof a === 'string') : [];
+    if (!answers.length) return { text: 'The answer did not arrive. Ask again in plain text.', isError: true };
+    return { text: `The user answered: ${answers.map(([q, a]) => `"${q}" = "${a}"`).join('; ')}. Carry on with these answers.`, isError: false };
   }
   // One tool call under the session's mode; what the mode refuses goes to the user first. A shell
   // command's output goes to the chat as it comes (a 'tooloutput' event with what is new: Prompter
-  // keeps the tail, ../taskOutput.js), before its result.
-  async function callTool(name, args, id) {
+  // keeps the tail, ../taskOutput.js), before its result. `sub`: the call is a sub-agent's, which
+  // has the same tools and limits but can start no agents and ask no questions.
+  async function callTool(name, args, id, sub = false) {
+    if (name === QUESTION_DEF.name && approve && !sub) return askQuestion(args);
+    if (name === AGENT_DEF.name && !sub) return runAgent(args, id);
     if (name !== approve && tools.has(name)) {
       const onOutput = id ? append => emit({ type: 'tooloutput', tool: id, append }) : null;
-      const res = await tools.run(name, args, { onOutput });
+      // A command left running in the background is the turn's to look after, not a sub-agent's.
+      const res = await tools.run(name, args, { onOutput, background: !sub });
       if (!res.askable) return res;
       const d = await askUser(name, args);
-      return !d ? res : d.allow ? tools.run(name, args, { approved: true, onOutput }) : { text: d.message, isError: true };
+      return !d ? res : d.allow ? tools.run(name, args, { approved: true, onOutput, background: !sub }) : { text: d.message, isError: true };
     }
     if (name !== approve && mcp.has(name)) {
       if (mcpAllowed(mcp, name, mode)) return mcp.run(name, args);
@@ -164,116 +324,372 @@ async function runTurn(spec, { apiKey, emit, signal }) {
     }
     return { text: `There is no tool called ${name}.`, isError: true };
   }
+  /** A tool result as its record and the message to send: with the images it returned, by path. */
+  async function toolRecord(tc, res) {
+    const images = res.image ? [res.image] : [];
+    // An MCP tool's images (a screenshot) come as data: kept as files beside the user's attachments.
+    for (const i of spec.dataDir && Array.isArray(res.imageData) ? res.imageData.slice(0, 4) : []) {
+      const ext = Object.keys(IMAGE_TYPES).find(e => IMAGE_TYPES[e] === i.type);
+      if (!ext || i.data.length > MAX_IMAGE_BYTES * 1.4) continue;
+      try { const saved = await attachments.save(spec.dataDir, { name: `tool-image${ext}`, type: i.type, bytes: Buffer.from(i.data, 'base64') }); const real = realOf(saved.path); if (real && tools.allowFile(real)) images.push({ path: real, type: i.type }); } catch {}
+    }
+    const rec = sessions.msgRecord({ role: 'tool', tool_call_id: tc.id, content: res.text }, { ...(res.isError ? { err: true } : {}), ...(images.length ? { images } : {}) });
+    return { rec, m: sessions.withImages(rec.m, images) };
+  }
+  const parsed = tc => { let args = null; try { args = JSON.parse(tc.arguments || '{}'); } catch {} return args !== null && typeof args === 'object' && !Array.isArray(args) ? args : null; };
+  const BAD_ARGS = { text: 'The arguments were not valid JSON. Call the tool again with a JSON object.', isError: true };
+
   const system = { role: 'system', content: systemPrompt(spec, mode, sys, !!approve) };
-  const total = { input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 };
   // What the endpoint turned out not to support, found by its 400 answers and left out afterwards.
-  const without = { usage: false, tools: false, effort: !spec.effort };
+  // Images also when the model list says so, or an earlier turn found out (a `cap` record).
+  const without = { usage: false, tools: false, effort: !spec.effort, cache: !spec.cache, order: false,
+    images: spec.vision === false || recs.some(r => r.t === 'cap' && r.model === spec.model && r.images === false) };
   const budget = Math.round((spec.contextWindow > 0 ? spec.contextWindow : 120000) * 3.2 * 0.85);
-  let last = '', notes = [];
+  // The tools offered: the agent's own, a question for the user when there is somebody to ask,
+  // sub-agents (not for a sub-agent), and the MCP servers'. The same list in the same order in
+  // every request of a session, as is the system prompt: a service's prompt cache reads a prefix.
+  const toolSpecs = sub => [...tools.specs(), ...(sub ? [] : [...(approve ? [specOf(QUESTION_DEF)] : []), ...(spec.noAgents ? [] : [specOf(AGENT_DEF)])]), ...mcp.specs().filter(s => s.function.name !== approve)];
+  // What this turn sends besides the messages, for the context display (sessions.contextUsage).
+  const ctx = { t: 'ctx', model: spec.model, contextWindow: spec.contextWindow > 0 ? spec.contextWindow : null, system: system.content.length, tools: JSON.stringify(toolSpecs(false)).length };
+  const lastCtx = [...recs].reverse().find(r => r.t === 'ctx');
+  if (!lastCtx || ['model', 'contextWindow', 'system', 'tools'].some(k => lastCtx[k] !== ctx[k])) sessions.append(file, ctx);
+
+  // One reply's figures (a turn has several when messages come in after a reply ended).
+  const newRound = () => ({ started: Date.now(), total: { input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 }, cost: null, models: {}, last: '', notes: [] });
+  let round = newRound();
+  /** Counts one model call into the reply's totals: { usage, cost, model } for its record. */
+  function account(r) {
+    const usage = normalizeUsage(r.usage), model = r.model || spec.model;
+    // What the reply cost, kept with it (prices change): the service's own figure when it sends
+    // one (OpenRouter), else the token counts at the model's prices as they were for this turn.
+    const cost = r.usage && typeof r.usage.cost === 'number' && r.usage.cost >= 0 ? r.usage.cost : replyUsd(usage, spec.pricing);
+    if (usage) {
+      for (const k of Object.keys(usage)) round.total[k] = (round.total[k] || 0) + (usage[k] || 0);
+      // By the model the user picked (the service may name a dated variant): its window is what the picker shows.
+      const mu = round.models[spec.model] || (round.models[spec.model] = { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0, ...(spec.contextWindow > 0 ? { contextWindow: spec.contextWindow } : {}) });
+      mu.inputTokens += usage.input_tokens || 0; mu.outputTokens += usage.output_tokens || 0; mu.cacheReadInputTokens += usage.cache_read_input_tokens || 0; mu.cacheCreationInputTokens += usage.cache_creation_input_tokens || 0; mu.costUSD += cost || 0;
+    }
+    if (cost != null) round.cost = (round.cost || 0) + cost;
+    return { model, ...(usage ? { usage } : {}), ...(cost != null ? { cost } : {}) };
+  }
+  const resultExtra = () => ({ durationMs: Date.now() - round.started, usage: { ...round.total }, sessionId, ...(round.cost != null ? { cost: round.cost } : {}), ...(Object.keys(round.models).length ? { modelUsage: round.models } : {}) });
+
+  const dataUrls = new Map(); // image path -> data URL, or null when the file can't be sent
+  function dataUrl(img) {
+    if (!dataUrls.has(img.path)) {
+      let url = null;
+      try { const st = fs.statSync(img.path); if (st.isFile() && st.size && st.size <= MAX_IMAGE_BYTES) url = `data:${img.type};base64,${fs.readFileSync(img.path).toString('base64')}`; } catch {}
+      dataUrls.set(img.path, url);
+    }
+    return dataUrls.get(img.path);
+  }
+  /**
+   * The messages as they go over the wire: images added (see MAX_LIVE_IMAGES). A user message's
+   * become image_url parts of it. A tool result is text in this API, so a tool's image follows
+   * the results of its step in a message of the user's role, which every server with vision takes.
+   */
+  function wire(msgs) {
+    const refs = msgs.flatMap(m => m[sessions.IMAGES] || []);
+    const drop = without.images ? refs.length : refs.length <= MAX_LIVE_IMAGES ? 0 : Math.ceil((refs.length - MAX_LIVE_IMAGES) / IMAGE_BATCH) * IMAGE_BATCH;
+    const old = new Set(refs.slice(0, drop));
+    const out = [];
+    let held = [], sent = 0;
+    const flush = () => { if (held.length) { out.push({ role: 'user', content: held }); held = []; } };
+    for (const m of msgs) {
+      if (m.role !== 'tool') flush();
+      const imgs = m[sessions.IMAGES];
+      if (!imgs) { out.push(m); continue; }
+      const parts = [], notes = [];
+      for (const i of imgs) {
+        const url = old.has(i) ? null : dataUrl(i);
+        if (url) { if (m.role === 'tool') parts.push({ type: 'text', text: `Image ${i.path}, from the tool result above:` }); parts.push({ type: 'image_url', image_url: { url } }); sent++; }
+        else notes.push(without.images ? `(${i.path}: this model cannot be shown images.)` : old.has(i) ? `(${i.path}: the image is no longer attached to save context. Read the file to see it again.)` : `(${i.path}: the image file is gone.)`);
+      }
+      const text = [typeof m.content === 'string' ? m.content : '', ...notes].filter(Boolean).join('\n');
+      if (m.role === 'tool') { held.push(...parts); out.push({ ...m, content: text }); }
+      else out.push({ ...m, content: parts.length ? [{ type: 'text', text }, ...parts] : text });
+    }
+    flush();
+    // A server that wants the model to speak between a tool result and the user (found by its 400).
+    if (without.order) for (let i = out.length - 1; i > 0; i--) if (out[i].role === 'user' && out[i - 1].role === 'tool') out.splice(i, 0, { role: 'assistant', content: '(continuing)' });
+    // Anthropic models (through OpenRouter) cache up to a marked content part: the instructions
+    // (with the tools before them) and the conversation's end, which the next request reads.
+    if (!without.cache && spec.cache === 'control') {
+      const mark = i => {
+        const m = out[i], c = m && m.content;
+        const partsOf = typeof c === 'string' ? (c ? [{ type: 'text', text: c }] : []) : Array.isArray(c) ? c.slice() : [];
+        if (!partsOf.length) return;
+        partsOf[partsOf.length - 1] = { ...partsOf[partsOf.length - 1], cache_control: { type: 'ephemeral' } };
+        out[i] = { ...m, content: partsOf };
+      };
+      mark(0);
+      for (let i = out.length - 1; i > 0; i--) if (out[i].role === 'user' || out[i].role === 'tool') { mark(i); break; }
+    }
+    return { messages: out, images: sent };
+  }
+  function noImages() {
+    without.images = true;
+    round.notes.push(`${spec.model} does not take images here, so they were left out.`);
+    sessions.append(file, { t: 'cap', model: spec.model, images: false });
+  }
   /** One model call for `msgs`, without the optional fields the endpoint turns out not to take. */
-  async function request(msgs, onDelta) {
+  async function request(msgs, onDelta, { sub = false, sig = signal } = {}) {
     for (;;) {
-      const specs = without.tools ? [] : [...tools.specs(), ...mcp.specs().filter(s => s.function.name !== approve)];
-      const body = { model: spec.model, messages: fitContext(msgs, budget) };
+      const specs = without.tools ? [] : toolSpecs(sub);
+      const w = wire(fitContext(msgs, budget));
+      const body = { model: spec.model, messages: w.messages };
       if (specs.length) body.tools = specs;
       if (!without.usage) body.stream_options = { include_usage: true };
       if (!without.effort) body.reasoning_effort = spec.effort;
-      try { return await streamChat({ baseUrl: spec.baseUrl, apiKey, body, signal, extraHeaders: spec.extraHeaders, onDelta }); }
+      // OpenAI caches by itself; the key keeps a session's requests on the same cache.
+      if (!without.cache && spec.cache === 'key') body.prompt_cache_key = sessionId;
+      try { return await streamChat({ baseUrl: spec.baseUrl, apiKey, body, signal: sig, extraHeaders: spec.extraHeaders, onDelta }); }
       catch (e) {
         // Not every server takes every optional field: drop the one it objects to and retry.
         const msg = String(e.message || '');
         if (e.status !== 400 && e.status !== 422 && !(e.status === 404 && /tool/i.test(msg))) throw e;
+        if (w.images && !without.images && /image|vision|multi-?modal|modalit|unknown variant|content.{0,60}(string|array|list)|(string|array|list).{0,60}content/i.test(msg)) { noImages(); continue; }
         if (!without.usage && /stream_options|include_usage/i.test(msg)) { without.usage = true; continue; }
-        if (!without.effort && /reasoning_effort|reasoning effort/i.test(msg)) { without.effort = true; notes.push(`${spec.model} does not take a reasoning effort; it was left out.`); continue; }
-        if (!without.tools && specs.length && /tools?\b|function call/i.test(msg) && /not support|unsupported|not allowed|unknown|unrecognized/i.test(msg)) { without.tools = true; notes.push(`${spec.model} does not support tools here, so it can only chat: it cannot read or change files.`); continue; }
+        if (!without.effort && /reasoning_effort|reasoning effort/i.test(msg)) { without.effort = true; round.notes.push(`${spec.model} does not take a reasoning effort; it was left out.`); continue; }
+        if (!without.cache && /cache_control|prompt_cache_key/i.test(msg)) { without.cache = true; continue; }
+        if (!without.order && /role/i.test(msg) && /user/i.test(msg) && /tool/i.test(msg) && w.messages.some((m, i) => i > 0 && m.role === 'user' && w.messages[i - 1].role === 'tool')) { without.order = true; continue; }
+        if (!without.tools && specs.length && /tools?\b|function call/i.test(msg) && /not support|unsupported|not allowed|unknown|unrecognized/i.test(msg)) { without.tools = true; round.notes.push(`${spec.model} does not support tools here, so it can only chat: it cannot read or change files.`); continue; }
+        // An error that names nothing: the optional parts go one at a time.
         if (!without.usage) { without.usage = true; continue; }
+        if (!without.cache) { without.cache = true; continue; }
+        if (w.images && !without.images) { noImages(); continue; }
         throw e;
       }
     }
   }
-  /** Replaces `prior` (the conversation as sent so far) by the model's summary of it; returns the record. */
-  async function compact(prior, { auto = false, extra = '' } = {}) {
+
+  const messages = [system, ...history];
+  // What the last reply had in context, the measure for compacting unasked (after a compaction
+  // there is no such reply yet).
+  const lastRec = [...recs].reverse().find(r => (r.t === 'msg' && r.m && r.m.role === 'assistant' && r.usage) || sessions.isCompact(r));
+  let lastUsage = lastRec && lastRec.t === 'msg' ? lastRec.usage : null;
+  let lastUsed = lastUsage ? sessions.usedTokens(lastUsage) : 0;
+
+  /** Replaces the conversation so far by the model's summary of it; returns the record. */
+  async function compact({ auto = false, extra = '' } = {}) {
     const ask = { role: 'user', content: COMPACT_PROMPT + (extra ? `\n\nAlso keep in mind: ${extra}` : '') };
     // Only the counter moves while the summary is written: it is shown once it is whole.
-    const r = await request([system, ...prior, ask], d => emit({ type: 'delta', kind: 'tick', chars: d.kind === 'tick' ? d.chars : (d.text || '').length }));
-    const usage = normalizeUsage(r.usage);
-    if (usage) for (const k of Object.keys(total)) total[k] += usage[k] || 0;
+    const r = await request([...messages, ask], d => emit({ type: 'delta', kind: 'tick', chars: d.kind === 'tick' ? d.chars : (d.text || '').length }));
+    const a = account(r);
     const summary = String(r.content || '').trim();
     if (!summary) throw new Error('The model wrote no summary, so the conversation was left as it is.');
-    const cost = r.usage && typeof r.usage.cost === 'number' && r.usage.cost >= 0 ? r.usage.cost : replyUsd(usage, spec.pricing);
-    const rec = { t: 'compact', uuid: crypto.randomUUID(), ts: Date.now(), summary, ...(auto ? { auto: true } : {}), model: r.model || spec.model, ...(usage ? { usage } : {}), ...(cost != null ? { cost } : {}) };
+    const rec = { t: 'compact', uuid: crypto.randomUUID(), ts: Date.now(), summary, ...(auto ? { auto: true } : {}), ...a };
     sessions.append(file, rec);
     for (const ev of sessions.compactMessages(rec)) emit(ev);
+    messages.splice(1, messages.length, sessions.summaryMessage(summary));
+    lastUsed = 0; lastUsage = null;
     return rec;
   }
-
-  try {
-    if (compactCmd) {
-      if (!history.length) throw new Error('There is nothing to compact yet.');
-      await compact(history, { extra: (compactCmd[1] || '').trim() });
-      emit({ type: 'result', isError: false, result: 'Conversation compacted', durationMs: Date.now() - started, usage: total, sessionId });
-      return 0;
-    }
-    // The conversation has nearly filled the context: compact it first. What the last reply read
-    // and wrote is the measure (after a compaction there is no such reply yet).
-    let prior = history;
-    const lastRec = [...recs].reverse().find(r => (r.t === 'msg' && r.m && r.m.role === 'assistant' && r.usage) || sessions.isCompact(r));
-    const used = lastRec && lastRec.t === 'msg' ? (lastRec.usage.input_tokens || 0) + (lastRec.usage.cache_read_input_tokens || 0) + (lastRec.usage.output_tokens || 0) : 0;
-    if (spec.contextWindow > 0 && used >= spec.contextWindow * COMPACT_AT && history.length) {
-      try { prior = [sessions.summaryMessage((await compact(history, { auto: true })).summary)]; }
-      catch (e) { if (e.name === 'AbortError' || signal.aborted) throw e; } // not compacted: old tool output is dropped instead (fitContext)
-    }
-    const messages = [system, ...prior, userRec.m];
-    for (let step = 0; step < (spec.maxSteps || MAX_STEPS); step++) {
-      if (signal.aborted) throw Object.assign(new Error('Interrupted'), { name: 'AbortError' });
-      emit({ type: 'delta', kind: 'start' });
-      const r = await request(messages, d => emit(d.kind === 'tick' ? { type: 'delta', kind: 'tick', chars: d.chars } : { type: 'delta', kind: d.kind, text: d.text }));
-      const usage = normalizeUsage(r.usage);
-      if (usage && usage.output_tokens > 0) emit({ type: 'delta', kind: 'usage', output: usage.output_tokens }); // exact, for the live counter
-      if (usage) for (const k of Object.keys(total)) total[k] += usage[k] || 0;
-      const m = { role: 'assistant', content: r.content || null };
-      if (r.toolCalls.length) m.tool_calls = r.toolCalls.map(t => ({ id: t.id, type: 'function', function: { name: t.name, arguments: t.arguments } }));
-      // What the reply cost, kept with it (prices change): the service's own figure when it sends
-      // one (OpenRouter), else the token counts at the model's prices as they were for this turn.
-      const cost = r.usage && typeof r.usage.cost === 'number' && r.usage.cost >= 0 ? r.usage.cost : replyUsd(usage, spec.pricing);
-      const rec = sessions.msgRecord(r.reasoning ? { ...m, reasoning: r.reasoning } : m, { model: r.model || spec.model, ...(usage ? { usage } : {}), ...(cost != null ? { cost } : {}) });
-      sessions.append(file, rec);
-      // Some services want the thinking text back while a tool loop is still going (never later).
-      messages.push(spec.echoReasoning && r.reasoning && r.toolCalls.length ? { ...m, reasoning_content: r.reasoning } : m);
-      emit({ ...sessions.displayMessage(rec), ts: undefined });
-      if (r.content) last = r.content;
-      if (!r.toolCalls.length) break;
-
-      // Tool calls run one after another, in the order given, except agents of other providers
-      // (agent_run): several asked for in one reply work at the same time, which is the point of
-      // asking for several. Their answers are still recorded in the order of the calls.
-      const parsed = tc => { let args = null; try { args = JSON.parse(tc.arguments || '{}'); } catch {} return args !== null && typeof args === 'object' ? args : null; };
-      const side = r.toolCalls.filter(tc => /^mcp__[\w-]+__agent_run$/.test(tc.name) && parsed(tc));
-      const ahead = new Map();
-      if (side.length > 1 && !signal.aborted) for (const tc of side) ahead.set(tc.id, callTool(tc.name, parsed(tc)).catch(e => ({ text: String((e && e.message) || e), isError: true })));
-      for (const tc of r.toolCalls) {
-        let res;
-        if (ahead.has(tc.id)) res = await ahead.get(tc.id);
-        else if (signal.aborted) res = { text: 'Interrupted before this ran.', isError: true };
-        else {
-          const args = parsed(tc);
-          if (!args) res = { text: 'The arguments were not valid JSON. Call the tool again with a JSON object.', isError: true };
-          else res = await callTool(tc.name, args, tc.id);
-        }
-        const trec = sessions.msgRecord({ role: 'tool', tool_call_id: tc.id, content: res.text }, res.isError ? { err: true } : {});
-        sessions.append(file, trec);
-        messages.push(trec.m);
-        emit({ ...sessions.displayMessage(trec), ts: undefined });
+  // The conversation has nearly filled the context: compact it, at the start of a reply and
+  // between the steps of a long one. Not compacted (the request failed): old tool output is
+  // dropped instead (fitContext), and it is not tried again before the next reply measures anew.
+  async function compactIfFull() {
+    if (!(spec.contextWindow > 0) || lastUsed < spec.contextWindow * COMPACT_AT || messages.length < 2) return;
+    try { await compact({ auto: true }); }
+    catch (e) { if (e.name === 'AbortError' || signal.aborted) throw e; lastUsed = 0; }
+  }
+  /**
+   * Takes messages up into the conversation: the turn's own, ones sent into it while it ran
+   * (`pushed`), and notices that a background command ended (`notice`); the chat is told about
+   * the last two. "/compact" from the user compacts at that point. Returns whether there is now
+   * something for the model to answer.
+   */
+  async function takeUp(items) {
+    let answer = false;
+    for (const { text, pushed = false, notice = false } of items) {
+      const cmd = notice ? null : COMPACT_RE.exec(text.trim());
+      if (cmd) {
+        if (pushed) emit({ type: 'user', message: { role: 'user', content: text }, pushed: true });
+        if (messages.length < 2) { if (pushed) continue; throw new Error('There is nothing to compact yet.'); }
+        await compact({ extra: (cmd[1] || '').trim() });
+        continue;
       }
-      if (step === (spec.maxSteps || MAX_STEPS) - 1) notes.push('Stopped after the maximum number of steps for one turn. Send another message to continue.');
+      await compactIfFull();
+      const rec = userRecord(text);
+      sessions.append(file, rec);
+      if (pushed || notice) emit({ ...sessions.displayMessage(rec), ts: undefined, ...(pushed ? { pushed: true } : {}) });
+      if (rec.images && without.images && !round.notes.some(n => /does not take images/.test(n))) round.notes.push(`${spec.model} does not take images here, so they were left out.`);
+      messages.push(sessions.withImages(rec.m, rec.images));
+      answer = true;
     }
-    emit({ type: 'result', isError: false, result: [last, ...notes].filter(Boolean).join('\n\n'), notes, durationMs: Date.now() - started, usage: total, sessionId });
-    return 0;
-  } catch (e) {
-    const aborted = e.name === 'AbortError' || signal.aborted;
-    emit({ type: 'result', isError: true, subtype: aborted ? 'interrupted' : 'error', result: aborted ? 'Interrupted' : explain(e, spec), durationMs: Date.now() - started, usage: total, sessionId });
-    return aborted ? 130 : 1;
-  } finally { mcp.close(); }
+    return answer;
+  }
+
+  // A sub-agent (the Agent tool): a conversation of its own, with this turn's tools, mode and
+  // "always allow" rules, so it can do nothing the turn itself could not, and what it does that
+  // the mode refuses is put to the user the same way. Its messages go to the chat as `sub` events
+  // and to the transcript as `sub` records (shown inside the Agent step, counted in the costs,
+  // never sent back); the parent gets its last message. Never throws.
+  async function runAgent(args, parent) {
+    const prompt = typeof args.prompt === 'string' ? args.prompt.trim() : '';
+    if (!prompt) return { text: 'prompt is required: the whole task for the agent.', isError: true };
+    const msgs = [{ role: 'system', content: `${system.content}\n\n${SUB_PROMPT}` }, { role: 'user', content: prompt }];
+    const put = (rec, m) => { const r = { ...rec, t: 'sub', parent }; sessions.append(file, r); msgs.push(m); emit(sessions.subMessage(r)); };
+    let text = '';
+    try {
+      for (let step = 0; step < SUB_STEPS; step++) {
+        if (signal.aborted) throw abortError();
+        const r = await request(msgs, () => {}, { sub: true });
+        const m = { role: 'assistant', content: r.content || null };
+        if (r.toolCalls.length) m.tool_calls = r.toolCalls.map(t => ({ id: t.id, type: 'function', function: { name: t.name, arguments: t.arguments } }));
+        put(sessions.msgRecord(r.reasoning ? { ...m, reasoning: r.reasoning } : m, account(r)), spec.echoReasoning && r.reasoning && r.toolCalls.length ? { ...m, reasoning_content: r.reasoning } : m);
+        if (r.content) text = r.content;
+        if (!r.toolCalls.length) return { text: text || '(the agent ended without an answer)', isError: !text };
+        for (const tc of r.toolCalls) {
+          const a = parsed(tc);
+          const res = signal.aborted ? { text: 'Interrupted before this ran.', isError: true } : !a ? BAD_ARGS : await callTool(tc.name, a, tc.id, true);
+          const t = await toolRecord(tc, res);
+          put(t.rec, t.m);
+        }
+      }
+      return { text: `${text}\n\n(The agent was stopped after ${SUB_STEPS} steps.)`.trim(), isError: false };
+    } catch (e) {
+      const stopped = e.name === 'AbortError' || signal.aborted;
+      return { text: stopped ? 'Interrupted.' : `The agent failed: ${explain(e, spec)}${text ? `\n\nIts last message:\n${text}` : ''}`, isError: true };
+    }
+  }
+
+  // The suggested next message, after a reply that was read from a warm cache, while the input
+  // is open (Prompter waits a moment for it, runs.js settleLive). Given up when a message comes in
+  // or the input ends first. A model call like any other: its cost is recorded (an `aux` record).
+  async function suggest() {
+    const u = lastUsage;
+    if (!spec.suggest || inbox.ended || inbox.pending || signal.aborted || !u || !(u.cache_read_input_tokens > 0) || (u.input_tokens || 0) + (u.output_tokens || 0) + (u.cache_creation_input_tokens || 0) > WARM_MAX_UNCACHED) return;
+    const ctl = new AbortController();
+    let done = false;
+    inbox.changed().then(() => { if (!done) ctl.abort(); });
+    try {
+      const r = await request([...messages, { role: 'user', content: SUGGEST_PROMPT }], () => {}, { sig: ctl.signal });
+      sessions.append(file, { t: 'aux', kind: 'suggest', uuid: crypto.randomUUID(), ts: Date.now(), ...account(r) });
+      const text = String(r.content || '').replace(/<think>[\s\S]*?<\/think>/g, '').trim().replace(/^["'`]+|["'`]+$/g, '').trim();
+      if (text && !r.toolCalls.length && text.length <= 120 && !text.includes('\n') && !ctl.signal.aborted) emit({ type: 'suggestion', text });
+    } catch {} finally { done = true; }
+  }
+
+  /** One reply: takes `texts` up, runs the model and its tools until it has nothing more to do, emits the result. Returns the exit code. */
+  async function reply(items) {
+    round = newRound();
+    const max = spec.maxSteps || MAX_STEPS;
+    try {
+      if (!(await takeUp(items))) {
+        emit({ type: 'result', isError: false, result: 'Conversation compacted', ...resultExtra() });
+        return 0;
+      }
+      for (let step = 0; step < max; step++) {
+        if (signal.aborted) throw abortError();
+        if (step > 0) {
+          // Messages sent into the running turn: the next user messages, after the tool results.
+          if (inbox.pending) await takeUp(inbox.take());
+          await compactIfFull();
+        }
+        emit({ type: 'delta', kind: 'start' });
+        // "Send now" cuts short what the model is writing (never a tool call that runs).
+        const stepCtl = new AbortController(), stop = () => stepCtl.abort();
+        signal.addEventListener('abort', stop, { once: true });
+        let partial = '', cut = false, r = null;
+        inbox.onNow = () => { cut = true; stepCtl.abort(); };
+        try { r = await request(messages, d => { if (d.kind === 'text') partial += d.text; emit(d.kind === 'tick' ? { type: 'delta', kind: 'tick', chars: d.chars } : { type: 'delta', kind: d.kind, text: d.text }); }, { sig: stepCtl.signal }); }
+        catch (e) { if (!cut || signal.aborted) throw e; }
+        finally { inbox.onNow = null; signal.removeEventListener('abort', stop); }
+        if (!r) {
+          // Cut short: what it had written so far stays, as its message, and the user's comes next.
+          if (partial.trim()) {
+            const rec = sessions.msgRecord({ role: 'assistant', content: partial }, { model: spec.model, cut: true });
+            sessions.append(file, rec); messages.push(rec.m); round.last = partial;
+            emit({ ...sessions.displayMessage(rec), ts: undefined });
+          }
+          continue;
+        }
+        const a = account(r);
+        if (a.usage && a.usage.output_tokens > 0) emit({ type: 'delta', kind: 'usage', output: a.usage.output_tokens }); // exact, for the live counter
+        if (a.usage) { lastUsage = a.usage; lastUsed = sessions.usedTokens(a.usage); }
+        const m = { role: 'assistant', content: r.content || null };
+        if (r.toolCalls.length) m.tool_calls = r.toolCalls.map(t => ({ id: t.id, type: 'function', function: { name: t.name, arguments: t.arguments } }));
+        const rec = sessions.msgRecord(r.reasoning ? { ...m, reasoning: r.reasoning } : m, a);
+        sessions.append(file, rec);
+        // Some services want the thinking text back while a tool loop is still going (never later).
+        messages.push(spec.echoReasoning && r.reasoning && r.toolCalls.length ? { ...m, reasoning_content: r.reasoning } : m);
+        emit({ ...sessions.displayMessage(rec), ts: undefined });
+        if (r.content) round.last = r.content;
+        if (!r.toolCalls.length) { if (inbox.pending) continue; break; }
+
+        // Tool calls run one after another, in the order given, except agents (sub-agents, and
+        // agents of other providers: agent_run): several asked for in one reply work at the same
+        // time, which is the point of asking for several. Their answers are still recorded in the
+        // order of the calls.
+        const side = r.toolCalls.filter(tc => (/^mcp__[\w-]+__agent_run$/.test(tc.name) || tc.name === AGENT_DEF.name) && parsed(tc));
+        const ahead = new Map();
+        if (side.length > 1 && !signal.aborted) for (const tc of side) ahead.set(tc.id, callTool(tc.name, parsed(tc), tc.id).catch(e => ({ text: String((e && e.message) || e), isError: true })));
+        for (const tc of r.toolCalls) {
+          let res;
+          if (ahead.has(tc.id)) res = await ahead.get(tc.id);
+          else if (signal.aborted) res = { text: 'Interrupted before this ran.', isError: true };
+          else {
+            const args = parsed(tc);
+            res = !args ? BAD_ARGS : await callTool(tc.name, args, tc.id);
+          }
+          const t = await toolRecord(tc, res);
+          sessions.append(file, t.rec);
+          messages.push(t.m);
+          emit({ ...sessions.displayMessage(t.rec), ts: undefined, ...(res.background ? { detail: { backgroundTaskId: res.background.id } } : {}) });
+          if (res.background) taskStarted(res.background, tc.id);
+        }
+        if (step === max - 1) round.notes.push('Stopped after the maximum number of steps for one turn. Send another message to continue.');
+      }
+      emit({ type: 'result', isError: false, result: [round.last, ...round.notes].filter(Boolean).join('\n\n'), notes: round.notes, ...resultExtra() });
+      return 0;
+    } catch (e) {
+      const aborted = e.name === 'AbortError' || signal.aborted;
+      emit({ type: 'result', isError: true, subtype: aborted ? 'interrupted' : 'error', result: aborted ? 'Interrupted' : explain(e, spec), ...resultExtra() });
+      return aborted ? 130 : 1;
+    }
+  }
+
+  const inbox = createInbox(lines, signal);
+  // Background commands, as the chat's tasks: `task` events for the start and the end (with the
+  // step they belong to) and `bgtasks` with how many run, which keeps Prompter from closing the
+  // input while one does. The end is told to the model in the words Claude Code uses, which the
+  // chat shows as one quiet line.
+  const taskTool = new Map(), early = [];
+  const taskEnded = t => {
+    if (!taskTool.has(t.id)) { early.push(t); return; } // ended before its start was told: in order, then
+    const status = t.done.killed ? 'killed' : t.done.code === 0 ? 'completed' : 'failed', tool = taskTool.get(t.id);
+    emit({ type: 'task', id: t.id, status, tool, kind: 'local_bash' });
+    emit({ type: 'bgtasks', count: tools.running() });
+    if (t.done.killed) return; // stopped by the model itself, or with the turn
+    const how = t.done.code != null ? `exit code ${t.done.code}` : `signal ${t.done.sig}`;
+    inbox.inject({ notice: true, text: `<task-notification>\n<task-id>${t.id}</task-id>\n<tool-use-id>${tool}</tool-use-id>\n<status>${status}</status>\n<summary>Background command "${t.command.split('\n')[0].slice(0, 200)}" ended with ${how}.</summary>\n</task-notification>\nThe end of its output:\n${t.tail.slice(-4000).trim() || '(none)'}` });
+  };
+  function taskStarted(bg, tool) {
+    taskTool.set(bg.id, tool);
+    emit({ type: 'task', id: bg.id, status: 'started', tool, kind: 'local_bash', description: bg.command.split('\n')[0].slice(0, 200) });
+    emit({ type: 'bgtasks', count: tools.running() });
+    for (const t of early.splice(0)) taskEnded(t);
+  }
+  tools.onTaskEnd = taskEnded;
+  // The permission mode changed while the turn runs: later calls are judged by the new one, and
+  // the instructions say so from the next request on.
+  inbox.onMode = m => { if (!MODES.includes(m) || m === mode) return; mode = tools.setMode(m); system.content = systemPrompt(spec, mode, sys, !!approve); };
+  try {
+    let items = [{ text: spec.text }], code;
+    for (;;) {
+      code = await reply(items);
+      if (code !== 0 || signal.aborted) break;
+      if (!inbox.pending) await suggest();
+      // A message that came in as the reply ended, or comes while the input stays open, starts the
+      // next reply, as does the end of a background command, which is waited for as long as the
+      // input is open (without live input the turn ends here, and its commands with it).
+      if (!(await inbox.next(tools.running() ? 0 : LINGER_MS))) break;
+      items = inbox.take();
+      emit({ type: 'init', sessionId, model: spec.model, cwd: spec.cwd, permissionMode: mode }); // a new reply of the same process, as the CLIs announce it
+    }
+    return code;
+  } finally { tools.killAll(); mcp.close(); }
 }
 
 // API errors, with what to do about the common ones.
@@ -288,7 +704,8 @@ function explain(e, spec) {
 }
 
 /**
- * Process entry: the turn as JSON on stdin, UI events as JSON lines on stdout.
+ * Process entry: the turn as JSON on stdin (its first line, or all of it), UI events as JSON lines
+ * on stdout. The lines after the turn are live input.
  * @param {{ input?: NodeJS.ReadableStream, exit?: (code:number) => void }} [o]  Overridden by the desktop shell.
  * @returns {{ abort: () => void }}
  */
@@ -299,8 +716,19 @@ function main({ input: stdin = process.stdin, exit = code => process.exit(code) 
   const emit = ev => { try { fs.writeSync(1, JSON.stringify(ev) + '\n'); } catch {} };
   const ctl = new AbortController();
   for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => ctl.abort());
-  // The turn is the first line (or all of stdin). A bridge turn (an agent CLI driven over
-  // JSON-RPC: ./bridge.js) keeps reading stdin after it, for live input.
+  const fail = e => { emit({ type: 'result', isError: true, result: String((e && e.message) || e) }); return 1; };
+  /** The agent's own turn: `spec` with the key in it (taken out at once); `lines` is its live input, if any. */
+  const turn = async (spec, lines) => {
+    if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw new Error('bad turn');
+    const key = typeof spec.apiKey === 'string' && spec.apiKey ? spec.apiKey : apiKey;
+    delete spec.apiKey;
+    for (const k of ['text', 'cwd', 'baseUrl', 'model', 'providerId', 'sessionsDir']) if (typeof spec[k] !== 'string' || !spec[k]) throw new Error(`bad turn: ${k} missing`);
+    return runTurn(spec, { apiKey: key, emit, signal: ctl.signal, lines });
+  };
+  // The turn is the first line. A bridge turn (an agent CLI driven over JSON-RPC: ./bridge.js) says
+  // so with `bridge`; anything else is the built-in agent's. Both keep reading stdin after it, for
+  // live input. A turn without a line break (all of stdin, as it was before live input) runs at
+  // the end of the input.
   let input = '', started = false;
   stdin.setEncoding('utf8');
   const onData = d => {
@@ -308,26 +736,18 @@ function main({ input: stdin = process.stdin, exit = code => process.exit(code) 
     const nl = input.indexOf('\n');
     if (nl < 0 || started) return;
     let head = null; try { head = JSON.parse(input.slice(0, nl)); } catch {}
-    if (!head || typeof head.bridge !== 'string') return; // not a bridge turn: wait for the end
+    if (!head || typeof head !== 'object') return; // not one line of JSON: wait for the end
     started = true; stdin.removeListener('data', onData); stdin.removeListener('end', onEnd);
     const rest = input.slice(nl + 1);
+    input = ''; // the key is in it
     stdin.pause();
     const lines = (async function* () { if (rest) stdin.unshift(rest); yield* readLines(stdin); })();
-    runBridge(head, { emit, lines, signal: ctl.signal })
-      .catch(e => { emit({ type: 'result', isError: true, result: String((e && e.message) || e) }); return 1; })
-      .then(code => exit(code));
+    (typeof head.bridge === 'string' ? runBridge(head, { emit, lines, signal: ctl.signal }) : turn(head, lines)).catch(fail).then(code => exit(code));
   };
-  const onEnd = async () => {
+  const onEnd = () => {
     if (started) return;
-    let code = 1;
-    try {
-      const spec = JSON.parse(input);
-      const key = typeof spec.apiKey === 'string' && spec.apiKey ? spec.apiKey : apiKey;
-      delete spec.apiKey;
-      for (const k of ['text', 'cwd', 'baseUrl', 'model', 'providerId', 'sessionsDir']) if (typeof spec[k] !== 'string' || !spec[k]) throw new Error(`bad turn: ${k} missing`);
-      code = await runTurn(spec, { apiKey: key, emit, signal: ctl.signal });
-    } catch (e) { emit({ type: 'result', isError: true, result: String((e && e.message) || e) }); }
-    exit(code);
+    started = true;
+    (async () => turn(JSON.parse(input), null))().catch(fail).then(code => exit(code));
   };
   stdin.on('data', onData);
   stdin.on('end', onEnd);
@@ -336,4 +756,4 @@ function main({ input: stdin = process.stdin, exit = code => process.exit(code) 
 
 if (require.main === module) main();
 
-module.exports = { main, runTurn, systemPrompt, fitContext, allowedByRule, COMPACT_RE, COMPACT_PROMPT, COMPACT_AT };
+module.exports = { main, runTurn, systemPrompt, fitContext, allowedByRule, attachedFiles, folderRules, addFolderRule, createInbox, COMPACT_RE, COMPACT_PROMPT, COMPACT_AT, MAX_LIVE_IMAGES, IMAGE_BATCH };

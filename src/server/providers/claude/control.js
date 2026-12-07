@@ -8,8 +8,9 @@ const os = require('os');
 const crypto = require('crypto');
 const { spawnClaude } = require('./bin');
 const { cleanEnv, strippedVars } = require('./env');
-const { readSettingsModel } = require('./settings');
+const { readSettingsModel, readSpinnerVerbs } = require('./settings');
 const { stopProcess } = require('../../proc');
+const { commandList } = require('./info');
 
 function claudeControl({ cwd, sessionId, requests, timeoutMs = 30000, extraArgs = [] }) {
   return new Promise((resolve) => {
@@ -65,7 +66,10 @@ async function getCatalog(force) {
       outputStyles: init.available_output_styles || [],
       outputStyle: init.output_style || null,
       agents: (init.agents || []).map(a => ({ name: a.name, description: a.description, model: a.model })),
-      commands: (init.commands || []).map(c => ({ name: c.name, description: c.description, argumentHint: c.argumentHint })),
+      commands: commandList((init.commands || []).map(c => ({ name: c.name, description: c.description, argumentHint: c.argumentHint }))),
+      spinnerVerbs: readSpinnerVerbs(),
+      // A cold reply against a cached one, for a model without price data: a cache write that lasts an hour costs 20 times a read, a 5-minute one 12.5 times.
+      cacheWriteRatio: { long: 20, short: 12.5 },
       subscriptionType: init.account && init.account.subscriptionType,
       // Only a one-way hash, used to notice an account switch; the email itself is not kept.
       accountKey: init.account ? crypto.createHash('sha256').update(`${init.account.email}|${init.account.organization}`).digest('hex').slice(0, 16) : null,

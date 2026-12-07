@@ -93,4 +93,29 @@ function attachDirsFor(dataDir, text) {
   return typeof text === 'string' && text.includes(r) && fs.existsSync(r) ? [r] : [];
 }
 
-module.exports = { root, save, preview, mediaPreview, attachDirsFor, safeName };
+// Images a model can be shown directly (the types every vision API takes), by extension.
+const VISION_TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
+const MAX_VISION = 20 * 1024 * 1024;
+/**
+ * The image attachments a message refers to: the `[image-N]: <path>` lines of its <attachments>
+ * block (written by the composer) that are image files inside the attachments folder. For the
+ * providers that hand images to the model as images (Codex localImage input, ACP image blocks,
+ * image_url parts of chat completions) instead of leaving the agent to open the file.
+ * @returns {{ label:string, path:string, type:string }[]}
+ */
+function imagesIn(dataDir, text) {
+  const out = [], r = root(dataDir);
+  const block = /<attachments>\n([\s\S]*?)<\/attachments>/.exec(typeof text === 'string' ? text : '');
+  if (!block) return out;
+  for (const line of block[1].split('\n')) {
+    const m = /^\[([a-z]+-\d+)\]: (.+)$/.exec(line.trim());
+    if (!m) continue;
+    const f = path.resolve(m[2].trim()), type = VISION_TYPES[path.extname(f).toLowerCase()];
+    if (!type || !within(f, r)) continue;
+    try { const st = fs.statSync(f); if (!st.isFile() || !st.size || st.size > MAX_VISION) continue; } catch { continue; }
+    out.push({ label: m[1], path: f, type });
+  }
+  return out;
+}
+
+module.exports = { root, save, preview, mediaPreview, attachDirsFor, safeName, imagesIn };

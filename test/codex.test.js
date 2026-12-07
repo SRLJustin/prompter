@@ -40,8 +40,12 @@ test('provider declares its identity, modes and capabilities', () => {
   assert.strictEqual(provider.cliName, 'codex');
   assert.strictEqual(provider.assistantName, 'Codex');
   assert.strictEqual(provider.capabilities.mcp, true);
-  assert.strictEqual(provider.capabilities.rename, false);
-  assert.strictEqual(provider.renameSession, undefined);
+  // Every one of these has its member: rename and fork are the CLI's own (thread/name/set, thread/fork).
+  for (const [cap, member] of [['rename', 'renameSession'], ['fork', 'forkSession'], ['costs', 'sessionCost'], ['folderTrust', 'trustFolder'], ['compact', 'buildTurn']]) {
+    assert.strictEqual(provider.capabilities[cap], true, cap);
+    assert.strictEqual(typeof provider[member], 'function', member);
+  }
+  assert.strictEqual(typeof provider.autoTitle, 'function');
   assert.deepStrictEqual(provider.permissionModes.map(m => m.id), ['plan', 'default', 'acceptEdits', 'bypassPermissions']);
   assert.strictEqual(provider.permissionModes[3].danger, true);
   assert.strictEqual(provider.defaultPermissionMode, 'acceptEdits');
@@ -179,8 +183,10 @@ test('rollout files are listed, found and mapped to a transcript', () => {
 
   const { meta: m2, messages, cost } = provider.transcript(file);
   assert.strictEqual(m2.id, ID);
-  assert.strictEqual(cost, null);
-  assert.deepStrictEqual(messages.map(m => m.type), ['user', 'assistant', 'user', 'assistant', 'user', 'assistant', 'user', 'assistant', 'user', 'assistant', 'divider']);
+  assert.deepStrictEqual({ total: cost.total, subagentFiles: cost.subagentFiles, unpriced: cost.unpriced }, { total: 0, subagentFiles: 0, unpriced: [] }); // no call was counted in this one
+  assert.deepStrictEqual(messages.map(m => m.type), ['user', 'assistant', 'user', 'assistant', 'user', 'assistant', 'user', 'assistant', 'user', 'assistant', 'divider', 'compact']);
+  // The summary the conversation continues from, folded under the divider.
+  assert.deepStrictEqual(messages[11], { type: 'compact', text: 'summary' });
 
   assert.strictEqual(messages[0].message.role, 'user');
   assert.ok(messages[0].message.content.startsWith('Fix the   failing test'));
@@ -361,4 +367,507 @@ test('session meta: the context and the time of the last model call, for the cac
   // A model of another provider set up in the CLI: its cache lifetime is not known.
   assert.strictEqual(sessions.cacheTtlMs('llama3.3'), null);
   fs.rmSync(file);
+});
+
+// ---------------------------------------------------------------------------------------------
+// What follows runs against the stand-in app-server (test/fixtures/fake-codex-app-server.js), which
+// speaks the protocol as the CLI's source describes it (openai/codex main, read 2026-12-08). Nobody
+// here has the CLI or an account: these check Prompter's side of the protocol, not the CLI's.
+const { spawn } = require('child_process');
+const FIX = path.join(__dirname, 'fixtures');
+const TURN = path.join(__dirname, '..', 'src', 'server', 'agent', 'turn.js');
+const FAKE = { file: process.execPath, args: [path.join(FIX, 'fake-codex-app-server.js')] };
+const childEnv = extra => { const e = { ...process.env, ...extra }; delete e.NODE_TEST_CONTEXT; return e; };
+/** One bridge turn against the stand-in: its events and what the stand-in was sent. */
+function runTurn(spec, { env = {}, push = [], endAt = 0 } = {}) {
+  const log = path.join(fs.mkdtempSync(path.join(tmp, 'bridge-')), 'log.jsonl');
+  const child = spawn(process.execPath, [TURN], { env: childEnv({ FAKE_LOG: log, ...env }), stdio: ['pipe', 'pipe', 'pipe'] });
+  child.stdin.write(JSON.stringify({ bridge: 'codex', label: 'Codex CLI', command: FAKE, cwd: os.tmpdir(), ...spec }) + '\n');
+  for (const p of push) setTimeout(() => child.stdin.write(p.line), p.at);
+  setTimeout(() => child.stdin.end(), endAt);
+  let out = '', err = '';
+  child.stdout.on('data', d => { out += d; });
+  child.stderr.on('data', d => { err += d; });
+  return new Promise(resolve => child.on('close', code => {
+    const logged = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : [];
+    resolve({ code, err, events: out.split('\n').filter(Boolean).map(l => JSON.parse(l)), logged, got: logged.filter(x => x.got).map(x => x.got) });
+  }));
+}
+/** A provider whose `codex` is the stand-in (a shell script, so not on Windows). */
+function fakeCli(state = {}) {
+  const dir = fs.mkdtempSync(path.join(tmp, 'cli-'));
+  const bin = path.join(dir, 'codex'), log = path.join(dir, 'log.jsonl');
+  fs.writeFileSync(bin, `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "codex-cli 0.174.0"; exit 0; fi\nFAKE_LOG="${log}" exec "${process.execPath}" "${FAKE.args[0]}" "$@"\n`, { mode: 0o755 });
+  const store = { state, saved: 0, save() { this.saved++; } };
+  const env = process.env.NODE_TEST_CONTEXT; delete process.env.NODE_TEST_CONTEXT; // the stand-in exits under it; cleanEnv copies process.env
+  test.after(() => { if (env) process.env.NODE_TEST_CONTEXT = env; });
+  const p = codex.create({ dataDir: dir, store, config: () => ({ bin }), agentCommand: () => ({ command: process.execPath, args: [TURN] }) });
+  return { p, store, dir, got: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)).filter(x => x.got).map(x => x.got) : []) };
+}
+const UNIX = { skip: process.platform === 'win32' };
+const rec = (type, payload, ts = '2026-12-02T10:00:00.000Z') => ({ timestamp: ts, type, payload });
+function rollout(id, recs, day = '02') {
+  const dir = path.join(process.env.CODEX_HOME, 'sessions', '2026', '12', day);
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `rollout-2026-12-${day}T10-00-00-${id}.jsonl`);
+  fs.writeFileSync(file, recs.map(r => JSON.stringify(r)).join('\n') + '\n');
+  return file;
+}
+const userMsg = text => rec('response_item', { type: 'message', role: 'user', content: [{ type: 'input_text', text }] });
+const tokens = (input, cached, output, ts) => rec('event_msg', { type: 'token_count', info: { total_token_usage: { input_tokens: input, cached_input_tokens: cached, output_tokens: output }, last_token_usage: { input_tokens: input, cached_input_tokens: cached, output_tokens: output }, model_context_window: 272000 } }, ts);
+
+test('sub-agents, live: a spawned thread\'s steps show inside its Agent step, with a task row', async () => {
+  const r = await runTurn({ text: 'go', model: 'gpt-6.2-sol' }, { env: { FAKE_MODE: 'subagent' } });
+  assert.strictEqual(r.code, 0, r.err);
+  const ev = r.events;
+  // The spawn is an Agent step of the reply.
+  const agent = ev.filter(e => e.type === 'assistant').flatMap(e => e.message.content).find(b => b.type === 'tool_use' && b.id === 'col1');
+  assert.deepStrictEqual(agent, { type: 'tool_use', id: 'col1', name: 'Agent', input: { description: 'Check the tests', prompt: 'Check the tests\nAll of them', subagent_type: 'spawnAgent', model: 'gpt-6-luna' } });
+  // What the sub-agent did goes into it: also the step that came before the spawn named its thread.
+  const subs = ev.filter(e => e.type === 'sub');
+  assert.ok(subs.length === 3 && subs.every(s => s.parent === 'col1'), JSON.stringify(subs));
+  assert.deepStrictEqual(subs[0].message.content, [{ type: 'tool_use', id: 'k-c1', name: 'Bash', input: { command: 'npm test' } }]);
+  assert.deepStrictEqual(subs[1].message.content, [{ type: 'tool_result', tool_use_id: 'k-c1', content: 'ok\n', is_error: false }]);
+  assert.deepStrictEqual(subs[2].message.content, [{ type: 'text', text: 'All tests pass.' }]);
+  assert.strictEqual(subs[0].message.model, 'gpt-6-luna');
+  assert.notStrictEqual(subs[0].message.id, subs[2].message.id); // the window tells a sub-agent's messages apart by id
+  assert.ok(ev.some(e => e.type === 'tooloutput' && e.tool === 'k-c1' && e.append === 'ok\n'));
+  // Nothing of it leaks into the reply itself, and its turn's end does not end the session's.
+  const mainText = ev.filter(e => e.type === 'assistant').flatMap(e => e.message.content).filter(b => b.type === 'text').map(b => b.text);
+  assert.deepStrictEqual(mainText, ['Done: go']);
+  assert.strictEqual(ev.filter(e => e.type === 'result').length, 1);
+  assert.ok(ev.findIndex(e => e.type === 'sub') < ev.findIndex(e => e.type === 'result'));
+  // The row above the message box: started, what it does, ended; and how many still run.
+  const tasks = ev.filter(e => e.type === 'task');
+  assert.deepStrictEqual(tasks.map(t => t.status), ['started', 'progress', 'completed']);
+  assert.deepStrictEqual([tasks[0].id, tasks[0].tool, tasks[0].kind, tasks[0].agent, tasks[0].description], ['th-kid1', 'col1', 'local_agent', 'scout', 'Check the tests']);
+  assert.strictEqual(tasks[1].description, 'npm test');
+  assert.deepStrictEqual(ev.filter(e => e.type === 'bgtasks').map(e => e.count), [1, 0]);
+  // The "wait" step reports what the sub-agent answered.
+  const waited = ev.filter(e => e.type === 'user').flatMap(e => e.message.content).find(b => b.tool_use_id === 'col2');
+  assert.strictEqual(waited.content, 'All tests pass.');
+  // The sub-agent's tokens are in the turn's cost (800 in + 100 out on gpt-6-luna, with the session's own).
+  const res = ev.find(e => e.type === 'result');
+  const own = (200 * 2 + 1000 * 0.1 + 300 * 10) / 1e6, kid = (800 * 0.1 + 100 * 0.5) / 1e6;
+  assert.ok(Math.abs(res.cost - (own + kid)) < 1e-12, String(res.cost));
+});
+
+test('sub-agents, live: one announced by its activity gets a step of its own, and is waited for after the reply', async () => {
+  const r = await runTurn({ text: 'go' }, { env: { FAKE_MODE: 'activity' } }); // stdin ends at once: nothing more will be sent
+  assert.strictEqual(r.code, 0, r.err);
+  const ev = r.events, at = t => ev.findIndex(t);
+  const step = ev.filter(e => e.type === 'assistant').flatMap(e => e.message.content).find(b => b.id === 'act1');
+  assert.deepStrictEqual(step, { type: 'tool_use', id: 'act1', name: 'Agent', input: { description: 'checker', prompt: '', subagent_type: 'checker', model: 'gpt-6-luna' } });
+  // The reply ended while it still ran: the bridge stayed (ending it would end the CLI and the sub-agent).
+  const sub = ev.find(e => e.type === 'sub');
+  assert.deepStrictEqual([sub.parent, sub.message.content[0].text], ['act1', 'Checked.']);
+  assert.ok(at(e => e.type === 'result') < at(e => e.type === 'sub'));
+  assert.deepStrictEqual(ev.filter(e => e.type === 'bgtasks').map(e => e.count), [1, 0]);
+  assert.deepStrictEqual(ev.filter(e => e.type === 'task').map(t => [t.status, t.agent]), [['started', 'checker'], ['completed', 'checker']]);
+  assert.ok(ev.some(e => e.type === 'user' && e.message.content[0].tool_use_id === 'act1' && e.message.content[0].content === 'Finished'));
+  assert.strictEqual(ev.filter(e => e.type === 'result').length, 1);
+});
+
+test('sub-agents, saved: their rollouts are attached to the step that started them, and counted in the cost', () => {
+  const P = '0199b000-0000-7000-8000-00000000000a', K1 = '0199b000-0000-7000-8000-00000000000b', K2 = '0199b000-0000-7000-8000-00000000000c';
+  const kidRecs = (id, text, extra = {}) => [
+    rec('session_meta', { id, parent_thread_id: P, cwd: '/w', agent_nickname: 'scout', source: { subagent: { thread_spawn: { parent_thread_id: P, depth: 1 } } }, ...extra }),
+    rec('turn_context', { cwd: '/w', model: 'gpt-6-luna', turn_id: 'kt' }),
+    userMsg('Check ' + text),
+    rec('response_item', { type: 'function_call', name: 'exec_command', arguments: '{"cmd":"npm test"}', call_id: 'k_' + text }),
+    rec('response_item', { type: 'function_call_output', call_id: 'k_' + text, output: 'ok' }),
+    tokens(1000, 0, 100),
+    rec('response_item', { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: text + ' pass.' }] }),
+  ];
+  rollout(K1, kidRecs(K1, 'tests'));
+  rollout(K2, kidRecs(K2, 'lint'));
+  const file = rollout(P, [
+    rec('session_meta', { id: P, cwd: '/w' }),
+    rec('event_msg', { type: 'task_started', turn_id: 'pt1' }),
+    rec('turn_context', { cwd: '/w', model: 'gpt-6.2-sol', turn_id: 'pt1' }),
+    userMsg('Check everything'),
+    rec('response_item', { type: 'function_call', name: 'spawn_agent', arguments: JSON.stringify({ message: 'Check lint\nwith care', agent_type: 'worker' }), call_id: 'sp_lint' }),
+    // A legacy rollout keeps no link: the result that names the thread tells which step started it.
+    rec('response_item', { type: 'function_call_output', call_id: 'sp_lint', output: JSON.stringify({ agent_id: K2 }) }),
+    rec('response_item', { type: 'function_call', name: 'spawn_agent', arguments: JSON.stringify({ message: 'Check tests' }), call_id: 'sp_tests' }),
+    rec('response_item', { type: 'function_call_output', call_id: 'sp_tests', output: 'started' }),
+    // A paginated thread keeps the turn's item, which names the thread itself.
+    rec('event_msg', { type: 'item_completed', thread_id: P, turn_id: 'pt1', item: { type: 'CollabAgentToolCall', id: 'sp_tests', tool: 'spawn_agent', status: 'completed', sender_thread_id: P, receiver_thread_ids: [K1] } }),
+    tokens(2000, 1000, 500),
+    rec('response_item', { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Both pass.' }] }),
+    rec('event_msg', { type: 'task_complete', turn_id: 'pt1' }),
+  ]);
+  assert.deepStrictEqual(provider.listSessions(50).map(m => m.id).filter(id => [P, K1, K2].includes(id)), [P]); // sub-agents are not sessions of their own
+  const { messages, cost } = provider.transcript(file);
+  const uses = messages.filter(m => m.type === 'assistant').flatMap(m => m.message.content).filter(b => b.type === 'tool_use');
+  assert.deepStrictEqual(uses[0], { type: 'tool_use', id: 'sp_lint', name: 'Agent', input: { description: 'Check lint', prompt: 'Check lint\nwith care', subagent_type: 'worker' } });
+  const subs = messages.filter(m => m.type === 'sub');
+  const of = call => subs.filter(s => s.parent === call).map(s => s.message.content[0]);
+  assert.deepStrictEqual(of('sp_lint').map(b => b.type), ['tool_use', 'tool_result', 'text']);
+  assert.strictEqual(of('sp_lint')[2].text, 'lint pass.');
+  assert.strictEqual(of('sp_tests')[2].text, 'tests pass.');
+  assert.strictEqual(subs.length, 6);
+  assert.ok(!subs.some(s => JSON.stringify(s.message).includes('Check tests'))); // its prompt is the step's brief
+  assert.strictEqual(new Set(subs.filter(s => s.message.id).map(s => s.message.id)).size, 4); // ids differ between sub-agents
+  // They come right after the message with their step.
+  assert.ok(messages.findIndex(m => m.type === 'sub') > messages.findIndex(m => m.type === 'assistant'));
+  // Cost: the session's own calls, and the sub-agents' apart.
+  const main = (1000 * 2 + 1000 * 0.1 + 500 * 10) / 1e6, sub = 2 * (1000 * 0.1 + 100 * 0.5) / 1e6;
+  assert.ok(Math.abs(cost.main - main) < 1e-12 && Math.abs(cost.subagents - sub) < 1e-12 && Math.abs(cost.total - main - sub) < 1e-12, JSON.stringify(cost));
+  assert.strictEqual(cost.subagentFiles, 2);
+  assert.deepStrictEqual(Object.keys(cost.byModel).sort(), ['gpt-6-luna', 'gpt-6.2-sol']);
+});
+
+test('costs: each call priced at the API\'s rates, per reply, per day, and unpriced models named', () => {
+  const S = '0199c000-0000-7000-8000-000000000001';
+  const file = rollout(S, [
+    rec('session_meta', { id: S, cwd: '/w' }),
+    rec('turn_context', { cwd: '/w', model: 'gpt-6.2-sol', turn_id: 't1' }),
+    userMsg('One'),
+    rec('response_item', { type: 'function_call', name: 'exec_command', arguments: '{"cmd":"ls"}', call_id: 'c1' }),
+    tokens(10000, 0, 1000, '2026-12-02T10:00:05.000Z'),
+    rec('response_item', { type: 'function_call_output', call_id: 'c1', output: 'a' }),
+    rec('response_item', { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Done.' }] }),
+    tokens(21000, 10000, 1500, '2026-12-02T10:00:09.000Z'),
+    tokens(21000, 10000, 1500, '2026-12-02T10:00:10.000Z'), // the CLI repeats a total: not a call
+    rec('turn_context', { cwd: '/w', model: 'some-local-model', turn_id: 't2' }),
+    userMsg('Two'),
+    rec('response_item', { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Again.' }] }),
+    tokens(30000, 10000, 2000, '2026-12-03T09:00:00.000Z'),
+  ]);
+  const c = provider.sessionCost(file);
+  const first = (10000 * 2 + 1000 * 10) / 1e6, second = (1000 * 2 + 10000 * 0.1 + 500 * 10) / 1e6;
+  assert.ok(Math.abs(c.total - first - second) < 1e-12, String(c.total));
+  assert.deepStrictEqual(c.unpriced, ['some-local-model']);
+  assert.deepStrictEqual({ ...c.byModel['gpt-6.2-sol'], usd: 0 }, { usd: 0, replies: 2, inp: 11000, out: 1500, cr: 10000, cw: 0, priced: true });
+  assert.strictEqual(c.byModel['some-local-model'].priced, false);
+  assert.strictEqual(Object.keys(c.byDay).length, 2);
+  // Per reply, by the id the transcript gives each assistant message.
+  const t = provider.transcript(file);
+  const ids = t.messages.filter(m => m.type === 'assistant').map(m => m.message.id);
+  assert.strictEqual(new Set(ids).size, 3);
+  assert.ok(Math.abs(t.cost.perReply[ids[0]] - first) < 1e-12 && Math.abs(t.cost.perReply[ids[1]] - second) < 1e-12);
+  assert.strictEqual(t.cost.perReply[ids[2]], undefined); // no price, no figure
+  assert.deepStrictEqual(Object.keys(c), ['total', 'main', 'subagents', 'subagentFiles', 'byModel', 'byDay', 'unpriced', 'perReply']); // the Claude provider's shape
+  // The lifetime stats read the same figures.
+  assert.strictEqual(require('../src/server/providers/codex/sessions').sessionUsage(file).byModel['gpt-6.2-sol'].replies, 2);
+  const prices = require('../src/server/providers/codex/prices');
+  assert.strictEqual(prices.costOf('gpt-5.5-2026-04-23', { input: 1e6, cached: 0, output: 0 }), 5); // a dated snapshot is its model
+  assert.strictEqual(prices.costOf('gpt-6.2-sol', { input: 1e6, cached: 0, output: 0 }, true), 4); // Fast tier
+  assert.strictEqual(prices.costOf('who-knows', { input: 1, cached: 0, output: 1 }), null);
+});
+
+test('images: a message\'s image files go to Codex as localImage items, in a turn and when steering', async () => {
+  const dataDir = fs.mkdtempSync(path.join(tmp, 'img-'));
+  const att = path.join(dataDir, 'attachments'); fs.mkdirSync(att);
+  const png = path.join(att, 'shot.png'), txt = path.join(att, 'notes.txt'), outside = path.join(tmp, 'outside.png');
+  for (const f of [png, txt, outside]) fs.writeFileSync(f, 'x');
+  const block = files => `\n\n<attachments>\nFiles attached to this message (open them with the Read tool when you need to see them):\n${files.map((f, i) => `[image-${i + 1}]: ${f}`).join('\n')}\n</attachments>`;
+  const text = 'What is this?' + block([png, txt, outside]);
+  const steer = JSON.stringify({ type: 'user', text: 'And this' + block([png]) }) + '\n';
+  const r = await runTurn({ text, dataDir }, { push: [{ at: 150, line: steer }], endAt: 2500, env: { FAKE_LONG: '700' } });
+  assert.strictEqual(r.code, 0, r.err);
+  const start = r.got.find(m => m.method === 'turn/start').params.input;
+  // The text as written (its paths are how the chat shows the files), then the image inside the attachments folder only.
+  assert.deepStrictEqual(start, [{ type: 'text', text, text_elements: [] }, { type: 'localImage', path: png }]);
+  const steered = r.got.find(m => m.method === 'turn/steer').params.input;
+  assert.deepStrictEqual(steered.map(i => i.type), ['text', 'localImage']);
+  assert.strictEqual(steered[1].path, png);
+  // Without a data dir (an older turn spec) nothing is added.
+  const plain = await runTurn({ text });
+  assert.deepStrictEqual(plain.got.find(m => m.method === 'turn/start').params.input.map(i => i.type), ['text']);
+});
+
+test('images, saved: a rollout\'s image tags become the message\'s files, inline images its image blocks', () => {
+  const S = '0199c000-0000-7000-8000-000000000002';
+  const file = rollout(S, [
+    rec('session_meta', { id: S, cwd: '/w' }),
+    rec('turn_context', { cwd: '/w', model: 'gpt-6.2-sol' }),
+    // As the CLI writes a local image: an open tag with its path, the image, a close tag (models.rs local_image_content_items).
+    rec('response_item', { type: 'message', role: 'user', content: [
+      { type: 'input_text', text: 'Look at this' },
+      { type: 'input_text', text: '<image name=[Image #1] path="/pics/a b.png">' }, { type: 'input_image', image_url: 'data:image/png;base64,AAAA', detail: 'high' }, { type: 'input_text', text: '</image>' },
+    ] }),
+    // One given by URL has no file: the picture itself is kept.
+    rec('response_item', { type: 'message', role: 'user', content: [{ type: 'input_text', text: '<image>' }, { type: 'input_image', image_url: 'data:image/jpeg;base64,QUJD' }, { type: 'input_text', text: '</image>' }, { type: 'input_text', text: 'and this' }] }),
+    // One Prompter sent names its files already.
+    rec('response_item', { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Mine\n\n<attachments>\nFiles attached to this message:\n[image-1]: /d/x.png\n</attachments>' }, { type: 'input_text', text: '<image name=[Image #1] path="/d/x.png">' }, { type: 'input_image', image_url: 'data:image/png;base64,BBBB' }, { type: 'input_text', text: '</image>' }] }),
+  ]);
+  const m = provider.transcript(file).messages;
+  assert.strictEqual(m[0].message.content, 'Look at this\n\n<attachments>\nAttached files:\n[image-1]: /pics/a b.png\n</attachments>');
+  assert.deepStrictEqual(m[1].message.content, [{ type: 'text', text: 'and this' }, { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'QUJD' } }]);
+  assert.strictEqual(m[2].message.content, 'Mine\n\n<attachments>\nFiles attached to this message:\n[image-1]: /d/x.png\n</attachments>');
+  assert.strictEqual(provider.sessionMeta(file).title, 'Look at this'); // the tags are not part of the title
+});
+
+test('question cards: what the agent asks reaches the user, and the answers go back by question id', async () => {
+  const mcp = answers => ({ fake: { command: process.execPath, args: [path.join(FIX, 'fake-question-mcp.js')], env: { FAKE_ANSWERS: answers } } });
+  const r = await runTurn({ text: 'x', permissionMode: 'bypassPermissions', mcpServers: mcp(JSON.stringify({ 'Which files?': 'Changed', 'Which files? (2)': ' because ', 'Not asked': 'x' })), approveTool: 'mcp__fake__approve' }, { env: { FAKE_MODE: 'question' } });
+  assert.strictEqual(r.code, 0, r.err);
+  const asked = r.logged.find(x => x.asked).asked;
+  // The card the approve tool shows for AskUserQuestion; a secret is not asked for, two questions with one text are told apart.
+  assert.strictEqual(asked.tool_name, 'AskUserQuestion');
+  assert.deepStrictEqual(asked.input.questions, [
+    { question: 'Which files?', header: 'Scope', options: [{ label: 'All', description: 'Every file' }, { label: 'Changed', description: 'Only what changed' }], multiSelect: false },
+    { question: 'Which files? (2)', header: 'Why', options: [], multiSelect: false },
+  ]);
+  // ToolRequestUserInputResponse: { answers: { <id>: { answers: [text] } } }. Asked even in Full access.
+  assert.deepStrictEqual(r.logged.find(x => x.answered).answered, { answers: { scope: { answers: ['Changed'] }, why: { answers: ['because'] } } });
+  // Skipped, or nobody to ask: no answers, and the turn goes on.
+  const skipped = await runTurn({ text: 'x', mcpServers: mcp('skip'), approveTool: 'mcp__fake__approve' }, { env: { FAKE_MODE: 'question' } });
+  assert.deepStrictEqual(skipped.logged.find(x => x.answered).answered, { answers: {} });
+  const nobody = await runTurn({ text: 'x' }, { env: { FAKE_MODE: 'question' } });
+  assert.deepStrictEqual(nobody.logged.find(x => x.answered).answered, { answers: {} });
+  assert.strictEqual(nobody.events.find(e => e.type === 'result').result, 'Done: x');
+});
+
+test('slash commands: compact, review and the folder\'s skills; a skill and /review go to Codex its own way', async () => {
+  const r = await runTurn({ text: '/release-notes since v1' });
+  assert.strictEqual(r.code, 0, r.err);
+  // What the turn says it runs, for GET /api/commands (the bridge parser passes it on).
+  const cmds = r.events.find(e => e.type === 'commands').commands;
+  assert.deepStrictEqual(cmds.map(c => c.name), ['compact', 'review', 'release-notes']); // a skill that is turned off is left out
+  assert.deepStrictEqual(cmds[2], { name: 'release-notes', description: 'Write release notes', argumentHint: '' });
+  assert.deepStrictEqual(r.got.find(m => m.method === 'skills/list').params, { cwds: [os.tmpdir()] });
+  // The skill: named in the text the CLI's way, with its skill item (UserInput::Skill { name, path }).
+  assert.deepStrictEqual(r.got.find(m => m.method === 'turn/start').params.input, [{ type: 'text', text: '$release-notes since v1', text_elements: [] }, { type: 'skill', name: 'release-notes', path: '/skills/release-notes/SKILL.md' }]);
+  // A slash that is no skill stays an ordinary message.
+  const plain = await runTurn({ text: '/unknown thing' });
+  assert.deepStrictEqual(plain.got.find(m => m.method === 'turn/start').params.input, [{ type: 'text', text: '/unknown thing', text_elements: [] }]);
+  // /review is review/start, never a message to the model; the review is the reply.
+  const rev = await runTurn({ text: '/review' });
+  assert.deepStrictEqual(rev.got.find(m => m.method === 'review/start').params, { threadId: 'th-0199', target: { type: 'uncommittedChanges' } });
+  assert.ok(!rev.got.some(m => m.method === 'turn/start'));
+  assert.strictEqual(rev.events.find(e => e.type === 'result').result, 'No issues found.');
+  assert.ok(rev.events.some(e => e.type === 'assistant' && e.message.content[0].text === 'No issues found.'));
+  const custom = await runTurn({ text: '/review the error handling' });
+  assert.deepStrictEqual(custom.got.find(m => m.method === 'review/start').params.target, { type: 'custom', instructions: 'the error handling' });
+  // The provider's parser hands the list to the back end.
+  const parse = require('../src/server/agent/bridge').createBridgeParser(() => () => ({ events: [] }));
+  const parsed = r.events.map(e => parse(JSON.stringify(e)));
+  assert.deepStrictEqual(parsed.find(p => p.commands).commands.map(c => c.name), ['compact', 'review', 'release-notes']);
+});
+
+test('result: the turn\'s cost, and Fast mode as the service tier', async () => {
+  const r = await runTurn({ text: 'x', model: 'gpt-6.2-sol', fast: true });
+  const res = r.events.find(e => e.type === 'result');
+  // 200 new + 1000 cached in, 300 out, at twice the standard rates.
+  assert.ok(Math.abs(res.cost - 2 * (200 * 2 + 1000 * 0.1 + 300 * 10) / 1e6) < 1e-12, String(res.cost));
+  assert.strictEqual(r.got.find(m => m.method === 'turn/start').params.serviceTier, 'priority');
+  assert.strictEqual(r.got.find(m => m.method === 'thread/start').params.serviceTier, 'priority');
+  assert.strictEqual(r.events.find(e => e.type === 'init').fastMode, 'on');
+  // A model without a price: no figure rather than a wrong one.
+  const odd = await runTurn({ text: 'x', model: 'my-own-model' });
+  assert.ok(!('cost' in odd.events.find(e => e.type === 'result')));
+  assert.ok(!('serviceTier' in odd.got.find(m => m.method === 'turn/start').params));
+});
+
+test('compaction: the summary the rollout keeps shows under the divider, live', async () => {
+  // The thread's rollout, with the record the CLI writes when it compacts (CompactedItem.message).
+  const S = '0199c000-0000-7000-8000-000000000003';
+  rollout(S, [rec('session_meta', { id: S, cwd: '/w' }), userMsg('Hi'), rec('compacted', { message: 'Goal: fix utils.\nDone so far: nothing.' }, new Date().toISOString())]);
+  const r = await runTurn({ text: '/compact', sessionId: S }, { env: { CODEX_HOME: process.env.CODEX_HOME } });
+  assert.strictEqual(r.code, 0, r.err);
+  const types = r.events.map(e => e.type);
+  assert.ok(types.indexOf('divider') >= 0 && types.indexOf('compact') > types.indexOf('divider') && types.indexOf('compact') < types.indexOf('result'), String(types));
+  assert.deepStrictEqual(r.events.find(e => e.type === 'compact'), { type: 'compact', text: 'Goal: fix utils.\nDone so far: nothing.' });
+  // An old summary (of an earlier compaction) is not shown again.
+  const O = '0199c000-0000-7000-8000-000000000004';
+  rollout(O, [rec('session_meta', { id: O, cwd: '/w' }), userMsg('Hi'), rec('compacted', { message: 'old' }, '2026-01-01T00:00:00.000Z')]);
+  const old = await runTurn({ text: '/compact', sessionId: O }, { env: { CODEX_HOME: process.env.CODEX_HOME } });
+  assert.ok(old.events.some(e => e.type === 'divider') && !old.events.some(e => e.type === 'compact'));
+});
+
+test('message ids and edit diffs: turns give messages their fork points, patches their line numbers', () => {
+  const S = '0199c000-0000-7000-8000-000000000005';
+  const T1 = '0199d000-0000-7000-8000-0000000000a1', T2 = '0199d000-0000-7000-8000-0000000000a2';
+  const file = rollout(S, [
+    rec('session_meta', { id: S, cwd: '/w' }),
+    userMsg('<environment_context>\n<cwd>/w</cwd>\n</environment_context>'),
+    userMsg('First'), // written before its turn's id
+    rec('event_msg', { type: 'task_started', turn_id: T1 }),
+    rec('turn_context', { cwd: '/w', model: 'gpt-6.2-sol', turn_id: T1 }),
+    rec('response_item', { type: 'custom_tool_call', call_id: 'p1', name: 'apply_patch', input: '*** Begin Patch\n*** Update File: a.js\n@@\n-a\n+b\n*** End Patch' }),
+    rec('response_item', { type: 'function_call', name: 'exec_command', arguments: '{"cmd":"ls"}', call_id: 'c1' }),
+    // Legacy threads keep the patch as an event (PatchApplyEndEvent.changes: path -> FileChange).
+    rec('event_msg', { type: 'patch_apply_end', call_id: 'p1', success: true, changes: { '/w/a.js': { type: 'update', unified_diff: '@@ -7,2 +7,2 @@\n keep\n-a\n+b\n', move_path: null }, '/w/new.txt': { type: 'add', content: 'one\ntwo\n' } } }),
+    rec('response_item', { type: 'custom_tool_call_output', call_id: 'p1', output: 'Success' }),
+    rec('response_item', { type: 'function_call_output', call_id: 'c1', output: 'a.js' }),
+    rec('response_item', { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Patched.' }] }),
+    userMsg('Also this'), // sent into the running turn
+    rec('event_msg', { type: 'task_complete', turn_id: T1 }),
+    rec('event_msg', { type: 'task_started', turn_id: T2 }),
+    userMsg('Second'),
+    rec('response_item', { type: 'custom_tool_call', call_id: 'p2', name: 'apply_patch', input: '*** Begin Patch\n*** Delete File: old.txt\n*** End Patch' }),
+    rec('response_item', { type: 'custom_tool_call_output', call_id: 'p2', output: 'Success' }),
+    // Paginated threads keep the turn's item instead (TurnItem::FileChange), here after the result.
+    rec('event_msg', { type: 'item_completed', thread_id: S, turn_id: T2, item: { type: 'FileChange', id: 'p2', changes: { '/w/old.txt': { type: 'delete', content: 'gone\n' } }, status: 'completed' } }),
+    rec('event_msg', { type: 'task_complete', turn_id: T2 }),
+  ]);
+  const m = provider.transcript(file).messages;
+  const users = m.filter(x => x.type === 'user' && typeof x.message.content === 'string');
+  assert.deepStrictEqual(users.map(u => [u.message.content, u.uuid, u.parentUuid]), [
+    ['First', `u-${T1}`, null],
+    ['Also this', `u2-${T1}`, null],
+    ['Second', `u-${T2}`, `e-${T1}`], // resending it forks at the end of the turn before
+  ]);
+  assert.strictEqual(new Set(users.map(u => u.uuid)).size, 3); // the window tells user messages apart by id
+  assert.ok(m.filter(x => x.type === 'assistant').every(x => x.uuid === `e-${T1}` || x.uuid === `e-${T2}`));
+  assert.ok(m.every(x => !x.uuid || /^[\w-]{1,100}$/.test(x.uuid))); // what the fork route accepts
+  const { turnOfUuid } = require('../src/server/providers/codex/sessions');
+  assert.deepStrictEqual([`e-${T1}`, `u-${T2}`, `u2-${T1}`, 'nonsense', '', null].map(turnOfUuid), [T1, T2, T1, null, null, null]);
+  // The patch of each file change, with its line numbers, on a result message of its own.
+  const withDetail = m.filter(x => x.detail);
+  assert.strictEqual(withDetail.length, 2);
+  assert.deepStrictEqual(withDetail[0].message.content.map(b => b.tool_use_id), ['p1']);
+  assert.deepStrictEqual(withDetail[0].detail.files, [
+    { path: '/w/a.js', kind: 'update', hunks: [{ oldStart: 7, newStart: 7, lines: [' keep', '-a', '+b'] }] },
+    { path: '/w/new.txt', kind: 'add', hunks: [{ oldStart: 1, newStart: 1, lines: ['+one', '+two'] }] },
+  ]);
+  assert.deepStrictEqual(withDetail[1].detail.files, [{ path: '/w/old.txt', kind: 'delete', hunks: [{ oldStart: 1, newStart: 1, lines: ['-gone'] }] }]);
+  // The other result keeps its own message, without a patch.
+  assert.ok(m.some(x => !x.detail && Array.isArray(x.message?.content) && x.message.content.some(b => b.tool_use_id === 'c1')));
+  assert.ok(m.every(x => !('toolResults' in x) && !('solo' in x)));
+});
+
+test('a fork that continues another rollout shows the history it inherits', () => {
+  const A = '0199c000-0000-7000-8000-000000000006', B = '0199c000-0000-7000-8000-000000000007';
+  const base = [
+    { ...rec('session_meta', { id: A, cwd: '/w', history_mode: 'paginated' }), ordinal: 0 },
+    { ...userMsg('Start here'), ordinal: 1 },
+    { ...rec('response_item', { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Kept.' }] }), ordinal: 2 },
+    { ...userMsg('Later, not in the fork'), ordinal: 3 },
+  ];
+  rollout(A, base);
+  const file = rollout(B, [
+    { ...rec('session_meta', { id: B, cwd: '/w', forked_from_id: A, history_mode: 'paginated', history_base: { thread_id: A, end_ordinal_exclusive: 3, end_byte_offset: 1 } }), ordinal: 3 },
+    { ...userMsg('And on'), ordinal: 4 },
+  ], '03');
+  const m = provider.transcript(file).messages;
+  assert.deepStrictEqual(m.map(x => (typeof x.message.content === 'string' ? x.message.content : x.message.content[0].text)), ['Start here', 'Kept.', 'And on']);
+  // Listed, and named after the session it continues, though its own file starts with no message... it has one here.
+  assert.strictEqual(provider.sessionMeta(file).title, 'And on');
+  const C = '0199c000-0000-7000-8000-000000000008';
+  const bare = rollout(C, [rec('session_meta', { id: C, cwd: '/w', forked_from_id: A, history_base: { thread_id: A, end_ordinal_exclusive: 3, end_byte_offset: 1 } })], '03');
+  assert.strictEqual(provider.sessionMeta(bare).title, 'Start here');
+  assert.ok(provider.listSessions(100).some(s => s.id === C));
+});
+
+test('folder trust: config.toml gets the CLI\'s own record, and the rest of the file stays as it is', () => {
+  const { trustProject } = require('../src/server/providers/codex/toml');
+  const mine = 'model = "gpt-6.2-sol"   # my pick\r\n\r\n[projects."/work/a"]\r\ntrust_level = "untrusted"\r\n\r\n[mcp_servers.x]\r\ncommand = "y"\r\n';
+  const out = trustProject(mine, '/work/b');
+  assert.ok(out.startsWith(mine.trimEnd())); // nothing of the user's file is touched
+  assert.ok(out.endsWith('\r\n\r\n[projects."/work/b"]\r\ntrust_level = "trusted"\r\n')); // the form the CLI writes, in the file's line endings
+  assert.strictEqual(trustProject(out, '/work/b'), null); // already there
+  assert.strictEqual(trustProject(mine, '/work/a'), null); // the user said untrusted: it stays
+  assert.strictEqual(trustProject("[projects.'C:\\work']\n", 'C:\\work'), "[projects.'C:\\work']\ntrust_level = \"trusted\"\n"); // a table without a level, literal key
+  assert.strictEqual(trustProject('', 'C:\\a "b"'), '[projects."C:\\\\a \\"b\\""]\ntrust_level = "trusted"\n');
+  // Forms that can't be edited a line at a time are left alone rather than broken.
+  for (const odd of ['projects = { "/x" = { trust_level = "trusted" } }\n', '[projects]\n"/x" = { trust_level = "trusted" }\n', 'projects."/x".trust_level = "trusted"\n']) assert.strictEqual(trustProject(odd, '/y'), null, odd);
+
+  // The provider: writes the user's config.toml, keeps its mode, and says whether it changed.
+  const file = path.join(process.env.CODEX_HOME, 'config.toml');
+  fs.mkdirSync(process.env.CODEX_HOME, { recursive: true });
+  fs.writeFileSync(file, 'model = "gpt-6.2-sol"\n');
+  fs.chmodSync(file, 0o600);
+  assert.strictEqual(provider.trustFolder('/work/proj'), true);
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), 'model = "gpt-6.2-sol"\n\n[projects."/work/proj"]\ntrust_level = "trusted"\n');
+  if (process.platform !== 'win32') assert.strictEqual(fs.statSync(file).mode & 0o777, 0o600);
+  assert.strictEqual(provider.trustFolder('/work/proj'), false);
+  assert.strictEqual(provider.trustFolder('relative'), false);
+  assert.strictEqual(provider.trustFolder('/a\nb'), false);
+  assert.ok(!fs.readdirSync(process.env.CODEX_HOME).some(n => n.endsWith('.tmp')));
+  fs.unlinkSync(file);
+});
+
+test('model list: the CLI\'s own (model/list), with efforts and Fast per model; the seed until then', UNIX, async () => {
+  const models = require('../src/server/providers/codex/models');
+  // The seed: what a CLI too old for the app-server gets.
+  const seed = models.listModels({ models: ['my-model'] }, null);
+  assert.strictEqual(seed.source, 'seed');
+  const sol = seed.models.find(m => m.id === 'gpt-6.2-sol');
+  assert.deepStrictEqual([sol.contextWindow, sol.catalog.supportedEffortLevels.length, sol.catalog.supportsFastMode, sol.pricing.inputTokens, sol.pricing.fast.outputTokens], [500000, 6, true, 2, 20]);
+  assert.strictEqual(seed.models.find(m => m.id === 'my-model').catalog, null);
+
+  const { p, store, got } = fakeCli();
+  const l = await p.listModels({});
+  assert.strictEqual(l.source, 'cli');
+  // Both pages, without the hidden model; a model the seed has never heard of is there.
+  assert.deepStrictEqual(l.models.map(m => m.id), ['gpt-7-nova', 'gpt-6.2-sol']);
+  assert.deepStrictEqual(got().filter(m => m.method === 'model/list').map(m => m.params), [{ limit: 100 }, { limit: 100, cursor: 'p2' }]);
+  const live = l.models.find(m => m.id === 'gpt-6.2-sol');
+  assert.deepStrictEqual(live.catalog, { value: 'gpt-6.2-sol', supportsEffort: true, supportedEffortLevels: ['low', 'high'], supportsFastMode: true });
+  assert.strictEqual(live.label, 'GPT-6.2-Sol');
+  assert.strictEqual(live.contextWindow, 500000); // not in model/list: from the bundled catalog
+  assert.strictEqual(l.models[0].catalog.supportsFastMode, false);
+  assert.deepStrictEqual(l.defaultModel, { resolvedModel: 'gpt-6.2-sol' }); // the one the CLI marks as its default
+  // Kept in Prompter's state, so the next call (and the next start) does not ask again.
+  assert.strictEqual(store.state.codex.models.list.length, 2);
+  assert.ok(store.saved >= 1);
+  const before = got().length;
+  assert.strictEqual((await p.listModels({})).source, 'cli');
+  assert.strictEqual(got().length, before);
+  await p.listModels({ recheck: true });
+  assert.ok(got().length > before);
+  // Fast mode reaches a turn only for a model that has the tier.
+  const first = async o => JSON.parse((await p.buildTurn({ text: 'x', cwd: tmp, ...o }, {})).liveInput.first);
+  assert.strictEqual((await first({ model: 'gpt-6.2-sol', fast: true })).fast, true);
+  assert.strictEqual((await first({ model: 'gpt-7-nova', fast: true })).fast, false);
+  assert.strictEqual((await first({ model: 'gpt-6.2-sol' })).fast, false);
+  assert.strictEqual((await first({})).dataDir.length > 0, true); // where pasted images are, for the bridge
+});
+
+test('rename, auto-title and fork go through the CLI\'s own requests', UNIX, async () => {
+  const S = '0199c000-0000-7000-8000-000000000009', T1 = '0199d000-0000-7000-8000-0000000000b1';
+  const file = rollout(S, [rec('session_meta', { id: S, cwd: '/w' }), rec('event_msg', { type: 'task_started', turn_id: T1 }), rec('turn_context', { cwd: '/w', model: 'gpt-6.2-sol', turn_id: T1 }), userMsg('Fix the failing test in utils please')]);
+  const { p, got } = fakeCli();
+  assert.strictEqual(p.sessionMeta(file).title, 'Fix the failing test in utils please');
+
+  // Auto-title: one small turn on a thread that is never saved, then the CLI's own rename.
+  assert.strictEqual(await p.autoTitle(file, S), 'Fix Utils Test');
+  const sent = got();
+  const start = sent.find(m => m.method === 'thread/start').params;
+  assert.strictEqual(start.ephemeral, true);
+  assert.deepStrictEqual([start.approvalPolicy, start.sandbox, start.model], ['never', 'read-only', 'gpt-6.2-sol']);
+  assert.strictEqual(start.baseInstructions, require('../src/server/providers/title').TITLE_PROMPT);
+  const turn = sent.find(m => m.method === 'turn/start').params;
+  assert.deepStrictEqual([turn.threadId, turn.input[0].text, turn.effort], ['th-eph', 'First message:\nFix the failing test in utils please', 'low']);
+  assert.deepStrictEqual(sent.find(m => m.method === 'thread/name/set').params, { threadId: S, name: 'Fix Utils Test' });
+  // The name is the CLI's own record (session_index.jsonl), which the session list reads.
+  assert.deepStrictEqual([p.sessionMeta(file).title, p.sessionMeta(file).named], ['Fix Utils Test', true]);
+  assert.strictEqual(p.listSessions(100).find(s => s.id === S).title, 'Fix Utils Test');
+  assert.strictEqual(await p.autoTitle(file, S), null); // named: not asked again
+  assert.strictEqual(got().filter(m => m.method === 'turn/start').length, 1);
+
+  // Rename: thread/name/set; the newest name wins.
+  await p.renameSession(file, S, 'Utils: inverted compare');
+  assert.strictEqual(p.sessionMeta(file).title, 'Utils: inverted compare');
+  assert.strictEqual(got().filter(m => m.method === 'thread/name/set').pop().params.name, 'Utils: inverted compare');
+
+  // Fork: the whole session, or through the turn a message belongs to; the fork gets its title.
+  assert.deepStrictEqual(await p.forkSession(file, { title: 'Utils (fork)' }), { sessionId: '0199f0f0-0000-7000-8000-00000000f0f0' });
+  assert.deepStrictEqual(got().filter(m => m.method === 'thread/fork').pop().params, { threadId: S, excludeTurns: true });
+  assert.deepStrictEqual(got().filter(m => m.method === 'thread/name/set').pop().params, { threadId: '0199f0f0-0000-7000-8000-00000000f0f0', name: 'Utils (fork)' });
+  const uuid = p.transcript(file).messages.find(m => m.type === 'user').uuid;
+  assert.strictEqual(uuid, `u-${T1}`);
+  await p.forkSession(file, { atUuid: `e-${T1}` });
+  assert.deepStrictEqual(got().filter(m => m.method === 'thread/fork').pop().params, { threadId: S, excludeTurns: true, lastTurnId: T1 });
+  await assert.rejects(p.forkSession(file, { atUuid: 'not-an-id' }), /message not found/);
+  await assert.rejects(p.forkSession(file, { atUuid: 'e-no-such-turn' }), /turn not found/); // the CLI's own refusal is passed on
+  // A caller that does not wait for a rename is not brought down when it fails.
+  const old = codex.create({ dataDir, store: { state: {}, save() {} }, config: () => ({ bin: path.join(tmp, 'no-such-codex') }) });
+  const failing = old.renameSession(file, S, 'x');
+  await assert.rejects(failing, /newer Codex CLI/);
+});
+
+test('catalog: the chat\'s slash commands are Codex\'s own, with the user\'s skills', UNIX, async () => {
+  const { p, got } = fakeCli();
+  const cat = await p.catalog();
+  assert.deepStrictEqual(cat.commands.map(c => c.name), ['compact', 'review']); // at once
+  await cat.skillsLoaded;
+  assert.deepStrictEqual((await p.catalog()).commands.map(c => c.name), ['compact', 'review', 'release-notes']);
+  assert.ok(cat.commands.every(c => typeof c.description === 'string' && typeof c.argumentHint === 'string'));
+  assert.ok(!('skillsLoaded' in JSON.parse(JSON.stringify(cat))));
+  assert.deepStrictEqual(got().find(m => m.method === 'skills/list').params, { cwds: [os.homedir()] });
 });

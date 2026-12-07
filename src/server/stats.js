@@ -5,7 +5,7 @@
 //   d   per day:   { "2026-12-03": { "<provider>\t<model>": [replies, in, out, cacheRead, cacheWrite, microUsd] } }
 //       every day is kept: a row per day and model is a few dozen bytes
 //   s   per chat:  { "<provider>\t<sessionId>": [mtime, { "<model>": [the same six figures] }, { "<day>": { "<model>": [...] } }] }
-//   x   other records of a CLI, kept as read: { "<file>": Claude Code's own stats-cache.json, cut down }
+//   x   other records of a CLI, kept as read: { "<file>": the CLI's own count, cut down (statsImport.js) }
 //   t   per provider: [turns, seconds worked]
 //   p   per plan window: { "<provider>\t<label>": [resetsAt, lastPercent, percentSum, windows] }
 // So the file grows with the number of models and chats, not with the number of replies.
@@ -207,10 +207,10 @@ function createStats({ dataDir = null, now = Date.now } = {}) {
  * Count every chat of the given providers that changed since it was last counted. Chats are read
  * one at a time, with a pause between them, so a first run over years of history does not stall
  * the app. `providers`: () => enabled providers (listSessions, findSession, and sessionCost or
- * sessionUsage). That is every chat a CLI keeps on this computer, whichever app ran it.
+ * sessionStats). That is every chat a CLI keeps on this computer, whichever app ran it.
  */
-/** A provider's figures for one chat: priced (sessionCost), or tokens only (sessionUsage). */
-const usageFn = p => (typeof p.sessionCost === 'function' ? h => p.sessionCost(h) : typeof p.sessionUsage === 'function' ? h => p.sessionUsage(h) : null);
+/** A provider's figures for one chat ({ byModel, byDay }): priced (sessionCost), or tokens only (sessionStats). */
+const usageFn = p => (typeof p.sessionCost === 'function' ? h => p.sessionCost(h) : typeof p.sessionStats === 'function' ? h => p.sessionStats(h) : null);
 async function sweep(stats, providers, { pause = () => new Promise(r => setImmediate(r)), progress = () => {} } = {}) {
   let n = 0, done = 0, total = 0;
   for (const p of providers()) {

@@ -1,6 +1,6 @@
 'use strict';
 // The Codex plan's usage windows (the five-hour and weekly limits of a ChatGPT plan) and its
-// credits, in the shape the sidebar shows (../claude/limits.js makeWindow).
+// credits, in the shape the sidebar shows (../limitWindow.js makeWindow).
 //
 // Two sources, both written from the CLI's source (codex-rs/protocol/src/protocol.rs
 // RateLimitSnapshot; app-server-protocol v2 account/rateLimits/read):
@@ -15,9 +15,8 @@
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
-const { spawn } = require('child_process');
-const { makeWindow } = require('../claude/limits');
-const { createRpc } = require('../../agent/rpc');
+const { makeWindow } = require('../limitWindow');
+const { withAppServer } = require('./appServer');
 
 const DOT = String.fromCharCode(0xB7); // middle dot; source files stay ASCII
 const num = v => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
@@ -90,28 +89,13 @@ function fromRollouts(listFiles, { maxFiles = 6, tail = 256 * 1024 } = {}) {
   return null;
 }
 
-/** account/rateLimits/read from a short-lived `codex app-server`, as { limits, at }, or null. */
+/** account/rateLimits/read from a short-lived `codex app-server` (./appServer.js), as { limits, at }, or null. */
 function fromAppServer(command, { env = process.env, timeoutMs = 15000 } = {}) {
-  return new Promise(resolve => {
-    let child, done = false;
-    const finish = v => { if (done) return; done = true; clearTimeout(timer); try { child.stdin.end(); } catch {} setTimeout(() => { try { child.kill(); } catch {} }, 500).unref(); resolve(v); };
-    const timer = setTimeout(() => finish(null), timeoutMs);
-    try { child = spawn(command.file, command.args, { env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, windowsVerbatimArguments: !!command.verbatim }); }
-    catch { return finish(null); }
-    child.on('error', () => finish(null));
-    child.on('exit', () => finish(null));
-    child.stdin.on('error', () => {});
-    const rpc = createRpc({ write: s => child.stdin.write(s) }, { version: false, onRequest: () => Promise.reject(Object.assign(new Error('not supported'), { code: -32601 })) });
-    child.stdout.setEncoding('utf8');
-    child.stdout.on('data', d => rpc.feed(d));
-    (async () => {
-      await rpc.request('initialize', { clientInfo: { name: 'prompter', title: 'Prompter', version: '' }, capabilities: { experimentalApi: false, requestAttestation: false } });
-      rpc.notify('initialized');
-      const r = await rpc.request('account/rateLimits/read');
-      const limits = limitsOf(r && r.rateLimits, r && r.rateLimitsByLimitId, Date.now());
-      finish(limits.length ? { limits, at: Date.now() } : null);
-    })().catch(() => finish(null));
-  });
+  return withAppServer(command, async rpc => {
+    const r = await rpc.request('account/rateLimits/read');
+    const limits = limitsOf(r && r.rateLimits, r && r.rateLimitsByLimitId, Date.now());
+    return limits.length ? { limits, at: Date.now() } : null;
+  }, { env, timeoutMs }).catch(() => null);
 }
 
 module.exports = { limitsOf, windowOf, fromRollouts, fromAppServer };

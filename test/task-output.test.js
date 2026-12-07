@@ -5,7 +5,8 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { createTaskTails, claudeTaskFile } = require('../src/server/taskOutput');
+const { createTaskTails } = require('../src/server/taskOutput');
+const { claudeTaskFile } = require('../src/server/providers/claude/taskFile');
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-taskout-'));
 

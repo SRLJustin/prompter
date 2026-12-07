@@ -78,7 +78,7 @@
       { id: 'perm', label: 'Permission mode', icon: 'shield', submenu: () => permList().map(([v, t, d, , danger]) => ({ id: 'p-' + (v || 'default'), type: 'radio', label: t, sub: d, checked: curPerm() === v, danger, enabled: !permUnavailable(sel)[v], hint: permUnavailable(sel)[v], run: () => setPerm(v) })) },
       { id: 'instr', label: 'Instructions', icon: 'list', visible: instrOptions().length > 0, submenu: instrRadio },
       { id: 'append', label: 'Edit extra instructions...', icon: 'edit', visible: instrOptions().length > 0, run: () => { $('#modelMenu').dataset.append = '1'; toggleMenu('modelMenu', true); setTimeout(() => $('#appendText')?.focus(), 50); } },
-      { id: 'adv', label: 'Advanced options...', icon: 'sliders', visible: !!pcap.advancedFlags, run: () => openAdvanced() },
+      { id: 'adv', label: 'Advanced options...', icon: 'sliders', run: () => openAdvanced() },
       { id: 'providers', label: 'Providers...', icon: 'plug', run: () => openSettings(PROV().id) },
       { id: 'copy', label: 'Copy model ID', icon: 'copy', visible: !!(selModel() || sel), run: () => copyText(selModel() || sel.id, 'model ID') },
     ];
@@ -105,7 +105,7 @@
         { id: 'open', label: 'Open folder', icon: 'folder', visible: !!S.cwd, run: () => postJSON(`/api/session/${S.current}/open-folder`) },
         { id: 'shell', label: 'Open terminal here', icon: 'terminal', visible: !!S.cwd && !!window.Panes, run: () => Panes.dock.newShell(S.cwd) },
         { id: 'resume', label: 'Resume in terminal', icon: 'terminal', visible: caps().terminal !== false, run: () => openTerminal() },
-        { id: 'cmd', label: 'Copy resume command', icon: 'copy', run: () => copyText(resumeCommand(S.cwd, S.current), 'resume command') },
+        { id: 'cmd', label: 'Copy resume command', icon: 'copy', visible: !!PROV().resumeCommand, run: () => copyText(resumeCommand(S.cwd, S.current), 'resume command') },
         { id: 'new', label: 'New session in this folder', icon: 'plus', visible: real, run: () => newSession(S.cwd) },
       ];
     }
@@ -127,7 +127,7 @@
   }
   function ctxSummary() {
     const c = S.ctx?.context; if (!c) return '';
-    return [`Context ${c.percentage}% ${GL.dot} ${fmtK(c.totalTokens)} of ${fmtK(c.maxTokens)} tokens`, ...c.categories.filter(x => x.tokens > 0).map(x => `${x.name}: ${fmtK(x.tokens)}`)].join('\n');
+    return [`Context${c.percentage != null ? ` ${c.percentage}%` : ''} ${GL.dot} ${fmtK(c.totalTokens)}${c.maxTokens ? ` of ${fmtK(c.maxTokens)}` : ''} tokens`, ...(c.categories || []).filter(x => x.tokens > 0).map(x => `${x.name}: ${fmtK(x.tokens)}`)].join('\n');
   }
   const compactItem = () => ({ id: 'compact', label: 'Compact conversation', icon: 'refresh', visible: !!S.current && !!(caps().compact || PROV().terminalCommands?.compact), enabled: !S.runId, hint: 'Wait for the reply to finish', run: () => { if (!routeToTerminal('/compact')) dispatch('/compact'); } });
   const newHere = () => ({ id: 'new', label: 'New session in this folder', icon: 'plus', visible: !!S.cwd && !isScratch(S.cwd), run: () => newSession(S.cwd) });
@@ -161,37 +161,40 @@
 
   // ---------------------------------------------------------------- S32 settings dialog
   CM.field('settingsText', () => {
-    let ok = true; try { JSON.parse($('#setText').value); } catch { ok = false; }
-    const pp = (APP?.providers || []).find(p => p.id === PROV().id)?.paths || {};
+    // The editor of the provider whose card it is in (not the message bar's provider).
+    const ta = document.activeElement?.id === 'setText' ? document.activeElement : $('#setText'), box = ta?.closest('[data-setprov]'), id = box?.dataset.setprov;
+    if (!ta || !box) return [];
+    let ok = true; try { JSON.parse(ta.value); } catch { ok = false; }
+    const pp = (APP?.providers || []).find(p => p.id === id)?.paths || {};
     return [
-      { id: 'format', label: 'Format JSON', enabled: ok, hint: 'Not valid JSON', run: () => { $('#setText').value = JSON.stringify(JSON.parse($('#setText').value), null, 2) + '\n'; } },
-      { id: 'revert', label: 'Revert', run: () => $('#setRevert').click() },
-      { id: 'save', label: 'Save file', accel: 'Mod+S', run: () => $('#setSave').click() },
+      { id: 'format', label: 'Format JSON', enabled: ok, hint: 'Not valid JSON', run: () => { ta.value = JSON.stringify(JSON.parse(ta.value), null, 2) + '\n'; } },
+      { id: 'revert', label: 'Revert', run: () => box.querySelector('#setRevert').click() },
+      { id: 'save', label: 'Save file', accel: 'Mod+S', run: () => box.querySelector('#setSave').click() },
       CM.sep(),
-      { id: 'editor', label: 'Open in editor', icon: 'edit', run: () => CMA.openSpecial('settings', 'editor') },
-      { id: 'backup', label: 'Show backup file', icon: 'folder', electronOnly: true, visible: !!pp.settingsBackup, run: () => CMA.openSpecial('settingsBackup', 'reveal') },
+      { id: 'editor', label: 'Open in editor', icon: 'edit', run: () => CMA.openSpecial('settings', 'editor', id) },
+      { id: 'backup', label: 'Show backup file', icon: 'folder', electronOnly: true, visible: !!pp.settingsBackup, run: () => CMA.openSpecial('settingsBackup', 'reveal', id) },
     ];
   });
   document.addEventListener('keydown', e => {
-    if (e.target.id === 'setText' && (e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 's') { e.preventDefault(); $('#setSave').click(); }
+    if (e.target.id === 'setText' && (e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 's') { e.preventDefault(); e.target.closest('[data-setprov]')?.querySelector('#setSave')?.click(); }
   });
-  function showInSettingsText(key) {
-    const ta = $('#setText'); if (!ta) return;
+  function showInSettingsText(key, box) {
+    const ta = (box || document).querySelector('#setText'); if (!ta) return;
     const last = key.split('.').pop(), i = ta.value.indexOf(`"${last}"`);
     ta.focus();
     if (i >= 0) { ta.setSelectionRange(i, i + last.length + 2); const lines = ta.value.slice(0, i).split('\n').length; ta.scrollTop = Math.max(0, (lines - 3) * 18); }
-    else toast(`${key} is not set in settings.json`);
+    else toast(`${key} is not set in the file`);
   }
   CM.register('setfield', {
     priority: 70, match: t => t.closest('#setModal [data-set]'), label: 'Setting',
     build: ctx => {
       const el = ctx.el, key = el.dataset.set;
       return [
-        { id: 'reset', label: 'Reset to "Not set"', icon: 'refresh', enabled: !!el.value, run: () => saveSetting(key, '') },
+        { id: 'reset', label: 'Reset to "Not set"', icon: 'refresh', enabled: !!el.value, run: () => { el.value = ''; saveSetting(el); } },
         { id: 'key', label: 'Copy setting key', icon: 'copy', run: () => copyText(key, 'key') },
         { id: 'value', label: 'Copy value', icon: 'copy', enabled: !!el.value, run: () => copyText(el.value, 'value') },
         CM.sep(),
-        { id: 'show', label: 'Show in settings.json', icon: 'eye', run: () => showInSettingsText(key) },
+        { id: 'show', label: 'Show in the settings file', icon: 'eye', run: () => showInSettingsText(key, el.closest('[data-setprov]')) },
       ];
     },
   });
@@ -223,7 +226,7 @@
       const arg = [f, ...(vals.length ? vals.map(q) : [])].join(' ');
       return [
         { id: 'toggle', type: 'checkbox', label: 'Enabled', checked: on, run: () => { setFlag(f, !on); renderAdvanced(); } },
-        { id: 'reset', label: 'Reset', icon: 'refresh', visible: !!CFG.flags[f], run: () => { delete CFG.flags[f]; saveCfg(); syncPills(); renderAdvanced(); } },
+        { id: 'reset', label: 'Reset', icon: 'refresh', visible: !!ADV().flags[f], run: () => { delete ADV().flags[f]; saveCfg(); syncPills(); renderAdvanced(); } },
         { id: 'name', label: 'Copy flag name', icon: 'copy', run: () => copyText(f, 'flag') },
         { id: 'arg', label: 'Copy as CLI argument', icon: 'copy', run: () => copyText(arg, 'argument') },
         { id: 'help', label: ctx.el.classList.contains('showhelp') ? 'Hide help text' : 'Show help text', icon: 'eye', run: () => ctx.el.classList.toggle('showhelp') },
@@ -231,20 +234,20 @@
     },
   });
   function moveFallback(i, to) {
-    const a = CFG.fallback; if (to < 0 || to >= a.length || i === to) return;
+    const a = ADV().fallback; if (to < 0 || to >= a.length || i === to) return;
     const [x] = a.splice(i, 1); a.splice(to, 0, x); saveCfg(); syncPills(); renderAdvanced();
   }
   CM.register('fallback', {
     priority: 70, match: t => t.closest('#advBody .ditem[data-fbi]'), label: 'Fallback model',
     build: ctx => {
-      const i = +ctx.el.dataset.fbi, n = CFG.fallback.length;
+      const i = +ctx.el.dataset.fbi, n = ADV().fallback.length;
       return [
         { id: 'top', label: 'Move to top', enabled: i > 0, run: () => moveFallback(i, 0) },
         { id: 'up', label: 'Move up', accel: 'Alt+Up', enabled: i > 0, run: () => moveFallback(i, i - 1) },
         { id: 'down', label: 'Move down', accel: 'Alt+Down', enabled: i < n - 1, run: () => moveFallback(i, i + 1) },
         CM.sep(),
-        { id: 'copy', label: 'Copy model ID', icon: 'copy', run: () => copyText(CFG.fallback[i], 'model ID') },
-        { id: 'remove', label: 'Remove', icon: 'trash', danger: true, run: () => { CFG.fallback.splice(i, 1); saveCfg(); syncPills(); renderAdvanced(); } },
+        { id: 'copy', label: 'Copy model ID', icon: 'copy', run: () => copyText(ADV().fallback[i], 'model ID') },
+        { id: 'remove', label: 'Remove', icon: 'trash', danger: true, run: () => { ADV().fallback.splice(i, 1); saveCfg(); syncPills(); renderAdvanced(); } },
       ];
     },
   });
@@ -253,7 +256,7 @@
     const it = e.target.closest && e.target.closest('.ditem[data-fbi]');
     if (!it || !e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
     e.preventDefault(); const i = +it.dataset.fbi, to = i + (e.key === 'ArrowUp' ? -1 : 1);
-    moveFallback(i, to); $(`#advBody .ditem[data-fbi="${Math.max(0, Math.min(CFG.fallback.length - 1, to))}"]`)?.focus();
+    moveFallback(i, to); $(`#advBody .ditem[data-fbi="${Math.max(0, Math.min(ADV().fallback.length - 1, to))}"]`)?.focus();
   });
   new MutationObserver(() => $$('#advBody .ditem[data-fbi]').forEach(x => { if (!x.hasAttribute('tabindex')) x.tabIndex = 0; })).observe($('#advBody'), { childList: true });
   CM.register('tag', {

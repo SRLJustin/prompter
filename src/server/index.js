@@ -52,6 +52,8 @@ async function start(o = {}) {
   const store = createStore(dataDir);
   const activeBySession = new Map(); // sessionId -> runId | 'term:<id>'
   const providers = createProviders({ dataDir, store, secrets: o.secrets || null, agentCommand: o.agentCommand ? () => o.agentCommand : undefined });
+  // First start: every CLI provider whose CLI is installed is on (providers/index.js).
+  try { await providers.seedEnabled(); } catch {}
   // Commit checks (./commitGuard): Prompter's git hooks for the agents it runs.
   const commitGuard = createCommitGuard({ dataDir, prefs: () => store.state.prefs });
   try { commitGuard.install(); } catch (e) { console.error('[prompter] commit checks could not be set up:', (e && e.message) || e); }

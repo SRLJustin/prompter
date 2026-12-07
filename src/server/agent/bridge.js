@@ -2,7 +2,7 @@
 // One chat turn of an agent CLI that speaks JSON-RPC on stdio (the Codex app-server, the Gemini
 // CLI's ACP mode), run the way Prompter's own agent turn is (`prompter --agent-turn`, ./turn.js):
 // a process of its own, detached from Prompter, that writes Prompter's UI events to stdout, one JSON
-// object per line, so the turn survives a restart of Prompter like a `claude -p` turn does.
+// object per line, so the turn survives a restart of Prompter like any other provider's turn.
 //
 // Its stdin carries the turn as the first line ({ bridge: 'codex' | 'gemini', command, ... }) and
 // then, while the turn runs, live input from runs.js: { type: 'user', text, priority? } (a message
@@ -10,7 +10,7 @@
 // ending means nothing more will be sent: the bridge ends once the agent is done.
 //
 // What the agent asks for is answered here: approvals go to the user through Prompter's approve
-// tool (the same card in the chat as Claude Code's permission prompts), when the turn has one.
+// tool (the same card in the chat for every provider), when the turn has one.
 
 const { spawn } = require('child_process');
 const { createRpc } = require('./rpc');
@@ -132,6 +132,8 @@ function createBridgeParser(fallback) {
     if (!ev || typeof ev.type !== 'string') return { events: [] };
     // A provider's plan windows ({ type: 'ratelimits', windows, source }): stored by runs.js, per provider.
     if (ev.type === 'ratelimits') return { events: [], ...(Array.isArray(ev.windows) && ev.windows.length ? { rateLimit: { windows: ev.windows, source: String(ev.source || 'bridge') } } : {}) };
+    // The slash commands the CLI runs in a chat turn ({ type: 'commands', commands: [name | { name, description, argumentHint }] }): for GET /api/commands.
+    if (ev.type === 'commands') return { events: [], commands: Array.isArray(ev.commands) ? ev.commands : [] };
     return { events: [ev], ...(ev.type === 'init' && ev.sessionId ? { sessionId: ev.sessionId } : {}) };
   };
 }

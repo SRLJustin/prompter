@@ -190,7 +190,7 @@ test('Settings gets the MCP status and a ready-to-paste command', async () => {
   assert.strictEqual(quoteArg('C:\\Users\\A B\\Prompter.exe', 'win32'), '"C:\\Users\\A B\\Prompter.exe"');
   let d = describeBridgeCommand({ command: '/home/u/.local/opt/Prompter/prompter', args: ['--no-sandbox', '--mcp'] }, 'linux');
   assert.strictEqual(d.line, '/home/u/.local/opt/Prompter/prompter --no-sandbox --mcp');
-  assert.strictEqual(d.claudeAdd, 'claude mcp add --scope user prompter -- /home/u/.local/opt/Prompter/prompter --no-sandbox --mcp');
+  assert.strictEqual(d.claudeAdd, undefined, 'the line that registers it with a CLI comes from that CLI\'s provider');
   d = describeBridgeCommand({ command: 'C:\\Users\\A B\\AppData\\Local\\Prompter\\prompter-mcp.cmd', args: [] }, 'win32');
   assert.strictEqual(d.line, 'cmd /c "C:\\Users\\A B\\AppData\\Local\\Prompter\\prompter-mcp.cmd"', 'a .cmd shim runs through cmd /c');
 

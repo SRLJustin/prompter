@@ -44,10 +44,9 @@ test('optional provider members that are missing answer 501, not 500', async () 
   const { call } = setup();
   for (const [method, url, body] of [
     ['GET', '/api/catalog'], ['GET', '/api/flags'], ['GET', '/api/models'], ['GET', '/api/settings'],
-    ['GET', '/api/auth'], ['GET', '/api/prompts'], ['POST', '/api/models/mark', { id: 'x' }],
+    ['GET', '/api/auth'], ['GET', '/api/prompts'],
     ['POST', '/api/models/probe', { id: 'x' }], ['POST', '/api/settings', { text: '{}' }],
     ['GET', '/api/session/abcdefgh-1/cost'], ['GET', '/api/session/abcdefgh-1/prompt'],
-    ['GET', '/api/session/abcdefgh-1/usage'], ['POST', '/api/session/abcdefgh-1/rename', { title: 't' }],
     ['POST', '/api/session/abcdefgh-1/trash'], ['POST', '/api/term', { kind: 'agent' }], ['GET', '/api/plan'],
   ]) {
     const r = await call(method, url, body);
@@ -191,4 +190,43 @@ test('keep-awake counts the chats still to compact, also those saved before a re
   assert.strictEqual(route.warmSessions(), 0);
   if (route.wakes) route.wakes.close();
   fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+test('every provider answers the context, model-mark and command routes; the detailed ones are its own', async () => {
+  const { provider, call } = setup();
+  // Context: from the session's metadata when the provider has no breakdown of its own.
+  assert.deepStrictEqual((await call('GET', '/api/session/abcdefgh-1/usage')).json, { context: null, usage: null });
+  provider.sessionMeta = () => ({ cwd: os.tmpdir(), contextTokens: 50000, contextWindow: 200000 });
+  assert.deepStrictEqual((await call('GET', '/api/session/abcdefgh-1/usage')).json.context, { totalTokens: 50000, maxTokens: 200000, percentage: 25, categories: [], source: 'session' });
+  provider.sessionMeta = () => ({ cwd: os.tmpdir(), contextTokens: 50000 });
+  assert.deepStrictEqual((await call('GET', '/api/session/abcdefgh-1/usage')).json.context, { totalTokens: 50000, maxTokens: null, percentage: null, categories: [], source: 'session' });
+  provider.sessionUsage = async () => ({ data: { context: { percentage: 7 }, usage: null } });
+  assert.strictEqual((await call('GET', '/api/session/abcdefgh-1/usage')).json.context.percentage, 7);
+
+  // "Not available to this account": kept by Prompter for a provider that keeps no such record.
+  provider.listModels = async () => ({ models: [{ id: 'm-1', label: 'One' }, { id: 'm-2', label: 'Two' }] });
+  assert.strictEqual((await call('POST', '/api/models/mark', { id: '--flag' })).status, 400);
+  assert.strictEqual((await call('POST', '/api/models/mark', { id: 'm-2', error: 'model not found' })).status, 200);
+  const models = (await call('GET', '/api/models')).json.models;
+  assert.deepStrictEqual([models[0].status, models[1].status.ok, models[1].status.error], [undefined, false, 'model not found']);
+  const { withMarks, KEEP_MS } = require('../src/server/modelMarks');
+  const st = { state: { modelMarks: { mini: { 'm-2': { ok: false, at: 1000, error: 'x' } } } } };
+  assert.strictEqual(withMarks(st, 'mini', { models: [{ id: 'm-2' }] }, 1000 + KEEP_MS + 1).models[0].status, undefined); // a mark lapses
+  let marked = null; provider.isValidModel = id => id === 'm-1'; provider.markModelUnavailable = id => { marked = id; };
+  assert.strictEqual((await call('POST', '/api/models/mark', { id: 'm-2' })).status, 400);
+  assert.strictEqual((await call('POST', '/api/models/mark', { id: 'm-1' })).status, 200);
+  assert.strictEqual(marked, 'm-1');
+
+  // The command preview is what the provider's buildTurn reports; nothing runs.
+  let built = null, cleaned = 0;
+  provider.buildTurn = async (opts, extras) => { built = { opts, extras }; return { displayArgs: ['exec', '--model', opts.model], cleanup() { cleaned++; } }; };
+  provider.cliName = 'mini'; provider.runOptions = ['env'];
+  let r = await call('POST', '/api/preview', { model: 'm-1', env: { A: '1' }, extraFlags: [{ flag: '--x' }], instructions: { mode: 'custom', text: 'x' } });
+  assert.deepStrictEqual(r.json, { cli: 'mini', args: ['exec', '--model', 'm-1'], env: ['A'] });
+  assert.deepStrictEqual([built.extras, built.opts.extraFlags, built.opts.instructions, cleaned], [{ preview: true }, undefined, undefined, 1]);
+  provider.purePreview = true;
+  await call('POST', '/api/preview', { instructions: { mode: 'custom', text: 'x' } });
+  assert.deepStrictEqual(built.opts.instructions, { mode: 'custom', text: 'x' });
+  r = await call('POST', '/api/preview', { env: { NODE_OPTIONS: 'x' } });
+  assert.match(r.json.error, /NODE_OPTIONS/);
 });

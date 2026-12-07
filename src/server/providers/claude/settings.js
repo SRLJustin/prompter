@@ -10,6 +10,15 @@ const { SETTINGS_FILE } = require('./paths');
 
 function readSettingsText() { try { return fs.readFileSync(SETTINGS_FILE, 'utf8'); } catch { return '{}'; } }
 function readSettingsModel() { try { return JSON.parse(readSettingsText()).model || null; } catch { return null; } }
+// The words the window shows while a reply runs: the CLI's own word, and the user's from
+// "spinnerVerbs": { "mode": "append" | "replace", "verbs": [...] }. Added to (or, with "replace",
+// in place of) Prompter's list.
+function readSpinnerVerbs() {
+  let sv = null; try { sv = JSON.parse(readSettingsText()).spinnerVerbs; } catch {}
+  const own = sv && Array.isArray(sv.verbs) ? sv.verbs.filter(v => typeof v === 'string' && v.trim()).slice(0, 500).map(v => v.slice(0, 60)) : [];
+  const replace = own.length > 0 && sv.mode === 'replace';
+  return { mode: replace ? 'replace' : 'append', verbs: replace ? own : ['Clauding', ...own] };
+}
 const BACKUP_FILE = SETTINGS_FILE + '.prompter-backup';
 function writeSettings(obj) {
   const text = JSON.stringify(obj, null, 2) + '\n';
@@ -39,4 +48,4 @@ function setPath(obj, keyPath, value) {
   if (value === null || value === undefined || value === '') delete o[last]; else o[last] = value;
 }
 
-module.exports = { SETTINGS_FILE, BACKUP_FILE, readSettingsText, readSettingsModel, writeSettings, setPath };
+module.exports = { SETTINGS_FILE, BACKUP_FILE, readSettingsText, readSettingsModel, readSpinnerVerbs, writeSettings, setPath };

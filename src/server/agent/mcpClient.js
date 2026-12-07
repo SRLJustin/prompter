@@ -73,7 +73,9 @@ async function connectAll(servers) {
       try {
         const r = await e.conn.call(e.tool.name, args);
         const text = ((r && r.content) || []).map(c => (c.type === 'text' ? c.text : c.type === 'image' ? '[image]' : '')).filter(Boolean).join('\n');
-        return { text: text || '(no output)', isError: !!(r && r.isError) };
+        // Images a tool returned (a screenshot): passed on as data, for the turn to show the model.
+        const images = ((r && r.content) || []).filter(c => c && c.type === 'image' && typeof c.data === 'string' && c.data && typeof c.mimeType === 'string').map(c => ({ data: c.data, type: c.mimeType }));
+        return { text: text || '(no output)', isError: !!(r && r.isError), ...(images.length ? { imageData: images } : {}) };
       } catch (err) { return { text: String(err.message || err), isError: true }; }
     },
     close() { for (const c of conns) c.close(); },

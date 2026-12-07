@@ -1,13 +1,18 @@
 'use strict';
 // The model picker's list for the Gemini CLI.
 //
-// The CLI has no machine-readable model listing that works signed out, so the list is seeded with
-// the ids in its packages/core/src/config/models.ts (v0.71, November 2026) plus the ids the user
-// adds in Settings > Providers ("Extra model IDs"). Which of them an account can actually use
-// depends on its plan and on Google's rollouts; nothing here checks that. Update SEED when the
-// CLI's list changes: an id missing here still works when typed in as an extra id.
+// The account's own list comes with every chat turn: session/new and session/load answer with
+// `models.availableModels` ([{ modelId, name, description? }], acp/acpUtils.ts buildAvailableModels:
+// what the account has access to, preview models included or not). The bridge passes it on and the
+// provider remembers it (state.gemini.models), so from the first turn on the picker shows that
+// list. Until then, and for ids the CLI does not list, there is a seed: the ids in the CLI's
+// packages/core/src/config/models.ts (v0.71, November 2026), plus the ids the user adds in
+// Settings > Providers ("Extra model IDs"). An id that is in neither still works when typed in as
+// an extra id. (`gemini models list -o json` exists on the CLI's main branch too, but an older
+// CLI would read those words as a prompt and send it, so it is not run.)
 
 const { MODEL_RE } = require('./args');
+const { contextWindowOf } = require('./sessions');
 
 const SEED = [
   // Aliases the CLI resolves itself; which model each one lands on depends on the account.
@@ -29,15 +34,36 @@ const isValidModel = id => typeof id === 'string' && MODEL_RE.test(id);
 const familyOf = id => (/flash-lite/.test(id) ? 'flash-lite' : /flash/.test(id) ? 'flash' : /pro/.test(id) ? 'pro' : /^gemma/.test(id) ? 'gemma' : 'other');
 const versionOf = id => { const m = /-(\d+(?:\.\d+)?)(?=-|$)/.exec(id); return m ? Number(m[1]) : 0; };
 
-/** @param {{ defaultModel?: string, models?: string[] }} cfg  The provider's settings. */
-function listModels(cfg) {
+/** What session/new reported, cleaned: [{ id, label, blurb }] (at most 100 valid ids). */
+function fromAcp(list) {
+  const out = [];
+  for (const m of Array.isArray(list) ? list : []) {
+    const id = m && typeof m.modelId === 'string' ? m.modelId.trim() : '';
+    if (!isValidModel(id) || out.some(x => x.id === id) || out.length >= 100) continue;
+    out.push({ id, label: typeof m.name === 'string' ? m.name.trim().slice(0, 80) : '', blurb: typeof m.description === 'string' ? m.description.trim().slice(0, 200) : '' });
+  }
+  return out;
+}
+
+/**
+ * @param {{ defaultModel?: string, models?: string[] }} cfg  The provider's settings.
+ * @param {{ id:string, label:string, blurb:string }[]} [reported]  The account's list from its last turn (fromAcp).
+ */
+function listModels(cfg, reported) {
   const c = cfg && typeof cfg === 'object' ? cfg : {};
   const rows = new Map();
-  for (const s of SEED) rows.set(s.id, { aliases: [], family: familyOf(s.id), version: versionOf(s.id), blurb: '', ...s });
+  const seed = new Map(SEED.map(s => [s.id, s]));
+  const row = s => ({ aliases: [], family: familyOf(s.id), version: versionOf(s.id), blurb: '', contextWindow: contextWindowOf(s.id), ...s });
+  // The account's own list replaces the seed (the aliases stay: the CLI resolves them itself).
+  const own = Array.isArray(reported) ? reported.filter(m => m && isValidModel(m.id)) : [];
+  if (own.length) {
+    for (const s of SEED) if (s.family === 'alias') rows.set(s.id, row(s));
+    for (const m of own) rows.set(m.id, row({ ...(seed.get(m.id) || {}), id: m.id, label: m.label || (seed.get(m.id) || {}).label || m.id, ...(m.blurb ? { blurb: m.blurb } : {}), reported: true }));
+  } else for (const s of SEED) rows.set(s.id, row(s));
   const settingsModel = isValidModel(c.defaultModel) ? c.defaultModel : null;
   for (const id of [...(Array.isArray(c.models) ? c.models : []), settingsModel]) {
     const v = typeof id === 'string' ? id.trim() : '';
-    if (isValidModel(v) && !rows.has(v)) rows.set(v, { id: v, label: v, aliases: [], family: familyOf(v), version: versionOf(v), blurb: '', extra: true });
+    if (isValidModel(v) && !rows.has(v)) rows.set(v, row({ id: v, label: v, extra: true }));
   }
   const models = [...rows.values()].sort((a, b) => b.version - a.version || a.id.localeCompare(b.id));
   const latest = {};
@@ -49,4 +75,4 @@ function listModels(cfg) {
   return { models, settingsModel, defaultModel: { resolvedModel: settingsModel || envModel || 'auto' } };
 }
 
-module.exports = { listModels, isValidModel, SEED };
+module.exports = { listModels, isValidModel, fromAcp, SEED };

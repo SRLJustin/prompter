@@ -12,7 +12,7 @@ const { ptyBackend } = require('./pty');
 const { defaultShell, shellCwd } = require('./shell');
 const files = require('./files');
 const { createGitService } = require('./git/service');
-const { describeBridgeCommand } = require('./mcp');
+const { describeBridgeCommand, SERVER_NAME } = require('./mcp');
 const { createGitRoutes } = require('./git/routes');
 const { createCodeRoutes } = require('./code/routes');
 const { createCodeService } = require('./code/service');
@@ -33,6 +33,9 @@ const { createStats, sweep: sweepStats, usageFn } = require('./stats');
 const statsImport = require('./statsImport');
 const { setRateLimit, getRateLimit } = require('./limitsStore');
 const { createShellAgents } = require('./shellAgents');
+const { createTitles } = require('./titles');
+const { markModel, withMarks } = require('./modelMarks');
+const { checkRunOptions } = require('./providers/runOptions');
 
 // Working folders from the UI must be absolute paths to existing directories (a relative path
 // would resolve against wherever Prompter happened to start).
@@ -89,8 +92,8 @@ function createRouter(ctx) {
     await (hooks.openFile ? hooks.openFile(abs) : files.native.open(abs));
     return { ok: true, mode: 'default' };
   }
-  function specialPath(name) {
-    const pp = P().paths ? P().paths() : {};
+  function specialPath(name, pr = P()) {
+    const pp = pr.paths ? pr.paths() : {};
     if (name === 'trash') { const t = path.join(dataDir, 'trash'); fs.mkdirSync(t, { recursive: true }); return t; }
     if (name === 'dataDir') return dataDir;
     if (name === 'settings') return pp.settingsFile || null;
@@ -125,6 +128,8 @@ function createRouter(ctx) {
     if (body.sessionId && !validSessionId(body.sessionId)) throw fail(400, 'bad session id');
     if (!provider) throw fail(body.sessionId ? 404 : 400, body.sessionId ? 'session not found' : 'that provider is not turned on (Settings > Providers)');
     if (!body.text || typeof body.text !== 'string') throw fail(400, 'text required');
+    // Free-form options (env, extra flags): checked for this provider, dropped where it takes none.
+    try { body = checkRunOptions(provider, body); } catch (e) { throw fail(400, e.message); }
     if (body.sessionId && !provider.isValidSessionId(body.sessionId)) throw fail(400, 'bad session id');
     if (body.sessionId && activeBySession.has(body.sessionId)) throw fail(409, String(activeBySession.get(body.sessionId)).startsWith('term:') ? 'this session is open in the Terminal view: send it there, or close that terminal first' : 'a reply is still running in this session: wait for it to end, or queue the message');
     if (body.sessionId && shellAgents.running(body.sessionId)) throw fail(409, 'an agent started from a shell command is at work in this chat; wait for it to finish');
@@ -167,29 +172,34 @@ function createRouter(ctx) {
   // whether or not the provider is in use here. One sweep at a time; `other` is what the page shows.
   const other = { homes: [], busy: false, done: 0, total: 0 };
   const counting = { busy: false, done: 0, total: 0, what: '' }; // either sweep, for the page's progress bar
-  const otherReaders = {
-    claude: f => require('./providers/claude/costs').sessionCost(f),
-    codex: f => require('./providers/codex/sessions').sessionUsage(f),
+  // What each CLI keeps where is its provider's knowledge (`statsSource`: the folder in a home,
+  // its chats there, a count of its own); the chats are read with the provider's own reader.
+  const statsSources = () => {
+    const out = {};
+    for (const pr of providers.list) { const src = pr.statsSource, read = usageFn(pr); if (src && typeof src.chats === 'function' && read) out[pr.id] = { dir: src.dir, chats: src.chats, own: src.own, read }; }
+    return out;
   };
+  const ownCountFiles = () => Object.values(statsSources()).filter(x => x.own).map(x => { try { return x.own(os.homedir()).file; } catch { return null; } }).filter(Boolean);
   async function sweepLocal() {
     if (counting.busy) return;
     Object.assign(counting, { busy: true, done: 0, total: 0, what: 'chats' });
     try { await sweepStats(stats, enabledList, { progress: (d, t) => { counting.done = d; counting.total = t; } }); } catch {} finally { counting.busy = false; }
-    // Claude Code's own daily count in this user's home (it reaches back past the transcripts it
-    // has deleted since). It was only read for other folders (Linux), so on macOS and Windows the
-    // lifetime stats started at the oldest transcript still there, or when Prompter came along.
-    try { const home = os.homedir(); stats.extra(path.join(home, '.claude', 'stats-cache.json'), statsImport.claudeOwnStats(home)); } catch {}
+    // A CLI's own daily count in this user's home (it reaches back past the transcripts the CLI
+    // has deleted since), for the providers that have one.
+    for (const src of Object.values(statsSources())) { if (!src.own) continue; try { const o = src.own(os.homedir()); stats.extra(o.file, o.record); } catch {} }
   }
-  const claudePrices = () => { try { return require('./providers/claude/globalConfig').priceTable(); } catch { return {}; } };
+  // Each provider's own price list (USD per million tokens, by model), for estimates from such counts.
+  const priceTables = () => { const out = {}; for (const pr of providers.list) if (typeof pr.priceTable === 'function') { try { out[pr.id] = pr.priceTable() || {}; } catch {} } return out; };
   async function sweepOther() {
     if (other.busy) return;
-    if (store.state.prefs.statsOtherHomes === false) { other.homes = []; statsImport.dropHomes(stats, Object.keys(otherReaders), { keep: path.join(os.homedir(), '.claude', 'stats-cache.json') }); return; }
+    const sources = statsSources();
+    if (store.state.prefs.statsOtherHomes === false) { other.homes = []; statsImport.dropHomes(stats, Object.keys(sources), { keep: ownCountFiles() }); return; }
     other.busy = true; other.done = other.total = 0;
     Object.assign(counting, { busy: true, done: 0, total: 0, what: 'other folders' });
     try {
-      other.homes = statsImport.otherHomes();
+      other.homes = statsImport.otherHomes({ dirs: Object.values(sources).map(x => x.dir).filter(Boolean) });
       const local = (pid, id) => { try { const p = getProv(pid); return !!(p && p.findSession(id)); } catch { return false; } };
-      await statsImport.sweepHomes({ stats, homes: other.homes, readers: otherReaders, local, progress: (d, t) => { other.done = counting.done = d; other.total = counting.total = t; } });
+      await statsImport.sweepHomes({ stats, homes: other.homes, sources, local, progress: (d, t) => { other.done = counting.done = d; other.total = counting.total = t; } });
     } catch {} finally { other.busy = false; counting.busy = false; }
   }
   if (dataDir) {
@@ -342,15 +352,46 @@ function createRouter(ctx) {
       defaultProvider: P().id,
     };
   }
-  // What the window needs to know about a provider to draw its controls.
+  // What the window needs to know about a provider to draw its controls. Everything the window
+  // shows for one provider and not another comes from here: capabilities and the provider's own data.
+  const okLink = l => !!l && typeof l.label === 'string' && typeof l.url === 'string' && /^https:\/\//.test(l.url);
   function providerInfo(p) {
+    const cli = p.cliName || null;
     return {
-      id: p.id, displayName: p.displayName, assistantName: p.assistantName, cliName: p.cliName || null, kind: p.kind || 'cli',
+      id: p.id, displayName: p.displayName, assistantName: p.assistantName, cliName: cli, kind: p.kind || 'cli',
       custom: !!p.custom, vendor: p.vendor || null, description: p.description || '', capabilities: p.capabilities || {}, paths: p.paths ? p.paths() : {},
       permissionModes: p.permissionModes || null, defaultPermissionMode: p.defaultPermissionMode || null, efforts: p.efforts || null,
       terminalCommands: p.terminalCommands || null,
+      // Why this provider lacks a capability: { <capability>: 'reason' } (docs/PROVIDERS.md, "Provider parity").
+      missing: p.missing && typeof p.missing === 'object' ? p.missing : {},
+      // The shell command that resumes a session in the CLI ("codex resume {id}"), {id} to be filled in.
+      resumeCommand: typeof p.resumeCommand === 'string' && p.resumeCommand.includes('{id}') ? p.resumeCommand : null,
+      // Web pages of the provider: [{ id: 'docs' | 'usage' | 'site', label, url }].
+      links: Array.isArray(p.links) ? p.links.filter(okLink).map(l => ({ id: String(l.id || ''), label: l.label, url: l.url })) : [],
+      // Its sign-in commands as typed in a shell ("codex login"), for labels: { login, logout, status }.
+      authCommands: cli && p.authCommands && typeof p.authCommands === 'object' ? Object.fromEntries(Object.entries(p.authCommands).filter(([, a]) => Array.isArray(a)).map(([k, a]) => [k, [cli, ...a].join(' ')])) : null,
+      // Options of the Advanced window this provider's turns take (providers/runOptions.js), and
+      // whether it lists its CLI's flags itself (GET /api/flags) or takes them as typed.
+      runOptions: Array.isArray(p.runOptions) ? p.runOptions : [], flagList: typeof p.flags === 'function',
+      // Where the CLI keeps an "Always allow" rule of a permission prompt, for the card's text.
+      permissionRuleFile: p.permissionRuleFile || null,
+      // The fields of its settings file the settings editor offers as controls (capability settingsFile).
+      settingsEditor: p.settingsEditor || null,
+      // Captured system prompts and sessions by where they came from: { <entrypoint>: { name, origin, note?, pick?, own? } }.
+      promptSources: p.promptSources || null, ownPromptNote: p.ownPromptNote || null,
+      // What the provider does with instructions when they are not simply its system prompt, for a note under the picker.
+      instructionsNote: p.instructionsNote || null,
+      // How its model IDs read: a regular expression with the named groups family, major, minor, long.
+      modelIdPattern: typeof p.modelIdPattern === 'string' ? p.modelIdPattern : null,
+      // Session names: the provider's own record, or Prompter's (./titles.js). Either way Rename works.
+      titles: typeof p.renameSession === 'function' ? 'provider' : 'prompter',
+      // Whether new chats get a generated name (Settings: Session names).
+      autoTitle: typeof p.autoTitle === 'function',
     };
   }
+  // Session names for providers without a rename record of their own.
+  const titles = createTitles(store);
+  const ownTitles = pr => !!pr && typeof pr.renameSession !== 'function';
 
   // ---- Settings > Providers
   const cfg = providers.config || null;
@@ -413,7 +454,7 @@ function createRouter(ctx) {
     const rec = subchatMap()[id];
     return rec ? rec.parent : null;
   }
-  // Agents a turn started from its shell (`claude -p ...` in a command) are picked up from the
+  // Agents a turn started from its shell (an agent CLI run in a command) are picked up from the
   // process table and shown as subchats of the turn's chat, running until their process ends.
   const shellAgents = createShellAgents({
     turns: () => (typeof runs.active === 'function' ? runs.active() : []),
@@ -571,18 +612,41 @@ function createRouter(ctx) {
       const st = installer.has(seg[3]) ? await installer.state(seg[3]) : null;
       return st ? json(res, 200, st) : json(res, 404, { error: 'unknown tool' });
     }
-    if (req.method === 'GET' && p === '/api/commands') return json(res, 200, runs.commands());
+    // The slash commands this provider's CLI last said it runs in a chat turn: { names, commands }.
+    if (req.method === 'GET' && p === '/api/commands') return json(res, 200, runs.commands(provider.id));
     if (req.method === 'GET' && p === '/api/catalog') return lacks('catalog') ? unsupported() : json(res, 200, await provider.catalog(url.searchParams.has('refresh')));
     if (req.method === 'GET' && p === '/api/flags') return lacks('flags') ? unsupported() : json(res, 200, (await provider.flags()).filter(f => !f.blocked));
-    if (req.method === 'GET' && p === '/api/models') return lacks('listModels') ? unsupported() : json(res, 200, await provider.listModels({ recheck: url.searchParams.has('recheck'), probe: url.searchParams.has('probe') || url.searchParams.has('recheck') }));
+    if (req.method === 'GET' && p === '/api/models') {
+      if (lacks('listModels')) return unsupported();
+      const list = await provider.listModels({ recheck: url.searchParams.has('recheck'), probe: url.searchParams.has('probe') || url.searchParams.has('recheck') });
+      // A provider that keeps no "not available" record of its own gets Prompter's (./modelMarks.js).
+      return json(res, 200, lacks('markModelUnavailable') ? withMarks(store, provider.id, list) : list);
+    }
     if (req.method === 'POST' && p === '/api/models/mark') {
       // A reply failed because the model isn't available: remember it so the UI falls back next time.
-      if (lacks('isValidModel', 'markModelUnavailable')) return unsupported();
       const b = await readBody(req);
       const id = String(b.id || '');
-      if (!provider.isValidModel(id)) return json(res, 400, { error: 'bad model' });
-      provider.markModelUnavailable(id, b.error);
+      if (lacks('isValidModel') ? !/^[A-Za-z0-9][\w.:\/@+\[\]-]{0,199}$/.test(id) : !provider.isValidModel(id)) return json(res, 400, { error: 'bad model' });
+      if (lacks('markModelUnavailable')) markModel(store, provider.id, id, b.error);
+      else provider.markModelUnavailable(id, b.error);
       return json(res, 200, { ok: true });
+    }
+    // The command a turn with these options would run, as the provider builds it: the same
+    // displayArgs a real turn reports. Nothing is started and nothing is kept.
+    if (req.method === 'POST' && p === '/api/preview') {
+      const b = await readBody(req);
+      const pr = b.sessionId ? (validSessionId(String(b.sessionId)) ? sessionProv(String(b.sessionId)) : null) : b.provider ? getProv(String(b.provider)) : P();
+      if (!pr) return json(res, 404, { error: 'provider not found' });
+      try {
+        const body = checkRunOptions(pr, { ...b, text: typeof b.text === 'string' && b.text.trim() ? b.text : '...' });
+        if (body.cwd === '__nofolder' || !isDir(body.cwd)) delete body.cwd;
+        // A provider that keeps something when a turn is built (the instructions a session was
+        // given) says so by not being `purePreview`: the preview then leaves those options out.
+        if (!pr.purePreview) { delete body.instructions; delete body.appendSystemPrompt; }
+        const spec = await pr.buildTurn(body, { preview: true });
+        try { if (spec.cleanup) spec.cleanup(); } catch {}
+        return json(res, 200, { cli: pr.cliName || null, args: spec.displayArgs || null, env: Object.keys(body.env || {}) });
+      } catch (e) { return json(res, 200, { cli: pr.cliName || null, args: null, error: String(e.message || e) }); }
     }
     if (req.method === 'POST' && p === '/api/models/probe') {
       if (lacks('isValidModel', 'probeModel')) return unsupported();
@@ -602,7 +666,7 @@ function createRouter(ctx) {
       if (b.set && typeof b.set === 'object') {
         if (lacks('setSettingKeys')) return unsupported();
         try { return json(res, 200, { text: provider.setSettingKeys(b.set) }); }
-        catch (e) { return json(res, 400, { error: e instanceof SyntaxError ? 'settings.json is not valid JSON; fix it in the editor first' : e.message }); }
+        catch (e) { return json(res, 400, { error: e instanceof SyntaxError ? 'the settings file is not valid JSON; fix it in the editor first' : e.message }); }
       }
       return json(res, 400, { error: 'nothing to save' });
     }
@@ -627,10 +691,13 @@ function createRouter(ctx) {
       if (!h) return json(res, 404, { error: 'not found' });
       if (activeBySession.has(id)) return json(res, 409, { error: 'session is busy' });
       if (seg[4] === 'rename') {
-        if (lacks('renameSession')) return unsupported();
         const title = String(body.title || '').replace(/\s+/g, ' ').trim().slice(0, 200);
         if (!title) return json(res, 400, { error: 'title required' });
-        provider.renameSession(h, id, title); return json(res, 200, { ok: true });
+        // The provider's own rename record where it has one (its CLI shows the name too), else Prompter's.
+        // (Awaited: a provider may rename through its CLI, as Codex does with thread/name/set.)
+        if (ownTitles(provider)) titles.rename(id, title);
+        else { try { await provider.renameSession(h, id, title); } catch (e) { return json(res, 400, { error: e.message }); } }
+        return json(res, 200, { ok: true });
       }
       if (seg[4] === 'trash') {
         if (lacks('trashSession')) return unsupported();
@@ -644,7 +711,8 @@ function createRouter(ctx) {
         if (lacks('forkSession')) return unsupported();
         if (body.atUuid != null && (typeof body.atUuid !== 'string' || !/^[\w-]{1,100}$/.test(body.atUuid))) return json(res, 400, { error: 'bad message id' });
         const title = body.title == null ? null : String(body.title).slice(0, 200);
-        try { return json(res, 200, { ok: true, sessionId: provider.forkSession(h, { atUuid: body.atUuid || null, title }).sessionId, cwd: provider.sessionMeta(h).cwd || null }); }
+        // (Awaited: a provider may fork through its CLI, as Codex does with thread/fork.)
+        try { return json(res, 200, { ok: true, sessionId: (await provider.forkSession(h, { atUuid: body.atUuid || null, title })).sessionId, cwd: provider.sessionMeta(h).cwd || null }); }
         catch (e) { return json(res, 400, { error: e.message }); }
       }
       if (seg[4] === 'open-folder') {
@@ -695,7 +763,7 @@ function createRouter(ctx) {
       let abs = null;
       if (b.special != null) {
         if (!['trash', 'settings', 'settingsBackup', 'dataDir'].includes(b.special)) return json(res, 400, { error: 'unknown special path' });
-        abs = specialPath(b.special);
+        abs = specialPath(b.special, provider);
       } else abs = files.resolveUserPath(String(b.path || ''), b.cwd);
       if (!abs) return json(res, 400, { error: 'path must be absolute, ~/..., or relative to a session folder' });
       const line = Number.isInteger(b.line) && b.line > 0 ? b.line : null, col = Number.isInteger(b.col) && b.col > 0 ? b.col : null;
@@ -850,7 +918,7 @@ function createRouter(ctx) {
     if (req.method === 'GET' && p === '/api/stats') {
       if (url.searchParams.has('counting')) return json(res, 200, counting);
       if (url.searchParams.has('refresh')) sweepLocal().then(sweepOther);
-      return json(res, 200, { ...statsImport.withOwnCounts(stats.summary(Object.fromEntries(providers.list.map(x => [x.id, x.displayName]))), claudePrices()), counting, other: { enabled: store.state.prefs.statsOtherHomes !== false, homes: other.homes, busy: other.busy, done: other.done, total: other.total } });
+      return json(res, 200, { ...statsImport.withOwnCounts(stats.summary(Object.fromEntries(providers.list.map(x => [x.id, x.displayName]))), priceTables()), counting, other: { enabled: store.state.prefs.statsOtherHomes !== false, homes: other.homes, busy: other.busy, done: other.done, total: other.total } });
     }
     if (req.method === 'GET' && p === '/api/plan') return lacks('plan') ? unsupported() : json(res, 200, await provider.plan(url.searchParams.has('refresh')));
     if (req.method === 'GET' && p === '/api/auth') return lacks('authStatus') ? unsupported() : json(res, 200, await provider.authStatus());
@@ -861,7 +929,7 @@ function createRouter(ctx) {
       let list = [];
       for (const pr of enabledList()) {
         let own = []; try { own = pr.listSessions(limit); } catch {}
-        for (const s of own) { s.provider = pr.id; if (providers.noteSession) providers.noteSession(s.id, pr.id); }
+        for (const s of own) { s.provider = pr.id; if (ownTitles(pr)) titles.apply(s); if (providers.noteSession) providers.noteSession(s.id, pr.id); }
         list = list.concat(own);
       }
       if (enabledList().length > 1) list = list.sort((a, b) => (b.mtime || 0) - (a.mtime || 0)).slice(0, limit);
@@ -891,7 +959,13 @@ function createRouter(ctx) {
       if (!h) return json(res, 404, { error: 'not found' });
       if (seg[4] === 'prompt') return lacks('sessionPrompt') ? unsupported() : json(res, 200, provider.sessionPrompt(h));
       if (seg[4] === 'usage') {
-        if (lacks('sessionUsage')) return unsupported();
+        // A provider without a detailed answer of its own: what its session metadata says about
+        // the context (tokens in it, the model's window), so every provider shows "X of Y tokens".
+        if (lacks('sessionUsage')) {
+          const m = provider.sessionMeta(h) || {};
+          const used = Number(m.contextTokens) > 0 ? Math.round(Number(m.contextTokens)) : null, max = Number(m.contextWindow) > 0 ? Math.round(Number(m.contextWindow)) : null;
+          return json(res, 200, { context: used == null ? null : { totalTokens: used, maxTokens: max, percentage: max ? Math.min(100, Math.round(used / max * 100)) : null, categories: [], source: 'session' }, usage: null });
+        }
         // The probe resumes the session in a process of its own. On one that is at work elsewhere
         // (an agent started from a shell command) the CLI then writes into its transcript that its
         // background tasks were stopped, which they were not.
@@ -910,7 +984,9 @@ function createRouter(ctx) {
         res.writeHead(200, { 'Content-Type': x.type + '; charset=utf-8', 'Content-Disposition': `attachment; filename="${name}"` });
         return res.end(x.text);
       }
-      return json(res, 200, { ...provider.transcript(h), running: activeBySession.get(id) || null, external: !activeBySession.get(id) && !!shellAgents.running(id), provider: provider.id });
+      const tr = provider.transcript(h);
+      if (ownTitles(provider) && tr && tr.meta) titles.apply(tr.meta);
+      return json(res, 200, { ...tr, running: activeBySession.get(id) || null, external: !activeBySession.get(id) && !!shellAgents.running(id), provider: provider.id });
     }
     if (req.method === 'POST' && p === '/api/send') {
       try {
@@ -1034,6 +1110,8 @@ function createRouter(ctx) {
         state: st.state, error: st.error, socket: st.socket, enabled: store.state.prefs.mcpServer !== false,
         agentWindowControl: store.state.prefs.agentWindowControl === true,
         command: cmd ? { ...describeBridgeCommand(cmd), stable: !!(st.command && st.command.stable) } : null,
+        // The line that registers the server with a provider's CLI, for the CLIs that have such a command.
+        add: cmd ? enabledList().filter(pr => typeof pr.mcpAddCommand === 'function').map(pr => { try { return { provider: pr.id, name: pr.displayName, line: String(pr.mcpAddCommand(SERVER_NAME, describeBridgeCommand(cmd).line)) }; } catch { return null; } }).filter(Boolean) : [],
       });
     }
     // UI events from the built-in MCP server (terminal tabs it opened, notifications).
@@ -1068,7 +1146,8 @@ function createRouter(ctx) {
       if (body.sessionId) provider = sessionProv(body.sessionId);
       else if (body.provider) provider = providers.list.find(x => x.id === String(body.provider)) || null;
       if (!provider) return json(res, 404, { error: body.sessionId ? 'session not found' : 'no such provider' });
-      const agentKind = !body.kind || body.kind === 'claude' || body.kind === 'agent';
+      // kind 'agent' (or none): the provider's interactive CLI itself; any other kind is one of its sign-in commands.
+      const agentKind = !body.kind || body.kind === 'agent';
       if (agentKind && !enabledList().includes(provider)) return json(res, 404, { error: `${provider.displayName || provider.id} is not turned on (Settings > Providers)` });
       if (lacks('buildTerminal')) return unsupported();
       if (body.sessionId && activeBySession.has(body.sessionId)) {
@@ -1077,18 +1156,20 @@ function createRouter(ctx) {
         return json(res, 409, { error: 'session is running a chat turn' });
       }
       if (body.cwd === '__nofolder' && !body.sessionId) body.cwd = makeScratch(scratchRoot);
-      const isAgent = !body.kind || body.kind === 'claude' || body.kind === 'agent';
+      const isAgent = agentKind;
+      let opts = body;
+      if (isAgent) { try { opts = checkRunOptions(provider, body); } catch (e) { return json(res, 400, { error: e.message }); } }
       if (isAgent && store.state.prefs.autoTrust && isDir(body.cwd) && provider.trustFolder) { try { provider.trustFolder(fs.realpathSync(body.cwd)); } catch {} }
       // Only the agent itself gets the built-in tools, not sign-in / sign-out terminals.
       const g = isAgent ? mcpGrant(provider, isDir(body.cwd) ? body.cwd : null, body.sessionId) : { extras: {}, revoke() {} };
       let spec;
-      try { spec = await provider.buildTerminal({ kind: isAgent ? null : body.kind, sessionId: body.sessionId, cwd: body.cwd, opts: body, ...g.extras }); }
+      try { spec = await provider.buildTerminal({ kind: isAgent ? null : body.kind, sessionId: body.sessionId, cwd: body.cwd, opts, ...g.extras }); }
       catch (e) { g.revoke(); return json(res, 400, { error: e.message }); }
       withRevoke(spec, g.revoke);
       const cwd = isDir(body.cwd) ? body.cwd : os.homedir();
       let termId;
       try {
-        termId = terms.start({ command: spec.command, env: isAgent && ctx.commitGuard ? ctx.commitGuard.env(spec.env, 'agent') : spec.env, cwd, cols: body.cols, rows: body.rows, sessionId: isAgent ? body.sessionId : null, kind: body.kind,
+        termId = terms.start({ command: spec.command, env: isAgent && ctx.commitGuard ? ctx.commitGuard.env(spec.env, 'agent') : spec.env, cwd, cols: body.cols, rows: body.rows, sessionId: isAgent ? body.sessionId : null, kind: isAgent ? 'agent' : body.kind,
           onExit: () => {
             if (spec.cleanup) spec.cleanup(); if (spec.authChange && provider.onAuthChanged) provider.onAuthChanged();
             // Messages queued while the session was open here go out now that it is free.

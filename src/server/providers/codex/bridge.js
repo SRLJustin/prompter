@@ -12,13 +12,35 @@
 //  - approvals: commands, file changes, extra permissions and MCP tool calls the approval policy
 //    asks about are put to the user in the chat (exec answers every one of them with a refusal);
 //  - the patch of each file change, the plan as it changes, token usage per model call;
-//  - messages sent into a running turn steer it (turn/steer), or start the next turn.
+//  - messages sent into a running turn steer it (turn/steer), or start the next turn;
+//  - sub-agents: the threads a turn spawns (collab tools) report on this same connection (the
+//    app-server attaches every thread it creates to its clients, app-server/src/lib.rs), so what
+//    they write and do shows inside the Agent step that started them, as `sub` events;
+//  - questions the agent puts to the user (item/tool/requestUserInput) as a question card;
+//  - images of a message as localImage input items; /compact and /review as the CLI's own
+//    requests; skills (skills/list) as slash commands.
+//
+// In the comments below "source" means read in the CLI's source (openai/codex main, 2026-12-08:
+// app-server-protocol/src/protocol/v2/*.rs, common.rs); "guess" means behaviour the types do not
+// settle, written to be harmless when wrong.
 //
 // The app-server leaves out JSON-RPC's "jsonrpc" member (app-server-protocol/src/rpc.rs). Thread ids
 // are the rollout ids `codex resume <id>` takes, so sessions.js reads these sessions as before.
 
 const { shellString, webSearchInput, itemText } = require('./tools');
 const { limitsOf } = require('./limits');
+const { costOf } = require('./prices');
+const { FAST_TIER } = require('./models');
+const { imagesIn } = require('../../attachments');
+
+// What a chat message can start with a slash here. Everything else the CLI calls a slash command
+// belongs to its terminal UI and is not offered in the chat.
+const COMMANDS = [
+  { name: 'compact', description: 'Summarize the conversation to free up context', argumentHint: '' },
+  { name: 'review', description: 'Review the uncommitted changes, or what you describe', argumentHint: '[what to review]' },
+];
+const QUESTION_TOOL = 'AskUserQuestion'; // the approve tool shows it as a question card (mcp/permissionTools.js)
+const ENDED = new Set(['completed', 'errored', 'shutdown', 'notFound', 'interrupted']); // CollabAgentStatus that is not running
 
 // Prompter's permission modes -> sandbox and approval policy. Like the CLI's own presets: Read only
 // and Workspace ask (on-request) when a command needs more than the sandbox allows, Ask also asks
@@ -76,15 +98,70 @@ function createSession({ spec, rpc, emit, ask, signal }) {
   const total = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0 };
   let ctxWindow = null;
   const queue = []; let inputDone = false, wake = null;
+  // API-equivalent cost of what this process used (./prices.js): null once a model without a
+  // price was used, so no figure is shown rather than a wrong one.
+  let spent = 0, unpriced = false;
+  function addCost(m, t) {
+    const c = costOf(m || model, { input: Number(t.inputTokens) || 0, cached: Number(t.cachedInputTokens) || 0, output: Number(t.outputTokens) || 0 }, fast);
+    if (c == null) unpriced = true; else spent += c;
+  }
+  // Fast mode is the service tier "priority" (models.json service_tiers), for models that have it.
+  const fast = spec.fast === true;
+  let skills = []; // [{ name, path }] of the folder (skills/list), for /<skill> messages
+
+  // ---- sub-agents: thread id -> { parent (the tool_use its work shows in), running, started (its
+  // row above the message box is up), tools, tokens, model, held (what it did before its step was known) }
+  const kids = new Map();
+  const kid = id => { let k = kids.get(id); if (!k) { k = { parent: null, running: false, started: false, endedAs: null, tools: 0, tokens: 0, model: null, agent: '', title: '', activity: '', held: [], n: 0, opened: new Set() }; kids.set(id, k); } return k; };
+  let bgCount = 0, kidsIdle = null;
+  function bg() { const n = [...kids.values()].filter(k => k.running).length; if (n !== bgCount) { bgCount = n; emit({ type: 'bgtasks', count: n }); } if (kidsIdle) kidsIdle(); }
+  function task(id, status, extra) { const k = kid(id); if (k.parent) emit({ type: 'task', id, status, tool: k.parent, kind: 'local_agent', agent: k.agent || 'agent', tools: k.tools, tokens: k.tokens || undefined, ...extra }); }
+  const rowUp = id => { const k = kid(id); if (k.parent && !k.started) { k.started = true; k.endedAs = null; task(id, 'started', { description: k.title || k.agent || 'Sub-agent' }); } };
+  function kidStart(id) { kid(id).running = true; rowUp(id); bg(); }
+  function kidStop(id, status) {
+    const k = kids.get(id); if (!k) return;
+    k.running = false;
+    if (k.started) { k.started = false; task(id, status); } else if (!k.parent) k.endedAs = status;
+    bg();
+  }
+  /** The sub-agent's work shows in this step from now on; what it did before is let through. */
+  function adopt(id, parent, info) {
+    const k = kid(id);
+    if (info) { if (str(info.agent)) k.agent = info.agent; if (str(info.title)) k.title = info.title; if (str(info.model)) k.model = info.model; }
+    if (k.parent || !parent) return;
+    k.parent = parent;
+    rowUp(id);
+    for (const ev of k.held.splice(0)) emit({ ...ev, parent });
+    if (k.tools) task(id, 'progress', { description: k.activity });
+    if (k.endedAs) { k.started = false; task(id, k.endedAs); k.endedAs = null; } // it was done before its step said whose it is
+  }
+  const subEmit = (id, message, detail) => {
+    const k = kid(id), ev = { type: 'sub', parent: k.parent, message, ...(detail ? { detail } : {}) };
+    if (k.parent) emit(ev); else if (k.held.length < 2000) k.held.push(ev);
+  };
 
   // A compaction is announced by its item (contextCompaction) and, in older CLIs, by
   // thread/compacted: one divider for both.
   let compactSeen = false;
-  function compacted() { if (compactSeen) return; compactSeen = true; emit({ type: 'divider', text: 'Conversation compacted' }); if (compactDone) compactDone(); }
+  function compacted() { if (compactSeen) return; compactSeen = true; emit({ type: 'divider', text: 'Conversation compacted' }); summaryDue = true; compactSummary(); if (compactDone) compactDone(); }
   let compactDone = null;
   const assistant = block => emit({ type: 'assistant', message: { role: 'assistant', ...(model ? { model } : {}), content: [block] } });
-  const result = (id, content, isError, detail) => emit({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: String(content ?? ''), is_error: !!isError }] }, ...(detail ? { detail } : {}) });
-  function open(id, name, input) { if (opened.has(id)) return; opened.add(id); assistant({ type: 'tool_use', id, name, input }); }
+  // Where a thread's items go: the session's own to the reply, a sub-agent's into its Agent step.
+  const MAIN = { tid: null, assistant, user: (message, detail) => emit({ type: 'user', message, ...(detail ? { detail } : {}) }), opened };
+  function sinkOf(tid) {
+    if (!tid || tid === threadId) return MAIN;
+    const k = kid(tid);
+    return k.sink || (k.sink = {
+      tid, opened: k.opened,
+      assistant(block) {
+        if (block.type === 'tool_use') { k.tools++; k.activity = block.name === 'Bash' ? str(block.input && block.input.command).slice(0, 120) : block.name; task(tid, 'progress', { description: k.activity }); }
+        subEmit(tid, { role: 'assistant', id: `${tid}:${++k.n}`, ...(k.model || model ? { model: k.model || model } : {}), content: [block] });
+      },
+      user: (message, detail) => subEmit(tid, message, detail),
+    });
+  }
+  const resultTo = (sink, id, content, isError, detail) => sink.user({ role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: String(content ?? ''), is_error: !!isError }] }, detail);
+  function openIn(sink, id, name, input) { if (sink.opened.has(id)) return; sink.opened.add(id); sink.assistant({ type: 'tool_use', id, name, input }); }
   function stream(id, kind, delta) {
     let s = streamed.get(id);
     if (!s) { s = { kind, text: '' }; streamed.set(id, s); emit({ type: 'delta', kind: 'start', id }); }
@@ -106,34 +183,70 @@ function createSession({ spec, rpc, emit, ask, signal }) {
     }
   }
 
-  function onItem(phase, item) {
+  // A sub-agent thread the session (or one of its sub-agents) started or talks to.
+  // source: CollabAgentToolCall { tool, senderThreadId, receiverThreadIds ("In case of spawn
+  // operation, this corresponds to the newly spawned agent"), prompt, model, agentsStates }.
+  function onCollab(item, done) {
+    const id = str(item.id), spawn = item.tool === 'spawnAgent';
+    if (spawn) for (const t of Array.isArray(item.receiverThreadIds) ? item.receiverThreadIds : []) if (str(t) && t !== threadId) adopt(t, id, { title: str(item.prompt).split('\n')[0], model: str(item.model) });
+    if (!done) return;
+    const states = item.agentsStates && typeof item.agentsStates === 'object' ? item.agentsStates : {};
+    for (const [t, st] of Object.entries(states)) if (kids.has(t) && kids.get(t).parent && st && ENDED.has(str(st.status))) kidStop(t, st.status === 'completed' ? 'completed' : st.status === 'interrupted' || st.status === 'shutdown' ? 'stopped' : 'failed');
+  }
+  // source: SubAgentActivity { kind: started | interacted | interrupted | completed, agentThreadId,
+  // agentPath, model }. guess: with the newer multi-agent tools there may be no collab item for
+  // the spawn; then the activity itself opens the Agent step the sub-agent's work shows in.
+  function onActivity(sink, item) {
+    const t = str(item.agentThreadId), id = str(item.id); if (!t || t === threadId) return;
+    const k = kid(t), name = str(item.agentPath).split('/').filter(Boolean).pop() || 'agent';
+    if (item.kind === 'started' || item.kind === 'interacted') {
+      if (!k.parent) {
+        // A spawn step still open in this thread is the one that started it.
+        const pending = [...items.values()].find(x => x.type === 'collabAgentToolCall' && x.tool === 'spawnAgent' && x.status === 'inProgress' && (x.senderThreadId || threadId) === (sink.tid || threadId) && !(x.receiverThreadIds || []).length);
+        if (pending) adopt(t, str(pending.id), { agent: name, model: str(item.model) });
+        else { openIn(sink, id, 'Agent', { description: name, prompt: '', subagent_type: name, model: str(item.model) || undefined }); k.step = { sink, id }; adopt(t, id, { agent: name, model: str(item.model) }); }
+      }
+      kidStart(t);
+    } else if (item.kind === 'completed' || item.kind === 'interrupted') {
+      if (k.step) { resultTo(k.step.sink, k.step.id, item.kind === 'completed' ? 'Finished' : 'Interrupted', item.kind !== 'completed'); k.step = null; }
+      kidStop(t, item.kind === 'completed' ? 'completed' : 'stopped');
+    }
+  }
+
+  function onItem(phase, item, tid) {
     if (!item || typeof item !== 'object') return;
-    const id = str(item.id);
+    const id = str(item.id), sink = sinkOf(tid), main = sink === MAIN;
     items.set(id, item);
     const done = phase === 'completed';
+    const open = (i, name, input) => openIn(sink, i, name, input);
+    const result = (i, content, isError, detail) => resultTo(sink, i, content, isError, detail);
     switch (item.type) {
       case 'agentMessage': {
         if (!done) return;
         const text = str(item.text) || (streamed.get(id) || {}).text || '';
         streamed.delete(id);
-        if (text) { lastMessage = text; assistant({ type: 'text', text }); }
+        if (text) { if (main) lastMessage = text; sink.assistant({ type: 'text', text }); }
         return;
       }
       case 'reasoning': {
         if (!done) return;
         const text = (Array.isArray(item.summary) && item.summary.length ? item.summary : Array.isArray(item.content) ? item.content : []).filter(t => typeof t === 'string' && t.trim()).join('\n\n') || (streamed.get(id) || {}).text || '';
         streamed.delete(id);
-        if (text.trim()) assistant({ type: 'thinking', thinking: text });
+        if (text.trim()) sink.assistant({ type: 'thinking', thinking: text });
         return;
       }
       case 'plan': return; // the plan itself comes with turn/plan/updated
-      case 'contextCompaction': if (done) compacted(); return;
-      case 'userMessage': case 'hookPrompt': case 'sleep': case 'enteredReviewMode': case 'exitedReviewMode': case 'subAgentActivity': case 'functionCallOutput': return;
+      case 'contextCompaction': if (done && main) compacted(); return;
+      // The review a /review turn wrote (source: ExitedReviewMode { review }).
+      case 'exitedReviewMode': if (done && str(item.review).trim()) { if (main) lastMessage = item.review; sink.assistant({ type: 'text', text: item.review }); } return;
+      case 'subAgentActivity': onActivity(sink, item); return;
+      case 'userMessage': case 'hookPrompt': case 'sleep': case 'enteredReviewMode': case 'functionCallOutput': return;
       default:
     }
     const use = toolUseOf(item);
     if (!use) return;
     open(id, use.name, use.input);
+    if (item.type === 'collabAgentToolCall') onCollab(item, done);
     if (!done) return;
     const failed = item.status === 'failed' || item.status === 'declined' || item.status === 'interrupted';
     switch (item.type) {
@@ -153,7 +266,7 @@ function createSession({ spec, rpc, emit, ask, signal }) {
         const text = item.error && str(item.error.message) ? item.error.message : r ? itemText(r.content) || (r.structuredContent != null ? JSON.stringify(r.structuredContent) : '') : '';
         // Images an MCP tool returned are kept as image blocks, so the chat shows them.
         const imgs = r && Array.isArray(r.content) ? r.content.filter(c => c && c.type === 'image' && typeof c.data === 'string').map(c => ({ type: 'image', source: { type: 'base64', media_type: str(c.mimeType) || 'image/png', data: c.data } })) : [];
-        if (imgs.length) emit({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: [{ type: 'text', text }, ...imgs], is_error: failed || !!item.error }] } });
+        if (imgs.length) sink.user({ role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: [{ type: 'text', text }, ...imgs], is_error: failed || !!item.error }] });
         else result(id, text, failed || !!item.error);
         return;
       }
@@ -162,20 +275,52 @@ function createSession({ spec, rpc, emit, ask, signal }) {
       case 'imageGeneration': result(id, str(item.savedPath) || str(item.failure) || '', failed || !!item.failure); return;
       case 'collabAgentToolCall': {
         const states = item.agentsStates && typeof item.agentsStates === 'object' ? Object.values(item.agentsStates).map(s => s && str(s.message)).filter(Boolean) : [];
-        result(id, states.join('\n\n') || str(item.status), failed);
+        result(id, states.join('\n\n') || (item.tool === 'spawnAgent' && !failed ? 'Started' : str(item.status)), failed);
         return;
       }
       default: result(id, '', failed);
     }
   }
 
+  // A sub-agent's thread: its items go into its Agent step; its turns say whether it still runs.
+  function onKid(tid, method, p) {
+    const k = kid(tid);
+    switch (method) {
+      case 'item/started': onItem('started', p.item, tid); return;
+      case 'item/completed': onItem('completed', p.item, tid); return;
+      case 'item/commandExecution/outputDelta': if (str(p.delta)) emit({ type: 'tooloutput', tool: str(p.itemId), append: p.delta }); return;
+      case 'item/fileChange/patchUpdated': { const it = items.get(str(p.itemId)); if (it) it.changes = p.changes; return; }
+      case 'turn/started': kidStart(tid); return;
+      case 'turn/completed': { const st = str(p.turn && p.turn.status); kidStop(tid, st === 'failed' ? 'failed' : st === 'interrupted' ? 'stopped' : 'completed'); return; }
+      case 'thread/closed': kidStop(tid, 'completed'); return;
+      case 'thread/tokenUsage/updated': {
+        const t = p.tokenUsage && p.tokenUsage.last;
+        if (t) { addCost(k.model, t); k.tokens = Number(p.tokenUsage.total && p.tokenUsage.total.totalTokens) || k.tokens + (Number(t.totalTokens) || 0); }
+        return;
+      }
+      default: // deltas, plans and the rest of a sub-agent's traffic are not shown
+    }
+  }
+
+  let autoTurn = null; // a turn the CLI started by itself (a sub-agent reported back): guess, see settle()
   function onNotification(method, p) {
     p = p && typeof p === 'object' ? p : {};
-    // Only this thread: a subagent's threads (collab tools) have their own ids.
-    if (p.threadId && threadId && p.threadId !== threadId) return;
+    // source: ThreadStartedNotification { thread }; Thread.parentThreadId "will only be set if this
+    // thread is a subagent", agentNickname / agentRole name it.
+    if (method === 'thread/started') {
+      const th = p.thread && typeof p.thread === 'object' ? p.thread : {};
+      if (str(th.id) && th.id !== threadId && str(th.parentThreadId)) { const k = kid(th.id); k.agent = str(th.agentNickname) || str(th.agentRole) || k.agent; k.model = str(th.model) || k.model; }
+      return;
+    }
+    // Another thread on this connection is a sub-agent's (collab tools): the bridge has one session.
+    if (p.threadId && threadId && p.threadId !== threadId) { onKid(p.threadId, method, p); return; }
     switch (method) {
       case 'item/started': onItem('started', p.item); return;
       case 'item/completed': onItem('completed', p.item); return;
+      // Tool input being written counts toward the live token counter, as Claude Code's does
+      // (source: item/plan/delta { delta }, item/fileChange/outputDelta { delta }).
+      case 'item/plan/delta': case 'item/fileChange/outputDelta': if (str(p.delta)) emit({ type: 'delta', kind: 'tick', chars: p.delta.length }); return;
+      case 'item/reasoning/textDelta': if (str(p.delta)) emit({ type: 'delta', kind: 'tick', chars: p.delta.length }); return;
       case 'item/agentMessage/delta': if (str(p.delta)) stream(str(p.itemId), 'text', p.delta); return;
       case 'item/reasoning/summaryTextDelta': if (str(p.delta)) stream(str(p.itemId), 'thinking', p.delta); return;
       case 'item/reasoning/summaryPartAdded': { const s = streamed.get(str(p.itemId)); if (s && s.text) stream(str(p.itemId), 'thinking', '\n\n'); return; }
@@ -189,12 +334,13 @@ function createSession({ spec, rpc, emit, ask, signal }) {
         if (!todos.length || json === planSeen.json) return;
         const useId = `plan-${str(p.turnId)}-${planSeen.n++}`; planSeen.json = json;
         assistant({ type: 'tool_use', id: useId, name: 'TodoWrite', input: { todos } });
-        result(useId, str(p.explanation) || 'Plan updated', false);
+        resultTo(MAIN, useId, str(p.explanation) || 'Plan updated', false);
         return;
       }
       case 'thread/tokenUsage/updated': {
         const t = p.tokenUsage && p.tokenUsage.last;
         if (t) {
+          addCost(model, t);
           const cached = Number(t.cachedInputTokens) || 0;
           total.input_tokens += Math.max(0, (Number(t.inputTokens) || 0) - cached);
           total.output_tokens += Number(t.outputTokens) || 0;
@@ -213,8 +359,16 @@ function createSession({ spec, rpc, emit, ask, signal }) {
         return;
       }
       case 'warning': if (str(p.message)) emit({ type: 'note', kind: 'hook', title: 'Codex', text: p.message }); return;
-      case 'turn/started': if (p.turn && str(p.turn.id)) turnId = p.turn.id; return;
-      case 'turn/completed': { const t = p.turn || {}; if (turnDone && (!turnId || !t.id || t.id === turnId)) turnDone(t); return; }
+      case 'turn/started':
+        if (turnDone) { if (p.turn && str(p.turn.id)) turnId = p.turn.id; }
+        else if (p.turn && str(p.turn.id)) autoTurn = { id: p.turn.id, started: Date.now() };
+        return;
+      case 'turn/completed': {
+        const t = p.turn || {};
+        if (turnDone && (!turnId || !t.id || t.id === turnId)) turnDone(t);
+        else if (autoTurn && (!t.id || t.id === autoTurn.id)) { const a = autoTurn; autoTurn = null; finish(t, a.started); if (kidsIdle) kidsIdle(); }
+        return;
+      }
       default:
     }
   }
@@ -256,9 +410,34 @@ function createSession({ spec, rpc, emit, ask, signal }) {
         const d = await decide(`mcp__${str(p.serverName) || 'server'}`, { description: str(p.message) });
         return { action: d && d.allow ? 'accept' : d ? 'decline' : 'cancel', content: d && d.allow ? {} : null, _meta: null };
       }
-      case 'item/tool/requestUserInput': return { answers: {} };
+      case 'item/tool/requestUserInput': return { answers: await askUser(p) };
       default: { const e = new Error(`Method not found: ${method}`); e.code = -32601; throw e; }
     }
+  }
+
+  // The agent asks the user something (source: ToolRequestUserInputParams { questions: [{ id,
+  // header, question, isOther, isSecret, options: [{ label, description }] | null }], isBlocking };
+  // the answer is ToolRequestUserInputResponse { answers: { <question id>: { answers: [text] } } }).
+  // Shown as the question card Claude Code's AskUserQuestion gets; no answers when the user skips
+  // it or nobody can be asked. A secret is not asked for here: what is typed into a card is kept
+  // with the conversation.
+  async function askUser(p) {
+    const qs = (Array.isArray(p.questions) ? p.questions : []).filter(q => q && typeof q === 'object' && str(q.id) && str(q.question).trim() && q.isSecret !== true).slice(0, 20);
+    if (!qs.length || signal.aborted) return {};
+    // The card gives its answers by question text: two questions with one text are told apart.
+    const texts = new Set(), card = [];
+    for (const q of qs) {
+      let text = q.question.trim();
+      for (let i = 2; texts.has(text); i++) text = `${q.question.trim()} (${i})`;
+      texts.add(text);
+      const options = (Array.isArray(q.options) ? q.options : []).filter(o => o && str(o.label)).map(o => ({ label: o.label, description: str(o.description) }));
+      card.push({ id: q.id, question: text, header: str(q.header).slice(0, 40), options, multiSelect: false });
+    }
+    const d = await ask(QUESTION_TOOL, { questions: card.map(({ id, ...q }) => q) });
+    const given = d && d.allow && d.input && d.input.answers && typeof d.input.answers === 'object' ? d.input.answers : null;
+    const answers = {};
+    if (given) for (const q of card) { const a = Object.hasOwn(given, q.question) ? given[q.question] : null; if (typeof a === 'string' && a.trim()) answers[q.id] = { answers: [a.trim()] }; }
+    return answers;
   }
 
   function policy() {
@@ -272,18 +451,62 @@ function createSession({ spec, rpc, emit, ask, signal }) {
     return { type: 'workspaceWrite', writableRoots: (spec.addDirs || []).filter(d => typeof d === 'string'), networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false };
   }
 
+  // A message as the protocol's input items (source: UserInput, tagged by "type": text { text,
+  // text_elements }, localImage { path }, skill { name, path }). The images of its <attachments>
+  // block go along as localImage, so the model sees them instead of having to open the files;
+  // the text stays as it is (the paths in it are how the chat shows them).
+  function inputOf(text) {
+    const input = [];
+    // "/<skill> ..." names one of the folder's skills: the CLI's own form is "$<skill>" in the
+    // text with a skill item next to it (the item is source; the pairing with the text is a guess).
+    const m = /^\/([\w:.-]+)(?=\s|$)/.exec(text), skill = m ? skills.find(s => s.name === m[1]) : null;
+    input.push({ type: 'text', text: skill ? '$' + text.slice(1) : text, text_elements: [] });
+    if (skill) input.push({ type: 'skill', name: skill.name, path: skill.path });
+    let imgs = []; try { imgs = spec.dataDir ? imagesIn(spec.dataDir, text) : []; } catch {}
+    for (const i of imgs) input.push({ type: 'localImage', path: i.path });
+    return input;
+  }
+
+  /** The turn's result event; returns the exit code. */
+  function finish(t, started) {
+    const status = str(t.status);
+    const err = t.error && str(t.error.message) ? [t.error.message, str(t.error.additionalDetails)].filter(Boolean).join('\n\n') : fatal;
+    const usage = { ...total };
+    const extra = { durationMs: Number(t.durationMs) > 0 ? Number(t.durationMs) : Date.now() - started, usage, sessionId: threadId, ...(unpriced ? {} : { cost: spent }), ...(model ? { modelUsage: { [model]: { inputTokens: usage.input_tokens + usage.cache_read_input_tokens, outputTokens: usage.output_tokens, cacheReadInputTokens: usage.cache_read_input_tokens, ...(ctxWindow ? { contextWindow: ctxWindow } : {}), ...(unpriced ? {} : { costUSD: spent }) } } } : {}) };
+    if (status === 'interrupted' || signal.aborted) { emit({ type: 'result', isError: false, subtype: 'interrupted', result: lastMessage || 'Interrupted', ...extra }); return 130; }
+    if (status === 'failed' || err) { emit({ type: 'result', isError: true, subtype: 'error', result: err || 'Codex reported an error', ...extra }); return 1; }
+    emit({ type: 'result', isError: false, result: lastMessage, ...extra });
+    return 0;
+  }
+
+  // The summary a compaction left (the rollout's `compacted` record: the protocol's item and
+  // notice carry only ids), folded under the divider like Claude Code's.
+  let summaryFrom = 0, summaryDue = false;
+  function compactSummary() {
+    if (!summaryDue) return;
+    try {
+      const sessions = require('./sessions'), file = sessions.findSessionFile(threadId), s = file ? sessions.lastCompactSummary(file) : null;
+      if (s && s.at >= summaryFrom - 5000) { summaryDue = false; if (s.text) emit({ type: 'compact', text: s.text }); }
+    } catch {}
+  }
+
   async function turn(text) {
     const started = Date.now();
-    lastMessage = ''; fatal = null; turnId = null; compactSeen = false;
+    lastMessage = ''; fatal = null; turnId = null; compactSeen = false; summaryFrom = started;
     const done = new Promise(res => { turnDone = res; });
     // /compact is the CLI's own compaction (thread/compact/start; it answers {} at once and
     // reports through the usual turn/* and item/* notifications), not a message to the model.
     const compacting = /^\/compact\s*$/.test(text);
     if (compacting && !resumed) { turnDone = null; emit({ type: 'result', isError: true, result: 'There is nothing to compact yet.', durationMs: 0, usage: { ...total }, sessionId: threadId }); return 1; }
-    const params = { threadId, input: [{ type: 'text', text, text_elements: [] }], cwd: spec.cwd, approvalPolicy: policy().approvalPolicy, approvalsReviewer: 'user', sandboxPolicy: sandboxPolicy(), ...(spec.model ? { model: spec.model } : {}), ...(spec.effort ? { effort: spec.effort } : {}), summary: 'auto' };
+    // /review is the CLI's own review (source: review/start { threadId, target: { type:
+    // "uncommittedChanges" } | { type: "custom", instructions } }; it runs as a turn of the thread).
+    const review = /^\/review(?:\s+([\s\S]*))?$/.exec(text);
+    const params = { threadId, input: inputOf(text), cwd: spec.cwd, approvalPolicy: policy().approvalPolicy, approvalsReviewer: 'user', sandboxPolicy: sandboxPolicy(), ...(spec.model ? { model: spec.model } : {}), ...(spec.effort ? { effort: spec.effort } : {}), ...(fast ? { serviceTier: FAST_TIER } : {}), summary: 'auto' };
     let r;
     try {
-      r = compacting ? await rpc.request('thread/compact/start', { threadId }) : await rpc.request('turn/start', params);
+      r = compacting ? await rpc.request('thread/compact/start', { threadId })
+        : review ? await rpc.request('review/start', { threadId, target: review[1] && review[1].trim() ? { type: 'custom', instructions: review[1].trim() } : { type: 'uncommittedChanges' } })
+          : await rpc.request('turn/start', params);
       // A CLI that reports the compaction without a turn around it (not seen in the source, but
       // the turn must not wait for ever on one): the compaction's own notice ends it, a moment later.
       if (compacting) compactDone = () => { compactDone = null; setTimeout(() => turnDone && turnDone({ status: 'completed' }), 3000).unref(); };
@@ -297,15 +520,42 @@ function createSession({ spec, rpc, emit, ask, signal }) {
     signal.removeEventListener('abort', onAbort);
     if (compacting && !lastMessage && compactSeen) lastMessage = 'Conversation compacted';
     for (const [id, s] of streamed) { streamed.delete(id); if (s.kind === 'text' && s.text) { lastMessage = s.text; assistant({ type: 'text', text: s.text }); } }
+    compactSummary();
     await reportLimits();
-    const status = str(t.status);
-    const err = t.error && str(t.error.message) ? [t.error.message, str(t.error.additionalDetails)].filter(Boolean).join('\n\n') : fatal;
-    const usage = { ...total };
-    const extra = { durationMs: Number(t.durationMs) > 0 ? Number(t.durationMs) : Date.now() - started, usage, sessionId: threadId, ...(model ? { modelUsage: { [model]: { inputTokens: usage.input_tokens + usage.cache_read_input_tokens, outputTokens: usage.output_tokens, cacheReadInputTokens: usage.cache_read_input_tokens, ...(ctxWindow ? { contextWindow: ctxWindow } : {}) } } } : {}) };
-    if (status === 'interrupted' || signal.aborted) { emit({ type: 'result', isError: false, subtype: 'interrupted', result: lastMessage || 'Interrupted', ...extra }); return 130; }
-    if (status === 'failed' || err) { emit({ type: 'result', isError: true, subtype: 'error', result: err || 'Codex reported an error', ...extra }); return 1; }
-    emit({ type: 'result', isError: false, result: lastMessage, ...extra });
-    return 0;
+    return finish(t, started);
+  }
+
+  // Sub-agents that still run when the reply ends: the bridge stays (ending it would end the CLI
+  // and them with it) until they are done, the user stops the turn, or sends the next message.
+  // guess: when one reports back, the CLI may start a turn of the session by itself; that turn's
+  // items show as they come and its end is a result of its own (autoTurn in onNotification).
+  // One that says nothing for 15 minutes is taken as gone.
+  async function settle() {
+    const running = () => autoTurn || [...kids.values()].some(k => k.running);
+    while (running() && !signal.aborted && !queue.length) {
+      await new Promise(res => {
+        const t = setTimeout(() => { kidsIdle = null; for (const [id, k] of kids) if (k.running) kidStop(id, 'stopped'); autoTurn = null; res(); }, 15 * 60e3); t.unref();
+        const go = () => { clearTimeout(t); kidsIdle = null; wake = null; signal.removeEventListener('abort', go); res(); };
+        kidsIdle = go; wake = go; signal.addEventListener('abort', go, { once: true });
+      });
+    }
+    kidsIdle = null;
+  }
+
+  // The folder's skills, as slash commands of the chat (source: skills/list { cwds } ->
+  // { data: [{ cwd, skills: [{ name, description, shortDescription?, path, enabled }] }] }; no
+  // model call). Never holds the turn up.
+  async function loadCommands() {
+    let found = [];
+    try {
+      const r = await Promise.race([rpc.request('skills/list', { cwds: [spec.cwd] }), new Promise(res => setTimeout(() => res(null), 3000).unref())]);
+      for (const e of r && Array.isArray(r.data) ? r.data : []) for (const k of e && Array.isArray(e.skills) ? e.skills : []) {
+        if (!k || k.enabled === false || !/^[\w:.-]{1,80}$/.test(str(k.name)) || !str(k.path) || found.some(x => x.name === k.name) || COMMANDS.some(c => c.name === k.name)) continue;
+        found.push({ name: k.name, path: k.path, description: (str(k.shortDescription) || str(k.interface && k.interface.shortDescription) || str(k.description)).replace(/\s+/g, ' ').slice(0, 200) });
+      }
+    } catch {}
+    skills = found;
+    emit({ type: 'commands', commands: [...COMMANDS, ...found.map(k => ({ name: k.name, description: k.description, argumentHint: '' }))] });
   }
 
   // The plan's windows after the turn (account/rateLimits/read: no model call), for the sidebar.
@@ -327,15 +577,19 @@ function createSession({ spec, rpc, emit, ask, signal }) {
     signal.addEventListener('abort', () => { interrupt(); }, { once: true });
     await rpc.request('initialize', { clientInfo: { name: 'prompter', title: 'Prompter', version: String(spec.clientVersion || '') }, capabilities: { experimentalApi: false, requestAttestation: false } });
     rpc.notify('initialized');
-    const common = { cwd: spec.cwd, ...policy(), approvalsReviewer: 'user', ...(spec.model ? { model: spec.model } : {}), ...(spec.developerInstructions ? { developerInstructions: spec.developerInstructions } : {}) };
+    const common = { cwd: spec.cwd, ...policy(), approvalsReviewer: 'user', ...(spec.model ? { model: spec.model } : {}), ...(fast ? { serviceTier: FAST_TIER } : {}), ...(spec.developerInstructions ? { developerInstructions: spec.developerInstructions } : {}) };
     resumed = !!threadId;
     const r = threadId ? await rpc.request('thread/resume', { threadId, ...common, excludeTurns: true }) : await rpc.request('thread/start', common);
     const th = r && r.thread;
     if (!th || !str(th.id)) throw new Error('Codex started no thread');
     threadId = th.id;
     if (!model && str(r.model)) model = r.model;
-    emit({ type: 'init', sessionId: threadId, model: model || undefined, cwd: str(r.cwd) || spec.cwd, permissionMode: mode });
+    // source: ThreadStartResponse / ThreadResumeResponse { thread, model, serviceTier, cwd, ... }.
+    emit({ type: 'init', sessionId: threadId, model: model || undefined, cwd: str(r.cwd) || spec.cwd, permissionMode: mode, ...(fast ? { fastMode: 'on' } : {}) });
+    // A skill named by the first message must be known before it is sent.
+    if (/^\/(?!compact\b|review\b)[\w:.-]+/.test(spec.text)) await loadCommands(); else loadCommands();
     let code = await turn(spec.text);
+    await settle();
     // Messages sent into the turn that came too late to steer it: the thread's next turns.
     // Stopped while waiting for input (runs.js ends an idle turn whose input it closed): done.
     signal.addEventListener('abort', () => { if (wake) wake(); }, { once: true });
@@ -350,6 +604,7 @@ function createSession({ spec, rpc, emit, ask, signal }) {
       const next = queue.shift();
       emit({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: next.text }] }, pushed: true });
       code = await turn(next.text);
+      await settle();
     }
   }
 
@@ -361,7 +616,7 @@ function createSession({ spec, rpc, emit, ask, signal }) {
       // the turn first and sends it as the next one. Without a running turn it is the next turn.
       if (turnDone && turnId && !now) {
         try {
-          await rpc.request('turn/steer', { threadId, input: [{ type: 'text', text, text_elements: [] }], expectedTurnId: turnId });
+          await rpc.request('turn/steer', { threadId, input: inputOf(text), expectedTurnId: turnId });
           emit({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] }, pushed: true });
           return;
         } catch {}
@@ -375,4 +630,4 @@ function createSession({ spec, rpc, emit, ask, signal }) {
   };
 }
 
-module.exports = { createSession, jsonrpcVersion: false, hunksOf, filesOf, patchText, MODES };
+module.exports = { createSession, jsonrpcVersion: false, hunksOf, filesOf, patchText, MODES, COMMANDS };

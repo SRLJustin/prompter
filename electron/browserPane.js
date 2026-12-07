@@ -43,8 +43,11 @@ function preparePartition() {
  *   isAppUrl: true for Prompter's own server, which must never load inside the pane (the pane's
  *   session has no token, and keeping them apart is the point).
  *   prefs: Prompter prefs (search engine for "Search the web"). devAllowed: show Inspect items.
+ *   assistant: the name of the open chat's assistant, for the "Ask ... about" items.
  */
-function createBrowserPane({ window, isAppUrl, prefs = () => ({}), devAllowed = () => false }) {
+function createBrowserPane({ window, isAppUrl, prefs = () => ({}), devAllowed = () => false, assistant = () => '' }) {
+  // "Ask <assistant> about ...": named after the open chat's provider (the window says which).
+  const askLabel = what => `Ask ${assistant() || 'the agent'} about ${what}`;
   preparePartition();
   const tabs = new Map(); // id -> { id, view, scope }
   // Every chat has its own tabs: `scope` is the chat that is open (its session id, '' while a new
@@ -159,7 +162,7 @@ function createBrowserPane({ window, isAppUrl, prefs = () => ({}), devAllowed = 
         sep,
         { label: 'Copy link address', click: () => clipboard.writeText(link) },
         ...(p.linkText && p.linkText !== link ? [{ label: 'Copy link text', click: () => clipboard.writeText(p.linkText) }] : []),
-        { label: 'Ask Claude about link', click: () => ask({ text: `[${p.linkText || link}](${link})`, url: wc.getURL(), title: wc.getTitle() }) },
+        { label: askLabel('link'), click: () => ask({ text: `[${p.linkText || link}](${link})`, url: wc.getURL(), title: wc.getTitle() }) },
       ]);
     }
     if (p.mediaType === 'image' && p.srcURL) {
@@ -183,7 +186,7 @@ function createBrowserPane({ window, isAppUrl, prefs = () => ({}), devAllowed = 
       sections.push([
         { label: 'Copy', accelerator: 'CmdOrCtrl+C', registerAccelerator: false, click: () => wc.copy() },
         ...(su ? [{ label: `Search the web for "${short(sel)}"`, click: () => tryOpen(su) }] : []),
-        { label: 'Ask Claude about selection', click: () => ask({ text: sel, url: wc.getURL(), title: wc.getTitle() }) },
+        { label: askLabel('selection'), click: () => ask({ text: sel, url: wc.getURL(), title: wc.getTitle() }) },
       ]);
     }
     if (p.isEditable) sections.push(editSection(wc, p));
@@ -198,7 +201,7 @@ function createBrowserPane({ window, isAppUrl, prefs = () => ({}), devAllowed = 
       sep,
       ...(isWebUrl(url) ? [{ label: 'Open page in default browser', click: () => shell.openExternal(url) }] : []),
       { label: 'Copy page URL', enabled: !!url, click: () => clipboard.writeText(url) },
-      { label: 'Ask Claude about this page', enabled: isWebUrl(url), click: () => ask({ text: `[${wc.getTitle() || url}](${url})`, url, title: wc.getTitle() }) },
+      { label: askLabel('this page'), enabled: isWebUrl(url), click: () => ask({ text: `[${wc.getTitle() || url}](${url})`, url, title: wc.getTitle() }) },
     ]);
     if (devAllowed()) sections.push([
       { label: 'Inspect element', click: () => { wc.inspectElement(p.x, p.y); } },

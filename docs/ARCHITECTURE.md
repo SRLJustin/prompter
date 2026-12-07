@@ -65,7 +65,7 @@ The window calls these over IPC (`window.prompter.api(method, path, body)`, and 
 | `POST /api/send`, `GET /api/run/<runId>` (stream), `POST /api/stop/<runId>` | Chat turns. |
 | `POST /api/run/<runId>/permission` | The user's answer to a permission prompt of a running turn: `{ id, allow, always?, message? }` ([MCP.md](MCP.md#permission-prompts-approve)). |
 | `GET /api/mcp/events` (stream) | Terminal tabs, notifications and `app_*` input toasts the built-in MCP server sends to the UI. |
-| `GET /api/mcp/info` | For Settings: whether the MCP socket is listening (or why not) and the exact `prompter --mcp` command for this install, plus a `claude mcp add` line. |
+| `GET /api/mcp/info` | For Settings: whether the MCP socket is listening (or why not) and the exact `prompter --mcp` command for this install, plus the line that registers it with each provider's CLI that has such a command. |
 | `/api/git/*` | The Git view (reads GET, changes POST). |
 | `GET /api/instructions[/<id>]` | Prompter's instruction sets for the picker; one set's text for the viewer. |
 | `GET /api/install[/<tool>]` | Command-line tools Prompter can install: whether each is there and the commands this computer could install it with. Installing is `POST /api/term` with `kind: "install"`, `tool` and optionally `method`. |
@@ -79,7 +79,7 @@ The window calls these over IPC (`window.prompter.api(method, path, body)`, and 
 
 Everything specific to one way of running an agent lives in a provider. `providers/index.js` documents the interface and holds the registry; routes only talk to that interface. Full reference: [PROVIDERS.md](PROVIDERS.md).
 
-Several providers can be on at once (`providers/config.js`: `state.providers[id].enabled`; only Claude Code by default). A request finds its provider by the session it names (`providers.forSession(id)`), by `?provider=` / `provider` in the body, or falls back to the default provider (`prefs.defaultProvider`, else the first one that is on). `/api/sessions` merges every enabled provider's sessions.
+Several providers can be on at once (`providers/config.js`: `state.providers[id].enabled`; at the first start the CLI providers whose CLI is installed). A request finds its provider by the session it names (`providers.forSession(id)`), by `?provider=` / `provider` in the body, or falls back to the default provider (`prefs.defaultProvider`, else the first one that is on). `/api/sessions` merges every enabled provider's sessions.
 
 - **CLI providers** (`claude/`, `codex/`, `gemini/`) drive a CLI the user installed and signed in to; `cli.js` finds and launches the binary for the newer ones.
 - **Bridge turns** (Codex CLI 0.59+, Gemini CLI 0.33+): these CLIs speak JSON-RPC on stdio (Codex's `app-server`, Gemini's `--acp`), which needs answers while the turn runs, so a turn is again a process of Prompter's turn runner (`prompter --agent-turn`). Its first stdin line names the bridge (`agent/bridge.js`), which starts the CLI, talks to it (`agent/rpc.js`; the protocol in `providers/codex/bridge.js` and `providers/gemini/bridge.js`), puts the CLI's approval requests to the user through Prompter's approve tool, and writes UI events, beginning with `{ type: 'bridge' }` so the provider's parser passes them through. Later stdin lines are live input: messages sent into the turn (Codex steers the running turn, Gemini takes them as the next prompt) and permission mode changes. Older CLIs run the way they did before (`codex exec --json`, `gemini -o stream-json`).

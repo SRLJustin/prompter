@@ -55,8 +55,9 @@ test('stats: every day is kept, and a chat is dated by the day of each reply', (
   assert.deepStrictEqual(s.summary().days.map(d => [d.day, d.usd]), [['2026-12-03', 4]]);
 });
 
-test('stats: chats and Claude Code\'s own count from another user folder', async () => {
+test('stats: chats and a CLI\'s own count from another user folder, through its provider\'s source', async () => {
   const im = require('../src/server/statsImport');
+  const claudeSource = require('../src/server/providers/claude/statsSource');
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pstats-home-'));
   try {
     const id = '11111111-2222-3333-4444-555555555555';
@@ -65,8 +66,9 @@ test('stats: chats and Claude Code\'s own count from another user folder', async
     fs.writeFileSync(path.join(home, '.claude', 'stats-cache.json'), JSON.stringify({ lastComputedDate: '2026-11-19', firstSessionDate: '2026-06-02T06:18:24.972Z', totalSessions: 9, totalMessages: 90,
       dailyActivity: [{ date: '2026-06-02', messageCount: 40, sessionCount: 2, toolCallCount: 7 }], dailyModelTokens: [{ date: '2026-06-02', tokensByModel: { 'm-1': 1234 } }], modelUsage: { 'm-1': { inputTokens: 1, outputTokens: 2, cacheReadInputTokens: 3, cacheCreationInputTokens: 4 } } }));
     const s = createStats({});
-    const readers = { claude: () => ({ byModel: { m: by(2, 1, 5, 5) }, byDay: { '2026-10-30': { m: by(2, 1, 5, 5) } } }) };
-    const run = () => im.sweepHomes({ stats: s, homes: [home], readers, pause: async () => {} });
+    const sources = { claude: { ...claudeSource, read: () => ({ byModel: { m: by(2, 1, 5, 5) }, byDay: { '2026-10-30': { m: by(2, 1, 5, 5) } } }) } };
+    assert.deepStrictEqual(claudeSource.chats(home).map(c => c.id), [id]);
+    const run = () => im.sweepHomes({ stats: s, homes: [home], sources, pause: async () => {} });
     assert.strictEqual(await run(), 1);
     assert.strictEqual(await run(), 0); // unchanged: not read again
     const sum = s.summary();
@@ -74,15 +76,18 @@ test('stats: chats and Claude Code\'s own count from another user folder', async
     assert.strictEqual(sum.otherChats, 1);
     assert.deepStrictEqual(sum.extra[0].days['2026-06-02'], [40, 2, 7, { 'm-1': 1234 }]);
     assert.deepStrictEqual(sum.extra[0].models['m-1'], [1, 2, 3, 4]);
+    assert.deepStrictEqual([sum.extra[0].kind, sum.extra[0].provider], ['own-count', 'claude']);
+    // a provider without an own count, and one whose folder is not there
+    assert.strictEqual(await im.sweepHomes({ stats: createStats({}), homes: [home], sources: { codex: { ...require('../src/server/providers/codex/statsSource'), read: () => null } }, pause: async () => {} }), 0);
     // the local sweep leaves chats of other folders alone
     await sweep(s, () => [{ id: 'claude', listSessions: () => [{ id: 'x', mtime: 1 }], findSession: () => null, sessionCost: () => null }], { pause: async () => {} });
     assert.strictEqual(s.summary().otherChats, 1);
     // a chat this user has too is counted there, not twice
     const s2 = createStats({});
-    assert.strictEqual(await im.sweepHomes({ stats: s2, homes: [home], readers, local: () => true, pause: async () => {} }), 0);
-    // Turning other folders off keeps this user's own Claude Code count (read on every platform).
-    s.extra('/me/.claude/stats-cache.json', { kind: 'claude-stats-cache', provider: 'claude', days: {}, models: {} });
-    im.dropHomes(s, ['claude'], { keep: '/me/.claude/stats-cache.json' });
+    assert.strictEqual(await im.sweepHomes({ stats: s2, homes: [home], sources, local: () => true, pause: async () => {} }), 0);
+    // Turning other folders off keeps this user's own count (read on every platform).
+    s.extra('/me/.claude/stats-cache.json', { kind: 'own-count', provider: 'claude', days: {}, models: {} });
+    im.dropHomes(s, ['claude'], { keep: ['/me/.claude/stats-cache.json'] });
     assert.deepStrictEqual([s.summary().days.length, s.summary().extra.map(x => x.file)], [0, ['/me/.claude/stats-cache.json']]);
     im.dropHomes(s, ['claude']);
     assert.deepStrictEqual([s.summary().days.length, s.summary().extra.length], [0, 0]);
@@ -136,20 +141,22 @@ test('codex and gemini sessions are counted by their tokens', async () => {
     { type: 'gemini', model: 'gem-1' },
   ]);
   assert.deepStrictEqual(g['gem-1'], { usd: 0, replies: 2, inp: 600, out: 30, cr: 600, cw: 0, priced: false });
-  // a provider without prices is swept through sessionUsage
+  // a provider without prices is swept through sessionStats (sessionUsage is the context answer, never the stats)
   const { createStats, sweep } = require('../src/server/stats');
   const stats = createStats({});
-  const prov = { id: 'codex', listSessions: () => [{ id: 's1', mtime: 5 }], findSession: () => 'h', sessionUsage: () => ({ byModel: c }) };
+  const prov = { id: 'codex', listSessions: () => [{ id: 's1', mtime: 5 }], findSession: () => 'h', sessionStats: () => ({ byModel: c }) };
   assert.strictEqual(await sweep(stats, () => [prov], { pause: async () => {} }), 1);
+  assert.strictEqual(await sweep(createStats({}), () => [{ ...prov, sessionStats: undefined, sessionUsage: () => ({ byModel: c }) }], { pause: async () => {} }), 0);
 });
 
-test('stats: days only Claude Code\'s own count has are added as estimates', () => {
+test('stats: days only a CLI\'s own count has are added as estimates, at its provider\'s prices', () => {
   const { withOwnCounts } = require('../src/server/statsImport');
   const s = createStats({});
   s.record('claude', 'a', { m: by(5, 2, 10, 10) }, { byDay: { '2026-10-23': { m: by(5, 2, 10, 10) } } });
-  s.extra('f', { kind: 'claude-stats-cache', home: '/h', models: { m: [100, 100, 700, 100] },
+  s.extra('f', { kind: 'own-count', provider: 'claude', home: '/h', models: { m: [100, 100, 700, 100] },
     days: { '2026-06-02': [40, 2, 7, {}], '2026-08-01': [50, 3, 9, { m: 2000 }], '2026-10-23': [9, 1, 1, { m: 999 }], '2026-11-01': [9, 1, 1, { m: 999 }] } });
-  const sum = withOwnCounts(s.summary({ claude: 'Claude Code' }), { m: { inputTokens: 10, outputTokens: 50, promptCacheWriteTokens: 20, promptCacheReadTokens: 1 } });
+  // Another provider's price list is not used for it.
+  const sum = withOwnCounts(s.summary({ claude: 'Claude Code' }), { claude: { m: { inputTokens: 10, outputTokens: 50, promptCacheWriteTokens: 20, promptCacheReadTokens: 1 } }, other: { m: { inputTokens: 999, outputTokens: 999 } } });
   // only days before the first day counted from chats; the per-token price is the all-time blend
   assert.deepStrictEqual(sum.days.map(d => [d.day, !!d.est]), [['2026-06-02', true], ['2026-08-01', true], ['2026-10-23', false]]);
   const d = sum.days[1], perToken = (100 * 10 + 100 * 50 + 100 * 20 + 700 * 1) / 1e6 / 1000;
@@ -164,7 +171,8 @@ test('stats: days with only a message count share what the all-time totals hold 
   const { withOwnCounts } = require('../src/server/statsImport');
   const s = createStats({});
   s.record('claude', 'a', { m: by(5, 2, 10, 10) }, { byDay: { '2026-10-23': { m: by(5, 2, 10, 10) } } });
-  s.extra('f', { kind: 'claude-stats-cache', home: '/h', models: { m: [100, 100, 700, 100], n: [0, 0, 400, 0] },
+  // 'claude-stats-cache' is the kind a stats file from before 'own-count' holds.
+  s.extra('f', { kind: 'claude-stats-cache', provider: 'claude', home: '/h', models: { m: [100, 100, 700, 100], n: [0, 0, 400, 0] },
     days: { '2026-06-02': [30, 2, 7, {}], '2026-06-03': [10, 1, 1, {}], '2026-08-01': [50, 3, 9, { m: 600 }], '2026-11-01': [9, 1, 1, { n: 400 }] } });
   const sum = withOwnCounts(s.summary({ claude: 'Claude Code' }), {});
   // m: 1000 all-time, 600 on a day of its own, so 400 for the two bare days, 3 to 1; n has nothing left

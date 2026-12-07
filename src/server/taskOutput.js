@@ -7,45 +7,14 @@
 //   - a turn parser may emit { type: 'tooloutput', tool, append } with what was printed since the
 //     last one (Prompter's own agent, which runs the commands itself: ./agent/turn.js);
 //   - or the provider names the file its CLI writes a running command's output to
-//     (provider.taskOutputFile), which is followed here. The Claude CLI's stream says nothing about
-//     a command until it ends, but it writes its output to
-//     <tmp>/claude-<uid>/<cwd as a slug>/<session id>/tasks/<task id>.output (removed when a command
-//     in the foreground ends) and names the task and its tool call in task_started.
-// The Codex and Gemini CLIs, as Prompter runs them (codex exec --json, gemini -o stream-json),
-// report nothing of a command's output before it ends, and write it nowhere.
+//     (provider.taskOutputFile), which is followed here: for a CLI whose stream says nothing about
+//     a command until it ends but which writes the output to a file meanwhile (Claude Code:
+//     providers/claude/taskFile.js). The task and its tool call are named by a 'task' event.
 
 const fs = require('fs');
-const os = require('os');
-const path = require('path');
 
 const TAIL = 16000; // characters of output a step shows
 const READ_MAX = 256 * 1024; // bytes read from a file at a time; more than this new and only the end is read
-
-const uniq = a => [...new Set(a.filter(Boolean))];
-// Where the Claude CLI may keep its task files: CLAUDE_CODE_TMPDIR, else /tmp on macOS and Linux
-// (not $TMPDIR), else the system temp dir. Each holds claude-<uid> (or claude) directories.
-function claudeTaskRoots(env = process.env) {
-  const tops = uniq([env.CLAUDE_CODE_TMPDIR, process.platform === 'win32' ? null : '/tmp', process.platform === 'darwin' ? '/private/tmp' : null, os.tmpdir()]);
-  const out = [];
-  for (const t of tops) {
-    let names = []; try { names = fs.readdirSync(t); } catch { continue; }
-    for (const n of names) if (/^claude(-\d+)?$/.test(n)) out.push(path.join(t, n));
-  }
-  return uniq(out.map(p => { try { return fs.realpathSync(p); } catch { return p; } }));
-}
-const TASK_ID_RE = /^[\w-]{1,64}$/;
-/** The output file of a Claude CLI task of a session, or null while there is none (yet). */
-function claudeTaskFile(sessionId, taskId, roots = claudeTaskRoots()) {
-  if (!TASK_ID_RE.test(String(taskId || '')) || !TASK_ID_RE.test(String(sessionId || ''))) return null;
-  for (const r of roots) {
-    let slugs = []; try { slugs = fs.readdirSync(r); } catch { continue; }
-    for (const s of slugs) {
-      const f = path.join(r, s, sessionId, 'tasks', taskId + '.output');
-      try { if (fs.statSync(f).isFile()) return f; } catch {}
-    }
-  }
-  return null;
-}
 
 const ENDED = /^(completed|failed|stopped|killed|cancell?ed|error|timed_?out)$/;
 /**
@@ -123,4 +92,4 @@ function createTaskTails({ locate, send, pollMs = 700 }) {
   return { onEvent, onOutput, snapshot, forget, poll };
 }
 
-module.exports = { createTaskTails, claudeTaskFile, claudeTaskRoots };
+module.exports = { createTaskTails };

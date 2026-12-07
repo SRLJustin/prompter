@@ -157,12 +157,14 @@ const CMA = (() => {
     if (r.reason) toast(r.reason);
     else if (mode === 'editor' && r.mode !== 'editor') toast('No editor configured; opened with the default app');
   }
-  const openSpecial = (special, mode = 'reveal') => postJSON('/api/open', { special, mode });
+  // `provider`: whose file (a provider's settings file); the default provider's otherwise.
+  const openSpecial = (special, mode = 'reveal', provider = null) => postJSON('/api/open' + (provider ? '?provider=' + encodeURIComponent(provider) : ''), { special, mode });
 
   function toolPath(t) {
     const d = TOOL.get(t); if (!d) return null;
     const i = d.input || {};
-    return i.file_path || i.notebook_path || null;
+    // One file: the tool's own path field, or the only file a patch changes.
+    return i.file_path || i.notebook_path || (Array.isArray(i.changes) && i.changes.length === 1 && i.changes[0] && i.changes[0].path) || null;
   }
 
   /** G-PATH: items for one path string as written (relative paths resolve against the session folder). */

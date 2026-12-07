@@ -3,8 +3,14 @@
 //
 // Settings live in Prompter's state.json: state.providers[id] = { enabled, bin, baseUrl,
 // defaultModel, models, keyEnv, ... } and state.customProviders = [{ id, name, baseUrl }] for
-// OpenAI-compatible endpoints the user added. The Claude provider is on unless turned off; every
-// other provider is off until the user turns it on.
+// OpenAI-compatible endpoints the user added.
+//
+// Which providers are on: what the user set (`enabled`). At Prompter's first start with a data
+// folder every CLI provider whose CLI is installed is turned on (seed(), called by the registry
+// once it has asked each provider's detect()); no provider is special. Until that has happened,
+// and for a provider nobody has decided about, `defaultOn` says: the first CLI provider in the
+// registry, so there is always one to set up. An install from before the seeding keeps exactly
+// what it had (the first provider on unless turned off, the others off until turned on).
 //
 // API keys are only for the API providers (providers/compat): keys the user typed into Prompter
 // for a service that has no CLI of its own. They are kept apart from the settings, in
@@ -16,7 +22,6 @@ const fs = require('fs');
 const path = require('path');
 
 const ID_RE = /^[a-z][a-z0-9-]{1,39}$/;
-const DEFAULT_ON = new Set(['claude']);
 
 /**
  * @param {Object} o
@@ -24,8 +29,9 @@ const DEFAULT_ON = new Set(['claude']);
  * @param {string} o.dataDir
  * @param {{ available: () => boolean, encrypt: (s:string) => string, decrypt: (b64:string) => string }} [o.secrets]
  *        OS-keychain encryption from the desktop shell. Without it keys are stored as they are (0600 file).
+ * @param {() => string[]} [o.defaultOn]  Ids that are on while nothing was decided for them (see above).
  */
-function createProviderConfig({ store, dataDir, secrets = null }) {
+function createProviderConfig({ store, dataDir, secrets = null, defaultOn = () => [] }) {
   const file = path.join(dataDir, 'secrets.json');
   const st = store.state;
   if (!st.providers || typeof st.providers !== 'object' || Array.isArray(st.providers)) st.providers = {};
@@ -50,7 +56,23 @@ function createProviderConfig({ store, dataDir, secrets = null }) {
     store.save();
     return cur;
   }
-  const enabled = id => (get(id).enabled == null ? DEFAULT_ON.has(id) : !!get(id).enabled);
+  const enabled = id => (get(id).enabled == null ? defaultOn().includes(id) : !!get(id).enabled);
+  /** Whether the first start still has to decide which providers are on. */
+  const unseeded = () => !!store.fresh && !st.providersSeeded;
+  /**
+   * The first start's decision: `installed` (ids whose CLI was found) are on, `others` (the CLI
+   * providers that were not) off. With nothing installed nothing is written and `defaultOn` holds.
+   */
+  function seed(installed, others) {
+    if (!unseeded()) return false;
+    if (installed.length) {
+      for (const id of installed) if (ID_RE.test(id) && get(id).enabled == null) st.providers[id] = { ...get(id), enabled: true };
+      for (const id of others) if (ID_RE.test(id) && get(id).enabled == null) st.providers[id] = { ...get(id), enabled: false };
+    }
+    st.providersSeeded = true;
+    store.save();
+    return true;
+  }
 
   // A provider's secrets: its API key, and in another slot (`<id>:admin`) an optional admin or
   // management key, which some services want for reading the account's balance or spend.
@@ -101,7 +123,7 @@ function createProviderConfig({ store, dataDir, secrets = null }) {
     return true;
   }
 
-  return { get, set, enabled, getKey, setKey, keyStorage, canEncrypt, customs, addCustom, removeCustom };
+  return { get, set, enabled, unseeded, seed, getKey, setKey, keyStorage, canEncrypt, customs, addCustom, removeCustom };
 }
 
 /** An http(s) base URL for an OpenAI-compatible API, without a trailing slash. Throws otherwise. */

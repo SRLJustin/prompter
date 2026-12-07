@@ -11,8 +11,9 @@ const { dayOf } = require('../../stats');
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
-const { sessionsDir } = require('./paths');
+const { sessionsDir, sessionIndexFile } = require('./paths');
 const { toolUseFromCall, webSearchInput, toolResult } = require('./tools');
+const { costOf } = require('./prices');
 
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
@@ -21,6 +22,9 @@ const CAN_ZSTD = typeof zlib.zstdDecompressSync === 'function';
 const CHUNK = 512 * 1024;
 
 const idOf = file => { const m = FILE_RE.exec(path.basename(file)); return m ? m[1] : null; };
+// A reverted thread's file carries a rollout id of its own after the thread id; otherwise the
+// rollout id is the thread id (codex-rs/protocol HistoryPosition).
+const rolloutIdOf = file => { const m = new RegExp(`-(${UUID})(?:_(${UUID}))?\\.jsonl(?:\\.zst)?$`).exec(path.basename(file)); return m ? m[2] || m[1] : null; };
 const isZst = file => file.endsWith('.zst');
 
 function parseLines(text, dropFirst, dropLast) {
@@ -46,14 +50,66 @@ const NOISE = /^\s*(<(environment_context|user_instructions|turn_aborted|user_sh
 const isNoise = t => !t || !t.trim() || NOISE.test(t) || /^\s*<([a-z_]+)>[\s\S]*<\/\1>\s*$/.test(t);
 const textOf = (content, kind) => (Array.isArray(content) ? content.filter(c => c && c.type === kind && typeof c.text === 'string').map(c => c.text).join('\n') : typeof content === 'string' ? content : '');
 
+// An image in a user message is written as three content items (codex-rs/protocol/src/models.rs
+// local_image_content_items): input_text `<image name=[Image #1] path="/p/a.png">` (a local file;
+// plain `<image>` for one given by URL), the input_image itself (a data: URL), input_text `</image>`.
+const IMAGE_OPEN = /^<image(?: name=\[Image #\d+\](?: path="([^"]*)")?)?>$/, IMAGE_CLOSE = '</image>';
+const MAX_INLINE_IMAGE = 8 * 1024 * 1024; // base64 characters; larger ones are named, not embedded
+/**
+ * A user message's content -> { text, paths, images }: what the user wrote (without the image
+ * tags), the local image files it carried, and the images that came without a file, as
+ * Anthropic-style image blocks.
+ */
+function userContent(content) {
+  if (typeof content === 'string') return { text: content, paths: [], images: [] };
+  const texts = [], paths = [], images = [];
+  let local = false;
+  for (const c of Array.isArray(content) ? content : []) {
+    if (!c || typeof c !== 'object') continue;
+    if (c.type === 'input_text' && typeof c.text === 'string') {
+      const m = IMAGE_OPEN.exec(c.text);
+      if (m) { local = !!m[1]; if (m[1]) paths.push(m[1]); continue; }
+      if (c.text === IMAGE_CLOSE) { local = false; continue; }
+      texts.push(c.text);
+    } else if (c.type === 'input_image' && !local && typeof c.image_url === 'string') {
+      const d = /^data:(image\/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/=]+)$/.exec(c.image_url);
+      if (d && d[2].length <= MAX_INLINE_IMAGE) images.push({ type: 'image', source: { type: 'base64', media_type: d[1], data: d[2] } });
+    }
+  }
+  return { text: texts.join('\n'), paths, images };
+}
+// Image files of a message that does not name them itself (one sent from the CLI): listed the way
+// Prompter lists pasted files (src/server/attachments.js), so the chat shows them the same way.
+function withImagePaths(text, paths) {
+  if (!paths.length || /<attachments>\n/.test(text)) return text;
+  return `${text}\n\n<attachments>\nAttached files:\n${paths.map((p, i) => `[image-${i + 1}]: ${p}`).join('\n')}\n</attachments>`;
+}
+
 /** The user's own prompt in a record, or null. */
 function userPrompt(r) {
   const p = r.payload;
   if (!p || typeof p !== 'object') return null;
   let t = null;
   if (r.type === 'event_msg' && p.type === 'user_message' && typeof p.message === 'string') t = p.message;
-  else if (r.type === 'response_item' && p.type === 'message' && p.role === 'user') t = textOf(p.content, 'input_text');
+  else if (r.type === 'response_item' && p.type === 'message' && p.role === 'user') t = userContent(p.content).text;
   return t && !isNoise(t) ? t : null;
+}
+
+// ---- names: the CLI's own (thread/name/set, /rename), read from its session index
+let namesCache = null; // { mtimeMs, size, map }
+function threadNames() {
+  let st; try { st = fs.statSync(sessionIndexFile()); } catch { namesCache = null; return new Map(); }
+  if (namesCache && namesCache.mtimeMs === st.mtimeMs && namesCache.size === st.size) return namesCache.map;
+  const map = new Map();
+  try {
+    for (const r of parseLines(fs.readFileSync(sessionIndexFile(), 'utf8'), false, false)) {
+      if (typeof r.id !== 'string' || !ID_RE.test(r.id) || typeof r.thread_name !== 'string') continue;
+      const name = r.thread_name.replace(/\s+/g, ' ').trim().slice(0, 200);
+      if (name) map.set(r.id, name); else map.delete(r.id); // an empty name clears it
+    }
+  } catch {}
+  namesCache = { mtimeMs: st.mtimeMs, size: st.size, map };
+  return map;
 }
 
 // How long OpenAI keeps a prompt cached after its last use (prompt caching guide, December 2026):
@@ -61,11 +117,23 @@ function userPrompt(r) {
 // default from GPT-5.6 on. Unknown for a model of another provider configured in the CLI.
 const cacheTtlMs = model => (/^(gpt-|o\d|codex-|chatgpt-)/i.test(String(model || '')) ? 30 * 60e3 : null);
 
-const metaCache = new Map(); // file -> { mtimeMs, size, meta }
+const metaCache = new Map(); // file -> { mtimeMs, size, meta, prompt }
+/** The session's metadata; its title is the CLI's own name for it when it has one. */
 function sessionMeta(file) {
+  const meta = baseMeta(file).meta, name = meta.id ? threadNames().get(meta.id) : null;
+  if (!name) return meta;
+  const { empty, ...rest } = meta; // a named session is not an empty one
+  return { ...rest, title: name, named: true };
+}
+/** The first message of a session nobody has named yet (for autoTitle), or null. */
+function untitledPrompt(file) {
+  const c = baseMeta(file);
+  return c.meta.id && !threadNames().has(c.meta.id) && c.prompt ? c.prompt : null;
+}
+function baseMeta(file) {
   const st = fs.statSync(file);
   const cached = metaCache.get(file);
-  if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) return cached.meta;
+  if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) return cached;
   let head, tail;
   if (isZst(file)) head = tail = readRecords(file);
   else {
@@ -73,14 +141,21 @@ function sessionMeta(file) {
     const tailStart = Math.max(0, st.size - CHUNK);
     tail = tailStart > 0 ? parseLines(readSlice(file, tailStart, st.size - tailStart), true, false) : head;
   }
-  let id = idOf(file), cwd = null, model = null, title = null, subagent = false;
+  let id = idOf(file), cwd = null, model = null, title = null, subagent = false, parent = null, base = null, agent = null;
   for (const r of head) {
     const p = r.payload && typeof r.payload === 'object' ? r.payload : {};
     if (r.type === 'session_meta') {
       if (!id && ID_RE.test(String(p.id || ''))) id = p.id;
       if (!cwd && typeof p.cwd === 'string') cwd = p.cwd;
       // Threads spawned by another thread (sub-agents) are not shown as sessions of their own.
+      const spawn = p.source && typeof p.source === 'object' && p.source.subagent && typeof p.source.subagent === 'object' ? p.source.subagent.thread_spawn : null;
       if (p.parent_thread_id || (p.source && typeof p.source === 'object' && (p.source.subagent || p.source.sub_agent))) subagent = true;
+      // Whose sub-agent it is (SessionMeta.parent_thread_id; SubAgentSource::ThreadSpawn in older files).
+      const par = p.parent_thread_id || (spawn && spawn.parent_thread_id);
+      if (!parent && typeof par === 'string' && ID_RE.test(par)) parent = par;
+      if (!agent) agent = [p.agent_nickname, p.agent_role].find(x => typeof x === 'string' && x) || (spawn && [spawn.agent_nickname, spawn.agent_role].find(x => typeof x === 'string' && x)) || null;
+      // A fork that continues another rollout's history instead of copying it (history_base).
+      if (!base && p.history_base && typeof p.history_base === 'object' && typeof p.history_base.thread_id === 'string' && ID_RE.test(p.history_base.thread_id)) base = p.history_base;
     }
     if (!title) title = userPrompt(r);
   }
@@ -105,11 +180,16 @@ function sessionMeta(file) {
     if (typeof p.model === 'string') model = p.model;
     if (!cwd && typeof p.cwd === 'string') cwd = p.cwd;
   }
+  // Such a fork has no first message of its own: it is named after the session it continues.
+  if (!title && base) { try { const bf = findRolloutFile(base.thread_id); if (bf && bf !== file) title = baseMeta(bf).prompt; } catch {} }
   const meta = { id, cwd, title: title ? title.replace(/\s+/g, ' ').trim().slice(0, 80) : '(empty session)', mtime: st.mtimeMs, model, size: st.size, contextTokens, contextWindow, lastApiAt, cacheTtlMs: cacheTtlMs(model) };
   if (!title) meta.empty = true;
   if (subagent) meta.subagent = true;
-  metaCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, meta });
-  return meta;
+  if (parent) meta.parent = parent;
+  if (agent) meta.agent = String(agent).slice(0, 80);
+  const entry = { mtimeMs: st.mtimeMs, size: st.size, meta, prompt: title ? title.slice(0, 2000) : null };
+  metaCache.set(file, entry);
+  return entry;
 }
 function forget(file) { metaCache.delete(file); }
 
@@ -132,6 +212,45 @@ function findSessionFile(id) {
   for (const f of listSessionFiles()) if (f.id === id) { const m = mtimeOf(f.file); if (m > bestM) { best = f.file; bestM = m; } }
   return best;
 }
+/** The file of a rollout id (a history_base names its prefix that way). */
+function findRolloutFile(rolloutId) {
+  if (typeof rolloutId !== 'string' || !ID_RE.test(rolloutId)) return null;
+  for (const f of listSessionFiles()) if (rolloutIdOf(f.file) === rolloutId) return f.file;
+  return null;
+}
+/** The rollouts of the sub-agents a session started (session_meta.parent_thread_id), oldest first. */
+function childFiles(id) {
+  const out = [];
+  for (const f of listSessionFiles()) {
+    if (f.id === id) continue;
+    try { const m = baseMeta(f.file).meta; if (m.parent === id) out.push({ file: f.file, id: m.id, agent: m.agent || null, m: mtimeOf(f.file) }); } catch {}
+  }
+  return out.sort((a, b) => String(a.id).localeCompare(String(b.id))); // ids are UUIDv7: in order of creation
+}
+/**
+ * A session's records with the history it continues: a fork of a paginated thread starts with
+ * session_meta.history_base { thread_id (a rollout id), end_ordinal_exclusive, end_byte_offset }
+ * instead of a copy of the earlier records (codex-rs/protocol HistoryPosition). The prefix is
+ * read from that file, up to that point. Unverified against a real fork: without ordinals in the
+ * records the byte offset is used, and a prefix that can't be found is left out.
+ */
+function historyRecords(file, own, depth = 0) {
+  const recs = own || readRecords(file);
+  const sm = recs.find(r => r.type === 'session_meta');
+  const base = sm && sm.payload && typeof sm.payload === 'object' ? sm.payload.history_base : null;
+  if (!base || typeof base !== 'object' || depth > 8) return recs;
+  const bf = findRolloutFile(base.thread_id);
+  if (!bf || bf === file) return recs;
+  let prefix;
+  try {
+    const end = Number(base.end_ordinal_exclusive), bytes = Number(base.end_byte_offset);
+    const all = historyRecords(bf, null, depth + 1);
+    if (all.some(r => Number.isFinite(r.ordinal)) && Number.isFinite(end)) prefix = all.filter(r => !Number.isFinite(r.ordinal) || r.ordinal < end);
+    else if (bytes > 0 && !isZst(bf)) prefix = parseLines(readSlice(bf, 0, bytes), false, false);
+    else prefix = all;
+  } catch { return recs; }
+  return [...prefix.filter(r => r.type !== 'session_meta'), ...recs];
+}
 function listSessions(limit) {
   const max = Number.isFinite(Number(limit)) && Number(limit) > 0 ? Math.floor(Number(limit)) : 200;
   const files = listSessionFiles().map(f => ({ ...f, m: mtimeOf(f.file) })).sort((a, b) => b.m - a.m);
@@ -144,33 +263,126 @@ function listSessions(limit) {
   return out;
 }
 
-/** Rollout records -> Anthropic-style messages for the chat view. */
-function loadTranscript(file, recs) {
+// ---- message ids
+// The chat forks a session at a message by its `uuid`, and resends one from its `parentUuid`
+// (src/web/contextmenu/actions.js). A Codex thread can be forked at the end of a turn only
+// (thread/fork lastTurnId), so the ids name turns: `u-<turn>` a user message (`u2-<turn>` a
+// second one sent into the same turn), `e-<turn>` everything the turn produced. A user message's
+// parentUuid is the end of the turn before it. Turn ids are in the rollout (event_msg
+// task_started / turn_context.turn_id); a rollout too old to have them gets no ids.
+const TURN_RE = /^[\w-]{1,80}$/;
+/** A message id -> the turn to fork through (thread/fork lastTurnId), or null. */
+function turnOfUuid(uuid) {
+  const m = /^(?:e|u\d*)-([\w-]{1,80})$/.exec(typeof uuid === 'string' ? uuid : '');
+  return m ? m[1] : null;
+}
+
+/** A persisted file change (protocol.rs FileChange, by path) -> { path, kind, hunks } for the diff view. */
+function changeFiles(changes) {
+  const { hunksOf } = require('./bridge'); // required late: bridge.js needs this module's helpers too
   const out = [];
-  let model = null, n = 0;
+  for (const [p, c] of Object.entries(changes && typeof changes === 'object' && !Array.isArray(changes) ? changes : {})) {
+    if (!c || typeof c !== 'object') continue;
+    const kind = c.type === 'add' ? 'add' : c.type === 'delete' ? 'delete' : 'update';
+    const hunks = hunksOf(kind === 'update' ? c.unified_diff : c.content, kind);
+    if (hunks.length) out.push({ path: p, kind, hunks, ...(typeof c.move_path === 'string' && c.move_path ? { moveTo: c.move_path } : {}) });
+  }
+  return out;
+}
+
+/**
+ * Rollout records -> Anthropic-style messages for the chat view.
+ * `o.owners` (a Map) is filled with token_count record -> the id of the reply it paid for, for
+ * the cost of each reply (sessionCost). `o.children`: () => the session's sub-agent rollouts.
+ */
+function loadTranscript(file, recs, o = {}) {
+  const out = [];
+  let model = null, n = 0, replies = 0;
+  const depth = o.depth || 0, pre = o.prefix || '';
   const last = () => out[out.length - 1];
+  let cur = null, prevTurn = null, usersInTurn = 0, lastReply = null;
+  const waiting = []; // user messages written before their turn's id was
+  const results = new Map(); // tool_use id -> its tool_result block, for details that come later
+  const spawned = new Map(); // sub-agent thread id -> the tool_use that started it
+  const spawnCalls = [];     // Agent tool_use ids, in order
+  function tagUser(m) {
+    if (!cur) { waiting.push(m); return; }
+    usersInTurn++;
+    m.uuid = `u${usersInTurn > 1 ? usersInTurn : ''}-${cur}`;
+    m.parentUuid = prevTurn ? `e-${prevTurn}` : null;
+  }
+  function turn(id) {
+    if (typeof id !== 'string' || !TURN_RE.test(id) || id === cur) return;
+    if (cur) prevTurn = cur;
+    cur = id; usersInTurn = 0;
+    for (const m of waiting.splice(0)) tagUser(m);
+  }
+  const ended = id => { if (cur && (!id || id === cur)) { prevTurn = cur; cur = null; usersInTurn = 0; } };
   // Consecutive assistant items (reasoning, text, tool calls) share one assistant message, and
   // consecutive tool outputs one user message, like the Messages API.
   function addAssistant(block, ts) {
     const l = last();
     if (l && l.type === 'assistant') { l.message.content.push(block); return; }
-    out.push({ type: 'assistant', message: { role: 'assistant', content: [block], ...(model ? { model } : {}) }, ts });
+    lastReply = `r${pre}${++replies}`;
+    out.push({ type: 'assistant', message: { role: 'assistant', id: lastReply, content: [block], ...(model ? { model } : {}) }, ts, ...(cur ? { uuid: `e-${cur}` } : {}) });
   }
+  const diffs = new Map(); // call id -> the patch its file change made, until its result is written
+  const resultMsg = (block, ts, detail) => ({ type: 'user', message: { role: 'user', content: [block] }, ts, toolResults: !detail, ...(cur ? { uuid: `e-${cur}` } : {}), ...(detail ? { detail, solo: true } : {}) });
   function addResult(block, ts) {
+    results.set(block.tool_use_id, block);
+    // A result with a patch is a message of its own: a message's detail is about its one result.
+    const files = diffs.get(block.tool_use_id);
+    if (files) { diffs.delete(block.tool_use_id); out.push(resultMsg(block, ts, { files })); return; }
     const l = last();
     if (l && l.type === 'user' && l.toolResults) { l.message.content.push(block); return; }
-    out.push({ type: 'user', message: { role: 'user', content: [block] }, ts, toolResults: true });
+    out.push(resultMsg(block, ts));
   }
-  for (const r of recs || readRecords(file)) {
+  // The patch a file change made, with its line numbers, for the result of the call that made
+  // it (the event is written before or after that result).
+  function addDiff(callId, changes) {
+    const files = changeFiles(changes); if (!files.length || !callId) return;
+    const i = out.findIndex(x => x.type === 'user' && !x.detail && Array.isArray(x.message.content) && x.message.content.some(b => b.type === 'tool_result' && b.tool_use_id === callId));
+    if (i < 0) { diffs.set(callId, files); return; }
+    const m = out[i], block = m.message.content.find(b => b.tool_use_id === callId);
+    if (m.message.content.length === 1) { m.detail = { files }; m.solo = true; delete m.toolResults; return; }
+    m.message.content = m.message.content.filter(b => b !== block);
+    out.splice(i + 1, 0, { ...resultMsg(block, m.ts, { files }), ...(m.uuid ? { uuid: m.uuid } : {}) });
+  }
+  function compacted(p) {
+    out.push({ type: 'divider', text: 'Conversation compacted' });
+    // The summary the conversation continues from (CompactedItem.message; empty when the service
+    // compacted it and kept the summary to itself), shown folded like Claude Code's.
+    if (p && typeof p.message === 'string' && p.message.trim()) out.push({ type: 'compact', text: p.message.trim() });
+  }
+  for (const r of recs || historyRecords(file)) {
     try {
       const p = r.payload && typeof r.payload === 'object' ? r.payload : null, ts = r.timestamp;
-      if (r.type === 'turn_context') { if (p && typeof p.model === 'string') model = p.model; continue; }
-      if (r.type === 'compacted') { out.push({ type: 'divider', text: 'Conversation compacted' }); continue; }
-      if (r.type !== 'response_item' || !p) continue; // event_msg repeats what the response items already say
+      if (r.type === 'turn_context') { if (p && typeof p.model === 'string') model = p.model; if (p) turn(p.turn_id); continue; }
+      if (r.type === 'compacted') { compacted(p); continue; }
+      if (r.type === 'event_msg' && p) {
+        // Most events repeat what the response items already say; these do not.
+        if (p.type === 'task_started' || p.type === 'turn_started') turn(p.turn_id);
+        else if (p.type === 'task_complete' || p.type === 'turn_complete' || p.type === 'turn_aborted') ended(p.turn_id);
+        else if (p.type === 'token_count' && o.owners && lastReply) o.owners.set(r, lastReply);
+        else if (p.type === 'patch_apply_end' && p.success !== false) addDiff(String(p.call_id || ''), p.changes);
+        else if (p.type === 'item_completed' && p.item && typeof p.item === 'object') {
+          // Paginated threads keep the turn's items (protocol/src/items.rs TurnItem, tagged by "type").
+          const it = p.item;
+          if (it.type === 'FileChange' && it.status !== 'failed' && it.status !== 'declined') addDiff(String(it.id || ''), it.changes);
+          else if (it.type === 'CollabAgentToolCall' && it.tool === 'spawn_agent') for (const t of Array.isArray(it.receiver_thread_ids) ? it.receiver_thread_ids : []) if (typeof t === 'string' && !spawned.has(t)) spawned.set(t, String(it.id || ''));
+        }
+        continue;
+      }
+      if (r.type !== 'response_item' || !p) continue;
       switch (p.type) {
         case 'message':
-          if (p.role === 'user') { const t = textOf(p.content, 'input_text'); if (!isNoise(t)) out.push({ type: 'user', message: { role: 'user', content: t }, ts }); }
-          else if (p.role === 'assistant') { const t = textOf(p.content, 'output_text'); if (t) addAssistant({ type: 'text', text: t }, ts); }
+          if (p.role === 'user') {
+            const u = userContent(p.content);
+            if (isNoise(u.text) && !u.paths.length && !u.images.length) break;
+            const text = withImagePaths(isNoise(u.text) ? '' : u.text, u.paths);
+            const m = { type: 'user', message: { role: 'user', content: u.images.length ? [{ type: 'text', text }, ...u.images] : text }, ts };
+            tagUser(m); out.push(m);
+          } else if (p.role === 'assistant') { const t = textOf(p.content, 'output_text'); if (t) addAssistant({ type: 'text', text: t }, ts); }
           break; // developer / system messages are instructions, not conversation
         case 'reasoning': {
           const t = textOf(p.summary, 'summary_text') || textOf(p.content, 'reasoning_text') || textOf(p.content, 'text');
@@ -180,6 +392,7 @@ function loadTranscript(file, recs) {
         case 'function_call': case 'custom_tool_call': case 'local_shell_call': {
           const b = toolUseFromCall(p);
           if (!b.id) b.id = `call_${++n}`;
+          if (b.name === 'Agent') spawnCalls.push(b.id);
           addAssistant(b, ts);
           break;
         }
@@ -196,8 +409,47 @@ function loadTranscript(file, recs) {
       }
     } catch { /* skip a record that doesn't have the expected shape */ }
   }
-  for (const m of out) delete m.toolResults;
-  return out;
+  for (const m of out) { delete m.toolResults; delete m.solo; }
+  return depth < 3 && o.children ? withSubagents(out, o.children(), spawned, spawnCalls, results, depth) : out;
+}
+
+/**
+ * What the session's sub-agents wrote and did, as `sub` records after the message with the Agent
+ * step that started each (the events a live turn sends, and the Claude provider's shape). Which
+ * step started which sub-agent: the turn's own record of it (a paginated thread's
+ * CollabAgentToolCall item), else the result that names the sub-agent's thread id, else their
+ * order (the n-th sub-agent to the n-th Agent step). The last two are a best guess: a legacy
+ * rollout does not keep the link (collab events are not persisted, codex-rs/rollout/src/policy.rs).
+ */
+function withSubagents(out, children, spawned, spawnCalls, results, depth) {
+  if (!children.length || !spawnCalls.length) return out;
+  const byCall = new Map(), free = new Set(spawnCalls);
+  const give = (child, call) => { if (call && free.has(call) && !byCall.has(call)) { byCall.set(call, child); free.delete(call); return true; } return false; };
+  const rest = [];
+  for (const c of children) if (!give(c, spawned.get(c.id))) rest.push(c);
+  const rest2 = [];
+  for (const c of rest) {
+    const call = [...free].find(id => { const b = results.get(id); return b && typeof b.content === 'string' && b.content.includes(c.id); });
+    if (!give(c, call)) rest2.push(c);
+  }
+  for (const c of rest2) give(c, [...free][0]);
+  if (!byCall.size) return out;
+  const res = [];
+  for (const m of out) {
+    res.push(m);
+    if (m.type !== 'assistant') continue;
+    for (const b of m.message.content) {
+      const c = b.type === 'tool_use' ? byCall.get(b.id) : null; if (!c) continue;
+      let msgs; try { msgs = loadTranscript(c.file, null, { depth: depth + 1, prefix: `${String(c.id).slice(-8)}_`, children: () => childFiles(c.id) }); } catch { continue; }
+      for (const s of msgs) {
+        if (s.type === 'sub') { res.push(s); continue; } // a sub-agent's own sub-agents: inside their step in its log
+        const isResult = s.type === 'user' && Array.isArray(s.message.content) && s.message.content.some(x => x && x.type === 'tool_result');
+        if (s.type !== 'assistant' && !isResult) continue; // its prompt is the Agent step's brief
+        res.push({ type: 'sub', parent: b.id, message: s.message, ...(s.detail ? { detail: s.detail } : {}) });
+      }
+    }
+  }
+  return res;
 }
 
 const inside = (child, parent) => { const r = path.relative(parent, child); return !!r && !r.startsWith('..') && !path.isAbsolute(r); };
@@ -232,12 +484,13 @@ function restoreSession(id, from, to, trashRoot) {
 }
 
 /**
- * What a session used, per model, for the lifetime stats. The CLI writes a token_count event after
- * each call to the model, with the session's running total; the growth from one to the next goes
- * to the model in use then (turn_context). Its input figure includes the cached part. No prices
- * are known for the CLI, so nothing is priced.
+ * What a session used, per model, for the lifetime stats and the cost display. The CLI writes a
+ * token_count event after each call to the model, with the session's running total; the growth
+ * from one to the next goes to the model in use then (turn_context). Its input figure includes
+ * the cached part. Priced at the API's rates where the model has one (./prices.js).
+ * `onCall(record, usd, model)` is called for every call counted.
  */
-function usageOf(recs) {
+function usageOf(recs, onCall) {
   const byModel = {}, byDay = {}, n = v => (Number.isFinite(Number(v)) ? Number(v) : 0);
   const blank = () => ({ usd: 0, replies: 0, inp: 0, out: 0, cr: 0, cw: 0, priced: false });
   let model = 'codex', prev = { input: 0, cached: 0, output: 0 };
@@ -252,14 +505,67 @@ function usageOf(recs) {
     const d = { input: cur.input - base.input, cached: Math.max(0, cur.cached - base.cached), output: cur.output - base.output };
     prev = cur;
     if (!d.input && !d.output) continue; // the same total again (the CLI repeats it with rate limits)
+    const usd = costOf(model, d);
     const at = Date.parse(r.timestamp), dk = at ? dayOf(at) : '?', day = byDay[dk] || (byDay[dk] = {});
     for (const b of [byModel[model] || (byModel[model] = blank()), day[model] || (day[model] = blank())]) {
       b.replies++; b.inp += Math.max(0, d.input - d.cached); b.cr += Math.min(d.cached, d.input); b.out += d.output;
+      if (usd != null) { b.usd += usd; b.priced = true; }
     }
+    if (onCall) onCall(r, usd, model);
   }
   return { byModel, byDay };
 }
 const usageByModel = recs => usageOf(recs).byModel;
 const sessionUsage = file => usageOf(readRecords(file));
 
-module.exports = { cacheTtlMs, usageByModel, sessionUsage, ID_RE, FILE_RE, idOf, parseLines, readText, readRecords, sessionMeta, forget, listSessionFiles, findSessionFile, listSessions, loadTranscript, trashSession, restoreSession, isNoise };
+/**
+ * The cost summary of a session, in the shape of the Claude provider's (../claude/costs.js):
+ * { total, main, subagents, subagentFiles, byModel, byDay, unpriced, perReply }, API-equivalent
+ * USD. Sub-agents' rollouts are counted with the session that started them. `owners`: the Map
+ * loadTranscript filled (token_count record -> reply id), for the cost of each reply.
+ */
+function sessionCost(file, recs, owners) {
+  const own = recs || readRecords(file);
+  const out = { total: 0, main: 0, subagents: 0, subagentFiles: 0, byModel: {}, byDay: {}, unpriced: [], perReply: {} };
+  if (!owners) { owners = new Map(); try { loadTranscript(file, own, { owners }); } catch {} }
+  const merge = (into, src) => {
+    for (const [m, b] of Object.entries(src)) {
+      const t = into[m] || (into[m] = { usd: 0, replies: 0, inp: 0, out: 0, cr: 0, cw: 0, priced: false });
+      for (const key of ['usd', 'replies', 'inp', 'out', 'cr', 'cw']) t[key] += b[key];
+      t.priced = t.priced || b.priced;
+    }
+  };
+  const add = (u, bucket) => {
+    merge(out.byModel, u.byModel);
+    for (const [day, v] of Object.entries(u.byDay)) merge(out.byDay[day] || (out.byDay[day] = {}), v);
+    for (const b of Object.values(u.byModel)) { out.total += b.usd; out[bucket] += b.usd; }
+  };
+  add(usageOf(own, (r, usd) => { const id = owners.get(r); if (id && usd != null) out.perReply[id] = (out.perReply[id] || 0) + usd; }), 'main');
+  const id = idOf(file), seen = new Set([file]);
+  (function subs(parent, depth) {
+    if (!parent || depth > 3) return;
+    for (const c of childFiles(parent)) {
+      if (seen.has(c.file)) continue; seen.add(c.file);
+      try { add(usageOf(readRecords(c.file)), 'subagents'); out.subagentFiles++; } catch {}
+      subs(c.id, depth + 1);
+    }
+  })(id, 0);
+  out.unpriced = Object.entries(out.byModel).filter(([, b]) => !b.priced).map(([m]) => m);
+  return out;
+}
+
+/** The summary of the session's last compaction (the rollout's newest `compacted` record), or null. */
+function lastCompactSummary(file) {
+  let recs;
+  try {
+    const st = fs.statSync(file);
+    recs = isZst(file) ? readRecords(file) : parseLines(readSlice(file, Math.max(0, st.size - 4 * CHUNK), Math.min(st.size, 4 * CHUNK)), st.size > 4 * CHUNK, false);
+  } catch { return null; }
+  for (let i = recs.length - 1; i >= 0; i--) {
+    const r = recs[i];
+    if (r.type === 'compacted' && r.payload && typeof r.payload.message === 'string') return { text: r.payload.message.trim(), at: Date.parse(r.timestamp) || 0 };
+  }
+  return null;
+}
+
+module.exports = { cacheTtlMs, usageByModel, sessionUsage, sessionCost, ID_RE, FILE_RE, idOf, parseLines, readText, readRecords, historyRecords, sessionMeta, untitledPrompt, threadNames, forget, listSessionFiles, findSessionFile, findRolloutFile, childFiles, listSessions, loadTranscript, lastCompactSummary, turnOfUuid, userContent, trashSession, restoreSession, isNoise };

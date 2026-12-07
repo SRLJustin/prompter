@@ -1,11 +1,17 @@
 'use strict';
 // The MCP tool behind permission prompts in chat turns (docs/MCP.md, "Permission prompts").
 //
-// A chat turn is `claude -p`, which has nobody to ask. Started with
-// `--permission-prompt-tool mcp__prompter__approve`, the CLI calls this tool whenever it would have
-// prompted: arguments { tool_name, input, tool_use_id }, and it expects one text content holding
-// JSON, { behavior: "allow", updatedInput, updatedPermissions? } or { behavior: "deny", message }.
+// A chat turn has no terminal to ask in. Whoever runs the turn calls this tool whenever the user
+// has to decide about a tool call: a CLI that takes a permission prompt tool (Claude Code:
+// `--permission-prompt-tool mcp__prompter__approve`), a bridge for each approval request of its
+// CLI (Codex, Gemini), the built-in agent for what its mode refuses. Arguments { tool_name, input,
+// tool_use_id, scope? }; the answer is one text content holding JSON, { behavior: "allow",
+// updatedInput, updatedPermissions? } or { behavior: "deny", message }.
 // The tool shows the request in the turn's chat (runs.js: ask) and waits for the user's answer.
+//
+// "Always allow" means what the caller can keep: with scope "session" (or "folder") the caller
+// remembers the answer itself, for that long; without a scope the CLI writes the rule to its own
+// settings for the folder (the provider names the file: `permissionRuleFile`).
 //
 // Only a grant bound to a chat turn can call it (grant.runId, set by routes.js for that turn), and
 // it only ever asks in that turn. The CLI keeps the tool out of the model's own tool list.
@@ -26,10 +32,13 @@ const WITH_SUBCOMMAND = new Set(['git', 'gh', 'npm', 'pnpm', 'yarn', 'npx', 'car
 /**
  * The permission rule "Always allow" adds for one call, or null when none is offered (file
  * tools: their rules are path patterns, and the Accept edits mode covers them).
+ * `scope`: who keeps the answer (see above). A caller that keeps it for the session can do so for
+ * a tool as a whole, so file changes reported as one patch (Codex CLI's apply_patch) get a rule too.
  * @returns {{ toolName:string, ruleContent?:string }|null}
  */
-function ruleFor(tool, input) {
+function ruleFor(tool, input, scope = null) {
   const inp = input && typeof input === 'object' ? input : {};
+  if (tool === 'apply_patch') return scope === 'session' ? { toolName: tool } : null;
   if (SHELL_TOOLS.has(tool)) {
     const cmd = typeof inp.command === 'string' ? inp.command.trim() : '';
     if (!cmd || cmd.length > 500 || /[\r\n\0]/.test(cmd)) return null;
@@ -59,8 +68,8 @@ function clip(v, depth = 0) {
   return out;
 }
 
-// The agent asking the user something (Claude Code's AskUserQuestion). Print mode has nobody to
-// show the question to, so the CLI sends it here like any permission prompt, and takes the user's
+// The agent asking the user something (the AskUserQuestion tool). A chat turn has nobody to
+// show the question to, so it is sent here like any permission prompt, and the caller takes the user's
 // answers back as `answers` in the allowed input: { "<question text>": "<label>" } (several labels
 // of a multi-select question joined with ", "; the user's own text when they typed one).
 const QUESTION_TOOL = 'AskUserQuestion';
@@ -103,7 +112,7 @@ function createPermissionTools({ permissions, ui }) {
         tool_name: { type: 'string', description: 'The tool that wants to run.' },
         input: { type: 'object', description: 'Its input.' },
         tool_use_id: { type: 'string' },
-        scope: { type: 'string', description: '"session": the caller keeps an "Always allow" answer for its session itself (the built-in agent), instead of the CLI writing a rule to the folder\'s settings.' },
+        scope: { type: 'string', description: '"session" or "folder": the caller keeps an "Always allow" answer itself, for its session or for the folder, instead of the CLI writing a rule to the folder\'s settings.' },
       },
       required: ['tool_name', 'input'],
     },
@@ -119,9 +128,10 @@ function createPermissionTools({ permissions, ui }) {
       if (typeof tool !== 'string' || !tool || tool.length > 200 || /[\0-\x1f]/.test(tool)) throw new ToolError('tool_name must be a tool name');
       const input = args.input && typeof args.input === 'object' && !Array.isArray(args.input) ? args.input : {};
       const questions = questionsOf(tool, input);
-      const rule = questions ? null : ruleFor(tool, input);
+      const scope = args.scope === 'session' || args.scope === 'folder' ? args.scope : null;
+      const rule = questions ? null : ruleFor(tool, input, scope);
       const note = pending => ui.emit({ type: 'permission', runId: grant.runId, sessionId: grant.sessionId || null, tool: tool.slice(0, 80), pending, ...(questions ? { kind: 'question' } : {}) });
-      const asked = runs.ask(grant.runId, { tool, input: clip(input), rule: rule ? ruleText(rule) : null, kind: questions ? 'question' : null, scope: args.scope === 'session' ? 'session' : null }, ctx.signal);
+      const asked = runs.ask(grant.runId, { tool, input: clip(input), rule: rule ? ruleText(rule) : null, kind: questions ? 'question' : null, scope }, ctx.signal);
       note(true);
       const d = await asked;
       note(false);
@@ -129,7 +139,7 @@ function createPermissionTools({ permissions, ui }) {
       if (!d.allow) return JSON.stringify({ behavior: 'deny', message: d.message || 'The user denied this action.' });
       return JSON.stringify({
         behavior: 'allow', updatedInput: input,
-        // A rule in the folder's .claude/settings.local.json: the CLI stops asking for matching calls there.
+        // For a CLI that keeps its own rules: one in its local settings of the folder, so it stops asking for matching calls there.
         ...(d.always && rule ? { updatedPermissions: [{ type: 'addRules', rules: [rule], behavior: 'allow', destination: 'localSettings' }] } : {}),
       });
     },

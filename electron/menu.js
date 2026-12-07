@@ -8,7 +8,8 @@ const { app, Menu, shell } = require('electron');
 
 const REPO = 'https://github.com/roe69/prompter';
 
-function buildMenu({ send, openDataDir, checkForUpdates }) {
+/** `docs`: the documentation link of each provider that is on ([{ label, url }], from the window). */
+function buildMenu({ send, openDataDir, checkForUpdates, docs = [] }) {
   const isMac = process.platform === 'darwin';
   const cmd = (label, accelerator, name) => ({ label, accelerator, registerAccelerator: false, click: () => send(name) });
 
@@ -60,8 +61,7 @@ function buildMenu({ send, openDataDir, checkForUpdates }) {
         { label: 'Prompter on GitHub', click: () => shell.openExternal(REPO) },
         { label: 'Report an Issue', click: () => shell.openExternal(`${REPO}/issues`) },
         { label: 'Add a Provider (Contributing)', click: () => shell.openExternal(`${REPO}/blob/main/CONTRIBUTING.md`) },
-        { type: 'separator' },
-        { label: 'Claude Code Documentation', click: () => shell.openExternal('https://docs.claude.com/en/docs/claude-code/overview') },
+        ...(docs.length ? [{ type: 'separator' }, ...docs.map(d => ({ label: d.label, click: () => shell.openExternal(d.url) }))] : []),
         ...(isMac ? [] : [{ type: 'separator' }, ...updates, { label: `About ${app.name}`, click: () => app.showAboutPanel() }]),
       ],
     },

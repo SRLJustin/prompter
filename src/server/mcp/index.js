@@ -5,7 +5,7 @@
 //
 // Each agent CLI run that Prompter launches gets a "grant": a random token of its own, tied to
 // the run's working folder, revoked when the process exits. The CLI receives the bridge command
-// and that token through --mcp-config (see providers/claude/args.js). The app token (one per app
+// and that token the way it takes MCP servers (each provider's args.js). The app token (one per app
 // process, written to a 0600 endpoint file in the data dir) is for MCP clients outside Prompter
 // that the user registers themselves (docs/MCP.md); it is not tied to a folder. Nothing else is
 // accepted.
@@ -144,15 +144,15 @@ function quoteArg(a, platform = process.platform) {
 
 /**
  * How an MCP client outside Prompter starts the stdio bridge, ready to paste: the command line
- * itself and a `claude mcp add` line. A Windows .cmd shim runs through cmd /c (MCP clients start
- * programs without a shell).
+ * itself. A Windows .cmd shim runs through cmd /c (MCP clients start programs without a shell).
+ * The line that registers it with a CLI comes from that CLI's provider (mcpAddCommand).
  * @param {{ command:string, args:string[] }} cmd
  */
 function describeBridgeCommand(cmd, platform = process.platform) {
   let argv = [cmd.command, ...(cmd.args || [])];
   if (platform === 'win32' && /\.(cmd|bat)$/i.test(cmd.command)) argv = ['cmd', '/c', ...argv];
   const line = argv.map(a => quoteArg(a, platform)).join(' ');
-  return { argv, line, claudeAdd: `claude mcp add --scope user ${SERVER_NAME} -- ${line}` };
+  return { argv, line };
 }
 
 module.exports = { createMcp, createUiEvents, describeBridgeCommand, quoteArg, SERVER_NAME };

@@ -99,14 +99,20 @@ function pricingOf(m) {
 }
 /**
  * What one reply cost in USD: its token counts (normalizeUsage) at `price`. Null without either.
- * Cached input the service has no price for counts as plain input.
+ * Cached input, read or written, that the service has no price for counts as plain input.
  */
 function replyUsd(usage, price) {
   if (!usage || !price || !(price.inputTokens >= 0) || !(price.outputTokens >= 0)) return null;
   const read = price.promptCacheReadTokens != null ? price.promptCacheReadTokens : price.inputTokens;
-  return ((usage.input_tokens || 0) * price.inputTokens + (usage.cache_read_input_tokens || 0) * read + (usage.output_tokens || 0) * price.outputTokens) / 1e6;
+  const write = price.promptCacheWriteTokens != null ? price.promptCacheWriteTokens : price.inputTokens;
+  return ((usage.input_tokens || 0) * price.inputTokens + (usage.cache_read_input_tokens || 0) * read + (usage.cache_creation_input_tokens || 0) * write + (usage.output_tokens || 0) * price.outputTokens) / 1e6;
 }
 
+// Whether a model takes images, where the model list says (OpenRouter: architecture.input_modalities); else null.
+function visionOf(m) {
+  const mods = m.architecture && Array.isArray(m.architecture.input_modalities) ? m.architecture.input_modalities : null;
+  return mods ? mods.includes('image') : null;
+}
 async function listModels({ baseUrl, apiKey, timeoutMs = 8000, extraHeaders = null }) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
@@ -118,7 +124,7 @@ async function listModels({ baseUrl, apiKey, timeoutMs = 8000, extraHeaders = nu
     if (!res.ok) throw Object.assign(new Error(errorText(res.status, text)), { status: res.status });
     let j; try { j = JSON.parse(text); } catch { throw new Error('the endpoint did not answer with JSON'); }
     const list = Array.isArray(j) ? j : Array.isArray(j.data) ? j.data : Array.isArray(j.models) ? j.models : [];
-    return list.map(m => (typeof m === 'string' ? { id: m } : { id: m.id || m.name || m.model, contextWindow: m.context_length || m.context_window || null, created: m.created || null, name: m.name && m.name !== m.id ? m.name : null, pricing: pricingOf(m) })).filter(m => typeof m.id === 'string' && m.id);
+    return list.map(m => (typeof m === 'string' ? { id: m } : { id: m.id || m.name || m.model, contextWindow: m.context_length || m.context_window || null, created: m.created || null, name: m.name && m.name !== m.id ? m.name : null, pricing: pricingOf(m), vision: visionOf(m) })).filter(m => typeof m.id === 'string' && m.id);
   } finally { clearTimeout(timer); }
 }
 
@@ -134,11 +140,20 @@ async function getJson({ url, apiKey, timeoutMs = 8000, extraHeaders = null }) {
   } finally { clearTimeout(timer); }
 }
 
-/** Token counts in the shape the UI uses (Anthropic's field names). */
+/**
+ * Token counts in the shape the UI uses (Anthropic's field names). Cached input is part of
+ * prompt_tokens in this API: what was read from the cache (prompt_tokens_details.cached_tokens;
+ * DeepSeek: prompt_cache_hit_tokens) and, where the service bills writing to it apart and says how
+ * much that was (OpenRouter for Anthropic models: prompt_tokens_details.cache_write_tokens; some
+ * gateways pass Anthropic's own cache_creation_input_tokens), what was written. The written count
+ * is only in the result when there is one.
+ */
 function normalizeUsage(u) {
   if (!u) return null;
-  const cached = (u.prompt_tokens_details && u.prompt_tokens_details.cached_tokens) || u.prompt_cache_hit_tokens || 0;
-  return { input_tokens: Math.max(0, (u.prompt_tokens || 0) - cached), cache_read_input_tokens: cached, output_tokens: u.completion_tokens || 0 };
+  const d = u.prompt_tokens_details || {}, n = v => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 0);
+  const cached = n(d.cached_tokens) || n(u.prompt_cache_hit_tokens) || n(u.cache_read_input_tokens);
+  const written = n(d.cache_write_tokens) || n(u.cache_creation_input_tokens);
+  return { input_tokens: Math.max(0, (u.prompt_tokens || 0) - cached - written), cache_read_input_tokens: cached, output_tokens: u.completion_tokens || 0, ...(written ? { cache_creation_input_tokens: written } : {}) };
 }
 
 module.exports = { streamChat, listModels, getJson, normalizeUsage, errorText, pricingOf, replyUsd };

@@ -1,5 +1,6 @@
 // Prompter front end. Talks to the local Prompter server (src/server), which runs the user's
-// own agent CLI (Claude Code today). Provider details come from /api/app.
+// own agent CLIs and API services. Everything shown for one provider and not another comes
+// from its capabilities and the data it supplies in /api/app; this file never asks which provider it has.
 'use strict';
 
 // ============================================================ utils
@@ -90,12 +91,14 @@ function provId() {
   // For a session the list doesn't hold (yet), the provider its saved choices were made under.
   const sess = S.current ? ((S.meta && S.meta.id === S.current && S.meta.provider) || S.sessions.find(x => x.id === S.current)?.provider || S.pendingProv || CFG.runOpts?.[S.current]?.optsFor) : null;
   const want = sess || (S.current ? null : CFG.provider) || (APP && APP.defaultProvider);
-  return list.some(p => p.id === want) ? want : ((APP && APP.defaultProvider) || 'claude');
+  return list.some(p => p.id === want) ? want : ((APP && APP.defaultProvider) || (list[0] && list[0].id) || '');
 }
-const PROV = () => (APP && APP.providers.find(p => p.id === provId())) || { id: 'claude', displayName: 'Claude Code', assistantName: 'Claude', cliName: 'claude', capabilities: {} };
+// Before /api/app has answered there is no provider yet: a stand-in without a name or features.
+const NO_PROVIDER = { id: '', displayName: 'Agent', assistantName: 'the agent', cliName: null, capabilities: {}, links: [], runOptions: [], missing: {} };
+const PROV = () => (APP && APP.providers.find(p => p.id === provId())) || NO_PROVIDER;
 // A provider-scoped API path, and the name of its cached copy in this window's storage.
 const pq = path => path + (path.includes('?') ? '&' : '?') + 'provider=' + encodeURIComponent(provId());
-const provCache = name => (provId() === 'claude' ? `prompter.${name}` : `prompter.${name}.${provId()}`);
+const provCache = name => `prompter.${name}.${provId()}`;
 const slashed = p => String(p || '').replace(/\\/g, '/');
 const base = p => slashed(p).split('/').filter(Boolean).pop() || p;
 const tilde = p => {
@@ -108,10 +111,10 @@ const isOwnScratch = p => !!(APP && p && slashed(p).startsWith(slashed(APP.paths
 const isScratch = p => slashed(p).includes('/scratch-workspaces/') || isOwnScratch(p);
 // A shell command that resumes a session in its folder. Windows gets PowerShell syntax (its default
 // terminal shell; `;` and '' quoting), elsewhere POSIX single quotes so $ and ` stay literal.
-function resumeCommand(cwd, id) {
-  const cli = PROV().cliName, dir = cwd || '.';
-  if (!cli) return ''; // API providers have no CLI to resume in
-  const resume = PROV().id === 'codex' ? `${cli} resume ${id}` : `${cli} --resume ${id}`;
+function resumeCommand(cwd, id, providerId) {
+  const tpl = ((providerId && APP?.providers.find(p => p.id === providerId)) || PROV()).resumeCommand, dir = cwd || '.';
+  if (!tpl) return ''; // no CLI to resume in (an API provider), or its CLI has no such command
+  const resume = tpl.replace('{id}', id);
   if (APP && APP.platform === 'win32') return `cd '${dir.replace(/'/g, "''")}'; ${resume}`;
   return `cd '${dir.replace(/'/g, "'\\''")}' && ${resume}`;
 }
@@ -192,19 +195,20 @@ if (CFG.instrSets !== 2) { delete CFG.instrNew; CFG.instrSets = 2; saveCfg(); }
 const S = {
   installInfo: {}, // tool id -> how to install it here (/api/install/<id>), for the "not installed" bar
   sessions: [], current: null, cwd: null, meta: null, view: 'chat',
-  runId: null, es: null, replaying: false, live: null, toolEls: new Map(), perms: new Map(), seen: new Set(), commits: [],
-  catalog: null, models: null, prompts: null, flags: null, printCmds: [], limits: null, auth: null, ctx: null,
+  runId: null, es: null, replaying: false, live: null, toolEls: new Map(), perms: new Map(), streamTools: [], seen: new Set(), commits: [],
+  catalog: null, models: null, prompts: null, flags: null, printCmds: [], liveCmds: [], limits: null, auth: null, ctx: null,
   lastArgs: null, runModel: null, startedAt: 0, timer: null, coldArmed: 0, showAllGroups: new Set(), subOlder: new Set(), renaming: null,
   term: null, xterm: null, fit: null, slash: { items: [], sel: 0 },
 };
 
 // ============================================================ data loading
 async function loadSessions() { if (SPLIT) { try { await parent.loadSessions(); S.sessions = parent.Split.sessions(); } catch {} return; } try { S.sessions = await getJSON('/api/sessions'); } catch { return; } mergePending(); if (!S.renaming && !S.drag && !(window.CM && CM.isOpen())) renderList(); if (!S.current && !$('#setup')?.matches(':hover')) renderSetup(); }
-async function loadCatalog(refresh) { const id = provId(); try { const c = await getJSON(pq('/api/catalog' + (refresh ? '?refresh' : ''))); if (provId() !== id) return; S.catalog = c; store.set(provCache('catalogCache'), { ...S.catalog, commands: [] }); } catch {} syncPills(); renderAccount(); }
+async function loadCatalog(refresh) { const id = provId(); try { const c = await getJSON(pq('/api/catalog' + (refresh ? '?refresh' : ''))); if (provId() !== id) return; S.catalog = c; store.set(provCache('catalogCache'), S.catalog); } catch {} syncPills(); renderAccount(); }
 async function loadPrompts() { if (!PROV().capabilities.capturedPrompts) { S.prompts = []; return S.prompts; } if (!S.prompts) { const id = provId(); let p; try { p = await getJSON(pq('/api/prompts')); } catch { p = []; } if (provId() === id) S.prompts = p; } return S.prompts || []; }
 // Prompter's own instruction sets (src/server/instructions): the same list for every provider.
 async function loadInstrSets() { if (!S.instrSets) { try { S.instrSets = (await getJSON('/api/instructions')).sets; } catch {} } return S.instrSets || []; }
-async function loadPrintCmds() { try { S.printCmds = await getJSON('/api/commands'); } catch {} }
+// The commands the provider's CLI last said it runs in a chat turn (names), and the ones it described.
+async function loadPrintCmds() { const id = provId(); try { const r = await getJSON(pq('/api/commands')); if (provId() !== id) return; S.printCmds = r.names || []; S.liveCmds = r.commands || []; } catch {} }
 async function loadLimits() { try { S.limits = (await getJSON(pq('/api/limits'))).rateLimit; } catch {} renderLimits(); loadPlan(); loadUsage(true); }
 // Every provider that is on: its plan windows or what is left on its account (the server keeps the last known figures).
 async function loadUsage(refresh) { try { S.usage = (await getJSON('/api/usage' + (refresh ? '?refresh' : ''))).providers || []; store.set('prompter.usageCache', S.usage); } catch {} renderLimits(); }
@@ -232,28 +236,28 @@ function syncProvider() {
   if (id === lastProv) return false;
   lastProv = id;
   S.models = store.get(provCache('modelsCache'), null); S.catalog = store.get(provCache('catalogCache'), null);
-  S.prompts = null; S.promptsLoaded = false; S.flags = null; S.auth = null;
+  S.prompts = null; S.promptsLoaded = false; S.flags = null; S.auth = null; S.printCmds = []; S.liveCmds = []; S.preview = null;
   sanitizeRunOpts();
   // The live figures are per provider: the new one's are asked for.
   S.limits = null; getJSON(pq('/api/limits')).then(r => { if (provId() === id) { S.limits = r.rateLimit; renderLimits(); } }).catch(() => {});
   applyProvider(); syncPills(); renderAccount(); renderLimits(); updateCache();
-  loadCatalog(); loadModels(); loadAuth(); Promise.all([loadPrompts(), loadInstrSets()]).then(() => { syncInstr(); syncPills(); });
+  loadCatalog(); loadModels(); loadAuth(); loadPrintCmds(); Promise.all([loadPrompts(), loadInstrSets()]).then(() => { syncInstr(); syncPills(); });
   return true;
 }
 // Run choices made under one provider that another doesn't have fall back to its defaults.
 function sanitizeRunOpts() {
   const p = PROV(), c = p.capabilities || {};
-  if ((CFG.optsFor || 'claude') !== p.id) {
+  if (CFG.optsFor && CFG.optsFor !== p.id) {
     // The choices in memory were made under another provider: use this one's last ones (new
     // session) or its defaults, never another provider's model ID.
     const o = (!S.current && CFG.provOpts && CFG.provOpts[p.id]) || {};
     for (const k of OPT_KEYS) CFG[k] = o[k] ?? DEFAULT_CFG[k];
   }
   CFG.optsFor = p.id;
-  if (p.permissionModes ? (CFG.perm && !p.permissionModes.some(m => m.id === CFG.perm)) : (CFG.perm && !PERMS.some(x => x[0] === CFG.perm))) CFG.perm = '';
+  if (CFG.perm && !(p.permissionModes || []).some(m => m.id === CFG.perm)) CFG.perm = '';
   if (!c.effort || (p.efforts && CFG.effort && !p.efforts.includes(CFG.effort))) CFG.effort = '';
   if (!c.fastMode) CFG.fast = '';
-  if (p.id !== 'claude') CFG.ctx1m = false;
+  // The 1M context choice applies only to a model that has such a variant (selModel, fitOptsToModel).
 }
 // Picked in the model menu for the next new session. Each provider keeps its own model and options.
 function pickProvider(id) {
@@ -368,15 +372,15 @@ function groupHtml(key, name, items, opts = {}) {
 // The group a session belongs to when it isn't pinned or archived: its folder, or one of the
 // no-folder buckets. A session's folder is fixed, so it can only move within that group.
 const folderKey = s => s.cwd && !isScratch(s.cwd) ? s.cwd : isOwnScratch(s.cwd) ? NOFOLDER : (s.cwd ? '__scratch' : '__none');
-// Warm: the last reply's prompt cache hasn't expired yet (5 min or 1 h, from the transcript), or
-// a reply is running. Such chats sit in "Active" until it expires.
+// Warm: the last reply's prompt cache hasn't expired yet (its lifetime is what the provider
+// reports for the session), or a reply is running. Such chats sit in "Active" until it expires.
 const cacheLeft = s => (s.lastApiAt ? (s.cacheTtlMs || 300e3) - (Date.now() - s.lastApiAt) : 0);
 // At work: in a turn Prompter runs, or in an agent CLI another chat's agent started from its shell (s.external).
 const atWork = s => !!(s.running || s.external);
 const isWarm = s => atWork(s) || cacheLeft(s) > 0;
 // Whether the row may show the cache countdown: only where the provider reports how long its
-// cache lasts (Claude Code). The API providers do not, so their chats show their age, and stay
-// in Active for an hour after their last request instead of a guessed five minutes.
+// cache lasts (cacheTtlMs in the session's metadata). Other chats show their age, and stay in
+// Active for an hour after their last request instead of a guessed five minutes.
 const knowsCache = s => !!s.cacheTtlMs;
 const RECENT_MS = 3600e3;
 const isRecent = s => atWork(s) || (knowsCache(s) ? cacheLeft(s) > 0 : !!s.lastApiAt && Date.now() - s.lastApiAt < RECENT_MS);
@@ -696,7 +700,7 @@ const shortLabel = w => String(w.label || w.short || '').replace(/^Current\s+/i,
 // One entry per provider that has figures: the provider of the open chat from what this window
 // knows live (its plan, or the last reply's rate limits), the others from the server's last known.
 function usageList() {
-  // The plan (S.plan) is Claude Code's own; S.limits holds the open chat's provider's last figures.
+  // The plan (S.plan) is the open chat's provider's (capability planLimits); S.limits holds its last reply's figures.
   const cur = PROV(), caps = cur.capabilities || {};
   const live = caps.planLimits ? usageWindows() : caps.rateLimits ? { ws: S.limits?.windows || [], at: S.limits?.at } : { ws: [] };
   const list = (S.usage || []).map(u => (u.id === cur.id && live.ws.length ? { ...u, limits: [...live.ws, ...(u.limits || []).filter(isBalance)], at: live.at, plan: live.plan } : u));
@@ -724,7 +728,7 @@ function windowElapsed(w) {
 }
 // The footer: one line per reset time: the figures and the time left, no bars. Limits that reset
 // together (the weekly one and its per-model part) share the line. The weekly figure goes by the
-// provider's name ("Claude 93%"), other windows by the name and the window ("Claude 5h"). Names
+// provider's name ("Codex 93%"), other windows by the name and the window ("Codex 5h"). Names
 // are never cut short and the line never wraps (see fitLimits). One line holds the balances.
 const leftShort = ms => { const m = Math.max(0, Math.round(ms / 60000)), d = Math.floor(m / 1440), h = Math.floor((m % 1440) / 60); return (d ? `${d}d ` : '') + (d || h ? `${h}h ` : '') + `${m % 60}m`; };
 // Each footer line holds its names, figures and time left whole, on one line: when the sidebar is
@@ -843,7 +847,7 @@ async function openStats(refresh, quiet) {
   if (st.days.length) {
     const priced = t.usd > 0;
     const tip = d => `${dayText(d.day)}\n${d.est ? GL.approx : ''}${usd2(d.usd)}, ${d.est ? GL.approx : ''}${bigNum(d.tokens)} tokens, ${d.est ? `${(d.messages || 0).toLocaleString()} messages` : `${d.replies.toLocaleString()} replies`}`
-      + (d.est ? `\n${d.spread ? 'Estimated: Claude Code kept only a message count for this day, so it has its share of the all-time tokens, by messages' : 'Estimated from Claude Code\'s own count of the day'}` : '')
+      + (d.est ? `\n${d.spread ? 'Estimated: the CLI kept only a message count for this day, so it has its share of the all-time tokens, by messages' : 'Estimated from the CLI\'s own count of the day'}` : '')
       + d.models.slice(0, 6).map(m => `\n${m.model}: ${m.usd ? (m.est ? GL.approx : '') + usd2(m.usd) + ', ' : ''}${bigNum(m.tokens)} tokens${m.est ? '' : `, ${m.replies.toLocaleString()} replies`}`).join('');
     html += `<section><h4>Per day <span>${st.activeDays} day${st.activeDays > 1 ? 's' : ''} with use</span></h4>${bars(st.days.map(d => ({ day: d.day, est: d.est, v: (priced ? d.usd : d.tokens) || (d.est ? 1e-9 : 0), tip: tip(d) })), priced ? 'spend' : 'tokens')}
       <details class="stall"><summary>Every day</summary><div class="stscroll"><table class="sttable"><thead><tr><th>Day</th><th>Spend</th><th>Replies</th><th>Input</th><th>Cached</th><th>Output</th></tr></thead><tbody>${[...st.days].reverse().map(d => `<tr title="${esc(tip(d))}"><td><span class="stm">${esc(dayText(d.day))}</span><span class="stp">${esc(d.models.slice(0, 2).map(m => m.model).join(', '))}${d.models.length > 2 ? ` +${d.models.length - 2}` : ''}</span></td><td>${d.est ? GL.approx : ''}${usd2(d.usd)}</td><td>${d.est ? '' : d.replies.toLocaleString()}</td><td>${bigNum(d.input + d.cacheWrite)}</td><td>${bigNum(d.cacheRead)}</td><td>${bigNum(d.output)}</td></tr>`).join('')}</tbody></table></div></details></section>`;
@@ -855,13 +859,14 @@ async function openStats(refresh, quiet) {
   if (st.limits.length) html += `<section><h4>Plan limits <span>percent used, added up over every window seen</span></h4>${st.limits.map(l => `<div class="stlim"><span>${esc(l.providerName)} ${GL.dot} ${esc(l.label)}</span><b>${Math.round(l.percent).toLocaleString()}%</b><span class="stp">over ${l.windows} window${l.windows > 1 ? 's' : ''}, ${Math.round(l.current)}% now</span></div>`).join('')}</section>`;
   // Where the figures come from: each provider's own record of its chats on this computer.
   const src = (APP?.providers || []).filter(p => p.enabled !== false).map(p => {
-    const row = st.providers.find(x => x.id === p.id), priced = p.capabilities?.costs;
+    const row = st.providers.find(x => x.id === p.id), priced = p.capabilities?.costs || (row && row.usd > 0);
     return `<div class="stlim"><span>${esc(p.displayName)}</span><b>${row ? row.replies.toLocaleString() + ' replies' : 'nothing yet'}</b><span class="stp">${esc(p.cliName ? `every ${p.cliName} chat kept on this computer, whichever app ran it${priced ? '' : '; tokens only, no prices'}` : 'chats made in Prompter')}</span></div>`;
   });
-  // Claude Code's own daily count, which reaches back past the transcripts it has deleted since.
+  // A CLI's own daily count (a provider's statsSource), which reaches back past the transcripts it has deleted since.
   for (const x of st.extra || []) {
-    if (x.kind !== 'claude-stats-cache') continue;
-    html += `<section><h4>Claude Code's own count <span>${esc(tilde(x.home))}${x.upTo ? `, up to ${esc(dayText(x.upTo, { weekday: false }))}` : ''}</span></h4><div class="sttiles">
+    if (x.kind !== 'own-count' && x.kind !== 'claude-stats-cache') continue; // the second: a stats file from before 'own-count'
+    const owner = st.providers.find(p => p.id === x.provider)?.name || APP?.providers.find(p => p.id === x.provider)?.displayName || 'The CLI';
+    html += `<section><h4>${esc(owner)}'s own count <span>${esc(tilde(x.home))}${x.upTo ? `, up to ${esc(dayText(x.upTo, { weekday: false }))}` : ''}</span></h4><div class="sttiles">
       ${tile('First session', x.first ? dateText(x.first) : '?', '')}${tile('Sessions', x.sessions.toLocaleString(), '')}${tile('Messages', bigNum(x.messages), `${Object.keys(x.days).length} days`)}</div>
       <div class="note">Kept by the CLI itself (its <code>/stats</code>), and it goes back further than the chats that are still on disk. Its days from before the chats that are still on disk are in the chart and totals above, as estimates: per day it has the tokens per model and a message count, but no cost and no split, so those come from each model's all-time split at today's prices. The first weeks have message counts only: they share the tokens its all-time totals hold beyond the later days, by their message counts.</div></section>`;
   }
@@ -1209,6 +1214,13 @@ function toolInfo(name, inp) {
     case 'NotebookEdit': return { ic: 'edit', verb: 'Edited', arg: rel(inp.notebook_path) };
     case 'Grep': return { ic: 'search', verb: 'Searched', arg: inp.pattern + (inp.path ? '  in ' + rel(inp.path) : '') };
     case 'Glob': return { ic: 'search', verb: 'Found files', arg: inp.pattern };
+    case 'LS': return { ic: 'folder', verb: 'Listed', arg: rel(inp.path) };
+    // File changes reported as one patch (Codex CLI): the files it names, or the ones in the patch text.
+    case 'apply_patch': {
+      let files = Array.isArray(inp.changes) ? inp.changes.map(c => c && c.path).filter(Boolean) : [];
+      if (!files.length && typeof inp.patch === 'string') files = [...inp.patch.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)].map(m => m[1].trim());
+      return { ic: 'edit', verb: files.length > 1 ? `Edited ${files.length} files` : 'Edited', arg: files.map(rel).join(', ') || inp.description || '' };
+    }
     case 'WebFetch': return { ic: 'globe', verb: 'Fetched', arg: inp.url };
     case 'WebSearch': return { ic: 'globe', verb: 'Searched web', arg: inp.query };
     case 'TodoWrite': return { ic: 'list', verb: 'Updated todos', arg: '' };
@@ -1620,7 +1632,7 @@ async function flushCommits() {
   }
   S.commits.sort((a, b) => a.at - b.at);
 }
-// What the CLI reports about a tool result beyond its text (the event's `detail`, see the Claude
+// What the CLI reports about a tool result beyond its text (the event's `detail`, e.g. the Claude
 // provider's stream.js): the patch an edit really made replaces the diff worked out from the
 // tool's input (it has the file's line numbers, and for a rewritten file only what changed); the
 // files a shell command changed show as a diff under its output, and the step leaves its group.
@@ -1809,6 +1821,28 @@ document.addEventListener('click', e => { const b = e.target.closest?.('[data-op
 // Deny. The answer goes to the back end, which passes it to the CLI; the 'permission_result'
 // event (the user's answer, or a denial because the turn stopped) turns the card into one line.
 // Everything from the tool's input is escaped or set as text.
+// Where a prompt's card goes: right after the tool call it is about, so what the agent did after
+// the answer comes below the card. The call is looked up among the run's events so far. A chat opened while its turn runs has the whole reply drawn before the
+// run's events come through again; steps that followed the call get a group of their own below.
+function noteStreamTools(ev) {
+  if (ev.type !== 'assistant' || !Array.isArray(ev.message?.content)) return;
+  for (const b of ev.message.content) if (b && /tool_use$/.test(b.type || '') && b.id && !S.streamTools.some(t => t.id === b.id)) S.streamTools.push({ id: b.id, name: b.name, input: JSON.stringify(b.input ?? null), card: false });
+}
+function placeCard(ev, card) {
+  // Calls of that name before it may have needed no prompt: the one with this input, else the latest.
+  const same = S.streamTools.filter(x => !x.card && x.name === ev.tool), inp = JSON.stringify(ev.input ?? null);
+  const t = same.find(x => x.input === inp) || same[same.length - 1] || (S.replaying ? S.streamTools[S.streamTools.length - 1] : null);
+  const el = t && S.toolEls.get(t.id);
+  if (t) t.card = true;
+  if (!el || !el.isConnected || !el.closest('.msg.assistant')) { lastAssistant().appendChild(card); return; }
+  const sb = el.parentElement, g = sb.classList.contains('sbody') ? sb.parentElement : null;
+  const after = []; if (g) for (let n = el.nextElementSibling; n; n = n.nextElementSibling) after.push(n);
+  let at = g || el; while (at.nextElementSibling?.matches('.permask, .qdone, .sysnote.inreply, .mediastrip')) at = at.nextElementSibling;
+  at.after(card);
+  if (after.length === 1) card.after(after[0]);
+  else if (after.length) { const g2 = makeSteps(g.classList.contains('live')); g2.querySelector('.sbody').append(...after); card.after(g2); updateSteps(g2); }
+  if (g) { const left = [...sb.children]; if (left.length === 1) g.replaceWith(left[0]); else updateSteps(g); }
+}
 const permArg = ev => { const inp = ev.input || {}; return String(typeof inp.command === 'string' ? inp.command : toolInfo(ev.tool, inp).arg || '').split('\n')[0]; };
 // A question from the agent (AskUserQuestion; the event's kind is 'question'): the same event and
 // answer route as a permission prompt, shown as what it is. A question lists its options to
@@ -1897,7 +1931,7 @@ function addQuestion(ev, runId, questions) {
   blocks.forEach((b, i) => showPreview(i));
   sync();
   S.perms.set(ev.id, { el: d, tool: 'AskUserQuestion', question: true, questions, arg: '', rule: null, work: S.work });
-  lastAssistant().appendChild(d);
+  placeCard(ev, d);
   // As wide as its widest question needs and no wider, and the same for every question, so the
   // card does not change width while stepping through them.
   blocks.forEach(b => { b.hidden = false; });
@@ -1916,8 +1950,8 @@ function addPermission(ev, runId) {
   d.setAttribute('role', 'group'); d.setAttribute('aria-label', `Permission request: ${tool}`);
   const body = tool !== 'Bash' && typeof inp.command === 'string' ? `<pre class="term"><span class="cmd">${esc(inp.command)}</span></pre>` : toolBody(tool, inp).html;
   d.innerHTML = `<div class="tool open"><div class="head" tabindex="0">${icon(toolInfo(tool, inp).ic, 'i ico')}<span class="verb">Allow ${esc(tool)}?</span><span class="arg">${esc(permArg(ev))}</span>${icon('chev', 'i chev')}</div><div class="body">${body}</div></div>`
-    + `<div class="permacts"><button class="pill primary" data-pa="once">Allow once</button><button class="pill" data-pa="turn" title="Allow this and every other tool call the agent asks about until this reply ends (questions still wait for you)">Allow all this turn</button>${!ev.rule ? '' : ev.scope === 'session' ? '<button class="pill" data-pa="always" title="Calls this rule matches are not asked about again in this session">Always allow in this session</button>' : '<button class="pill" data-pa="always" title="Adds this rule to .claude/settings.local.json in the session folder, so the CLI stops asking for calls it matches">Always allow in this folder</button>'}<input class="fi" maxlength="500" placeholder="Reason for denying (optional)" aria-label="Reason for denying (optional)"><button class="pill danger" data-pa="deny">Deny</button></div>`
-    + (!ev.rule ? '' : ev.scope === 'session' ? `<div class="note">Always allow stops asking about <code>${esc(ev.rule)}</code> for the rest of this session.</div>` : `<div class="note">Always allow adds the rule <code>${esc(ev.rule)}</code> to this folder's .claude/settings.local.json.</div>`);
+    + `<div class="permacts"><button class="pill primary" data-pa="once">Allow once</button><button class="pill" data-pa="turn" title="Allow this and every other tool call the agent asks about until this reply ends (questions still wait for you)">Allow all this turn</button>${!ev.rule ? '' : ev.scope === 'session' ? '<button class="pill" data-pa="always" title="Calls this rule matches are not asked about again in this session">Always allow in this session</button>' : ev.scope === 'folder' ? '<button class="pill" data-pa="always" title="Calls this rule matches are not asked about again in this folder">Always allow in this folder</button>' : `<button class="pill" data-pa="always" title="${ev.scope === 'folder' ? 'Calls this rule matches are not asked about again in this folder' : `Adds this rule${PROV().permissionRuleFile ? ' to ' + esc(PROV().permissionRuleFile) : ''} in the session folder, so the CLI stops asking for calls it matches`}">Always allow in this folder</button>`}<input class="fi" maxlength="500" placeholder="Reason for denying (optional)" aria-label="Reason for denying (optional)"><button class="pill danger" data-pa="deny">Deny</button></div>`
+    + (!ev.rule ? '' : ev.scope === 'session' ? `<div class="note">Always allow stops asking about <code>${esc(ev.rule)}</code> for the rest of this session.</div>` : ev.scope === 'folder' ? `<div class="note">Always allow stops asking about <code>${esc(ev.rule)}</code> in this folder.</div>` : ev.scope === 'folder' ? `<div class="note">Always allow stops asking about <code>${esc(ev.rule)}</code> in this folder.</div>` : `<div class="note">Always allow adds the rule <code>${esc(ev.rule)}</code> ${PROV().permissionRuleFile ? `to this folder's ${esc(PROV().permissionRuleFile)}` : 'for this folder'}.</div>`);
   const head = d.querySelector('.head'); head.onclick = () => head.parentElement.classList.toggle('open');
   const reason = d.querySelector('input');
   // Bypass permissions: the server allows it by itself at ev.autoAt unless you deny or hold it.
@@ -1944,7 +1978,7 @@ function addPermission(ev, runId) {
   d.onclick = e => { const b = e.target.closest('[data-pa]'); if (b) send(b.dataset.pa); };
   reason.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); send('deny'); } };
   S.perms.set(ev.id, { el: d, tool, arg: permArg(ev), rule: ev.rule || null, work: S.work });
-  lastAssistant().appendChild(d);
+  placeCard(ev, d);
   setWork('Waiting for your answer');
   scrollDown();
 }
@@ -2094,12 +2128,19 @@ function setTurnMeta(html) {
   if (slot) slot.innerHTML = html;
   else thread().insertAdjacentHTML('beforeend', `<div class="turnmeta">${html}</div>`);
 }
-// The exact model a reply used: "Opus 5.5" from claude-opus-5-5 (the catalog's label is often
-// just the family), "1M" for the long-context variant; anything else as the CLI names it.
+// A model ID read by the provider's own pattern (modelIdPattern: a regular expression with the
+// named groups family, major, minor, long), or null when it has none or the ID is not of that form.
+function modelIdParts(id) {
+  const pat = PROV().modelIdPattern; if (!pat) return null;
+  try { const m = new RegExp(pat, 'i').exec(String(id || '')); return m && m.groups && m.groups.family ? m.groups : null; } catch { return null; }
+}
+// The exact model a reply used: the version from its ID where the provider's IDs carry one
+// ("Opus 5.5": the model list's label is often just the family), "1M" for the long-context
+// variant; anything else as the model list names it.
 function exactModel(id) {
-  const v = String(id || ''), m = v.match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?(\[1m\])?$/i);
-  if (!m) return v ? prettyModel(v) : prettyModel('');
-  return `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? '.' + m[3] : ''}${m[4] ? ' 1M' : ''}`;
+  const v = String(id || ''), g = modelIdParts(v);
+  if (!g || !g.major) return v ? prettyModel(v) : prettyModel('');
+  return `${g.family[0].toUpperCase()}${g.family.slice(1)} ${g.major}${g.minor ? '.' + g.minor : ''}${g.long ? ' 1M' : ''}`;
 }
 // A reply's footer: its models, how long it took (live turns), and what this reply alone cost:
 // % of the plan limit with $ in brackets (Settings > Conversation cost shows), priced per message
@@ -2317,12 +2358,12 @@ function workLabel(b) {
   const ing = { Ran: 'Running', Read: 'Reading', Edited: 'Editing', Wrote: 'Writing', Searched: 'Searching', 'Found files': 'Finding files', Fetched: 'Fetching', 'Searched web': 'Searching the web', 'Updated todos': 'Updating todos', Agent: 'Running agent', Skill: 'Using skill' }[i.verb] || i.verb;
   return `${ing}${arg ? ' ' + (arg.length > 60 ? arg.slice(0, 59) + GL.hdots : arg) : ''}`;
 }
-// The CLI's spinner words (one per turn, like the terminal), or the user's own from settings.json
-// "spinnerVerbs": { "mode": "append" | "replace", "verbs": [...] }.
-const SPINNER_VERBS = ['Accomplishing', 'Actioning', 'Actualizing', 'Architecting', 'Baking', 'Beaming', "Beboppin'", 'Befuddling', 'Billowing', 'Blanching', 'Bloviating', 'Boogieing', 'Boondoggling', 'Booping', 'Bootstrapping', 'Brewing', 'Bunning', 'Burrowing', 'Calculating', 'Caramelizing', 'Cascading', 'Catapulting', 'Cerebrating', 'Channeling', 'Choreographing', 'Churning', 'Clauding', 'Coalescing', 'Cogitating', 'Combobulating', 'Composing', 'Computing', 'Concocting', 'Considering', 'Contemplating', 'Cooking', 'Crafting', 'Creating', 'Crunching', 'Crystallizing', 'Cultivating', 'Deciphering', 'Deliberating', 'Determining', 'Dilly-dallying', 'Discombobulating', 'Doing', 'Doodling', 'Drizzling', 'Ebbing', 'Effecting', 'Elucidating', 'Embellishing', 'Enchanting', 'Envisioning', 'Fermenting', 'Fiddle-faddling', 'Finagling', 'Flibbertigibbeting', 'Flowing', 'Flummoxing', 'Fluttering', 'Forging', 'Forming', 'Frolicking', 'Frosting', 'Gallivanting', 'Galloping', 'Garnishing', 'Generating', 'Gesticulating', 'Germinating', 'Gitifying', 'Grooving', 'Gusting', 'Harmonizing', 'Hashing', 'Hatching', 'Herding', 'Honking', 'Hullaballooing', 'Hyperspacing', 'Ideating', 'Imagining', 'Improvising', 'Incubating', 'Inferring', 'Infusing', 'Ionizing', 'Jitterbugging', 'Julienning', 'Kerfuffling', 'Kneading', 'Leavening', 'Levitating', 'Lollygagging', 'Manifesting', 'Marinating', 'Meandering', 'Metamorphosing', 'Misting', 'Moonwalking', 'Moseying', 'Mulling', 'Mustering', 'Nebulizing', 'Nesting', 'Newspapering', 'Noodling', 'Nucleating', 'Onioning', 'Orbiting', 'Orchestrating', 'Osmosing', 'Perambulating', 'Percolating', 'Perusing', 'Philosophizing', 'Photosynthesizing', 'Polishing', 'Pollinating', 'Pondering', 'Pontificating', 'Pouncing', 'Precipitating', 'Prestidigitating', 'Processing', 'Proofing', 'Propagating', 'Puttering', 'Puzzling', 'Quantumizing', 'Razzle-dazzling', 'Razzmatazzing', 'Recombobulating', 'Reticulating', 'Roosting', 'Ruminating', 'Scampering', 'Schlepping', 'Scurrying', 'Seasoning', 'Shenaniganing', 'Shimmying', 'Simmering', 'Skedaddling', 'Sketching', 'Slithering', 'Smooshing', 'Sock-hopping', 'Spelunking', 'Spinning', 'Sprouting', 'Stewing', 'Sublimating', 'Swirling', 'Swooping', 'Symbioting', 'Synthesizing', 'Tempering', 'Thinking', 'Thundering', 'Tinkering', 'Tomfoolering', 'Topsy-turvying', 'Transfiguring', 'Transmogrifying', 'Transmuting', 'Twisting', 'Undulating', 'Unfurling', 'Unraveling', 'Vibing', 'Waddling', 'Wandering', 'Warping', 'Whatchamacalliting', 'Whirlpooling', 'Whirring', 'Whisking', 'Wibbling', 'Working', 'Wrangling', 'Zesting', 'Zigzagging'];
+// The words shown while a reply runs (one per turn). A provider may add its own or the user's to
+// them, or replace them: its catalog's spinnerVerbs { mode: 'append' | 'replace', verbs: [...] }.
+const SPINNER_VERBS = ['Accomplishing', 'Actioning', 'Actualizing', 'Architecting', 'Baking', 'Beaming', "Beboppin'", 'Befuddling', 'Billowing', 'Blanching', 'Bloviating', 'Boogieing', 'Boondoggling', 'Booping', 'Bootstrapping', 'Brewing', 'Bunning', 'Burrowing', 'Calculating', 'Caramelizing', 'Cascading', 'Catapulting', 'Cerebrating', 'Channeling', 'Choreographing', 'Churning', 'Coalescing', 'Cogitating', 'Combobulating', 'Composing', 'Computing', 'Concocting', 'Considering', 'Contemplating', 'Cooking', 'Crafting', 'Creating', 'Crunching', 'Crystallizing', 'Cultivating', 'Deciphering', 'Deliberating', 'Determining', 'Dilly-dallying', 'Discombobulating', 'Doing', 'Doodling', 'Drizzling', 'Ebbing', 'Effecting', 'Elucidating', 'Embellishing', 'Enchanting', 'Envisioning', 'Fermenting', 'Fiddle-faddling', 'Finagling', 'Flibbertigibbeting', 'Flowing', 'Flummoxing', 'Fluttering', 'Forging', 'Forming', 'Frolicking', 'Frosting', 'Gallivanting', 'Galloping', 'Garnishing', 'Generating', 'Gesticulating', 'Germinating', 'Gitifying', 'Grooving', 'Gusting', 'Harmonizing', 'Hashing', 'Hatching', 'Herding', 'Honking', 'Hullaballooing', 'Hyperspacing', 'Ideating', 'Imagining', 'Improvising', 'Incubating', 'Inferring', 'Infusing', 'Ionizing', 'Jitterbugging', 'Julienning', 'Kerfuffling', 'Kneading', 'Leavening', 'Levitating', 'Lollygagging', 'Manifesting', 'Marinating', 'Meandering', 'Metamorphosing', 'Misting', 'Moonwalking', 'Moseying', 'Mulling', 'Mustering', 'Nebulizing', 'Nesting', 'Newspapering', 'Noodling', 'Nucleating', 'Onioning', 'Orbiting', 'Orchestrating', 'Osmosing', 'Perambulating', 'Percolating', 'Perusing', 'Philosophizing', 'Photosynthesizing', 'Polishing', 'Pollinating', 'Pondering', 'Pontificating', 'Pouncing', 'Precipitating', 'Prestidigitating', 'Processing', 'Proofing', 'Propagating', 'Puttering', 'Puzzling', 'Quantumizing', 'Razzle-dazzling', 'Razzmatazzing', 'Recombobulating', 'Reticulating', 'Roosting', 'Ruminating', 'Scampering', 'Schlepping', 'Scurrying', 'Seasoning', 'Shenaniganing', 'Shimmying', 'Simmering', 'Skedaddling', 'Sketching', 'Slithering', 'Smooshing', 'Sock-hopping', 'Spelunking', 'Spinning', 'Sprouting', 'Stewing', 'Sublimating', 'Swirling', 'Swooping', 'Symbioting', 'Synthesizing', 'Tempering', 'Thinking', 'Thundering', 'Tinkering', 'Tomfoolering', 'Topsy-turvying', 'Transfiguring', 'Transmogrifying', 'Transmuting', 'Twisting', 'Undulating', 'Unfurling', 'Unraveling', 'Vibing', 'Waddling', 'Wandering', 'Warping', 'Whatchamacalliting', 'Whirlpooling', 'Whirring', 'Whisking', 'Wibbling', 'Working', 'Wrangling', 'Zesting', 'Zigzagging'];
 // One word per run, picked by the run's id: the same again when the session is opened again.
 function spinnerVerb(runId) {
-  const sv = S.settings?.json?.spinnerVerbs;
+  const sv = S.catalog?.spinnerVerbs;
   const own = sv && Array.isArray(sv.verbs) ? sv.verbs.filter(v => typeof v === 'string' && v.trim()) : [];
   const list = own.length && sv.mode === 'replace' ? own : [...SPINNER_VERBS, ...own];
   let h = 0; for (const ch of String(runId || '')) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
@@ -2605,7 +2646,9 @@ function toggleTask(id) {
   const p = document.createElement('div'); p.className = 'apanel';
   // A workflow: its phases and agents (wfDraw). There is no one agent to message.
   if (t.wf) { p.innerHTML = `<div class="afeed wfprog" tabindex="0" aria-label="The workflow's phases and agents"></div><div class="amsg"><button type="button" class="linkbtn" data-ashow title="Show this workflow's step in the reply, with its plan and script">Show in reply</button></div>`; el.appendChild(p); renderTasks(); return; }
-  p.innerHTML = `<div class="afeed" tabindex="0" aria-label="What this agent wrote and did"></div><div class="aqueue" aria-label="Messages queued for this agent"></div><form class="amsg"><input type="text" maxlength="4000" placeholder="Message this agent" aria-label="Message this agent"><button type="submit" class="pill primary">Send</button><button type="button" class="linkbtn" data-ashow title="Show this agent's step in the reply, with its tool results and diffs">Show in reply</button></form><div class="ahint">Queued like a message to the session, which passes it on to the agent: out when the session's reply ends, or sooner with Send faster or Send now. Neither stops the agents.</div>`;
+  // Messaging a running agent needs the provider's main agent to be able to pass a message on (capability agentMessages).
+  const canMsg = !!PROV().capabilities?.agentMessages, showBtn = `<button type="button" class="linkbtn" data-ashow title="Show this agent's step in the reply, with its tool results and diffs">Show in reply</button>`;
+  p.innerHTML = `<div class="afeed" tabindex="0" aria-label="What this agent wrote and did"></div><div class="aqueue" aria-label="Messages queued for this agent"></div>${canMsg ? `<form class="amsg"><input type="text" maxlength="4000" placeholder="Message this agent" aria-label="Message this agent"><button type="submit" class="pill primary">Send</button>${showBtn}</form><div class="ahint">Queued like a message to the session, which passes it on to the agent: out when the session's reply ends, or sooner with Send faster or Send now. Neither stops the agents.</div>` : `<div class="amsg">${showBtn}</div>`}`;
   const box = p.firstElementChild, items = S.feeds.get(t.tool) || [];
   if (items.length) for (const it of items) box.appendChild(feedItemEl(it)); else box.innerHTML = '<div class="afempty">Nothing from this agent yet.</div>';
   el.appendChild(p);
@@ -2613,14 +2656,15 @@ function toggleTask(id) {
   renderTasks();
 }
 // A message for one agent goes through the session: the main agent is the only one that can
-// reach it (its SendMessage tool, which also continues an agent that has finished). It is sent
+// reach it, where the provider's agent has a tool for that (capability agentMessages: Claude
+// Code's SendMessage, which also continues an agent that has finished). It is sent
 // like any message typed while a reply runs: queued, and out when the turn ends.
 // The message is wrapped in a note for the main agent; the queue, the agent's row and the chat
 // show only who it is for and what you wrote (agentMsg reads the wrapping back).
 const AGENT_MSG_RE = /^Message from me for the agent "([^\n]*)" \(agent id ([^)\n]+)\):\n\n([\s\S]*)\n\nPass this on to that agent now with SendMessage \(to: "[^"\n]*"\), word for word\.[^\n]*$/;
 function agentMsg(text) { const m = AGENT_MSG_RE.exec(String(text || '').trim()); return m ? { title: m[1], id: m[2], text: m[3] } : null; }
 function messageTask(id, text) {
-  const t = S.tasks.get(id); if (!t || !text.trim()) return false;
+  const t = S.tasks.get(id); if (!t || !text.trim() || !PROV().capabilities?.agentMessages) return false;
   const msg = `Message from me for the agent "${t.title.replace(/"/g, "'")}" (agent id ${id}):\n\n${text.trim()}\n\nPass this on to that agent now with SendMessage (to: "${id}"), word for word. If it has already finished, that continues it. Then carry on with what you were doing.`;
   if (S.runId) enqueue(msg); else dispatch(msg);
   return true;
@@ -2723,7 +2767,7 @@ async function openSession(id) {
   S.queueItems = []; S.earlyQueue = []; loadQueue();
   if (!data.running) adoptSessionModel();
   syncPills(); updateCache();
-  setCtx(data.meta.contextTokens ? { tokens: data.meta.contextTokens } : null);
+  setCtx(data.meta.contextTokens ? { tokens: data.meta.contextTokens, max: data.meta.contextWindow || undefined } : null);
   if (!data.running) loadContext(id);
   if (S.view === 'term' && !(S.term && !S.term.done && S.term.sessionId === id)) setView('chat');
   if (S.view === 'chat') $('#input').focus();
@@ -2867,7 +2911,7 @@ RENDER.folderMenu = () => {
   if (S.current) {
     m.innerHTML = `<div class="mh">Session folder</div><div class="mrow"><code style="font-size:12px;word-break:break-all">${esc(S.cwd || 'unknown')}</code></div>`
       + row('copy', 'copy', 'Copy path') + row('openfolder', 'folder', 'Open folder')
-      + '<div class="msep"></div>' + row('terminal', 'terminal', 'Resume in terminal', 'Interactive CLI in the Terminal view') + row('copyresume', 'copy', 'Copy CLI resume command', 'cd ... && claude --resume ...')
+      + '<div class="msep"></div>' + (PROV().capabilities.terminal !== false ? row('terminal', 'terminal', 'Resume in terminal', 'Interactive CLI in the Terminal view') : '') + (PROV().resumeCommand ? row('copyresume', 'copy', 'Copy CLI resume command', `cd ... && ${PROV().resumeCommand.replace('{id}', '...')}`) : '')
       + '<div class="msep"></div>' + row('newhere', 'plus', 'New session in this folder')
       + '<div class="mrow note">A session stays in the folder it started in. Start a new session to use another folder.</div>';
   } else {
@@ -2908,7 +2952,8 @@ $('#folderMenu').addEventListener('click', async e => {
 });
 
 // ---------- instructions ----------
-const ORIGIN = { 'claude-desktop': 'desktop app', 'sdk-cli': 'Prompter / CLI print mode', cli: 'CLI' };
+// Where a session or a captured prompt came from, as its provider names it (promptSources).
+const promptSource = ep => PROV().promptSources?.[ep] || null;
 // New sessions without a choice: the provider's own prompt, nothing added. The built-in agent
 // (API and local models) has no prompt of its own, so its plain one is the Prompter set.
 const instrBase = () => (PROV().kind === 'api' && PROV().capabilities?.instructionSets ? 'set:prompter' : '__default');
@@ -2935,13 +2980,14 @@ function instrOptions() {
   const pv = PROV(), pc = pv.capabilities || {};
   if (!pc.instructions && !pc.customInstructions && !pc.instructionSets) return [];
   const api = pv.kind === 'api', base = instrBase();
-  if (S.current) out.push({ v: '__recorded', t: 'Session default', d: pc.instructions ? `As this session started (${ORIGIN[S.meta?.entrypoint] || 'unknown'})` : 'As this session is set up', view: pc.capturedPrompts ? 'session' : null });
+  if (S.current) out.push({ v: '__recorded', t: 'Session default', d: pc.instructions ? `As this session started (${promptSource(S.meta?.entrypoint)?.origin || 'unknown'})` : 'As this session is set up', view: pc.capturedPrompts ? 'session' : null });
   // The provider's own prompt first. The built-in agent has none of its own: its plain one is the Prompter set.
-  if (!api) out.push({ v: '__default', t: `${pv.displayName}'s own`, d: pv.id === 'claude' ? 'Claude Code\'s own prompt, as the CLI ships it; nothing added' : `${pv.displayName}'s own prompt, unchanged`, view: caps.has('cli') ? 'cli' : null, def: base === '__default' });
+  const own = [...caps].find(ep => promptSource(ep)?.own) || null; // the captured prompt that is the provider's own, to view it
+  if (!api) out.push({ v: '__default', t: `${pv.displayName}'s own`, d: pv.ownPromptNote || `${pv.displayName}'s own prompt, unchanged`, view: own, def: base === '__default' });
   else if (!pc.instructionSets || !(S.instrSets || []).length) out.push({ v: '__default', t: 'Built-in', d: "Prompter's coding-agent prompt", def: base === '__default' });
   if (pc.instructionSets) for (const s of S.instrSets || []) out.push({ v: 'set:' + s.id, t: s.name, d: s.description, view: 'set:' + s.id, def: base === 'set:' + s.id });
-  if (caps.has('cli')) out.push({ v: 'cli', t: 'Claude Code CLI', d: 'Prompt captured from the interactive CLI', view: 'cli' });
-  if (caps.has('claude-desktop')) out.push({ v: 'claude-desktop', t: 'Claude desktop app', d: 'Prompt captured from the desktop app', view: 'claude-desktop' });
+  // Prompts captured from the provider's other apps, the ones it offers as a choice.
+  for (const ep of caps) { const src = promptSource(ep); if (src?.pick) out.push({ v: ep, t: src.name, d: src.note || `Prompt captured from ${src.name}`, view: ep }); }
   out.push({ v: 'custom', t: 'Custom', d: 'Write your own' });
   return out;
 }
@@ -2972,7 +3018,7 @@ function instrSectionHtml(m) {
   html += `<div class="mlist instrlist">${instrOptions().map(o => `<div class="mi ${v === o.v ? 'cur' : ''}" data-instr="${esc(o.v)}">${icon('check', 'i check')}<span class="mt"><b>${esc(o.t)}${o.def ? ' <em class="idef">default</em>' : ''}</b><small>${esc(o.d)}</small></span>${o.view ? `<button class="eye" data-view="${esc(o.view)}" title="View" aria-label="View ${esc(o.t)}">${icon('eye')}</button>` : ''}</div>`).join('')}</div>`;
   if (v === 'custom') html += `<div class="mrow"><textarea class="fi" id="customText" rows="6" placeholder="Your system prompt (replaces ${esc(PROV().displayName)}'s)">${esc(CFG.customText)}</textarea></div>`;
   // Where the provider puts the text, when it is not simply its system prompt.
-  if (PROV().id === 'codex' && v !== '__default' && v !== '__recorded') html += `<div class="mrow note">Codex CLI keeps its own base prompt and takes these as developer instructions on top of it.</div>`;
+  if (PROV().instructionsNote && v !== '__default' && v !== '__recorded') html += `<div class="mrow note">${esc(PROV().instructionsNote)}</div>`;
   const showAppend = CFG.append || m.dataset.append;
   html += showAppend ? `<div class="mrow"><div class="lbl"><span>Extra instructions (added at the end)</span></div><textarea class="fi" id="appendText" rows="3">${esc(CFG.append)}</textarea></div>`
     : `<button class="mi" data-addappend="1">${icon('plus')}<span class="mt"><b>Add extra instructions</b></span></button>`;
@@ -2999,49 +3045,42 @@ $('#modelMenu').addEventListener('input', e => {
 });
 
 // ---------- permission mode ----------
-const PERMS = [
-  ['', 'Settings default', 'Your settings\' mode (Auto where supported)'],
-  ['default', 'Ask', 'Asks before actions that need approval'],
-  ['acceptEdits', 'Accept edits', 'Edits freely, asks for the rest'],
-  ['plan', 'Plan', 'Read-only planning'],
-  ['auto', 'Auto', 'A safety check approves routine actions'],
-  ['dontAsk', 'Don\'t ask', 'Denies anything not pre-allowed'],
-  ['bypassPermissions', 'Bypass', 'Runs everything unasked'],
-];
-const PERM_SHORT = { default: 'Ask', acceptEdits: 'Accept edits', plan: 'Plan', auto: 'Auto', dontAsk: 'Don\'t ask', bypassPermissions: 'Bypass' };
-// Providers with their own modes list them (permissionModes); the others get Claude Code's.
-// Rows are [id, label, description, short label, danger].
-function permList() {
-  const pm = PROV().permissionModes;
-  return pm ? pm.map(m => [m.id, m.label, m.description || '', m.tiny || m.label, !!m.danger]) : PERMS.map(([v, t, d]) => [v, t, d, PERM_TINY[v], v === 'bypassPermissions']);
-}
-// Claude Code with nothing picked: where the settings leave it at Ask (or say nothing), a model
-// that supports Auto starts in Auto; otherwise '' leaves the mode to the CLI's settings.
-function claudeDefaultPerm() {
-  if (PROV().permissionModes) return '';
+// Every provider lists its own modes (permissionModes). Rows are [id, label, description, short label, danger].
+// A mode with id '' and `settings` leaves the mode to the CLI's own settings (the catalog's
+// permissionMode says what that is). `modelFlag`: only for models whose catalog entry has that
+// flag; `preferred`: with nothing picked and the settings at Ask, such a model starts in it.
+const permModes = () => PROV().permissionModes || [];
+function permList() { return permModes().map(m => [m.id, m.label, m.description || '', m.tiny || m.label, !!m.danger]); }
+const permName = id => permModes().find(m => m.id === id)?.label || id;
+// The mode in effect when nothing is picked: the provider's default; or, where the CLI's settings
+// decide, a preferred mode the picked model supports while the settings leave it at Ask.
+function defaultPerm() {
+  const p = PROV();
+  if (p.defaultPermissionMode) return p.defaultPermissionMode;
+  if (!permModes().some(m => m.settings)) return '';
   const d = S.catalog?.permissionMode;
   if (d && d !== 'default') return '';
-  return findModel(pickedModelId())?.catalog?.supportsAutoMode === true ? 'auto' : '';
+  const pref = permModes().find(m => m.preferred && (!m.modelFlag || findModel(pickedModelId())?.catalog?.[m.modelFlag] === true));
+  return pref ? pref.id : '';
 }
-// The mode in effect: the pick, else the provider's default ('' = the CLI's own settings).
-const curPerm = () => CFG.perm || (PROV().permissionModes ? PROV().defaultPermissionMode || '' : claudeDefaultPerm());
+// The mode in effect: the pick, else the default ('' = the CLI's own settings).
+const curPerm = () => CFG.perm || defaultPerm();
 function permLabel() {
-  if (PROV().permissionModes) return permList().find(x => x[0] === curPerm())?.[1] || 'Mode';
-  if (curPerm()) return PERM_SHORT[curPerm()];
+  if (curPerm()) return permName(curPerm());
   const d = S.catalog?.permissionMode;
-  return d ? `${PERM_SHORT[d] || d}` : 'Mode';
+  return d ? permName(d) : permModes().find(m => m.id === '')?.tiny || 'Mode';
 }
 // Modes the selected model can't use (from the CLI's model catalog): value -> reason.
 function permUnavailable(sel) {
   const cat = sel?.catalog, out = {};
-  if (cat && cat.supportsAutoMode === false) out.auto = `${sel.label} doesn't support Auto mode`;
+  for (const m of permModes()) if (m.modelFlag && cat && cat[m.modelFlag] === false) out[m.id] = `${sel.label} doesn't support ${m.label} mode`;
   return out;
 }
-const PERM_TINY = { '': 'Default', default: 'Ask', acceptEdits: 'Edits', plan: 'Plan', auto: 'Auto', dontAsk: "Don't ask", bypassPermissions: 'Bypass' };
 function permSectionHtml(sel) {
   const d = S.catalog?.permissionMode, off = permUnavailable(sel);
-  const own = !!PROV().permissionModes, list = permList(), cur = curPerm();
-  return `<div class="mrow"><div class="lbl"><span>Permission mode</span><span>${esc(list.find(p => p[0] === cur)?.[2] || '')}${!own && !cur && d ? ` (${esc(PERM_SHORT[d] || d)})` : ''}</span></div><div class="seg wrap perms">${list.map(([v, , desc, tiny, danger]) => `<button data-perm="${v}" class="${cur === v ? 'on' : ''} ${danger ? 'danger' : ''}" ${off[v] ? 'disabled' : ''} title="${esc(off[v] || desc)}">${esc(tiny)}</button>`).join('')}</div></div>`;
+  const list = permList(), cur = curPerm();
+  if (!list.length) return '';
+  return `<div class="mrow"><div class="lbl"><span>Permission mode</span><span>${esc(list.find(p => p[0] === cur)?.[2] || '')}${!cur && d ? ` (${esc(permName(d))})` : ''}</span></div><div class="seg wrap perms">${list.map(([v, , desc, tiny, danger]) => `<button data-perm="${v}" class="${cur === v ? 'on' : ''} ${danger ? 'danger' : ''}" ${off[v] ? 'disabled' : ''} title="${esc(off[v] || desc)}">${esc(tiny)}</button>`).join('')}</div></div>`;
 }
 // Bypass runs every tool unasked: confirm once per session (and once for a new session).
 async function setPerm(v) {
@@ -3089,13 +3128,13 @@ function prettyModel(v) {
 function isUsable(v) {
   if (!S.models) return true; // not loaded yet: don't second-guess
   const m = findModel(v);
-  // Only Claude Code's list says what the account offers; elsewhere an unlisted ID may well work.
+  // Only a list checked against the account (modelProbe) says what it offers; elsewhere an unlisted ID may well work.
   if (!m) return !PROV().capabilities.modelProbe;
   return !(m.status && m.status.ok === false);
 }
 function latestUsable(pref) {
   const ok = allModels().filter(m => !(m.status && m.status.ok === false));
-  const fam = findModel(pref)?.family || (String(pref).match(/^claude-([a-z]+)-/) || [])[1];
+  const fam = findModel(pref)?.family || modelIdParts(pref)?.family;
   const same = ok.filter(m => m.family === fam).sort((a, b) => b.version - a.version)[0];
   if (same) return same.id;
   const def = S.models?.defaultModel?.resolvedModel;
@@ -3191,7 +3230,7 @@ async function loadModels(opts = {}) {
 }
 // The other providers' models, so the menu lists every model there is: { providerId: { models, at } }.
 // Shown from the last copy this window kept, and fetched again when the menu opens.
-const otherModelsKey = id => (id === 'claude' ? 'prompter.modelsCache' : `prompter.modelsCache.${id}`);
+const otherModelsKey = id => `prompter.modelsCache.${id}`;
 function loadOtherModels() {
   S.otherModels = S.otherModels || {};
   for (const p of APP?.providers || []) {
@@ -3292,8 +3331,7 @@ RENDER.modelMenu = (fromPoll) => {
   if (eff.fellBack) html += `<div class="mrow note warn">${esc(prettyModel(eff.pref))} isn't available right now${findModel(eff.pref)?.status?.error ? ` (${esc(findModel(eff.pref).status.error)})` : ''}. Replies use ${esc(prettyModel(eff.use))} instead.</div>`;
   html += permSectionHtml(sel);
   html += `</div><div class="msep"></div>`;
-  if (pcap.advancedFlags) html += `<button class="mi" data-adv="1">${icon('sliders')}<span class="mt"><b>Advanced options...</b><small>${esc(advSummary() || 'Fallbacks, agent, tools, folders, flags, env')}</small></span></button>`;
-  else html += `<div class="mrow"><div class="lbl"><span>Other model ID</span><span>for a model that isn't listed</span></div><input class="fi mono" id="customModelInput" value="${esc(CFG.customModel)}" placeholder="exact model ID" autocomplete="off" spellcheck="false"></div>`;
+  html += `<button class="mi" data-adv="1">${icon('sliders')}<span class="mt"><b>Advanced options...</b><small>${esc([CFG.customModel.trim() ? 'model ' + CFG.customModel.trim() : '', advSummary()].filter(Boolean).join(` ${GL.dot} `) || advSections())}</small></span></button>`;
   html += instrSectionHtml(menu);
   if (!S.promptsLoaded) { S.promptsLoaded = true; loadPrompts().then(() => { if (menuOpen('modelMenu')) RENDER.modelMenu(true); }).catch(() => {}); }
   const hadFocus = document.activeElement?.id === 'modelSearch', caret = hadFocus ? document.activeElement.selectionStart : 0;
@@ -3329,14 +3367,42 @@ $('#modelMenu').addEventListener('click', e => {
   if (e.target.closest('[data-adv]')) { closeMenus(); openAdvanced(); return; }
   if (e.target.closest('[data-recheck]')) loadModels({ recheck: true });
 });
+// The Advanced options, kept per provider (CFG.advBy[provider id]): one provider's flags and
+// environment are never sent to another. Before they were kept per provider there was one set,
+// made in the one provider that had the window: it goes to the provider with the flag list.
+const ADV_DEFAULTS = () => ({ outputStyle: '', agent: '', fallback: [], budget: '', env: '', flags: {}, flagText: '' });
+function ADV() {
+  const id = provId();
+  if (!APP || !id) return ADV_DEFAULTS();
+  if (!CFG.advBy) {
+    CFG.advBy = {};
+    const owner = APP.providers.find(p => p.capabilities?.advancedFlags);
+    if (owner) CFG.advBy[owner.id] = { ...ADV_DEFAULTS(), ...Object.fromEntries(Object.keys(ADV_DEFAULTS()).filter(k => CFG[k] != null).map(k => [k, CFG[k]])) };
+  }
+  const a = CFG.advBy[id] || (CFG.advBy[id] = ADV_DEFAULTS());
+  for (const [k, v] of Object.entries(ADV_DEFAULTS())) if (a[k] == null || typeof a[k] !== typeof v) a[k] = v;
+  return a;
+}
+// Whether the provider's turns take one of the Advanced options (its runOptions).
+const advOpt = k => (PROV().runOptions || []).includes(k);
+// Extra flags as typed, one per line ("--flag value"), for a CLI whose flags are not listed.
+function flagLines(text) {
+  const out = [];
+  for (const raw of String(text || '').split('\n')) {
+    const m = /^(--?[A-Za-z][A-Za-z0-9-]*)(?:(?:=|\s+)([\s\S]*))?$/.exec(raw.trim());
+    if (m) out.push({ flag: m[1], value: (m[2] || '').trim() });
+  }
+  return out;
+}
 function advSummary() {
   const p = [];
-  if (CFG.fallback.length) p.push(`${CFG.fallback.length} fallback`);
-  if (CFG.agent) p.push('agent ' + CFG.agent.split(':').pop());
-  if (CFG.outputStyle) p.push(CFG.outputStyle + ' style');
-  if (CFG.budget) p.push('$' + CFG.budget + ' cap');
-  const n = Object.values(CFG.flags).filter(f => f.on).length; if (n) p.push(n + ' flag' + (n > 1 ? 's' : ''));
-  if (CFG.env.trim()) p.push('env');
+  if (!PROV().flagList) { const n = advOpt('extraFlags') ? flagLines(ADV().flagText).length : 0; if (n) p.push(n + ' flag' + (n > 1 ? 's' : '')); }
+  if (ADV().fallback.length) p.push(`${ADV().fallback.length} fallback`);
+  if (ADV().agent) p.push('agent ' + ADV().agent.split(':').pop());
+  if (ADV().outputStyle) p.push(ADV().outputStyle + ' style');
+  if (ADV().budget) p.push('$' + ADV().budget + ' cap');
+  const n = PROV().flagList ? Object.values(ADV().flags).filter(f => f.on).length : 0; if (n) p.push(n + ' flag' + (n > 1 ? 's' : ''));
+  if (ADV().env.trim()) p.push('env');
   return p.join(` ${GL.dot} `);
 }
 function syncPills() {
@@ -3365,89 +3431,95 @@ function settingsBody() {
   const insOk = pcap.instructions || pcap.customInstructions || pcap.instructionSets;
   if (insOk) { const ins = instrBody(); if (ins) b.instructions = ins; }
   if (insOk && CFG.append.trim() && (!S.current || curInstr() !== '__recorded')) b.appendSystemPrompt = CFG.append.trim();
-  if (!pcap.advancedFlags) return b; // the rest are Claude Code's own options
-  if (CFG.fast) b.fast = CFG.fast === 'on';
-  if (CFG.outputStyle) b.outputStyle = CFG.outputStyle;
+  if (CFG.fast && pcap.fastMode) b.fast = CFG.fast === 'on';
+  // Prompter's own choices (Settings): sent to every provider, each applies the ones it can.
   b.thinkingSummaries = CFG.thinkingSummaries !== false;
   b.subagentText = CFG.subagentText !== false;
   b.promptSuggestions = CFG.promptSuggestions !== false;
-  if (CFG.agent) b.agent = CFG.agent;
-  if (CFG.fallback.length) b.fallbackModel = CFG.fallback.join(',');
-  if (CFG.budget) b.maxBudgetUsd = Number(CFG.budget);
-  const env = {};
-  for (const line of CFG.env.split('\n')) { const i = line.indexOf('='); if (i > 0) env[line.slice(0, i).trim()] = line.slice(i + 1); }
-  if (Object.keys(env).length) b.env = env;
-  const flags = Object.entries(CFG.flags).filter(([, f]) => f.on).map(([flag, f]) => ({ flag, value: f.value || '' }));
-  if (flags.length) b.extraFlags = flags;
+  // Advanced options: the ones this provider's turns take (its runOptions).
+  const adv = ADV();
+  if (advOpt('outputStyle') && adv.outputStyle) b.outputStyle = adv.outputStyle;
+  if (advOpt('agent') && adv.agent) b.agent = adv.agent;
+  if (advOpt('fallbackModel') && adv.fallback.length) b.fallbackModel = adv.fallback.join(',');
+  if (advOpt('maxBudgetUsd') && adv.budget) b.maxBudgetUsd = Number(adv.budget);
+  if (advOpt('env')) {
+    const env = {};
+    for (const line of adv.env.split('\n')) { const i = line.indexOf('='); if (i > 0) env[line.slice(0, i).trim()] = line.slice(i + 1); }
+    if (Object.keys(env).length) b.env = env;
+  }
+  if (advOpt('extraFlags')) {
+    // A CLI whose flags are listed gets a control per flag; another takes them as typed.
+    const flags = pv.flagList ? Object.entries(adv.flags).filter(([, f]) => f.on).map(([flag, f]) => ({ flag, value: f.value || '' })) : flagLines(adv.flagText);
+    if (flags.length) b.extraFlags = flags;
+  }
   return b;
 }
 
 // ---------- advanced options modal ----------
-// Every CLI flag from `claude --help` gets a control. Common ones get purpose-built widgets;
-// the rest fall back to a toggle (no value) or an input (value).
-const FLAG_UI = {
-  '--allowedTools': { sec: 'tools', type: 'tools', label: 'Allowed tools', hint: 'run without asking, e.g. Bash(git:*)' },
-  '--disallowedTools': { sec: 'tools', type: 'tools', label: 'Blocked tools', hint: 'never offered to the model' },
-  '--tools': { sec: 'tools', type: 'tools', label: 'Only these built-in tools', hint: 'empty = all' },
-  '--add-dir': { sec: 'dirs', type: 'list', label: 'Extra folders Claude can access', ph: '/path/to/folder' },
-  '--plugin-dir': { sec: 'dirs', type: 'list', label: 'Plugin folders', ph: '/path/to/plugin' },
-  '--plugin-url': { sec: 'dirs', type: 'list', label: 'Plugin .zip URLs', ph: 'https://...' },
-  '--file': { sec: 'dirs', type: 'list', label: 'Files to download at startup', ph: 'file spec' },
-  '--setting-sources': { sec: 'config', type: 'multi', label: 'Setting sources', options: ['user', 'project', 'local'] },
-  '--mcp-config': { sec: 'config', type: 'list', label: 'MCP server configs', ph: 'path or JSON' },
-  '--strict-mcp-config': { sec: 'config', type: 'bool', label: 'Only use the MCP configs above' },
-  '--agents': { sec: 'config', type: 'json', label: 'Custom agents (JSON)' },
-  '--autocompact': { sec: 'context', type: 'text', label: 'Auto-compact window', ph: `auto or ${GL.ge}100000 tokens` },
-  '--json-schema': { sec: 'output', type: 'json', label: 'Structured output JSON schema' },
-  '--name': { sec: 'output', type: 'text', label: 'Session display name' },
-  '--betas': { sec: 'output', type: 'list', label: 'Beta headers (API key users)', ph: 'beta-name' },
-  '--debug': { sec: 'debug', type: 'text', label: 'Debug categories', ph: 'empty = all, e.g. api,hooks' },
-  '--debug-file': { sec: 'debug', type: 'text', label: 'Debug log file', ph: '/tmp/claude-debug.log' },
-};
+// Every provider gets the window: a model ID of the user's own, and the command a reply runs
+// (as the provider builds it). The other sections are the options its turns take (runOptions):
+// environment variables, extra CLI flags, fallback models, an agent, an output style, a spend cap.
+// A CLI whose flags are listed (flagList: GET /api/flags) gets a control per flag, presented as
+// the provider says (each flag's `ui`: section, control, label); another takes flags as typed.
 const SECTIONS = [['tools', 'Tools'], ['dirs', 'Folders & plugins'], ['config', 'Configuration & MCP'], ['context', 'Context'], ['output', 'Output'], ['behavior', 'Behaviour switches'], ['debug', 'Debugging'], ['other', 'Other flags']];
+const flagUi = flag => (S.flags || []).find(f => f.flag === flag)?.ui || {};
 function knownTools() {
-  const set = new Set(['Bash', 'Read', 'Edit', 'Write', 'MultiEdit', 'Glob', 'Grep', 'WebFetch', 'WebSearch', 'Task', 'TodoWrite', 'NotebookEdit', 'Skill']);
+  const set = new Set();
+  for (const f of S.flags || []) for (const t of f.ui?.toolNames || []) set.add(t);
   for (const p of S.prompts || []) for (const t of p.tools || []) set.add(t);
   return [...set].sort((a, b) => (a.startsWith('mcp__') - b.startsWith('mcp__')) || a.localeCompare(b));
 }
-function previewArgs() {
-  const b = settingsBody(), a = ['claude', '-p'];
-  if (S.current) a.push('--resume', S.current.slice(0, 8) + '...');
-  if (b.model) a.push('--model', b.model);
-  if (b.permissionMode) a.push('--permission-mode', b.permissionMode);
-  if (b.effort) a.push('--effort', b.effort);
-  if (b.agent) a.push('--agent', b.agent);
-  const st = {}; if (b.fast != null) st.fastMode = b.fast; if (b.outputStyle) st.outputStyle = b.outputStyle;
-  if (Object.keys(st).length) a.push('--settings', `'${JSON.stringify(st)}'`);
-  if (b.fallbackModel) a.push('--fallback-model', b.fallbackModel);
-  if (b.maxBudgetUsd) a.push('--max-budget-usd', b.maxBudgetUsd);
-  if (b.instructions && b.instructions.mode !== 'fresh') a.push('--system-prompt', b.instructions.mode === 'custom' ? '"..."' : `<${b.instructions.mode === 'set' ? 'Prompter set: ' + b.instructions.id : b.instructions.source}>`);
-  if (b.appendSystemPrompt) a.push('--append-system-prompt', '"..."');
-  if (S.current && (b.instructions || b.appendSystemPrompt)) a.push('--system-prompt-snapshot', 'off');
-  for (const f of b.extraFlags || []) {
-    const parts = String(f.value || '').split('\n').map(x => x.trim()).filter(Boolean);
-    if (!parts.length) a.push(f.flag); else for (const v of parts) a.push(`${f.flag} ${/\s/.test(v) ? JSON.stringify(v) : v}`);
-  }
-  if (b.env) a.unshift(...Object.keys(b.env).map(k => `${k}=...`));
-  return a.join(' ');
+// What the window can hold for this provider, for the button's summary line.
+function advSections() {
+  const p = PROV(), out = [];
+  if (advOpt('fallbackModel')) out.push('Fallbacks');
+  if (advOpt('agent')) out.push('agent');
+  if (advOpt('extraFlags')) out.push('flags');
+  if (advOpt('env')) out.push('env');
+  out.push('model ID');
+  if (p.cliName) out.push('command');
+  return out.join(', ').replace(/^./, c => c.toUpperCase());
+}
+// "Next reply runs": the provider builds the command from the same options a reply is sent with
+// (POST /api/preview), so it is exact for every provider. Asked again shortly after a change.
+let previewTimer = null;
+function previewText() {
+  const pv = S.preview;
+  if (!PROV().cliName) return '';
+  if (!pv) return 'Loading...';
+  if (pv.error) return pv.error;
+  if (!pv.args) return '';
+  return [...(pv.env || []).map(k => `${k}=...`), pv.cli, ...pv.args].join(' ').replace(/<\d+ chars>/g, '...');
+}
+function loadPreview(now) {
+  clearTimeout(previewTimer);
+  if (!PROV().cliName) return;
+  previewTimer = setTimeout(async () => {
+    const id = provId();
+    let r; try { r = await postJSON('/api/preview', { ...settingsBody(), ...(S.current ? { sessionId: S.current } : {}), cwd: S.current ? S.cwd : CFG.newCwd }); } catch (e) { r = { error: e.message }; }
+    if (provId() !== id) return;
+    S.preview = r;
+    const el = $('#cmdPrev'); if (el) { el.textContent = previewText(); el.classList.toggle('warn', !!r.error); }
+  }, now ? 0 : 400);
 }
 function openAdvanced() {
   $('#advModal').classList.add('on');
   renderAdvanced();
-  if (!S.flags) getJSON(pq('/api/flags')).then(f => { S.flags = f; renderAdvanced(); }).catch(() => {});
+  loadPreview(true);
+  if (!S.flags && PROV().flagList) { const id = provId(); getJSON(pq('/api/flags')).then(f => { if (provId() !== id) return; S.flags = f; renderAdvanced(); }).catch(() => {}); }
   loadPrompts().then(renderAdvanced);
   if (!S.models) loadModels();
 }
-const flagVal = f => CFG.flags[f]?.value || '';
-const flagOn = f => !!CFG.flags[f]?.on;
+const flagVal = f => ADV().flags[f]?.value || '';
+const flagOn = f => !!ADV().flags[f]?.on;
 function setFlag(f, on, value) {
-  const cur = CFG.flags[f] || {};
-  CFG.flags[f] = { on: on ?? cur.on, value: value ?? cur.value ?? '' };
-  if (!CFG.flags[f].on && !CFG.flags[f].value) delete CFG.flags[f];
-  saveCfg(); syncPills();
+  const cur = ADV().flags[f] || {};
+  ADV().flags[f] = { on: on ?? cur.on, value: value ?? cur.value ?? '' };
+  if (!ADV().flags[f].on && !ADV().flags[f].value) delete ADV().flags[f];
+  saveCfg(); syncPills(); loadPreview();
 }
 function flagWidget(f) {
-  const ui = FLAG_UI[f.flag] || {}, on = flagOn(f.flag), v = flagVal(f.flag);
+  const ui = f.ui || {}, on = flagOn(f.flag), v = flagVal(f.flag);
   const label = ui.label || f.flag;
   const head = `<label class="fhead"><input type="checkbox" data-flag="${esc(f.flag)}" ${on ? 'checked' : ''}><span><b>${esc(label)}</b> <code>${esc(f.flag)}</code></span></label><div class="fd">${esc(ui.hint || f.description)}</div>`;
   let body = '';
@@ -3469,23 +3541,30 @@ function renderAdvanced() {
   const body = $('#advBody'), cat = S.catalog, scroll = body.scrollTop, filt = ($('#flagFilter')?.value || '').toLowerCase();
   const focusId = document.activeElement?.dataset?.tagin;
   const models = allModels();
+  const pv = PROV(), adv = ADV(), listed = !!pv.flagList && advOpt('extraFlags');
   let html = `<input class="fi" id="flagFilter" placeholder="Search options" value="${esc(filt)}" style="margin-top:12px">`;
-  // fallback models: draggable order
-  html += `<section data-search="fallback models"><h4>Fallback models <span>drag to reorder; tried top to bottom when the main model is busy</span></h4><div class="dlist" id="fbList">`;
-  html += CFG.fallback.length ? CFG.fallback.map((v, i) => `<div class="ditem" draggable="true" data-fbi="${i}"><span class="grip">${GL.vdots}${GL.vdots}</span><span class="dn">${i + 1}</span><b>${esc(prettyModel(v))}</b><code>${esc(v)}</code><span class="sp"></span><button class="iconbtn" data-fbdel="${i}" title="Remove">${GL.cross}</button></div>`).join('') : '<div class="note" style="padding:8px">None yet. Add models below.</div>';
-  html += `</div><div class="chips small" style="margin-top:8px">${models.filter(m => !CFG.fallback.includes(m.id)).map(m => `<button class="ck ${m.status && !m.status.ok ? 'dim' : ''}" data-fbadd="${esc(m.id)}">+ ${esc(m.label)}</button>`).join('')}</div></section>`;
-  html += `<section class="two" data-search="agent output style"><div><h4>Agent</h4><select class="fi" id="aAgent"><option value="">None (main Claude)</option>${(cat?.agents || []).map(a => `<option value="${esc(a.name)}" ${CFG.agent === a.name ? 'selected' : ''}>${esc(a.name)}${a.model ? ` ${GL.dot} ` + esc(a.model) : ''}</option>`).join('')}</select></div>
-    <div><h4>Output style</h4><select class="fi" id="aStyle"><option value="">Settings${cat?.outputStyle ? ` (${esc(cat.outputStyle)})` : ''}</option>${(cat?.outputStyles || []).map(s => `<option ${CFG.outputStyle === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></div></section>`;
-  html += `<section class="two" data-search="spend cap budget custom model id"><div><h4>Spend cap per reply <span>USD</span></h4><input class="fi" id="aBudget" type="number" min="0" step="0.5" placeholder="No cap" value="${esc(CFG.budget)}"></div><div><h4>Custom model ID <span>overrides the picker</span></h4><input class="fi mono" id="aCustom" placeholder="e.g. claude-opus-4-6" value="${esc(CFG.customModel)}" list="modelIds"></div></section>`;
-  html += `<section data-search="environment variables env"><h4>Environment variables <span>KEY=value per line</span></h4><textarea class="fi mono" id="aEnv" rows="3" placeholder="MAX_THINKING_TOKENS=32000">${esc(CFG.env)}</textarea></section>`;
-  const flags = (S.flags || []).filter(f => !f.managed);
-  if (!S.flags) html += `<section><div class="note">Loading CLI flags...</div></section>`;
+  if (advOpt('fallbackModel')) {
+    // fallback models: draggable order
+    html += `<section data-search="fallback models"><h4>Fallback models <span>drag to reorder; tried top to bottom when the main model is busy</span></h4><div class="dlist" id="fbList">`;
+    html += adv.fallback.length ? adv.fallback.map((v, i) => `<div class="ditem" draggable="true" data-fbi="${i}"><span class="grip">${GL.vdots}${GL.vdots}</span><span class="dn">${i + 1}</span><b>${esc(prettyModel(v))}</b><code>${esc(v)}</code><span class="sp"></span><button class="iconbtn" data-fbdel="${i}" title="Remove">${GL.cross}</button></div>`).join('') : '<div class="note" style="padding:8px">None yet. Add models below.</div>';
+    html += `</div><div class="chips small" style="margin-top:8px">${models.filter(m => !adv.fallback.includes(m.id)).map(m => `<button class="ck ${m.status && !m.status.ok ? 'dim' : ''}" data-fbadd="${esc(m.id)}">+ ${esc(m.label)}</button>`).join('')}</div></section>`;
+  }
+  const agentBox = advOpt('agent') ? `<div><h4>Agent</h4><select class="fi" id="aAgent"><option value="">None (main agent)</option>${(cat?.agents || []).map(a => `<option value="${esc(a.name)}" ${adv.agent === a.name ? 'selected' : ''}>${esc(a.name)}${a.model ? ` ${GL.dot} ` + esc(a.model) : ''}</option>`).join('')}</select></div>` : '';
+  const styleBox = advOpt('outputStyle') ? `<div><h4>Output style</h4><select class="fi" id="aStyle"><option value="">Settings${cat?.outputStyle ? ` (${esc(cat.outputStyle)})` : ''}</option>${(cat?.outputStyles || []).map(s => `<option ${adv.outputStyle === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></div>` : '';
+  if (agentBox || styleBox) html += `<section class="${agentBox && styleBox ? 'two' : ''}" data-search="agent output style">${agentBox}${styleBox}</section>`;
+  const budgetBox = advOpt('maxBudgetUsd') ? `<div><h4>Spend cap per reply <span>USD</span></h4><input class="fi" id="aBudget" type="number" min="0" step="0.5" placeholder="No cap" value="${esc(adv.budget)}"></div>` : '';
+  const exampleId = models[0]?.id || '';
+  html += `<section class="${budgetBox ? 'two' : ''}" data-search="spend cap budget custom model id">${budgetBox}<div><h4>Custom model ID <span>overrides the picker</span></h4><input class="fi mono" id="aCustom" placeholder="${esc(exampleId ? 'e.g. ' + exampleId : 'exact model ID')}" value="${esc(CFG.customModel)}" list="modelIds" autocomplete="off" spellcheck="false"></div></section>`;
+  if (advOpt('env')) html += `<section data-search="environment variables env"><h4>Environment variables <span>KEY=value per line, for ${esc(pv.cliName || pv.displayName)}</span></h4><textarea class="fi mono" id="aEnv" rows="3" placeholder="NAME=value" spellcheck="false">${esc(adv.env)}</textarea></section>`;
+  if (advOpt('extraFlags') && !listed) html += `<section data-search="extra cli flags"><h4>Extra CLI flags <span>one per line, as ${esc(pv.cliName || 'the CLI')} takes them</span></h4><textarea class="fi mono" id="aFlagText" rows="3" placeholder="--flag value" spellcheck="false">${esc(adv.flagText)}</textarea></section>`;
+  const flags = listed ? (S.flags || []).filter(f => !f.managed) : [];
+  if (listed && !S.flags) html += `<section><div class="note">Loading CLI flags...</div></section>`;
   for (const [sec, title] of SECTIONS) {
-    const inSec = flags.filter(f => (FLAG_UI[f.flag]?.sec || (f.takesValue === 'none' ? 'behavior' : 'other')) === sec);
+    const inSec = flags.filter(f => (f.ui?.sec || (f.takesValue === 'none' ? 'behavior' : 'other')) === sec);
     if (!inSec.length) continue;
     html += `<section><h4>${title}</h4><div class="flaglist">${inSec.map(flagWidget).join('')}</div></section>`;
   }
-  html += `<section data-search="command preview"><h4>Next reply runs</h4><pre class="cmdprev" id="cmdPrev">${esc(previewArgs())}</pre>${S.lastArgs ? `<h4 style="margin-top:10px">Last reply ran</h4><pre class="cmdprev">${esc(['claude', ...S.lastArgs].join(' '))}</pre>` : ''}</section>`;
+  if (pv.cliName) html += `<section data-search="command preview"><h4>Next reply runs</h4><pre class="cmdprev${S.preview?.error ? ' warn' : ''}" id="cmdPrev">${esc(previewText())}</pre>${S.lastArgs ? `<h4 style="margin-top:10px">Last reply ran</h4><pre class="cmdprev">${esc([pv.cliName, ...S.lastArgs].join(' '))}</pre>` : ''}</section>`;
   html += `<datalist id="toolNames">${knownTools().map(t => `<option value="${esc(t)}">`).join('')}</datalist><datalist id="modelIds">${models.map(m => `<option value="${esc(m.id)}">${esc(m.label)}</option>`).join('')}</datalist>`;
   body.innerHTML = html; body.scrollTop = scroll;
   applyAdvFilter();
@@ -3508,8 +3587,8 @@ function addTag(flag, val) {
 }
 $('#advBody').addEventListener('click', e => {
   const t = e.target;
-  if (t.closest('[data-fbadd]')) { CFG.fallback.push(t.closest('[data-fbadd]').dataset.fbadd); saveCfg(); syncPills(); renderAdvanced(); return; }
-  if (t.closest('[data-fbdel]')) { CFG.fallback.splice(+t.closest('[data-fbdel]').dataset.fbdel, 1); saveCfg(); syncPills(); renderAdvanced(); return; }
+  if (t.closest('[data-fbadd]')) { ADV().fallback.push(t.closest('[data-fbadd]').dataset.fbadd); saveCfg(); syncPills(); renderAdvanced(); return; }
+  if (t.closest('[data-fbdel]')) { ADV().fallback.splice(+t.closest('[data-fbdel]').dataset.fbdel, 1); saveCfg(); syncPills(); renderAdvanced(); return; }
   const add = t.closest('[data-addtag]'); if (add) { addTag(add.dataset.addtag, add.dataset.val); return; }
   const un = t.closest('[data-untag]');
   if (un) { const flag = un.closest('[data-tags]').dataset.tags, items = flagVal(flag).split('\n').map(x => x.trim()).filter(Boolean); items.splice(+un.dataset.untag, 1); setFlag(flag, true, items.join('\n')); renderAdvanced(); }
@@ -3520,21 +3599,22 @@ $('#advBody').addEventListener('keydown', e => {
 });
 $('#advBody').addEventListener('change', e => {
   const t = e.target;
-  if (t.id === 'aAgent') CFG.agent = t.value;
-  else if (t.id === 'aStyle') CFG.outputStyle = t.value;
+  if (t.id === 'aAgent') ADV().agent = t.value;
+  else if (t.id === 'aStyle') ADV().outputStyle = t.value;
   else if (t.dataset.flag) { setFlag(t.dataset.flag, t.checked); renderAdvanced(); return; }
-  else if (t.dataset.multi) { const f = t.dataset.multi, sel = new Set(flagVal(f).split(',').filter(Boolean)); t.checked ? sel.add(t.dataset.val) : sel.delete(t.dataset.val); setFlag(f, true, ['user', 'project', 'local'].filter(x => sel.has(x)).join(',')); renderAdvanced(); return; }
+  else if (t.dataset.multi) { const f = t.dataset.multi, sel = new Set(flagVal(f).split(',').filter(Boolean)); t.checked ? sel.add(t.dataset.val) : sel.delete(t.dataset.val); setFlag(f, true, (flagUi(f).options || [...sel]).filter(x => sel.has(x)).join(',')); renderAdvanced(); return; }
   else if (t.dataset.tagin) { if (t.value.trim()) addTag(t.dataset.tagin, t.value); return; }
   else return;
-  saveCfg(); syncPills(); $('#cmdPrev').textContent = previewArgs();
+  saveCfg(); syncPills(); loadPreview();
 });
 $('#advBody').addEventListener('input', e => {
-  const t = e.target, map = { aBudget: 'budget', aCustom: 'customModel', aEnv: 'env' };
+  const t = e.target, map = { aBudget: 'budget', aEnv: 'env', aFlagText: 'flagText' };
   if (t.id === 'flagFilter') { applyAdvFilter(); return; }
-  if (map[t.id]) CFG[map[t.id]] = t.value;
+  if (t.id === 'aCustom') CFG.customModel = t.value;
+  else if (map[t.id]) ADV()[map[t.id]] = t.value;
   else if (t.dataset.fv) setFlag(t.dataset.fv, true, t.value);
   else return;
-  saveCfg(); syncPills(); $('#cmdPrev').textContent = previewArgs();
+  saveCfg(); syncPills(); loadPreview();
 });
 // drag to reorder fallback models
 let dragFrom = null;
@@ -3543,11 +3623,11 @@ $('#advBody').addEventListener('dragover', e => { const it = e.target.closest('[
 $('#advBody').addEventListener('drop', e => {
   const it = e.target.closest('[data-fbi]'); if (!it || dragFrom == null) return;
   e.preventDefault();
-  const to = +it.dataset.fbi, [v] = CFG.fallback.splice(dragFrom, 1);
-  CFG.fallback.splice(to, 0, v); dragFrom = null; saveCfg(); renderAdvanced();
+  const to = +it.dataset.fbi, [v] = ADV().fallback.splice(dragFrom, 1);
+  ADV().fallback.splice(to, 0, v); dragFrom = null; saveCfg(); renderAdvanced();
 });
 $('#advBody').addEventListener('dragend', () => { dragFrom = null; $$('#fbList .ditem').forEach(x => x.classList.remove('over', 'dragging')); });
-$('#advReset').onclick = () => { Object.assign(CFG, { customModel: '', outputStyle: '', agent: '', fallback: [], budget: '', env: '', flags: {} }); saveCfg(); syncPills(); renderAdvanced(); };
+$('#advReset').onclick = () => { CFG.customModel = ''; Object.assign(ADV(), ADV_DEFAULTS()); saveCfg(); syncPills(); renderAdvanced(); };
 $$('.modal').forEach(m => m.addEventListener('click', e => { if (e.target === m || e.target.closest('[data-close]')) m.classList.remove('on'); }));
 
 // ---------- settings: providers, then Prompter's own ----------
@@ -3557,44 +3637,52 @@ async function openSettings(openProvider) {
   $('#setBody').innerHTML = '<div class="note" style="padding-top:12px">Loading...</div>';
   try { S.prefs = await getJSON('/api/prefs'); } catch {}
   await ProvidersUI.load();
-  if (typeof openProvider === 'string') { ProvidersUI.open(openProvider); if (openProvider === 'claude') loadClaudeSettings().then(() => { if ($('#provSection')) renderSettings(); }); }
+  if (typeof openProvider === 'string') { ProvidersUI.open(openProvider); if (hasSettingsFile(openProvider)) loadProvSettings(openProvider).then(() => { if ($('#provSection')) renderSettings(); }); }
   renderSettings();
 }
-// Claude Code's own settings (shown inside its provider card): its settings.json, model list and
-// catalog, whichever provider the message bar is on.
-async function loadClaudeSettings(force) {
-  if (S.claude && !force) return S.claude;
-  const get = p => getJSON(p).catch(() => null);
-  const [settings, models, catalog] = await Promise.all([get('/api/settings?provider=claude'), get('/api/models?provider=claude'), get('/api/catalog?provider=claude')]);
-  if (settings) S.settings = settings;
-  S.claude = { models, catalog };
-  return S.claude;
+// A provider's own settings file (capability settingsFile), shown inside its card in Settings >
+// Providers: the file as text, and controls for the keys the provider names (settingsEditor.fields).
+// Loaded per provider, whichever provider the message bar is on: S.provSet[id] = { settings, models, catalog }.
+const hasSettingsFile = id => !!APP?.providers.find(p => p.id === id)?.capabilities?.settingsFile;
+async function loadProvSettings(id, force) {
+  S.provSet = S.provSet || {};
+  if (S.provSet[id] && !force) return S.provSet[id];
+  const get = p => getJSON(p + '?provider=' + encodeURIComponent(id)).catch(() => null);
+  const [settings, models, catalog] = await Promise.all([get('/api/settings'), get('/api/models'), get('/api/catalog')]);
+  S.provSet[id] = { settings: settings || S.provSet[id]?.settings || null, models, catalog };
+  return S.provSet[id];
 }
-function claudeSettingsHtml() {
-  const st = S.settings, c = S.claude;
-  if (!st || !c) return '<div class="note">Loading Claude Code settings...</div>';
-  const j = st.json || {}, cat = c.catalog || {}, list = c.models?.models || [];
-  const def = c.models?.defaultModel;
-  const sel = (key, val, opts) => `<select class="fi" data-set="${key}">${opts.map(([v, t]) => `<option value="${esc(v)}" ${String(val ?? '') === v ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
-  const modelOpts = [['', `CLI default${def ? ` (${(def.description || '').split(` ${GL.dot} `)[0] || def.displayName})` : ''}`]];
-  for (const m of list) { modelOpts.push([m.id, `${m.label} ${GL.dot} ${m.id}`]); if (m.has1m) modelOpts.push([m.id + '[1m]', `${m.label} 1M ${GL.dot} ${m.id}[1m]`]); }
-  for (const a of ['opus', 'sonnet', 'haiku', 'fable']) modelOpts.push([a, `${a} (always latest)`]);
-  if (j.model && !modelOpts.some(o => o[0] === j.model)) modelOpts.push([j.model, j.model]);
-  const modes = [['', 'Ask (CLI default)'], ['acceptEdits', 'Accept edits'], ['plan', 'Plan'], ['auto', 'Auto'], ['dontAsk', 'Don\'t ask'], ['bypassPermissions', 'Bypass permissions']];
-  const styles = [['', 'default'], ...(cat.outputStyles || []).filter(x => x !== 'default').map(x => [x, x])];
-  const { plan, ws, at } = usageWindows();
-  const usage = ws.length ? `<div class="psub">Plan usage <span>${at ? 'updated ' + ago(at) + (ago(at) === 'now' ? '' : ' ago') : ''}</span></div><div class="pusage">${ws.map(w => limitRow(w, plan && w.usdPerPercent ? `${GL.approx}${money(w.usdPerPercent)} per 1%` : '')).join('')}</div>` : '';
-  return `${usage}
-    <div class="psub">Defaults <span>${esc(tilde(st.path))}</span></div>
-      <div class="sgrid">
-        <label>Default model</label>${sel('model', j.model, modelOpts)}
-        <label>Default permission mode</label>${sel('permissions.defaultMode', j.permissions?.defaultMode, modes)}
-        <label>Output style</label>${sel('outputStyle', j.outputStyle, styles)}
-        <label>Fast mode</label>${sel('fastMode', j.fastMode == null ? '' : String(j.fastMode), [['', 'Not set'], ['true', 'On'], ['false', 'Off']])}
-        <label>Theme</label>${sel('theme', j.theme, [['', 'Not set'], ['auto', 'auto'], ['dark', 'dark'], ['light', 'light'], ...(j.theme && !['auto', 'dark', 'light'].includes(j.theme) ? [[j.theme, j.theme]] : [])])}
-      </div>
-      ${j.model && c.models?.settingsModelOffered === false ? `<div class="note warn" style="margin-top:8px"><code>${esc(j.model)}</code> isn't available on your account. Pick another model.</div>` : ''}
-    <div class="psub">settings.json <span>backup: settings.json.prompter-backup</span></div><textarea class="fi mono" id="setText" data-ctx-field="settingsText" rows="14" spellcheck="false">${esc(st.text)}</textarea>
+// The choices of one settings field. kind: 'model' (the provider's models, their 1M variants and
+// the aliases it names), 'permissionMode' (its modes), 'outputStyle' (its catalog's), 'boolean', 'options'.
+function settingChoices(p, f, c, cur) {
+  const list = c.models?.models || [], def = c.models?.defaultModel, cat = c.catalog || {};
+  let opts;
+  if (f.kind === 'model') {
+    opts = [['', `CLI default${def ? ` (${(def.description || '').split(` ${GL.dot} `)[0] || def.displayName})` : ''}`]];
+    for (const m of list) { opts.push([m.id, `${m.label} ${GL.dot} ${m.id}`]); if (m.has1m) opts.push([m.id + '[1m]', `${m.label} 1M ${GL.dot} ${m.id}[1m]`]); }
+    for (const a of f.aliases || []) opts.push([a, `${a} (always latest)`]);
+  } else if (f.kind === 'permissionMode') opts = [['', 'Not set'], ...(p.permissionModes || []).filter(m => m.id && m.id !== 'default').map(m => [m.id, m.label])];
+  else if (f.kind === 'outputStyle') opts = [['', 'default'], ...(cat.outputStyles || []).filter(x => x !== 'default').map(x => [x, x])];
+  else if (f.kind === 'boolean') opts = [['', 'Not set'], ['true', 'On'], ['false', 'Off']];
+  else opts = [['', 'Not set'], ...(f.options || []).map(x => [x, x])];
+  if (cur && !opts.some(o => o[0] === cur)) opts.push([cur, cur]);
+  return opts;
+}
+function provSettingsHtml(p) {
+  const c = S.provSet?.[p.id], st = c?.settings, ed = p.settingsEditor || {};
+  if (!st) return `<div class="note">${c ? 'The settings file could not be read.' : `Loading ${esc(p.displayName)} settings...`}</div>`;
+  const j = st.json || {}, file = ed.fileName || base(st.path);
+  const at = (o, key) => key.split('.').reduce((v, k) => (v && typeof v === 'object' ? v[k] : undefined), o);
+  const row = f => { const cur = at(j, f.key), val = cur == null ? '' : String(cur); return `<label>${esc(f.label)}</label><select class="fi" data-set="${esc(f.key)}" data-setkind="${esc(f.kind || '')}">${settingChoices(p, f, c, val).map(([v, t]) => `<option value="${esc(v)}" ${val === v ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`; };
+  // Plan usage: the open chat's provider has the live figures; another one's are the last known.
+  const u = (S.usage || []).find(x => x.id === p.id);
+  const { plan, ws, at: seen } = p.id === provId() ? usageWindows() : { plan: null, ws: (u?.limits || []).filter(w => w.percent != null), at: u?.at };
+  const usage = ws.length ? `<div class="psub">Plan usage <span>${seen ? 'updated ' + ago(seen) + (ago(seen) === 'now' ? '' : ' ago') : ''}</span></div><div class="pusage">${ws.map(w => limitRow(w, plan && w.usdPerPercent ? `${GL.approx}${money(w.usdPerPercent)} per 1%` : '')).join('')}</div>` : '';
+  const fields = (ed.fields || []).length ? `<div class="psub">Defaults <span>${esc(tilde(st.path))}</span></div><div class="sgrid">${ed.fields.map(row).join('')}</div>` : '';
+  const model = at(j, (ed.fields || []).find(f => f.kind === 'model')?.key || 'model');
+  return `${usage}${fields}
+      ${model && c.models?.settingsModelOffered === false ? `<div class="note warn" style="margin-top:8px"><code>${esc(model)}</code> isn't available on your account. Pick another model.</div>` : ''}
+    <div class="psub">${esc(file)} <span>${esc(ed.backupNote || tilde(st.path))}</span></div><textarea class="fi mono" id="setText" data-ctx-field="settingsText" rows="14" spellcheck="false">${esc(st.text)}</textarea>
       <div style="display:flex;gap:8px;margin-top:8px;align-items:center"><span class="note" id="setMsg"></span><span class="sp"></span><button class="linkbtn" id="setRevert">Revert</button><button class="pill" id="setSave">Save file</button></div>`;
 }
 // A provider was turned on or off, or its settings changed (providers.js): the providers that are
@@ -3620,22 +3708,30 @@ function commitGuardRow() {
       <textarea class="fi mono" id="cgExtra" data-cg="extra" rows="2" spellcheck="false" placeholder="Your own rules, one per line: name|pattern" ${off ? 'disabled' : ''}>${esc(g.extra)}</textarea>
       <span class="note">A repository's own hooks still run.</span></div></div>`;
 }
+// A short note under a Prompter-wide setting that not every provider can apply: which of the
+// providers that are on it covers, from their capabilities. Empty when all of them do.
+function provNote(test) {
+  const all = APP?.providers || [], yes = all.filter(test);
+  if (yes.length === all.length) return '';
+  return `<br><span class="note">${yes.length ? 'For ' + esc(yes.map(p => p.displayName).join(', ')) + '.' : 'None of your providers has this.'}</span>`;
+}
+const capNote = cap => provNote(p => !!p.capabilities?.[cap]);
 function renderSettings() {
   $('#setBody').innerHTML = `
     ${ProvidersUI.html()}
     <section><h4>Prompter</h4>
       <div class="sgrid" style="margin-bottom:10px"><label>Theme</label>${themePicker()}
         <label>Mode</label><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><div class="seg" id="modeSeg" style="width:240px">${[['system', 'System'], ['dark', 'Dark'], ['light', 'Light']].map(([v, t]) => `<button data-modepick="${v}">${t}</button>`).join('')}</div><span class="note" id="modeNote"></span></div>
-        <label>Cache warning shows</label><select class="fi" id="cacheWarn" style="max-width:340px">${[['both', '% of plan ($)'], ['pct', '% of plan'], ['usd', '$ only'], ['off', 'Off']].map(([v, t]) => `<option value="${v}" ${warnMode() === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
+        <label>Cache warning shows</label><div><select class="fi" id="cacheWarn" style="max-width:340px">${[['both', '% of plan ($)'], ['pct', '% of plan'], ['usd', '$ only'], ['off', 'Off']].map(([v, t]) => `<option value="${v}" ${warnMode() === v ? 'selected' : ''}>${t}</option>`).join('')}</select><br><span class="note">For chats with a known cache lifetime.</span></div>
         <label>Compact before expiry</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="autoCompact" ${S.prefs?.autoCompact !== false ? 'checked' : ''} style="margin-top:3px"><span>Compact idle chats just before their cache expires, so resuming costs less<br><span class="note">Chats with 40k+ tokens and a known cache lifetime.</span></span></label>
         <label>Conversation cost shows</label><select class="fi" id="costShow" style="max-width:340px">${[['both', '% of plan limit ($)'], ['pct', '% only'], ['usd', '$ only'], ['off', 'Hidden']].map(([v, t]) => `<option value="${v}" ${costMode() === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
         <label>Thought process</label><select class="fi" id="thinkingOpen" style="max-width:340px"><option value="open" ${CFG.thinkingOpen !== false ? 'selected' : ''}>Expanded by default</option><option value="closed" ${CFG.thinkingOpen === false ? 'selected' : ''}>Collapsed by default</option></select>
-        <label>Thinking text</label><select class="fi" id="thinkingSummaries" style="max-width:340px"><option value="on" ${CFG.thinkingSummaries !== false ? 'selected' : ''}>Show</option><option value="off" ${CFG.thinkingSummaries === false ? 'selected' : ''}>Hide</option></select>
-        <label>Subagents</label><select class="fi" id="subagentText" style="max-width:340px"><option value="on" ${CFG.subagentText !== false ? 'selected' : ''}>Show their work</option><option value="off" ${CFG.subagentText === false ? 'selected' : ''}>Result only</option></select>
-        <label>Suggested reply</label><select class="fi" id="promptSuggestions" style="max-width:340px" title="Guesses your next message after a reply. Tab to use it."><option value="on" ${CFG.promptSuggestions !== false ? 'selected' : ''}>On (Tab to use)</option><option value="off" ${CFG.promptSuggestions === false ? 'selected' : ''}>Off</option></select>
+        <label>Thinking text</label><div><select class="fi" id="thinkingSummaries" style="max-width:340px"><option value="on" ${CFG.thinkingSummaries !== false ? 'selected' : ''}>Show</option><option value="off" ${CFG.thinkingSummaries === false ? 'selected' : ''}>Hide</option></select>${capNote('thinkingSummaries')}</div>
+        <label>Subagents</label><div><select class="fi" id="subagentText" style="max-width:340px"><option value="on" ${CFG.subagentText !== false ? 'selected' : ''}>Show their work</option><option value="off" ${CFG.subagentText === false ? 'selected' : ''}>Result only</option></select>${capNote('subagentText')}</div>
+        <label>Suggested reply</label><div><select class="fi" id="promptSuggestions" style="max-width:340px" title="Guesses your next message after a reply. Tab to use it."><option value="on" ${CFG.promptSuggestions !== false ? 'selected' : ''}>On (Tab to use)</option><option value="off" ${CFG.promptSuggestions === false ? 'selected' : ''}>Off</option></select>${capNote('promptSuggestions')}</div>
         <label>Ask before sending when over</label><div style="display:flex;gap:8px;align-items:center"><input class="fi" id="confirmTokens" type="number" min="0" step="10000" style="width:130px" value="${esc(confirmThreshold())}"><span class="note">uncached tokens (0 = never)</span></div></div>
-      <div class="sgrid" style="margin-bottom:10px"><label>Terminal folder trust</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="autoTrust" ${S.prefs?.autoTrust !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Trust folders opened from Prompter</span></label></div>
-      <div class="sgrid" style="margin-bottom:10px"><label>Session names</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="autoTitle" ${S.prefs?.autoTitle !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Let the model name new chats<br><span class="note">One small extra request per chat.</span></span></label></div>
+      <div class="sgrid" style="margin-bottom:10px"><label>Terminal folder trust</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="autoTrust" ${S.prefs?.autoTrust !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Trust folders opened from Prompter${capNote('folderTrust')}</span></label></div>
+      <div class="sgrid" style="margin-bottom:10px"><label>Session names</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="autoTitle" ${S.prefs?.autoTitle !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Let the model name new chats<br><span class="note">One small extra request per chat.</span>${provNote(p => !!p.autoTitle)}</span></label></div>
       <div class="sgrid" style="margin-bottom:10px"><label>Built-in tools</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="mcpServer" ${S.prefs?.mcpServer !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Give chats Prompter's tools: browser, terminal, notifications</span></label></div>
       <div class="sgrid" style="margin-bottom:10px"><label>Other providers' agents</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="agentDelegation" ${S.prefs?.agentDelegation !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Let chats hand work to other providers' agents<br><span class="note">Like "have Codex review this". Needs Built-in tools.</span></span></label></div>
       <div class="sgrid" style="margin-bottom:10px"><label>Window control</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="agentWindowControl" ${S.prefs?.agentWindowControl === true ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Let agents click and type in this window<br><span class="note">Each action shows a notice.</span></span></label></div>
@@ -3665,8 +3761,9 @@ async function renderMcpInfo() {
   const row = (label, text, act) => `<div style="display:flex;gap:8px;align-items:center;margin-top:6px"><input class="fi mono" readonly value="${esc(text)}" aria-label="${esc(label)}" style="flex:1;min-width:0"><button class="pill" data-mcpcopy="${act}">Copy</button></div>`;
   box.innerHTML = `<div style="color:${i.state === 'failed' ? 'var(--err)' : 'var(--text)'}">${esc(status)}</div>`
     + (i.command ? `<div style="margin-top:6px">For MCP clients outside Prompter (Prompter must be running).${!i.command.stable && BRIDGE?.platform === 'win32' ? ' Changes with each update.' : ''}</div>`
-      + row('Command', i.command.line, 'line') + row('claude mcp add', i.command.claudeAdd, 'claude') : '');
-  box.onclick = e => { const b = e.target.closest('[data-mcpcopy]'); if (b) copyText(b.dataset.mcpcopy === 'claude' ? i.command.claudeAdd : i.command.line, b.dataset.mcpcopy === 'claude' ? 'claude mcp add line' : 'command'); };
+      + row('Command', i.command.line, 'line') + (i.add || []).map((a, n) => `<div class="note" style="margin-top:8px">Add it to ${esc(a.name)}:</div>` + row(`Add to ${a.name}`, a.line, 'add' + n)).join('') : '');
+  // Each provider whose CLI has a command for registering an MCP server gives its own line.
+  box.onclick = e => { const b = e.target.closest('[data-mcpcopy]'); if (!b) return; const a = /^add(\d+)$/.exec(b.dataset.mcpcopy); if (a) copyText(i.add[+a[1]].line, 'line'); else copyText(i.command.line, 'command'); };
 }
 // Theme cards preview each theme in its own colours: data-theme/data-mode on the swatch scope
 // that theme's tokens (themes.css) to it.
@@ -3694,15 +3791,22 @@ async function saveAppearance(change) {
   syncAppearanceUI();
   try { S.prefs = await postJSON('/api/prefs', change); } catch (err) { toast(err.message); }
 }
-async function saveSetting(key, raw) {
-  let v = raw;
-  if (key === 'fastMode') v = raw === '' ? null : raw === 'true';
+// One key of a provider's settings file, from its card (`el`: the control, inside the card's .provset).
+async function saveSetting(el) {
+  const id = el.closest('[data-setprov]')?.dataset.setprov, key = el.dataset.set; if (!id) return;
+  let v = el.value;
+  if (el.dataset.setkind === 'boolean') v = v === '' ? null : v === 'true';
   if (v === '') v = null;
-  try { const r = await postJSON('/api/settings?provider=claude', { set: { [key]: v } }); S.settings.text = r.text; S.settings.json = JSON.parse(r.text); toast('Saved to settings.json'); }
+  try { const r = await postJSON('/api/settings?provider=' + encodeURIComponent(id), { set: { [key]: v } }); toast('Saved to the settings file'); storeProvSettings(id, r.text); }
   catch (e) { toast(e.message); }
-  await loadClaudeSettings(true);
+  await provSettingsSaved(id);
+}
+function storeProvSettings(id, text) { const st = S.provSet?.[id]?.settings; if (!st) return; st.text = text; try { st.json = JSON.parse(text); } catch {} }
+// After a save: the card again, and what the message bar shows when it is on that provider.
+async function provSettingsSaved(id) {
+  await loadProvSettings(id, true);
   renderSettings();
-  if (provId() === 'claude') { loadCatalog(true); loadModels(); }
+  if (provId() === id) { loadCatalog(true); loadModels(); }
 }
 $('#setModal').addEventListener('change', async e => {
   if (e.target.dataset.cg) {
@@ -3759,18 +3863,20 @@ $('#setModal').addEventListener('change', async e => {
     catch (err) { toast(err.message); }
     return;
   }
-  const t = e.target.closest('[data-set]'); if (t) saveSetting(t.dataset.set, t.value);
+  const t = e.target.closest('[data-set]'); if (t) saveSetting(t);
 });
 $('#setModal').addEventListener('click', async e => {
   const pick = e.target.closest('#themePick [data-pick]');
   if (pick) { saveAppearance({ theme: pick.dataset.pick }); return; }
   const mode = e.target.closest('#modeSeg [data-modepick]');
   if (mode && !mode.disabled) { saveAppearance({ mode: mode.dataset.modepick }); return; }
-  if (e.target.closest('#setRevert')) { $('#setText').value = S.settings.text; $('#setMsg').textContent = 'Reverted'; return; }
+  // The settings file editor of one provider's card.
+  const setBox = e.target.closest('[data-setprov]'), setId = setBox?.dataset.setprov;
+  if (setBox && e.target.closest('#setRevert')) { setBox.querySelector('#setText').value = S.provSet[setId].settings.text; setBox.querySelector('#setMsg').textContent = 'Reverted'; return; }
   if (e.target.closest('#setRecheck')) { loadModels({ recheck: true }); toast('Checking models in the background'); return; }
-  if (e.target.closest('#setSave')) {
-    try { const r = await postJSON('/api/settings?provider=claude', { text: $('#setText').value }); S.settings.text = r.text; S.settings.json = JSON.parse(r.text); toast('settings.json saved'); await loadClaudeSettings(true); renderSettings(); if (provId() === 'claude') { loadCatalog(true); loadModels(); } }
-    catch (err) { $('#setMsg').textContent = err.message; $('#setMsg').className = 'note warn'; }
+  if (setBox && e.target.closest('#setSave')) {
+    try { const r = await postJSON('/api/settings?provider=' + encodeURIComponent(setId), { text: setBox.querySelector('#setText').value }); storeProvSettings(setId, r.text); toast('Settings file saved'); await provSettingsSaved(setId); }
+    catch (err) { const m = setBox.querySelector('#setMsg'); m.textContent = err.message; m.className = 'note warn'; }
   }
 });
 
@@ -3779,8 +3885,7 @@ async function openViewer(which) {
   await loadPrompts();
   $('#viewModal').classList.add('on');
   // One prompt per viewer, named in the header: the rest of the window is its text.
-  const names = { cli: 'Claude Code CLI', 'claude-desktop': 'Claude desktop app', 'sdk-cli': 'CLI print mode' };
-  let label = which === 'session' ? 'This session' : names[which] || S.prompts.find(p => p.entrypoint === which)?.label || '';
+  let label = which === 'session' ? 'This session' : promptSource(which)?.name || S.prompts.find(p => p.entrypoint === which)?.label || '';
   if (String(which).startsWith('set:')) label = (await loadInstrSets()).find(x => 'set:' + x.id === which)?.name || '';
   $('#viewName').textContent = label;
   showPrompt(which);
@@ -3806,11 +3911,13 @@ async function showPrompt(id) {
 // ---------- context usage ----------
 // Context categories use the theme's chart tokens (app.css --cat-*), so they follow light/dark.
 const CAT_COLORS = Object.fromEntries(['system_prompt', 'system_tools', 'system_tools_deferred', 'custom_agents', 'memory_files', 'skills', 'messages', 'mcp_tools', 'autocompact_buffer'].map(k => [k, `var(--cat-${k.replace(/_/g, '-')})`]));
-// The context window of the session's model: the model list knows it (from the CLI), "[1m]"
-// variants are 1M. Used for the context % until the CLI's own /context figure arrives.
+// The context window of the session's model: what the session itself reports (contextWindow in
+// its metadata), else what the model list knows; "[1m]" variants are their 1M window. Used for
+// the context % until the provider's own figure arrives.
 function sessionWindow() {
   const id = S.runModel || S.meta?.model || '';
   const m = findModel(id);
+  if (S.meta?.contextWindow > 0 && (!S.runModel || S.runModel === S.meta.model)) return S.meta.contextWindow;
   if (/\[1m\]$/i.test(id)) return m?.window1m || 1000000;
   return m?.contextWindow || null;
 }
@@ -3829,16 +3936,18 @@ function setCtx(c) {
   if (c) parts.push(`<span class="ring" style="--p:${pct ?? 0}"></span><span>${pct != null ? pct + '%' : fmtK(c.tokens)}</span>`);
   if (cost) parts.push(`<span class="cc">${esc(cost.text)}</span>`);
   b.innerHTML = parts.join(c && cost ? '<span class="dot"></span>' : '');
-  b.title = [c ? (pct != null ? `Context ${pct}% ${GL.dot} ${fmtK(c.tokens)} of ${fmtK(max)} tokens${c.percentage == null ? ' (estimated until the CLI reports it)' : ''}` : `${fmtK(c.tokens)} tokens in context`) : '', cost ? cost.title : ''].filter(Boolean).join('\n');
+  b.title = [c ? (pct != null ? `Context ${pct}% ${GL.dot} ${fmtK(c.tokens)} of ${fmtK(max)} tokens${c.percentage == null ? ' (estimated)' : ''}` : `${fmtK(c.tokens)} tokens in context`) : '', cost ? cost.title : ''].filter(Boolean).join('\n');
   b.classList.toggle('hot', (pct || 0) >= 80);
 }
+// Every provider answers: its own breakdown (capability contextUsage), or the tokens in context
+// and the model's window from the session's metadata.
 async function loadContext(id, refresh) {
-  if (!id || !PROV().capabilities.contextUsage) return;
+  if (!id) return;
   try {
     const d = await getJSON(`/api/session/${id}/usage${refresh ? '?refresh' : ''}`);
     if (S.current !== id) return;
     S.ctx = d;
-    if (d.context) setCtx({ percentage: d.context.percentage, tokens: d.context.totalTokens, max: d.context.maxTokens });
+    if (d.context) setCtx({ percentage: d.context.percentage ?? undefined, tokens: d.context.totalTokens, max: d.context.maxTokens || undefined });
     if (d.usage?.rate_limits) loadLimits(); // the server stored them normalized (0..100)
     if (menuOpen('ctxMenu')) RENDER.ctxMenu();
   } catch {}
@@ -3849,13 +3958,18 @@ RENDER.ctxMenu = () => {
   if (!d?.context) {
     const c = S.ctxShown, max = sessionWindow(), det = !!PROV().capabilities.contextUsage;
     m.innerHTML = c ? `<div class="ph">Context <b>${max ? Math.round(c.tokens / max * 100) + '%' : fmtK(c.tokens)}</b><span>${fmtK(c.tokens)}${max ? ' of ' + fmtK(max) : ''} tokens${det ? ` ${GL.dot} details load when no reply is running` : ''}</span></div>` : `<div class="note">${det ? 'Loading context details...' : 'Context use appears after a reply.'}</div>`;
-    if (!S.runId && det) loadContext(S.current);
+    if (!S.runId && (det || !d)) loadContext(S.current);
     costPart(); return;
   }
-  const c = d.context, max = c.maxTokens || 1, cats = c.categories.filter(x => x.tokens > 0);
-  let html = `<div class="ph">Context <b>${c.percentage}%</b><span>${fmtK(c.totalTokens)} of ${fmtK(c.maxTokens)} tokens</span></div><div class="stack">${cats.filter(x => x.kind !== 'free' && x.kind !== 'deferred').map(x => `<span style="width:${x.tokens / max * 100}%;background:${CAT_COLORS[x.id] || 'var(--muted)'}"></span>`).join('')}</div><table class="ctab">`;
-  html += cats.map(x => `<tr class="${x.kind}"><td><i style="background:${CAT_COLORS[x.id] || 'transparent'}"></i>${esc(x.name)}</td><td>${fmtK(x.tokens)}</td><td>${(x.tokens / max * 100).toFixed(1)}%</td></tr>`).join('') + '</table>';
-  html += `<div style="display:flex;margin-top:10px"><button class="linkbtn" id="ctxRefresh">Refresh</button><span class="sp"></span><span class="note">from the CLI's /context</span></div>`;
+  // A provider's own breakdown has categories; the answer from the session's metadata has the totals only.
+  const c = d.context, win = c.maxTokens || sessionWindow() || 0, max = win || 1, cats = (c.categories || []).filter(x => x.tokens > 0);
+  const pct = c.percentage ?? (win ? Math.min(100, Math.round(c.totalTokens / win * 100)) : null);
+  let html = `<div class="ph">Context <b>${pct != null ? pct + '%' : fmtK(c.totalTokens)}</b><span>${fmtK(c.totalTokens)}${win ? ' of ' + fmtK(win) : ''} tokens</span></div>`;
+  if (cats.length) {
+    html += `<div class="stack">${cats.filter(x => x.kind !== 'free' && x.kind !== 'deferred').map(x => `<span style="width:${x.tokens / max * 100}%;background:${CAT_COLORS[x.id] || 'var(--muted)'}"></span>`).join('')}</div><table class="ctab">`;
+    html += cats.map(x => `<tr class="${x.kind}"><td><i style="background:${CAT_COLORS[x.id] || 'transparent'}"></i>${esc(x.name)}</td><td>${fmtK(x.tokens)}</td><td>${(x.tokens / max * 100).toFixed(1)}%</td></tr>`).join('') + '</table>';
+  }
+  html += `<div style="display:flex;margin-top:10px"><button class="linkbtn" id="ctxRefresh">Refresh</button><span class="sp"></span><span class="note">${esc(c.note || (cats.length ? `as ${PROV().displayName} reports it` : ''))}</span></div>`;
   m.innerHTML = html;
   costPart();
   $('#ctxRefresh').onclick = () => { m.innerHTML = '<div class="note">Refreshing...</div>'; loadContext(S.current, true); };
@@ -3901,14 +4015,16 @@ RENDER.costMenu = (target) => {
 };
 
 // ---------- prompt-cache warning ----------
-// A reply re-uses the cache only while it is alive (1h or 5m after the last reply) and the model
-// and system prompt are unchanged; otherwise the whole context is written again.
-// Price ratios vs a cache read: 1h write = 2x base input = 20x a read; 5m write = 1.25x = 12.5x.
+// A reply re-uses the cache only while it is alive and the model and system prompt are
+// unchanged; otherwise the whole context is sent again at the full price.
+// Everything comes from what the provider reports: the cache's lifetime for the session
+// (meta.cacheTtlMs; no bar when it is unknown) and the model's prices per million tokens (cache
+// write, the 1-hour one for a cache that lasts that long; a provider without cache-write prices
+// re-sends at its input price). The countdown needs only the lifetime.
 function cacheState() {
   const m = S.meta;
-  if (!PROV().capabilities.costs) return null; // prompt-cache pricing is only known for Claude Code
-  if (!S.current || !m?.lastApiAt || !m.contextTokens) return null;
-  const ttl = m.cacheTtlMs || 300e3, age = Date.now() - m.lastApiAt;
+  if (!S.current || !m?.lastApiAt || !m.contextTokens || !(m.cacheTtlMs > 0)) return null;
+  const ttl = m.cacheTtlMs, age = Date.now() - m.lastApiAt;
   const sel = selModel(), mm = sel ? modelMeta(sel) : null;
   const resolved = sel ? String(mm?.resolvedModel || sel).replace(/\[1m\]$/, '') : null;
   const switching = resolved && m.model && resolved !== m.model ? { from: m.model, to: resolved } : null;
@@ -3918,9 +4034,12 @@ function cacheState() {
   const instrNow = curInstr();
   const instrChange = instrNow !== '__recorded' && instrNow !== CFG.instrApplied[S.current];
   const pr = findModel(resolved || m.model)?.pricing;
-  const per = pr ? { write: (ttl >= 3600e3 ? pr.promptCacheWrite1hTokens : pr.promptCacheWriteTokens), read: pr.promptCacheReadTokens } : null;
+  const write = pr ? ((ttl >= 3600e3 ? pr.promptCacheWrite1hTokens : null) ?? pr.promptCacheWriteTokens ?? pr.inputTokens ?? null) : null, read = pr ? pr.promptCacheReadTokens ?? null : null;
+  const per = write > 0 && read > 0 ? { write, read } : null;
   const cost = per ? { cold: m.contextTokens * per.write / 1e6, warm: m.contextTokens * per.read / 1e6 } : null;
-  return { ttl, age, left: ttl - age, cold: age >= ttl || !!switching || instrChange, switching, instrChange, tokens: m.contextTokens, ratio: ttl >= 3600e3 ? 20 : 12.5, cost };
+  // Without prices for the model: the provider's own ratio of a cold reply to a cached one, where it gives one.
+  const known = S.catalog?.cacheWriteRatio, ratio = per ? Math.round(per.write / per.read * 10) / 10 : known ? (ttl >= 3600e3 ? known.long : known.short) || null : null;
+  return { ttl, age, left: ttl - age, cold: age >= ttl || !!switching || instrChange, switching, instrChange, tokens: m.contextTokens, ratio, cost };
 }
 // "Dismiss for this session" hides the bar until the reason changes (e.g. idle -> model switch).
 const cacheReason = c => !c.cold ? 'warm' : c.switching ? 'switch:' + c.switching.to : c.instrChange && c.age < c.ttl ? 'instr' : 'idle';
@@ -3938,7 +4057,8 @@ function updateCache() {
     : `This conversation is no longer cached (idle ${dur(c.age)}).`;
   const thr = confirmThreshold(), big = !!thr && c.tokens >= thr, armed = S.coldArmed && Date.now() - S.coldArmed < 8000;
   bar.className = 'cold' + (big ? ' big' : '') + (armed ? ' armed' : '');
-  bar.innerHTML = `<b>${GL.warn} ${why}</b> The next reply re-sends ${fmtTokens(c.tokens)} tokens: ${coldCostText(c)}.${big ? ' A new session or <code>/compact</code> is cheaper.' : ''}${armed ? ' <b>Press Send again to go ahead.</b>' : ''}`;
+  const compactCmd = PROV().capabilities?.compact ? '/compact' : PROV().terminalCommands?.compact || '';
+  bar.innerHTML = `<b>${GL.warn} ${why}</b> The next reply re-sends ${fmtTokens(c.tokens)} tokens: ${coldCostText(c)}.${big ? ` A new session${compactCmd ? ` or <code>${esc(compactCmd)}</code>` : ''} is cheaper.` : ''}${armed ? ' <b>Press Send again to go ahead.</b>' : ''}`;
   bar.title = `${fmtK(c.tokens)} tokens will be sent again without the cache discount.` + (S.plan?.billing === 'subscription' ? ' Limit share is estimated from your own replies since the window started; usage from other devices can make it an overestimate.' : '');
 }
 const warnMode = () => S.prefs?.cacheWarn || 'both';
@@ -3951,7 +4071,7 @@ const fmtPct = x => !(x >= 0.001) ? '<0.001%' : +x.toFixed(3) < 1 ? x.toFixed(3)
 // "~X% of your weekly Fable limit ($cold) instead of Y% ($warm)"; dollars only for API accounts,
 // when the user picked $, or while the plan windows are still calibrating.
 function coldCostText(c) {
-  if (!c.cost) return `about ${c.ratio}${GL.times} a normal reply`;
+  if (!c.cost) return c.ratio ? `about ${c.ratio}${GL.times} a normal reply` : 'at the full price, without the cache discount';
   const mode = warnMode(), billing = S.plan?.billing, isApi = billing === 'api';
   const model = (c.switching && c.switching.to) || S.meta?.model;
   const cold = !isApi && mode !== 'usd' ? limitShare(c.cost.cold, model) : null;
@@ -3982,21 +4102,24 @@ function confirmSend() {
 }
 
 // ============================================================ slash commands
-const INTERACTIVE = new Set(['login', 'logout', 'config', 'settings', 'model', 'usage', 'context', 'status', 'permissions', 'allowed-tools', 'resume', 'memory', 'mcp',
-  'agents', 'hooks', 'doctor', 'ide', 'terminal-setup', 'theme', 'vim', 'export', 'rewind', 'checkpoint', 'plugin', 'plugins', 'color', 'focus', 'reload-plugins', 'add-dir',
-  'privacy-settings', 'statusline', 'output-style', 'upgrade', 'extra-usage', 'fast', 'effort', 'release-notes', 'feedback', 'bug', 'cost', 'tasks', 'bashes', 'sandbox',
-  'install-github-app', 'install-slack-app', 'keybindings', 'exit', 'quit', 'help', 'clear', 'compact', 'rename', 'branch', 'fork', 'remote-control']);
+// The menu shows the provider's own commands (its catalog: built-ins, custom commands, skills, and
+// what its CLI listed in a turn) and Prompter's own (NATIVE). A provider marks a command that
+// exists only in its CLI's terminal UI (`terminal`) and one that changes the conversation
+// itself (`conversation`).
+const provCmd = name => (S.catalog?.commands || []).find(c => c.name === name) || null;
+// Whether the provider has a command by this name (menu items that send one are shown only then).
+const hasCommand = name => !!provCmd(name) || S.printCmds.includes(name) || !!PROV().terminalCommands?.[name];
 function slashList() {
   const cmds = (S.catalog?.commands || []).map(c => ({ name: c.name, desc: c.description, hint: c.argumentHint }));
   const have = new Set(cmds.map(c => c.name));
-  for (const n of INTERACTIVE) if (!have.has(n)) { have.add(n); cmds.push({ name: n, desc: 'Built-in CLI command', hint: '' }); }
-  for (const [n, desc, hint] of NATIVE_DESC) if (!have.has(n)) cmds.push({ name: n, desc, hint });
+  for (const c of S.liveCmds || []) if (!have.has(c.name)) { have.add(c.name); cmds.push({ name: c.name, desc: c.description, hint: c.argumentHint }); }
+  for (const [n, desc, hint, when] of NATIVE_DESC) if (!have.has(n) && (!when || when())) { have.add(n); cmds.push({ name: n, desc, hint: typeof hint === 'function' ? hint() : hint }); }
   return cmds;
 }
 // The CLI says which commands it runs without its terminal UI (S.printCmds, from a turn's first
 // event); those go out as a normal message and their output is the reply. Before the first turn
-// since Prompter started there is no such list yet, so these few are known to be among them.
-const HEADLESS = new Set(['compact', 'context', 'usage']);
+// since Prompter started there is no such list yet: then only the commands the provider marks
+// `terminal` go to the terminal.
 // Commands Prompter does itself, at once and also while a reply runs: nothing is sent to the
 // agent and the reply is not interrupted. Each gets the text after the command and returns false
 // to leave the command to the agent instead (no session yet, nothing to show). Headless /clear
@@ -4038,20 +4161,28 @@ const NATIVE = {
   config: () => { openSettings(); return true; },
   settings: () => { openSettings(); return true; },
   rename: arg => {
-    if (!S.current || PROV().capabilities?.rename === false) return false;
+    if (!S.current) return false;
     if (arg) finishRename(S.current, arg); else { S.renaming = S.current; renderList(); }
     return true;
   },
   help: () => { setTimeout(() => { $('#input').value = '/'; autosize(); updateSlash(true); $('#input').focus(); }, 0); return true; },
 };
-// In-app commands the CLI may not list itself: [name, description, argument hint].
-const NATIVE_DESC = [['new', 'Start a new chat in this folder', ''], ['mode', 'Set the permission mode', '[ask|auto|plan|edits|bypass]'], ['stats', 'Open usage stats', '']];
-// Running these in the terminal while a reply runs would touch the same conversation.
-const CONVERSATION_CMDS = new Set(['compact', 'rewind', 'checkpoint', 'branch', 'fork', 'resume', 'add-dir', 'exit', 'quit']);
+// Prompter's own commands, for every provider: [name, description, argument hint, shown when].
+// A provider's catalog may list the same name with its own description, which is then shown.
+const NATIVE_DESC = [
+  ['new', 'Start a new chat in this folder', ''], ['clear', 'Start a new chat in this folder', ''],
+  ['model', 'Pick the model', '[name]'], ['mode', 'Set the permission mode', () => `[${permList().map(r => r[3].toLowerCase()).join('|')}]`, () => permList().length > 0],
+  ['effort', 'Set the reasoning effort', '[level]', () => !!PROV().capabilities?.effort], ['fast', 'Turn fast mode on or off', '[on|off]', () => !!PROV().capabilities?.fastMode],
+  ['context', 'Show what is in the context', ''], ['cost', "Show this chat's cost", ''], ['usage', 'Show plan usage', ''],
+  ['compact', 'Compact the conversation', '', () => !!(PROV().capabilities?.compact || PROV().terminalCommands?.compact)],
+  ['rename', 'Rename this chat', '[name]'], ['stats', 'Open usage stats', ''], ['settings', 'Open settings', ''], ['help', 'List the commands', ''],
+];
 const needsTerminal = name => {
-  if (NATIVE[name] || S.printCmds.includes(name)) return false;
-  if (INTERACTIVE.has(name)) return S.printCmds.length > 0 || !HEADLESS.has(name);
-  return S.printCmds.length > 0 && (S.catalog?.commands || []).some(c => c.name === name);
+  if (NATIVE[name] || S.printCmds.includes(name) || PROV().capabilities?.terminal === false) return false;
+  const c = provCmd(name);
+  if (!c) return false;
+  // Once the CLI has listed what it runs in a turn, its other commands are terminal ones.
+  return S.printCmds.length > 0 || !!c.terminal;
 };
 function updateSlash(reset) {
   const el = $('#slash'), m = $('#input').value.match(/^\/(\S*)$/);
@@ -4090,7 +4221,7 @@ function routeToTerminal(text) {
   const own = m && !NATIVE[m[1]] && PROV().terminalCommands?.[m[1]];
   if (own) { if (S.runId) return 'busy'; toast(`${own} runs in the terminal`); openTerminal({ then: own }); return true; }
   if (!m || NATIVE[m[1]] || !needsTerminal(m[1])) return false;
-  if (S.runId && CONVERSATION_CMDS.has(m[1])) return 'busy';
+  if (S.runId && provCmd(m[1])?.conversation) return 'busy'; // it would touch the conversation the reply is writing
   toast(`/${m[1]} runs in the terminal`);
   openTerminal({ then: text.trim() });
   return true;
@@ -4117,7 +4248,7 @@ function syncRunMode(runId) {
 }
 function attachRun(runId, fromHistory) {
   closeStream(); setSuggestion(null);
-  S.runId = runId; S.replaying = !!fromHistory; S.live = null; S.perms = new Map(); S.runMode = null;
+  S.runId = runId; S.replaying = !!fromHistory; S.live = null; S.perms = new Map(); S.streamTools = []; S.runMode = null;
   S.bg = new Map(); S.bgCount = 0; S.sleeps = new Map(); S.waiting = null; S.afterResult = false; clearTimeout(S.waitTimer);
   setBusy(true); S.verb = spinnerVerb(runId); S.phased = false; S.lastAt = 0; S.mainDone = false; S.pushing = []; showWorking();
   const es = openStream('/api/run/' + runId); S.es = es;
@@ -4156,7 +4287,7 @@ function attachRun(runId, fromHistory) {
           const i = S.pushing.findIndex(p => p.text === text);
           if (i >= 0) { S.pushing.splice(i, 1); if (!S.replaying) renderQueue(); }
         }
-        trackBackground(ev); endWaiting(ev); const w = $('#working'); addMessage(ev);
+        trackBackground(ev); endWaiting(ev); const w = $('#working'); noteStreamTools(ev); addMessage(ev);
         // A replay is hundreds of these at once: the status line and the scroll position are set
         // once, when it is through ('replayed'), not after each (a layout every time).
         if (!S.replaying) { if (w) thread().appendChild(w); scrollDown(); }
@@ -4225,7 +4356,7 @@ async function afterTurn() {
   await loadSessions();
   const m = S.sessions.find(x => x.id === S.current);
   if (m) { S.meta = m; S.cwd = m.cwd; document.title = `${m.title} ${GL.dot} Prompter`; }
-  if (m && m.contextTokens && !S.ctx?.context) setCtx({ tokens: m.contextTokens });
+  if (m && m.contextTokens && !S.ctx?.context) setCtx({ tokens: m.contextTokens, max: m.contextWindow || undefined });
   markSeen(S.current);
   adoptSessionModel();
   loadPrintCmds(); loadLimits(); updateCache(); syncPills();
@@ -4571,7 +4702,7 @@ function showHistory(i) {
   S.hist.applying = false; S.hist.shown = inp.value; S.lastTyped = { text: inp.value, att: ATT.list.slice() };
   inp.setSelectionRange(0, 0); // so Up keeps walking back
 }
-// ---------- suggested next message (Claude Code's prompt suggestions) ----------
+// ---------- suggested next message (a provider's 'suggestion' events: capability promptSuggestions) ----------
 // After a reply the CLI may suggest what you would most likely type next. It shows as the empty
 // input's placeholder; Tab puts it in the input (edit it, or Enter to send). Gone once a new reply
 // starts or another chat opens.
@@ -4975,7 +5106,7 @@ function setView(v) {
 }
 $('#viewSeg').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
-  if (b.dataset.v === 'term') { if (S.term && !S.term.done && (S.term.sessionId === S.current || S.term.kind !== 'claude')) setView('term'); else openTerminal(); }
+  if (b.dataset.v === 'term') { if (S.term && !S.term.done && (S.term.sessionId === S.current || S.term.kind !== 'agent')) setView('term'); else openTerminal(); }
   else { setView('chat'); if (S.current && S.term?.sessionId === S.current) openSession(S.current); }
 });
 // A theme token as a plain rgba() string. Tokens may be color-mix() or var() chains, which
@@ -5022,14 +5153,14 @@ function ensureXterm() {
   S.xterm = t; S.fit = fit;
   return t;
 }
-async function openTerminal({ kind = 'claude', label, then, provider, install, onExit, fromSettings } = {}) {
-  // kind 'claude' is the agent CLI itself (of whichever provider); 'install' installs a tool
+async function openTerminal({ kind = 'agent', label, then, provider, install, onExit, fromSettings } = {}) {
+  // kind 'agent' is the provider's interactive CLI itself; 'install' installs a tool
   // (installTool); others are a provider's sign-in commands.
   const tp = provider ? { id: provider } : PROV();
-  if (kind === 'claude' && PROV().capabilities.terminal === false) { toast(`${PROV().displayName} has no terminal view: it runs through Prompter's built-in agent`); return; }
-  const sessionId = kind === 'claude' ? S.current : null;
+  if (kind === 'agent' && PROV().capabilities.terminal === false) { toast(`${PROV().displayName} has no terminal view: it runs through Prompter's built-in agent`); return; }
+  const sessionId = kind === 'agent' ? S.current : null;
   const cwd = S.current ? S.cwd : CFG.newCwd;
-  if (kind === 'claude' && !sessionId && !cwd) { toast('Choose a folder first'); toggleMenu('folderMenu', true); return; }
+  if (kind === 'agent' && !sessionId && !cwd) { toast('Choose a folder first'); toggleMenu('folderMenu', true); return; }
   setView('term');
   const t = ensureXterm();
   requestAnimationFrame(S.doFit);
@@ -5038,9 +5169,9 @@ async function openTerminal({ kind = 'claude', label, then, provider, install, o
   if (kind !== 'install' && S.term && !S.term.done && S.term.kind === kind && S.term.sessionId === sessionId && (sessionId || S.term.cwd === cwd)) { if (then) sendToTerm(then); return; }
   if (S.term && !S.term.done) await killTerm();
   t.reset();
-  const extra = kind === 'claude' ? settingsBody() : {};
+  const extra = kind === 'agent' ? settingsBody() : {};
   let data;
-  try { data = await postJSON('/api/term', { ...extra, kind, sessionId, cwd, cols: t.cols, rows: t.rows, ...(kind === 'install' ? { tool: install.tool, method: install.method } : kind === 'claude' ? {} : { provider: tp.id }) }); }
+  try { data = await postJSON('/api/term', { ...extra, kind, sessionId, cwd, cols: t.cols, rows: t.rows, ...(kind === 'install' ? { tool: install.tool, method: install.method } : kind === 'agent' ? {} : { provider: tp.id }) }); }
   catch (e) { t.write(`\r\n\x1b[31m${e.message}\x1b[0m\r\n`); return; }
   const term = { id: data.termId, kind, sessionId, cwd: data.cwd || cwd, done: false, gotOutput: false, queued: then || null, install: install || null, onExit: onExit || null, fromSettings: !!fromSettings };
   if (kind === 'install') { label = `${data.label}  ${GL.dot}  ${data.command}`; t.write(`\x1b[2m$ ${data.command}\x1b[0m\r\n`); }
@@ -5061,8 +5192,8 @@ async function openTerminal({ kind = 'claude', label, then, provider, install, o
     if (m.exit !== undefined) {
       term.done = true; es.close();
       t.write(`\r\n\x1b[2m[process exited${m.exit ? ' with code ' + m.exit : ''} ${GL.dot} Restart to run again]\x1b[0m\r\n`);
-      if (kind !== 'claude' && kind !== 'install') afterAuth(tp.id, kind, m.exit);
-      else if (kind !== 'claude') { loadAuth(); loadCatalog(true); loadModels(); }
+      if (kind !== 'agent' && kind !== 'install') afterAuth(tp.id, kind, m.exit);
+      else if (kind !== 'agent') { loadAuth(); loadCatalog(true); loadModels(); }
       loadSessions();
       if (term.onExit) term.onExit(m.exit);
     }
@@ -5075,7 +5206,7 @@ async function openTerminal({ kind = 'claude', label, then, provider, install, o
 async function afterAuth(prov, kind, code) {
   if (window.ProvidersUI) ProvidersUI.forget(prov);
   S.plan = null; store.set('prompter.planCache', null);
-  if (prov === 'claude') S.limits = null;
+  if (prov === provId()) S.limits = null;
   S.usage = (S.usage || []).filter(u => u.id !== prov); store.set('prompter.usageCache', S.usage);
   renderLimits();
   loadAuth(); loadCatalog(true); loadModels(); loadPlan(true); loadUsage(true);
@@ -5099,7 +5230,7 @@ function sendToTerm(text) {
   postJSON(`/api/term/${id}/input`, { data: text }).then(() => setTimeout(() => postJSON(`/api/term/${id}/input`, { data: '\r' }), 150)).catch(() => {});
 }
 async function killTerm() { if (!S.term || S.term.done) return; await postJSON(`/api/term/${S.term.id}/kill`).catch(() => {}); S.term.done = true; S.term.es?.close(); }
-$('#termRestart').onclick = async () => { const was = S.term, k = was?.kind || 'claude'; await killTerm(); S.term = null; openTerminal({ kind: k, install: was?.install, onExit: was?.onExit }); };
+$('#termRestart').onclick = async () => { const was = S.term, k = was?.kind || 'agent'; await killTerm(); S.term = null; openTerminal({ kind: k, install: was?.install, onExit: was?.onExit }); };
 $('#termKill').onclick = async () => { const c = window.CMEndConfirm && CMEndConfirm(); if (c && !(await confirmDialog(c))) return; killTerm(); };
 
 // Provider-specific labels, so the UI doesn't hardcode one agent.
@@ -5108,6 +5239,8 @@ function applyProvider() {
   $('#input').placeholder = `Message ${p.assistantName}...  ( / for commands )`;
   const sub = $('#heroSub'); if (sub) sub.innerHTML = p.kind === 'api' ? `New session ${GL.dot} ${esc(p.displayName)} with your API key, through Prompter's built-in agent` : `New session ${GL.dot} runs your own <code>${esc(p.cliName)}</code> CLI (${esc(p.displayName)})`;
   const tb = $('#viewSeg [data-v="term"]'); if (tb) tb.disabled = p.capabilities.terminal === false;
+  // The native menus (the browser pane's "Ask ... about", Help's documentation links) name providers from this.
+  if (!SPLIT && APP && window.prompter?.setProviderInfo) window.prompter.setProviderInfo({ assistant: p.assistantName, docs: APP.providers.flatMap(x => (x.links || []).filter(l => l.id === 'docs')) }).catch(() => {});
 }
 
 // ============================================================ keyboard + init
@@ -5156,7 +5289,6 @@ if (!SPLIT) setTimeout(() => console.info('[startup] ' + JSON.stringify(BOOT)), 
   S.catalog = store.get(provCache('catalogCache'), null);
   S.plan = store.get('prompter.planCache', null); S.usage = store.get('prompter.usageCache', []);
   syncPills(); renderLimits(); renderAccount();
-  getJSON('/api/settings?provider=claude').then(st => { if (!S.settings) S.settings = st; }).catch(() => {}); // spinnerVerbs
   // Ask for the last chat before the session list, so its 200ms+ scan isn't in front of it.
   // At startup the choices in memory are the last chat's: file them there, not under "__new".
   CFG.runOpts = CFG.runOpts || {};

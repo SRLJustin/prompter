@@ -168,10 +168,17 @@ test('session files become session metadata and a transcript', () => {
   assert.strictEqual(provider.sessionMeta(h).cwd, project);
 
   const tr = provider.transcript(h);
-  assert.strictEqual(tr.cost, null);
+  // gemini-3.1-pro-preview at $2 / $12 / $0.20 per million: 400 fresh, 600 cached, 50 written.
+  assert.ok(Math.abs(tr.cost.total - (400 * 2 + 50 * 12 + 600 * 0.2) / 1e6) < 1e-12);
+  assert.deepStrictEqual(Object.keys(tr.cost.perReply), ['m2']);
+  assert.deepStrictEqual(tr.cost.unpriced, []);
+  assert.deepStrictEqual(provider.sessionCost(h), tr.cost);
   assert.strictEqual(tr.meta.id, id);
+  // The context ring: what the last call read and wrote, the model's window, when it was.
+  assert.deepStrictEqual([tr.meta.contextTokens, tr.meta.contextWindow, tr.meta.lastApiAt, tr.meta.cacheTtlMs], [1050, 1048576, Date.parse(t(2)), undefined]);
   assert.deepStrictEqual(tr.messages.map(m => m.type), ['user', 'assistant', 'user', 'user']);
-  assert.deepStrictEqual(tr.messages[0], { type: 'user', message: { role: 'user', content: 'Rename foo to bar in a.js' }, ts: t(1) });
+  assert.deepStrictEqual(tr.messages[0], { type: 'user', message: { role: 'user', content: 'Rename foo to bar in a.js' }, ts: t(1), uuid: 'm1' });
+  assert.deepStrictEqual(tr.messages.map(m => m.uuid), ['m1', 'm2', undefined, 'm4']);
   const a = tr.messages[1].message;
   assert.strictEqual(a.model, 'gemini-3.1-pro-preview');
   assert.deepStrictEqual(a.usage, { input_tokens: 400, output_tokens: 50, cache_read_input_tokens: 600 });
@@ -329,26 +336,30 @@ test('terminal, catalog, models and identity', async () => {
   assert.strictEqual(term.env.TERM, 'xterm-256color');
   assert.strictEqual(term.env.COLORTERM, 'truecolor');
   assert.deepStrictEqual((await provider.buildTerminal({ kind: 'claude' })).command.args, ['-m', 'gemini-2.5-pro']);
-  for (const kind of ['login', 'logout', 'status', 'constructor']) await assert.rejects(provider.buildTerminal({ kind }), /unknown terminal kind/);
+  for (const kind of ['logout', 'status', 'constructor']) await assert.rejects(provider.buildTerminal({ kind }), /unknown terminal kind/);
   await assert.rejects(provider.buildTerminal({ kind: null, sessionId: 'latest' }));
 
   assert.strictEqual(provider.id, 'gemini');
   assert.strictEqual(gemini.id, 'gemini');
   assert.strictEqual(provider.cliName, 'gemini');
   assert.strictEqual(provider.kind, 'cli');
-  assert.deepStrictEqual(provider.capabilities, { terminal: true, models: true, auth: false, permissionModes: true, trash: true, restore: true, export: true, instructionSets: true, permissionPrompts: true, mcp: true });
+  assert.deepStrictEqual(provider.capabilities, { terminal: true, models: true, auth: false, permissionModes: true, trash: true, restore: true, export: true, instructionSets: true, permissionPrompts: true, costs: true, fork: true, rename: true, folderTrust: true, mcp: true });
+  assert.deepStrictEqual(provider.terminalCommands, { compact: '/compress' }); // no compaction in a chat turn: the CLI's ACP mode has none
   assert.deepStrictEqual(provider.permissionModes.map(m => m.id), ['plan', 'default', 'acceptEdits', 'bypassPermissions']);
   assert.deepStrictEqual(provider.permissionModes.filter(m => m.danger).map(m => m.id), ['bypassPermissions']);
   assert.strictEqual(provider.defaultPermissionMode, 'acceptEdits');
   assert.deepStrictEqual(provider.settingsFields.map(f => f.key), ['bin', 'defaultModel', 'models']);
   assert.deepStrictEqual(provider.paths(), { configDir: path.join(HOME, '.gemini'), settingsFile: path.join(HOME, '.gemini', 'settings.json') });
-  for (const m of ['authStatus', 'renameSession', 'readSettings', 'saveSettings', 'sessionCost', 'forkSession']) assert.strictEqual(provider[m], undefined);
+  for (const m of ['readSettings', 'saveSettings', 'sessionUsage', 'plan', 'usage']) assert.strictEqual(provider[m], undefined);
 
   const detected = await provider.detect(); // "the CLI" is node here
   assert.strictEqual(detected.installed, true);
   assert.strictEqual(detected.path, process.execPath);
   const cat = await provider.catalog();
-  assert.deepStrictEqual({ ...cat, version: null }, { models: [], permissionModes: ['plan', 'default', 'acceptEdits', 'bypassPermissions'], permissionMode: 'acceptEdits', efforts: [], commands: [], version: null });
+  assert.deepStrictEqual({ ...cat, version: null, commands: null }, { models: [], permissionModes: ['plan', 'default', 'acceptEdits', 'bypassPermissions'], permissionMode: 'acceptEdits', efforts: [], commands: null, version: null });
+  // Before a session's first turn: the commands of the CLI's ACP mode.
+  assert.deepStrictEqual(cat.commands.map(c => c.name), ['memory', 'extensions', 'init', 'restore', 'about', 'help']);
+  assert.ok(cat.commands.every(c => typeof c.description === 'string' && c.description && typeof c.argumentHint === 'string'));
   assert.strictEqual(cat.version, process.version);
   assert.strictEqual(await provider.catalog(), cat);
 
@@ -361,8 +372,244 @@ test('terminal, catalog, models and identity', async () => {
   assert.strictEqual(idsOf.filter(x => x === 'gemini-3.5-flash').length, 1);
   assert.ok(idsOf.indexOf('gemini-3.1-pro-preview') < idsOf.indexOf('gemini-2.5-pro'));
   for (const r of m.models) { assert.ok(Array.isArray(r.aliases) && typeof r.family === 'string' && typeof r.version === 'number' && r.label); }
+  assert.ok(m.models.every(r => r.contextWindow === 1048576)); // packages/core/src/core/tokenLimits.ts
   assert.deepStrictEqual(m.models.filter(r => r.latest && r.family === 'pro').map(r => r.id), ['gemini-3.1-pro-preview']);
   assert.strictEqual(makeProvider().provider.listModels().settingsModel, null);
   assert.strictEqual(provider.isValidModel('gemini-3.1-pro-preview'), true);
   for (const bad of ['', '-m', 'a b', null, 'x'.repeat(101), '_proto']) assert.strictEqual(provider.isValidModel(bad), false);
+});
+
+// ---- what the Claude provider had and Gemini did not
+
+test('a turn reports the account\'s models and commands: the picker and the catalog use them', async () => {
+  const { provider, store } = makeProvider({ models: ['my-tuned-model'] });
+  const parse = provider.createTurnParser();
+  assert.deepStrictEqual(parse('{"type":"bridge","name":"gemini"}').events, []);
+  const r = parse(JSON.stringify({ type: 'models', models: [{ modelId: 'auto', name: 'Auto', description: 'Let Gemini CLI decide' }, { modelId: 'gemini-9-pro', name: 'Gemini 9 Pro' }, { modelId: '--bad' }, { modelId: 'gemini-2.5-pro', name: '' }] }));
+  assert.deepStrictEqual(r.events, []); // for the provider, not the window
+  assert.deepStrictEqual(store.state.gemini.models.list, [{ id: 'auto', label: 'Auto', blurb: 'Let Gemini CLI decide' }, { id: 'gemini-9-pro', label: 'Gemini 9 Pro', blurb: '' }, { id: 'gemini-2.5-pro', label: '', blurb: '' }]);
+  assert.strictEqual(store.saved, 1);
+  parse(JSON.stringify({ type: 'models', models: [{ modelId: 'auto', name: 'Auto', description: 'Let Gemini CLI decide' }, { modelId: 'gemini-9-pro', name: 'Gemini 9 Pro' }, { modelId: 'gemini-2.5-pro' }] }));
+  assert.strictEqual(store.saved, 1, 'the same list is not saved again');
+  // The account's list replaces the seed; the aliases and the user's extra ids stay.
+  const ids = provider.listModels().models.map(m => m.id);
+  assert.deepStrictEqual(ids.slice().sort(), ['auto', 'flash', 'flash-lite', 'gemini-2.5-pro', 'gemini-9-pro', 'my-tuned-model', 'pro']);
+  const row = provider.listModels().models.find(m => m.id === 'gemini-9-pro');
+  assert.deepStrictEqual([row.label, row.reported, row.family, row.version, row.contextWindow], ['Gemini 9 Pro', true, 'pro', 9, 1048576]);
+  assert.strictEqual(provider.listModels().models.find(m => m.id === 'gemini-2.5-pro').label, 'Gemini 2.5 Pro'); // the seed's label for a nameless entry
+  // Another provider instance (after a restart) reads the remembered list; one without it the seed.
+  assert.ok(gemini.create({ dataDir: DATA, store, config: () => ({}) }).listModels().models.some(m => m.id === 'gemini-9-pro'));
+  assert.ok(makeProvider().provider.listModels().models.some(m => m.id === 'gemini-3.1-pro-preview'));
+
+  // Commands: passed on for the composer (ParsedLine.commands) and shown by the catalog from then on.
+  const c = parse(JSON.stringify({ type: 'commands', commands: [{ name: 'memory', description: 'Manage memory.', argumentHint: '' }, { name: 'deploy', description: 'An extension\'s command', argumentHint: '' }] }));
+  assert.deepStrictEqual(c.commands.map(x => x.name), ['memory', 'deploy']);
+  assert.deepStrictEqual((await provider.catalog()).commands.map(x => x.name), ['memory', 'deploy']);
+  // Ordinary events pass through untouched.
+  const ev = { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'hi' }] } };
+  assert.deepStrictEqual(parse(JSON.stringify(ev)).events, [ev]);
+});
+
+test('images of a user message, costs with sub-agents and unpriced models', () => {
+  const project = path.join(HOME, 'work', 'pics');
+  fs.mkdirSync(project, { recursive: true });
+  const id = '7a7a7a7a-5b7d-4e8f-a1b2-c3d4e5f60718';
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString('base64');
+  const file = writeSession('pics', 'session-2026-12-01T10-00-7a7a7a7a.jsonl', [
+    { sessionId: id, projectHash: sha(project), startTime: '2026-12-01T10:00:00.000Z', lastUpdated: '2026-12-01T10:00:00.000Z' },
+    // An ACP prompt with an image block is kept as text and inlineData parts.
+    { id: 'u1', timestamp: '2026-12-01T10:00:01.000Z', type: 'user', content: [{ text: 'What is this?' }, { inlineData: { mimeType: 'image/png', data: png } }, { inlineData: { mimeType: 'application/pdf', data: 'AAAA' } }] },
+    { id: 'g1', timestamp: '2026-12-01T10:00:02.000Z', type: 'gemini', model: 'gemini-3.8-flash', content: 'A logo.', tokens: { input: 1000, output: 100, cached: 0, thoughts: 100, tool: 50, total: 1250 } },
+    { id: 'u2', timestamp: '2026-12-01T10:00:03.000Z', type: 'user', content: [{ inlineData: { mimeType: 'image/jpeg', data: png } }] },
+    { id: 'g2', timestamp: '2027-01-02T10:00:00.000Z', type: 'gemini', model: 'gemini-3.8-flash', content: 'Again.', tokens: { input: 1000, output: 200, cached: 0, total: 1200 } },
+    { id: 'g3', timestamp: '2027-01-02T10:00:01.000Z', type: 'gemini', model: 'gemini-2.5-pro', content: 'No price.', tokens: { input: 300000, output: 10, cached: 100, total: 300010 } },
+    { id: 'g4', timestamp: '2027-01-02T10:00:02.000Z', type: 'gemini', model: 'gemini-3.1-pro-preview', content: 'Long.', tokens: { input: 300000, output: 10, cached: 100000, total: 300010 } },
+  ]);
+  fs.writeFileSync(path.join(TMP, 'pics', '.project_root'), project);
+  // A sub-agent's own session, one folder deeper under the session's id.
+  fs.mkdirSync(path.join(TMP, 'pics', 'chats', id));
+  fs.writeFileSync(path.join(TMP, 'pics', 'chats', id, 'agent-1.jsonl'), [
+    { sessionId: 'agent-1', projectHash: sha(project), kind: 'subagent' },
+    { id: 's1', timestamp: '2026-12-01T10:00:02.500Z', type: 'gemini', model: 'gemini-3.1-flash-lite', content: 'x', tokens: { input: 4000, output: 1000, cached: 0, total: 5000 } },
+  ].map(r => JSON.stringify(r)).join('\n'));
+  const { provider } = makeProvider();
+  const h = provider.findSession(id), tr = provider.transcript(h);
+  assert.deepStrictEqual(tr.messages[0].message.content, [{ type: 'text', text: 'What is this?' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: png } }]);
+  assert.deepStrictEqual(tr.messages[2].message.content, [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: png } }]);
+  assert.deepStrictEqual(tr.messages[1].message.usage, { input_tokens: 1000, output_tokens: 200, cache_read_input_tokens: 0 }); // thinking is output
+  const c = tr.cost, near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
+  near(c.perReply.g1, (1050 * 0.75 + 200 * 3.75) / 1e6);         // the tool-use prompt tokens are input too
+  near(c.perReply.g2, (1000 * 1.5 + 200 * 7.5) / 1e6);           // the price announced from 2027 on
+  near(c.perReply.g4, (200000 * 4 + 10 * 18 + 100000 * 0.4) / 1e6); // a prompt above 200k tokens
+  assert.strictEqual(c.perReply.g3, undefined);
+  assert.deepStrictEqual(c.unpriced, ['gemini-2.5-pro']);
+  assert.deepStrictEqual(c.byModel['gemini-2.5-pro'], { usd: 0, replies: 1, inp: 299900, out: 10, cr: 100, cw: 0, priced: false });
+  near(c.subagents, (4000 * 0.25 + 1000 * 1.5) / 1e6);
+  assert.strictEqual(c.subagentFiles, 1);
+  near(c.total, c.main + c.subagents);
+  near(c.main, c.perReply.g1 + c.perReply.g2 + c.perReply.g4);
+  assert.deepStrictEqual(Object.keys(c.byDay).sort(), ['2026-12-01', '2027-01-02']);
+  assert.strictEqual(provider.sessionMeta(h).contextTokens, 300010);
+
+  // The reader for other user folders' stats (statsImport.js): chats by id, sub-agent files left out.
+  const { chatsIn, sessionCostOf } = require('../src/server/providers/gemini/sessions');
+  const mine = chatsIn(HOME).find(x => x.id === id);
+  assert.strictEqual(mine.file, file);
+  assert.ok(!chatsIn(HOME).some(x => x.id === 'agent-1'));
+  near(sessionCostOf(file).total, c.total);
+  assert.deepStrictEqual(chatsIn(path.join(HOME, 'nobody')), []);
+});
+
+test('rename and fork are done in the session files, the way the CLI writes them', () => {
+  const project = path.join(HOME, 'work', 'forks');
+  fs.mkdirSync(project, { recursive: true });
+  const id = '8b8b8b8b-5b7d-4e8f-a1b2-c3d4e5f60718';
+  const file = writeSession('forks', 'session-2026-12-02T10-00-8b8b8b8b.jsonl', [
+    { sessionId: id, projectHash: sha(project), startTime: '2026-12-02T10:00:00.000Z', lastUpdated: '2026-12-02T10:00:00.000Z', kind: 'main' },
+    { id: 'u1', timestamp: '2026-12-02T10:00:01.000Z', type: 'user', content: 'first' },
+    { id: 'g1', timestamp: '2026-12-02T10:00:02.000Z', type: 'gemini', model: 'gemini-3.8-flash', content: 'one' },
+    { id: 'g1', timestamp: '2026-12-02T10:00:02.000Z', type: 'gemini', model: 'gemini-3.8-flash', content: 'one, corrected' }, // the same message written again
+    { id: 'u2', timestamp: '2026-12-02T10:00:03.000Z', type: 'user', content: 'second' },
+    { id: 'g2', timestamp: '2026-12-02T10:00:04.000Z', type: 'gemini', model: 'gemini-3.8-flash', content: 'two' },
+  ].map(r => JSON.stringify(r)).join('\n')); // no newline at the end
+  fs.writeFileSync(path.join(TMP, 'forks', '.project_root'), project);
+  const { provider } = makeProvider();
+  const h = provider.findSession(id);
+  assert.strictEqual(provider.sessionMeta(h).title, 'first');
+
+  // Rename: the CLI's own summary record, appended.
+  provider.renameSession(h, id, '  Forking\n tests ');
+  const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean);
+  assert.deepStrictEqual(JSON.parse(lines[lines.length - 1]), { $set: { summary: 'Forking tests' } });
+  assert.strictEqual(lines.length, 7);
+  assert.strictEqual(provider.sessionMeta(h).title, 'Forking tests');
+  assert.throws(() => provider.renameSession(h, id, '  '), /empty name/);
+
+  // Fork at a message: everything up to it, under a new id, in a file the CLI finds by that id.
+  const f = provider.forkSession(h, { atUuid: 'g1', title: 'Branch' });
+  assert.ok(provider.isValidSessionId(f.sessionId) && f.sessionId !== id);
+  assert.match(path.basename(f.file), new RegExp(`^session-\\d{4}-\\d\\d-\\d\\dT\\d\\d-\\d\\d-${f.sessionId.slice(0, 8)}\\.jsonl$`));
+  assert.strictEqual(path.dirname(f.file), path.dirname(file));
+  const recs = fs.readFileSync(f.file, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  assert.deepStrictEqual({ ...recs[0], startTime: 0, lastUpdated: 0 }, { sessionId: f.sessionId, projectHash: sha(project), startTime: 0, lastUpdated: 0, kind: 'main', summary: 'Branch' });
+  assert.deepStrictEqual(recs.slice(1).map(r => [r.id, r.content]), [['u1', 'first'], ['g1', 'one, corrected']]);
+  const fh = provider.findSession(f.sessionId);
+  assert.strictEqual(fh, f.file);
+  assert.deepStrictEqual([provider.sessionMeta(fh).title, provider.sessionMeta(fh).cwd], ['Branch', project]);
+  assert.deepStrictEqual(provider.transcript(fh).messages.map(m => m.uuid), ['u1', 'g1']);
+  // A whole copy keeps the name; the source is untouched.
+  const whole = provider.forkSession(h, {});
+  assert.strictEqual(whole.records, 4);
+  assert.strictEqual(provider.sessionMeta(whole.file).title, 'Forking tests');
+  assert.strictEqual(fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).length, 7);
+  assert.throws(() => provider.forkSession(h, { atUuid: 'nope' }), /message not found/);
+  assert.strictEqual(provider.listSessions(50).filter(x => x.cwd === project).length, 3);
+});
+
+test('trustFolder adds a rule to the CLI\'s trusted-folders file and keeps the user\'s', async () => {
+  const { trustFolder, isTrusted, parseRules } = require('../src/server/providers/gemini/trust');
+  const file = path.join(HOME, '.gemini', 'trustedFolders.json');
+  const key = p => { const a = path.resolve(p).replace(/\\/g, '/'); return process.platform === 'win32' || process.platform === 'darwin' ? a.toLowerCase() : a; };
+  const real = fs.realpathSync(HOME);
+  const a = path.join(real, 'trust', 'a'), kids = path.join(real, 'trust', 'kids', 'one'), bad = path.join(real, 'trust', 'bad', 'deep');
+  for (const d of [a, kids, bad]) fs.mkdirSync(d, { recursive: true });
+  try { fs.unlinkSync(file); } catch {}
+  const { provider } = makeProvider();
+  // No file yet: created, private, with the folder as the CLI would key it.
+  assert.strictEqual(provider.trustFolder(a), true);
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { [key(a)]: 'TRUST_FOLDER' });
+  if (process.platform !== 'win32') assert.strictEqual(fs.statSync(file).mode & 0o777, 0o600);
+  assert.strictEqual(provider.trustFolder(a), false); // already trusted
+  assert.strictEqual(provider.trustFolder(path.join(a, 'sub')), false); // inside a trusted folder
+  // The user's rules (with comments) decide first: a parent rule trusts, a "do not trust" stays.
+  fs.writeFileSync(file, `{\n  // mine\n  "${path.join(real, 'trust', 'kids', 'x').replace(/\\/g, '/')}": "TRUST_PARENT", /* no */ "${path.join(real, 'trust', 'bad').replace(/\\/g, '/')}": "DO_NOT_TRUST"\n}`);
+  assert.strictEqual(provider.trustFolder(kids), false);
+  assert.strictEqual(provider.trustFolder(bad), false);
+  assert.strictEqual(isTrusted(parseRules(fs.readFileSync(file, 'utf8')), bad), false);
+  assert.strictEqual(provider.trustFolder(a), true);
+  const now = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.deepStrictEqual(Object.values(now).sort(), ['DO_NOT_TRUST', 'TRUST_FOLDER', 'TRUST_PARENT']);
+  // A file the CLI would refuse, or is writing, is left as it is.
+  for (const text of ['{ not json', '[]', '{"/x": "MAYBE"}']) { fs.writeFileSync(file, text); assert.strictEqual(provider.trustFolder(a), false); assert.strictEqual(fs.readFileSync(file, 'utf8'), text); }
+  fs.writeFileSync(file, '{}'); fs.mkdirSync(file + '.lock');
+  assert.strictEqual(provider.trustFolder(a), false);
+  fs.rmdirSync(file + '.lock');
+  assert.strictEqual(provider.trustFolder('relative/path'), false);
+
+  // Chat turns trust the folder too when the user turned auto-trust on, and only then.
+  const { provider: p2, store } = makeProvider();
+  await p2.buildTurn({ text: 'hi', cwd: a }, {});
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {});
+  store.state.prefs = { autoTrust: true };
+  await p2.buildTurn({ text: 'hi', cwd: a }, {});
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { [key(a)]: 'TRUST_FOLDER' });
+  fs.unlinkSync(file);
+});
+
+test('the sign-in method is read from the settings and the environment, never from credentials', async () => {
+  const { authStatus } = require('../src/server/providers/gemini/auth');
+  const settings = path.join(HOME, '.gemini', 'settings.json');
+  try { fs.unlinkSync(settings); } catch {}
+  assert.deepStrictEqual(authStatus({}), { text: 'No sign-in method chosen', json: { loggedIn: false } });
+  assert.deepStrictEqual(authStatus({ GEMINI_API_KEY: 'k' }).json, { loggedIn: true, authMethod: 'Gemini API key', source: 'environment' });
+  assert.ok(!JSON.stringify(authStatus({ GEMINI_API_KEY: 'secret-key' })).includes('secret-key'));
+  assert.strictEqual(authStatus({ GOOGLE_GENAI_USE_VERTEXAI: 'true', GEMINI_API_KEY: 'k' }).json.authMethod, 'Vertex AI');
+  fs.writeFileSync(settings, JSON.stringify({ security: { auth: { selectedType: 'oauth-personal' } } }));
+  assert.deepStrictEqual(authStatus({ GEMINI_API_KEY: 'k' }), { text: 'Sign-in method: Google account', json: { loggedIn: true, authMethod: 'Google account', source: 'settings' } });
+  const { provider } = makeProvider();
+  assert.strictEqual((await provider.authStatus()).json.loggedIn, true);
+  fs.writeFileSync(settings, JSON.stringify({ security: { auth: { selectedType: '__proto__' } } }));
+  assert.strictEqual(authStatus({}).json.loggedIn, false);
+  fs.unlinkSync(settings);
+  // Signing in is the interactive CLI itself, without a session or options; there is no sign-out.
+  const term = await provider.buildTerminal({ kind: 'login', sessionId: '3f2a9c1e-5b7d-4e8f-a1b2-c3d4e5f60718', opts: { model: 'pro' } });
+  assert.deepStrictEqual(term.command.args, []);
+  assert.strictEqual(term.authChange, true);
+});
+
+test('autoTitle asks the CLI headless, in a folder of Prompter\'s own, and leaves no session behind', { skip: process.platform === 'win32' }, async () => {
+  const project = path.join(HOME, 'work', 'titles');
+  fs.mkdirSync(project, { recursive: true });
+  const id = '9c9c9c9c-5b7d-4e8f-a1b2-c3d4e5f60718';
+  const file = writeSession('titles', 'session-2026-12-03T10-00-9c9c9c9c.jsonl', [
+    { sessionId: id, projectHash: sha(project), startTime: '2026-12-03T10:00:00.000Z', lastUpdated: '2026-12-03T10:00:00.000Z' },
+    { id: 'u1', timestamp: '2026-12-03T10:00:01.000Z', type: 'user', content: 'Why does the login page flicker on Safari?' },
+    { id: 'g1', timestamp: '2026-12-03T10:00:02.000Z', type: 'gemini', model: 'gemini-3.8-flash', content: 'It repaints on every scroll.' },
+  ]);
+  fs.writeFileSync(path.join(TMP, 'titles', '.project_root'), project);
+  // A stand-in for a headless `gemini`: it records a session in its folder's project, as the CLI does, and answers in stream-json.
+  const bin = path.join(HOME, 'fake-gemini-title.js'), seen = path.join(HOME, 'title-run.json');
+  fs.writeFileSync(bin, `#!${process.execPath}
+const fs = require('fs'), path = require('path');
+const a = process.argv.slice(2), sid = a[a.indexOf('--session-id') + 1];
+let input = ''; process.stdin.on('data', d => { input += d; }).on('end', () => {
+  const dir = path.join(process.env.GEMINI_CLI_HOME, '.gemini', 'tmp', 'prompter-titles');
+  fs.mkdirSync(path.join(dir, 'chats'), { recursive: true });
+  fs.writeFileSync(path.join(dir, '.project_root'), process.cwd());
+  const f = path.join(dir, 'chats', 'session-2026-12-08T10-00-' + sid.slice(0, 8) + '.jsonl');
+  fs.writeFileSync(f, [{ sessionId: sid, projectHash: 'x' }, { id: 'u', type: 'user', content: input, timestamp: new Date().toISOString() }].map(r => JSON.stringify(r)).join('\\n') + '\\n');
+  fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ args: a, cwd: process.cwd(), input, system: fs.readFileSync(process.env.GEMINI_SYSTEM_MD, 'utf8'), file: f, env: Object.keys(process.env).filter(k => k.startsWith('PROMPTER_')) }));
+  console.log(JSON.stringify({ type: 'init', session_id: sid, model: 'flash' }));
+  console.log(JSON.stringify({ type: 'message', role: 'assistant', content: '**"Safari login flicker."**', delta: true }));
+  console.log(JSON.stringify({ type: 'result', status: 'success', stats: {} }));
+});
+`, { mode: 0o755 });
+  const { provider } = makeProvider({ bin });
+  const h = provider.findSession(id);
+  assert.strictEqual(await provider.autoTitle(h, id), 'Safari login flicker');
+  const run = JSON.parse(fs.readFileSync(seen, 'utf8'));
+  assert.deepStrictEqual(run.args.slice(0, 5), ['--output-format', 'stream-json', '-m', 'flash', '--session-id']);
+  assert.strictEqual(fs.realpathSync(run.cwd), fs.realpathSync(path.join(DATA, 'gemini-titles'))); // not the user's project
+  assert.match(run.input, /^First message:\nWhy does the login page flicker on Safari\?\n\nStart of the answer:\nIt repaints/);
+  assert.match(run.system, /Name this conversation/);
+  assert.deepStrictEqual(run.env, []);
+  assert.strictEqual(fs.existsSync(run.file), false, 'the title run\'s own session is removed');
+  assert.strictEqual(fs.existsSync(process.env.GEMINI_SYSTEM_MD || path.join(HOME, 'nope')), false);
+  // The name is the CLI's own record, so its --resume list shows it; the session is not asked about again.
+  assert.strictEqual(provider.sessionMeta(h).title, 'Safari login flicker');
+  assert.match(fs.readFileSync(file, 'utf8'), /\{"\$set":\{"summary":"Safari login flicker"\}\}\n$/);
+  fs.unlinkSync(seen);
+  assert.strictEqual(await provider.autoTitle(h, id), undefined);
+  assert.strictEqual(fs.existsSync(seen), false);
+  assert.ok(!provider.listSessions(100).some(s => s.cwd && s.cwd.endsWith('gemini-titles')));
 });

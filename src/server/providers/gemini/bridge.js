@@ -11,13 +11,33 @@
 //  - thinking streams (agent_thought_chunk), edits come with their diff, token usage per model;
 //  - messages sent into a running turn go in as the next prompt of the same session;
 //  - Prompter's MCP servers go to the session itself (session/new mcpServers), no settings file.
-// What it does not give: a shell command's output before it ends. Gemini runs tools without an
-// output callback in ACP mode and never uses client terminals (acp/acpSession.ts).
+// What it does not give (acp/acpSession.ts, main branch, December 2026):
+//  - a shell command's output before it ends, and a sub-agent's activity: every tool is run as
+//    `invocation.execute({ abortSignal })`, without the `updateOutput` callback both report through;
+//  - client terminals: the only client capability the CLI reads is `fs` (acpSessionManager.ts:
+//    `if (this.clientCapabilities?.fs)`), so offering `terminal` changes nothing;
+//  - a plan: there is no `plan` session update. The todo list is a tool (write_todos) whose ACP
+//    update carries a title ("Set 3 todo(s)") and no content (toToolCallContent returns null for
+//    its { todos } display), and a sub-agent's result is dropped the same way;
+//  - compaction on request, and the limits of the account (_meta.quota holds token counts only).
+// What ACP leaves out of a tool call is in the session file the CLI writes as it goes (the call's
+// name, arguments and result: chatRecordingService.recordToolCalls, an appendFileSync right after
+// the `completed` update), and the tool's name is the start of its call id (core/turn.ts:
+// `callId = \`${name}__${rawCallId}\``). The bridge reads both: the todo list, results the terminal
+// UI would not print (a file read, a sub-agent's answer), and sub-agents' steps from their own
+// session files (chats/<session id>/<agent>.jsonl), which is the part that is a guess: that
+// folder is where chatRecordingService.ts puts a sub-agent's log, but that a sub-agent run from
+// ACP records there, under this session's id, was not seen running.
 //
 // Session ids are the CLI's own (the chat recording's sessionId), so sessions.js reads them as
 // before and `gemini --resume <id>` opens them in the terminal.
 
+const fs = require('fs');
+const path = require('path');
 const { mapTool } = require('./tools');
+const { findToolCall, fileOf, parseSession, toMessages, contextWindowOf } = require('./sessions');
+const { priceFor } = require('./costs');
+const { imagesIn } = require('../../attachments');
 
 const PROTOCOL_VERSION = 1;
 // Prompter's permission mode ids -> ACP mode ids (acp/acpUtils.ts buildAvailableModes).
@@ -30,6 +50,9 @@ const STOP_NOTE = {
 
 const str = v => (typeof v === 'string' ? v : '');
 const textOf = c => (c && c.type === 'text' ? str(c.text) : '');
+/** The tool's name: the start of the call id the CLI makes (core/turn.ts), '' when it has another shape. */
+const toolNameOf = id => (/^([A-Za-z][\w.-]*?)__/.exec(str(id)) || [])[1] || '';
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 const contentText = list => (Array.isArray(list) ? list : []).map(c => (c && c.type === 'content' ? textOf(c.content) : c && c.type === 'diff' ? `${c.oldText ? 'Edited' : 'Wrote'} ${str(c.path)}` : '')).filter(Boolean).join('\n');
 
 /**
@@ -38,7 +61,7 @@ const contentText = list => (Array.isArray(list) ? list : []).map(c => (c && c.t
  * locations and content, so the call is rebuilt from those.
  */
 function toolUseOf(tc) {
-  const kind = str(tc.kind), title = str(tc.title), loc = Array.isArray(tc.locations) && tc.locations[0] && str(tc.locations[0].path);
+  const kind = str(tc.kind), title = str(tc.title), name = toolNameOf(tc.toolCallId), loc = Array.isArray(tc.locations) && tc.locations[0] && str(tc.locations[0].path);
   const diff = (Array.isArray(tc.content) ? tc.content : []).find(c => c && c.type === 'diff');
   const mcp = tc._meta && tc._meta['gemini-cli'] && tc._meta['gemini-cli'].mcp;
   if (mcp && mcp.server_name && mcp.tool_name) return { name: `mcp__${mcp.server_name}__${mcp.tool_name}`, input: { description: title } };
@@ -59,8 +82,9 @@ function toolUseOf(tc) {
     case 'move': return { name: 'Bash', input: { command: `mv ${title}`, description: title } };
     case 'search': return { name: 'Grep', input: { pattern: title, ...(loc ? { path: loc } : {}) } };
     case 'fetch': return /^https?:\/\//.test(title) ? { name: 'WebFetch', input: { url: title } } : { name: 'WebSearch', input: { query: title } };
-    case 'think': return { name: 'Task', input: { description: title, prompt: title } };
-    default: return { name: kind && kind !== 'other' ? kind : 'tool', input: { description: title } };
+    // Sub-agents (Kind.Agent) come as `think` (acpUtils.ts toAcpToolKind); the tool's name is the agent's.
+    case 'think': return { name: 'Task', input: { description: title, prompt: title, ...(name ? { subagent_type: name } : {}) } };
+    default: return { name: name || (kind && kind !== 'other' ? kind : 'tool'), input: { description: title } };
   }
 }
 
@@ -68,6 +92,11 @@ function createSession({ spec, rpc, emit, ask, signal }) {
   let sessionId = spec.sessionId || null, model = spec.model || null, replaying = false, mode = null, modes = [];
   let msg = null; // the assistant message being streamed: { text, thinking }
   let lastText = '';
+  let canImage = false;     // initialize's promptCapabilities.image
+  let ctx = null;           // the last usage_update: { used, size }
+  let thoughts = 0;         // thinking tokens of the turn (the result's usage.thoughtTokens)
+  let sessionFile = null;   // the CLI's own log of this session, once it exists
+  let chain = Promise.resolve(); // updates are handled one after the other, in the order they came
   const shown = new Map(); // toolCallId -> tool_use shown (or held back: an edit waits for its diff)
   const waits = new Set(); // permission requests not answered yet: cancelled when the turn stops
   const queue = []; let inputDone = false, wake = null, prompting = false, cancelNow = false;
@@ -96,34 +125,107 @@ function createSession({ spec, rpc, emit, ask, signal }) {
     const use = toolUseOf(tc);
     // An edit that waits for no approval has no diff yet: it is shown with its result, diff included.
     if (use.name === 'Edit' && !use.input.old_string && !use.input.new_string && tc.status !== 'completed' && tc.status !== 'failed') { shown.set(id, null); return null; }
+    // The todo list has only a title until it is done ("Set 3 todo(s)"): it is shown then, with its items.
+    if (toolNameOf(id) === 'write_todos' && tc.status !== 'completed' && tc.status !== 'failed') { shown.set(id, null); return null; }
     flush();
     assistant([{ type: 'tool_use', id, name: use.name, input: use.input }]);
     shown.set(id, use);
     return use;
   }
-  function toolDone(tc) {
+  /** The call as the CLI recorded it (see the header), waited for briefly: it is written right after the update. */
+  async function recorded(callId) {
+    for (let i = 0; i < 6 && !signal.aborted; i++) {
+      try { if (!sessionFile) sessionFile = fileOf(sessionId); } catch {}
+      if (!sessionFile) return null; // no log to read (it exists from the session's first message on)
+      const r = findToolCall(sessionFile, callId);
+      if (r) return r;
+      await sleep(40);
+    }
+    return null;
+  }
+  async function toolDone(tc) {
     const id = str(tc.toolCallId); if (!id) return;
-    if (!shown.get(id)) { shown.delete(id); showTool({ ...tc, status: 'completed' }); }
-    const failed = tc.status === 'failed';
-    emit({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: contentText(tc.content), is_error: failed }] } });
+    const failed = tc.status === 'failed', name = toolNameOf(id), held = !shown.get(id);
+    let text = contentText(tc.content);
+    if (sub && sub.id === id) await endSub();
+    // The todo list, and a result ACP left empty: taken from the session file.
+    const rec = (held && name === 'write_todos') || (!text && !failed) ? await recorded(id) : null;
+    if (held) {
+      shown.delete(id);
+      if (name === 'write_todos' && rec) { const use = mapTool('write_todos', rec.args); flush(); assistant([{ type: 'tool_use', id, name: use.name, input: use.input }]); shown.set(id, use); }
+      else showTool({ ...tc, status: 'completed' });
+    }
+    if (!text && rec) text = rec.result;
+    emit({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: text, is_error: failed }] } });
   }
 
+  // A running sub-agent: its steps are read from the log the CLI keeps of it, since ACP reports
+  // none. Tools run one at a time over ACP (`for (const tReq of toolCallRequests) await
+  // this.runTool`), so a sub-agent log written while this call runs is this call's.
+  let sub = null; // { id, since, seen: Map<file, bytes read>, timer }
+  function startSub(id) {
+    if (sub) return;
+    sub = { id, since: Date.now() - 2000, seen: new Map(), timer: setInterval(() => { try { readSub(); } catch {} }, 400) };
+    if (sub.timer.unref) sub.timer.unref();
+  }
+  function readSub() {
+    if (!sub) return;
+    if (!sessionFile) sessionFile = fileOf(sessionId);
+    if (!sessionFile) return;
+    const dir = path.join(path.dirname(sessionFile), sessionId);
+    let names = []; try { names = fs.readdirSync(dir); } catch { return; }
+    for (const n of names) {
+      if (!n.endsWith('.jsonl')) continue;
+      const file = path.join(dir, n);
+      let st; try { st = fs.statSync(file); } catch { continue; }
+      const from = sub.seen.get(file) || 0;
+      if (st.mtimeMs < sub.since || st.size <= from || st.size - from > 16 * 1024 * 1024) continue;
+      const buf = Buffer.alloc(st.size - from), fd = fs.openSync(file, 'r');
+      try { fs.readSync(fd, buf, 0, buf.length, from); } finally { fs.closeSync(fd); }
+      const end = buf.lastIndexOf(10); if (end < 0) continue; // only whole lines
+      sub.seen.set(file, from + end + 1);
+      const s = parseSession('{"sessionId":"x","projectHash":""}\n' + buf.toString('utf8', 0, end));
+      for (const m of s ? toMessages(s.messages.filter(r => r.type === 'gemini')) : []) emit({ type: 'sub', parent: sub.id, message: m.message });
+    }
+  }
+  async function endSub() {
+    clearInterval(sub.timer);
+    try { readSub(); } catch {}
+    sub = null;
+  }
+
+  // An update may have to wait for the session file (toolDone), and the ones after it for it.
   function onNotification(method, p) {
     if (method !== 'session/update' || !p || !p.update) return;
-    if (replaying) return; // session/load replays the history first: it is already in the chat
-    const u = p.update;
+    const was = replaying;
+    chain = chain.then(() => handle(p.update, was)).catch(() => {});
+  }
+  async function handle(u, replayed) {
+    // The commands this session takes (acpSession.ts sendAvailableCommands: name and description),
+    // sent right after session/new and session/load answer.
+    if (u.sessionUpdate === 'available_commands_update') {
+      const commands = (Array.isArray(u.availableCommands) ? u.availableCommands : []).filter(c => c && typeof c.name === 'string' && c.name.trim()).slice(0, 200)
+        .map(c => ({ name: c.name.trim(), description: str(c.description), argumentHint: str(c.input && c.input.hint) }));
+      if (commands.length) emit({ type: 'commands', commands });
+      return;
+    }
+    if (replayed) return; // session/load replays the history first: it is already in the chat
     switch (u.sessionUpdate) {
       case 'agent_message_chunk': { const t = textOf(u.content); if (t) chunk('text', t, u._meta); break; }
       case 'agent_thought_chunk': { const t = textOf(u.content); if (t) chunk('thinking', t, u._meta); break; }
       case 'tool_call':
-        if (u.status === 'completed' || u.status === 'failed') { showTool(u); toolDone(u); } else showTool(u);
+        if (u.status === 'completed' || u.status === 'failed') { showTool(u); await toolDone(u); } else { showTool(u); if (u.kind === 'think' && u.status === 'in_progress') startSub(str(u.toolCallId)); }
         break;
       case 'tool_call_update':
-        if (u.status === 'completed' || u.status === 'failed') toolDone(u);
+        if (u.status === 'completed' || u.status === 'failed') await toolDone(u);
         else if (u.status === 'in_progress' && !shown.has(str(u.toolCallId))) showTool(u);
         break;
       case 'usage_update':
-        break; // context fill of the last model call; the turn's totals come with its result
+        // After each call to the model: what it read and wrote, and the model's window
+        // (`used: turnInputTokens + turnOutputTokens, size: tokenLimit(model)`). The window goes
+        // out with the result (modelUsage.contextWindow), and the size picks the price tier.
+        if (Number(u.size) > 0) ctx = { used: Number(u.used) || 0, size: Number(u.size) };
+        break;
       default:
     }
   }
@@ -133,6 +235,7 @@ function createSession({ spec, rpc, emit, ask, signal }) {
       const options = Array.isArray(p && p.options) ? p.options : [];
       const pick = kinds => (options.find(o => kinds.includes(o.kind)) || {}).optionId;
       const cancelled = { outcome: { outcome: 'cancelled' } };
+      await chain; // the tool_call update sent just before it
       if (signal.aborted) return cancelled;
       const use = showTool({ ...(p.toolCall || {}), status: 'pending' }) || toolUseOf(p.toolCall || {});
       let done;
@@ -162,7 +265,8 @@ function createSession({ spec, rpc, emit, ask, signal }) {
     if (u) {
       const cached = Number(u.cachedReadTokens) || 0;
       total.input_tokens += Math.max(0, (Number(u.inputTokens) || 0) - cached);
-      total.output_tokens += Number(u.outputTokens) || 0;
+      total.output_tokens += (Number(u.outputTokens) || 0) + (Number(u.thoughtTokens) || 0); // thinking is output the API counts apart
+      thoughts += Number(u.thoughtTokens) || 0;
       total.cache_read_input_tokens += cached;
     }
     const mu = r && r._meta && r._meta.quota && r._meta.quota.model_usage;
@@ -174,18 +278,54 @@ function createSession({ spec, rpc, emit, ask, signal }) {
     }
   }
 
+  /**
+   * Per model: tokens, the context window, and the turn's cost at API prices (costs.js) when every
+   * model of it has a price. ACP splits only input and output by model; the cached part and the
+   * thinking are the turn's, so they are put on its last model (a turn nearly always has one).
+   */
+  function usageOut() {
+    const names = Object.keys(byModel), mu = {};
+    let cost = 0, priced = names.length > 0;
+    for (const m of names) {
+      const b = byModel[m], last = m === names[names.length - 1];
+      const cached = last ? Math.min(total.cache_read_input_tokens, b.inputTokens) : 0, out = b.outputTokens + (last ? thoughts : 0);
+      mu[m] = { inputTokens: b.inputTokens, outputTokens: out, ...(cached ? { cacheReadInputTokens: cached } : {}), contextWindow: (last && ctx && ctx.size) || contextWindowOf(m) };
+      // The price tier goes by the size of one request: the last one's is known (usage_update).
+      const p = priceFor(m, { promptTokens: ctx ? ctx.used : 0 });
+      if (!p) priced = false; else cost += ((b.inputTokens - cached) * p.in + out * p.out + cached * p.cache) / 1e6;
+    }
+    return { ...(names.length ? { modelUsage: mu } : {}), ...(priced ? { cost } : {}) };
+  }
+  /** The message as ACP content: its text, then the images it attaches (acpSession.ts turns them into inlineData). */
+  function blocks(text) {
+    const out = [{ type: 'text', text }];
+    if (!canImage || !spec.dataDir) return out;
+    let size = 0;
+    for (const im of imagesIn(spec.dataDir, text)) {
+      let data; try { data = fs.readFileSync(im.path).toString('base64'); } catch { continue; }
+      if ((size += data.length) > 40 * 1024 * 1024) break; // one JSON line: kept well under what a pipe reader takes
+      out.push({ type: 'image', mimeType: im.type, data });
+    }
+    return out;
+  }
+
   async function prompt(text) {
     prompting = true;
+    lastText = ''; // a prompt that says nothing (a command without output) must not repeat the last answer
     const started = Date.now();
     try {
-      const r = await rpc.request('session/prompt', { sessionId, prompt: [{ type: 'text', text }] });
+      const r = await rpc.request('session/prompt', { sessionId, prompt: blocks(text) });
+      await chain;
+      if (sub) await endSub(); // a sub-agent whose call never reported its end (stopped)
       flush(); noteUsage(r);
       const stop = r && r.stopReason;
       const interrupted = stop === 'cancelled';
       const note = STOP_NOTE[stop];
-      emit({ type: 'result', isError: false, ...(interrupted ? { subtype: 'interrupted' } : stop ? { subtype: stop } : {}), result: [lastText, note].filter(Boolean).join('\n\n'), durationMs: Date.now() - started, usage: { ...total }, ...(Object.keys(byModel).length ? { modelUsage: { ...byModel } } : {}), sessionId });
+      emit({ type: 'result', isError: false, ...(interrupted ? { subtype: 'interrupted' } : stop ? { subtype: stop } : {}), result: [lastText, note].filter(Boolean).join('\n\n'), durationMs: Date.now() - started, usage: { ...total }, ...usageOut(), sessionId });
       return interrupted ? 130 : 0;
     } catch (e) {
+      await chain;
+      if (sub) await endSub();
       flush();
       // Errors carry the HTTP status as their code (acp/acpErrors.ts): 429 is a rate limit.
       emit({ type: 'result', isError: true, subtype: signal.aborted ? 'interrupted' : 'error', result: signal.aborted ? 'Interrupted' : String(e.message || e), durationMs: Date.now() - started, usage: { ...total }, sessionId });
@@ -202,6 +342,7 @@ function createSession({ spec, rpc, emit, ask, signal }) {
   async function run() {
     signal.addEventListener('abort', cancel, { once: true });
     const init = await rpc.request('initialize', { protocolVersion: PROTOCOL_VERSION, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: 'prompter', title: 'Prompter', version: String(spec.clientVersion || '') } });
+    canImage = !!(init && init.agentCapabilities && init.agentCapabilities.promptCapabilities && init.agentCapabilities.promptCapabilities.image === true);
     if (init && Number(init.protocolVersion) !== PROTOCOL_VERSION) throw new Error(`Gemini CLI speaks ACP version ${init.protocolVersion}; Prompter speaks ${PROTOCOL_VERSION}. Update ${Number(init.protocolVersion) > PROTOCOL_VERSION ? 'Prompter' : 'the Gemini CLI'}.`);
     const servers = acpServers(spec.mcpServers);
     let s;
@@ -217,6 +358,8 @@ function createSession({ spec, rpc, emit, ask, signal }) {
     modes = s && s.modes && Array.isArray(s.modes.availableModes) ? s.modes.availableModes.map(m => m && m.id).filter(Boolean) : [];
     mode = s && s.modes ? s.modes.currentModeId : null;
     if (!spec.model && s && s.models && typeof s.models.currentModelId === 'string') model = s.models.currentModelId;
+    // The models this account can pick (acpUtils.ts buildAvailableModels): the provider remembers them for its picker.
+    if (s && s.models && Array.isArray(s.models.availableModels) && s.models.availableModels.length) emit({ type: 'models', models: s.models.availableModels.slice(0, 100).map(m => ({ modelId: str(m && m.modelId), name: str(m && m.name), description: str(m && m.description) })) });
     emit({ type: 'init', sessionId, model: model || undefined, cwd: spec.cwd, permissionMode: spec.permissionMode || undefined });
     if (spec.permissionMode) {
       await setMode(spec.permissionMode);
@@ -274,4 +417,4 @@ function acpServers(servers) {
   return out;
 }
 
-module.exports = { createSession, toolUseOf, acpServers, MODE };
+module.exports = { createSession, toolUseOf, toolNameOf, acpServers, MODE };

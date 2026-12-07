@@ -25,7 +25,7 @@ async function liveInputSupported() {
 const { authStatus, AUTH_COMMANDS } = require('./auth');
 const { settingArgs, turnArgs, removeTempFiles, MODEL_RE } = require('./args');
 const { createTurnParser } = require('./stream');
-const { claudeTaskFile } = require('../../taskOutput');
+const { claudeTaskFile } = require('./taskFile');
 const { createModels } = require('./models');
 const { createPlan } = require('./plan');
 const limits = require('./limits');
@@ -33,6 +33,10 @@ const { ensureTrusted } = require('./globalConfig');
 const settings = require('./settings');
 const { CONFIG_DIR } = require('./paths');
 const { cleanTitle, TITLE_HINT } = require('../title');
+const { PERMISSION_MODES, LINKS, PROMPT_SOURCES } = require('./info');
+const { withUi } = require('./flagUi');
+const statsSource = require('./statsSource');
+const { priceTable } = require('./globalConfig');
 
 const shortArgs = args => args.map(a => a.length < 200 ? a : `<${a.length} chars>`);
 
@@ -60,7 +64,37 @@ module.exports = {
         instructions: true, capturedPrompts: true, settingsFile: true, auth: true, advancedFlags: true,
         effort: true, fastMode: true, permissionModes: true, folderTrust: true, rename: true, trash: true, planLimits: true,
         fork: true, restore: true, export: true, mcp: true, instructionSets: true, permissionPrompts: true, compact: true,
+        thinkingSummaries: true, subagentText: true, promptSuggestions: true, agentMessages: true,
       },
+      // Why a capability is not there (docs/PROVIDERS.md, "Provider parity").
+      missing: {
+        apiKey: 'Signs in through the claude CLI; Prompter never holds its credentials.',
+        customInstructions: 'Has the fuller `instructions`: the CLI takes a system prompt, and its own prompts are captured.',
+      },
+      permissionModes: PERMISSION_MODES,
+      resumeCommand: 'claude --resume {id}',
+      links: LINKS,
+      promptSources: PROMPT_SOURCES,
+      // How its model IDs read ("claude-opus-5-5" is Opus 5.5), for naming a reply's exact model.
+      modelIdPattern: '^claude-(?<family>[a-z]+)-(?<major>\\d+)(?:-(?<minor>\\d{1,2}))?(?:-\\d{8})?(?<long>\\[1m\\])?$',
+      // What its own prompt is called in the Instructions picker.
+      ownPromptNote: "Claude Code's own prompt, as the CLI ships it; nothing added",
+      authCommands: AUTH_COMMANDS,
+      // Options of the Advanced window its turns take (args.js); its buildTurn keeps nothing, so the command preview shows them all.
+      runOptions: ['env', 'extraFlags', 'fallbackModel', 'agent', 'outputStyle', 'maxBudgetUsd'],
+      purePreview: true,
+      permissionRuleFile: '.claude/settings.local.json',
+      mcpAddCommand: (name, line) => `claude mcp add --scope user ${name} -- ${line}`,
+      // The settings editor's controls for keys of settings.json. kind: where the choices come from.
+      settingsEditor: { fileName: 'settings.json', backupNote: 'backup: settings.json.prompter-backup', fields: [
+        { key: 'model', label: 'Default model', kind: 'model', aliases: ['opus', 'sonnet', 'haiku', 'fable'] },
+        { key: 'permissions.defaultMode', label: 'Default permission mode', kind: 'permissionMode' },
+        { key: 'outputStyle', label: 'Output style', kind: 'outputStyle' },
+        { key: 'fastMode', label: 'Fast mode', kind: 'boolean' },
+        { key: 'theme', label: 'Theme', kind: 'options', options: ['auto', 'dark', 'light'] },
+      ] },
+      statsSource,
+      priceTable: () => priceTable(),
 
       async detect() {
         const l = bin.resolveLauncher(true);
@@ -172,7 +206,7 @@ module.exports = {
       isValidModel: id => MODEL_RE.test(String(id || '')),
       markModelUnavailable: (id, error) => models.markUnavailable(String(id).replace(/\[1m\]$/, ''), error), // [1m] = 1M-context variant of the same model
       probeModel: id => models.queueProbe(id),
-      flags: () => getFlags(),
+      flags: async () => withUi(await getFlags()),
       capturedPrompts: () => capturedPrompts().map(x => ({ ...x, label: ENTRY_LABEL[x.entrypoint] || x.entrypoint })),
       authStatus,
       // Plan windows (0..100) plus calibration from local transcripts; makes no model call.

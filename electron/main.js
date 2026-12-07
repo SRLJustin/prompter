@@ -42,6 +42,17 @@ const HEADLESS = MCP_STDIO || AGENT_TURN;
 const APP_ORIGIN = 'app://prompter';
 const APP_URL = APP_ORIGIN + '/';
 
+// What the window last said about its providers (IPC prompter:provider-info), for the native menus.
+let providerUi = { assistant: '', docs: [] };
+function setAppMenu() {
+  Menu.setApplicationMenu(buildMenu({
+    send: name => send('prompter:command', name),
+    openDataDir: () => openFolder(app.getPath('userData')).catch(() => {}),
+    // The page runs the check so its result shows as a toast / banner like a Settings check.
+    checkForUpdates: () => send('prompter:command', 'check-updates'),
+    docs: providerUi.docs,
+  }));
+}
 let core = null;       // the back end: { request, stream, appToken, mcpSocket, prefs, close } (src/server)
 let win = null;
 let desktopState = null; // window bounds etc. (./windowState.js), set once the app is ready
@@ -453,7 +464,7 @@ function createWindow(state) {
   });
   if (state.wasMaximized()) win.maximize();
   state.track(win);
-  pane = createBrowserPane({ window: win, isAppUrl, prefs: () => (core && core.prefs()) || {}, devAllowed });
+  pane = createBrowserPane({ window: win, isAppUrl, prefs: () => (core && core.prefs()) || {}, devAllowed, assistant: () => providerUi.assistant });
   appMenus = contextMenu.attachAppMenus({ win, devAllowed });
   if (control) control.watch(win);
 
@@ -560,6 +571,15 @@ function registerIpc() {
     name: app.getName(), version: app.getVersion(), electron: process.versions.electron, chrome: process.versions.chrome,
     platform: process.platform, arch: process.arch, dataDir: app.getPath('userData'), devTools: devAllowed(),
   })));
+  // The window names the open chat's assistant and the documentation links of the providers that
+  // are on (provider data from /api/app): the native menus show them, so they name no provider themselves.
+  ipcMain.handle('prompter:provider-info', guard(o => {
+    const clean = s => String(s || '').replace(/[\0-\x1f\x7f]/g, ' ').trim();
+    const docs = (o && Array.isArray(o.docs) ? o.docs : []).slice(0, 20).map(d => ({ label: clean(d && d.label).slice(0, 60), url: String((d && d.url) || '') })).filter(d => d.label && /^https:\/\//.test(d.url) && d.url.length <= 500);
+    const changed = JSON.stringify(docs) !== JSON.stringify(providerUi.docs);
+    providerUi = { assistant: clean(o && o.assistant).slice(0, 40), docs };
+    if (changed) setAppMenu();
+  }));
   ipcMain.handle('prompter:theme', guard(a => { applyAppearance(a && typeof a === 'object' ? { theme: String(a.theme || ''), mode: String(a.mode || '') } : null); }));
   ipcMain.handle('prompter:open-folder', guard(dir => openFolder(dir)));
   ipcMain.handle('prompter:open-external', guard(url => openExternal(String(url))));
@@ -681,12 +701,7 @@ function main() {
     keepAwake();
     registerIpc();
     registerApiIpc();
-    Menu.setApplicationMenu(buildMenu({
-      send: name => send('prompter:command', name),
-      openDataDir: () => openFolder(app.getPath('userData')).catch(() => {}),
-      // The page runs the check so its result shows as a toast / banner like a Settings check.
-      checkForUpdates: () => send('prompter:command', 'check-updates'),
-    }));
+    setAppMenu();
     mark('beforeWindow');
     createWindow(state);
     // A click on the Dock icon: also bring back a window the tray icon hid (it used to do nothing then).

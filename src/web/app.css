@@ -201,6 +201,8 @@ body.collapsed .floatbtn { display: inline-grid; }
 .todo .box { width: 15px; height: 15px; border-radius: 50%; border: 1.6px solid var(--border2); flex: none; margin-top: 2px; display: grid; place-items: center; }
 .todo.completed { color: var(--muted); text-decoration: line-through; }
 .todo.completed .box { background: var(--ok); border-color: var(--ok); }
+.todo.cancelled { color: var(--muted); text-decoration: line-through; }
+.todo.blocked .box { border-color: var(--warn); }
 .todo.in_progress { font-weight: 500; }
 .todo.in_progress .box { border-color: var(--accent); }
 .todo.in_progress .box::after { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
@@ -385,6 +387,7 @@ textarea.fi { resize: vertical; font: 12.5px/1.5 var(--sans); display: block; }
 .flag .arg { color: var(--muted); font: 11.5px var(--mono); }
 .flag .fd { font-size: 11.5px; color: var(--muted); margin: 2px 0 0 22px; }
 .flag .fi { margin: 6px 0 0 22px; width: calc(100% - 22px); }
+.cmdprev.warn { color: var(--warn, var(--err)); }
 .cmdprev { margin: 0; padding: 9px 10px; background: var(--code); border: 1px solid var(--border); border-radius: var(--pr-radius-sm); font: 11.5px/1.5 var(--mono); white-space: pre-wrap; word-break: break-all; color: var(--codeText); }
 .pmeta { font-size: 12.5px; color: var(--muted); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 10px; }
 .ptools { margin: 10px 0; font-size: 12.5px; }
@@ -1213,13 +1216,13 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { box-shadow: 
 .pkey .pill { flex: none; }
 .psub { font-size: 12px; font-weight: 600; color: var(--text2); margin: 6px 0 7px; }
 .psub span { font-weight: 400; color: var(--muted); font-size: 11.5px; margin-left: 4px; }
-#claudeSet .sgrid { grid-template-columns: 150px 1fr; }
+.provset .sgrid { grid-template-columns: 150px 1fr; }
 .provadd { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .provadd .note { flex: none; margin-right: 2px; }
 .provadd .fi { width: 150px; flex: 1 1 150px; }
 .provadd .fi.mono { flex: 2 1 220px; }
 .provadd .pill { flex: none; }
-@media (max-width: 760px) { .provbody { padding-left: 12px; } .pfields, #claudeSet .sgrid { grid-template-columns: 1fr; } .pfields > label { padding-top: 0; } }
+@media (max-width: 760px) { .provbody { padding-left: 12px; } .pfields, .provset .sgrid { grid-template-columns: 1fr; } .pfields > label { padding-top: 0; } }
 
 /* Provider in the model menu and on sidebar rows */
 #viewSeg button:disabled { opacity: .4; cursor: default; }

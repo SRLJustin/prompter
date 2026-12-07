@@ -21,12 +21,12 @@
 // Not verified against a real install: whether the hashed path is the realpath, and its case on
 // Windows (the registry lower-cases there), so each known folder is hashed in those variants.
 
-const { dayOf } = require('../../stats');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const paths = require('./paths');
 const { mapTool } = require('./tools');
+const costs = require('./costs');
 
 // Session ids are UUIDs (crypto.randomUUID in the CLI). `--session-id` also accepts other
 // [A-Za-z0-9_-] names; those are not supported here, because `--resume` reads a bare number as a
@@ -35,6 +35,11 @@ const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const FILE_RE = /^session-[A-Za-z0-9_-]{1,120}\.jsonl?$/;
 const HASH_RE = /^[0-9a-f]{64}$/;
 const MAX_FILE = 256 * 1024 * 1024; // larger files are skipped rather than parsed in memory
+// packages/core/src/core/tokenLimits.ts (December 2026): every model 1,048,576 tokens, Gemma 4 256,000.
+const contextWindowOf = model => (/^gemma-4/.test(String(model || '')) ? 256000 : 1048576);
+// Images the chat view shows inline (app.js mediaFromBlocks).
+const IMAGE_TYPE = /^image\/(png|jpeg|gif|webp)$/;
+const MAX_INLINE_IMAGE = 28 * 1024 * 1024; // base64 characters
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const sha256 = s => crypto.createHash('sha256').update(s).digest('hex');
@@ -45,6 +50,16 @@ function partsText(c) {
   if (typeof c === 'string') return c;
   if (Array.isArray(c)) return c.map(p => (typeof p === 'string' ? p : isObj(p) && typeof p.text === 'string' ? p.text : '')).join('');
   return isObj(c) && typeof c.text === 'string' ? c.text : '';
+}
+
+/** The images of a user message: inlineData parts (how an ACP image block is kept, acpSession.ts #resolvePrompt). */
+function partsImages(c) {
+  const out = [];
+  for (const p of Array.isArray(c) ? c : isObj(c) ? [c] : []) {
+    const d = isObj(p) && isObj(p.inlineData) ? p.inlineData : null;
+    if (d && typeof d.data === 'string' && d.data && d.data.length <= MAX_INLINE_IMAGE && IMAGE_TYPE.test(String(d.mimeType || ''))) out.push({ type: 'image', source: { type: 'base64', media_type: d.mimeType, data: d.data } });
+  }
+  return out;
 }
 
 // ---- reading one file
@@ -132,8 +147,8 @@ function toolResultText(tc) {
 function usageOf(t) {
   if (!isObj(t)) return null;
   const n = v => (Number.isFinite(Number(v)) ? Number(v) : 0);
-  // tokens.input is the whole prompt including the cached part.
-  return { input_tokens: Math.max(0, n(t.input) - n(t.cached)), output_tokens: n(t.output), cache_read_input_tokens: n(t.cached) };
+  // tokens.input is the whole prompt including the cached part; thinking is output the API counts apart.
+  return { input_tokens: Math.max(0, n(t.input) - n(t.cached)), output_tokens: n(t.output) + n(t.thoughts), cache_read_input_tokens: n(t.cached) };
 }
 
 /** Session records -> Anthropic-style messages (see docs/PROVIDERS.md, `transcript`). */
@@ -144,8 +159,9 @@ function toMessages(records) {
     const ts = typeof m.timestamp === 'string' ? m.timestamp : undefined;
     if (m.type === 'user') {
       // displayContent is what was typed; content may have @file contents expanded into it.
-      const text = partsText(m.displayContent) || partsText(m.content);
-      if (text.trim()) out.push({ type: 'user', message: { role: 'user', content: text }, ts });
+      // `uuid` is the record's id: what Fork, Retry and edit-and-resend cut the session at.
+      const text = partsText(m.displayContent) || partsText(m.content), images = partsImages(m.content);
+      if (text.trim() || images.length) out.push({ type: 'user', message: { role: 'user', content: images.length ? [...(text.trim() ? [{ type: 'text', text }] : []), ...images] : text }, ts, ...(typeof m.id === 'string' ? { uuid: m.id } : {}) });
     } else if (m.type === 'gemini') {
       const content = [], results = [];
       for (const t of Array.isArray(m.thoughts) ? m.thoughts : []) {
@@ -165,7 +181,7 @@ function toMessages(records) {
       }
       if (content.length) {
         const usage = usageOf(m.tokens);
-        out.push({ type: 'assistant', message: { role: 'assistant', id: m.id, ...(typeof m.model === 'string' && m.model ? { model: m.model } : {}), content, ...(usage ? { usage } : {}) }, ts });
+        out.push({ type: 'assistant', message: { role: 'assistant', id: m.id, ...(typeof m.model === 'string' && m.model ? { model: m.model } : {}), content, ...(usage ? { usage } : {}) }, ts, ...(typeof m.id === 'string' ? { uuid: m.id } : {}) });
       }
       if (results.length) out.push({ type: 'user', message: { role: 'user', content: results }, ts });
     }
@@ -181,8 +197,12 @@ function toMessages(records) {
  * @param {{ state: object, save: () => void }} o.store
  * @param {() => string[]} [o.knownFolders]  Folders Prompter knows, for sessions whose folder is only a hash.
  * @param {string} o.trashRoot               <dataDir>/trash
+ * @param {string[]} [o.hiddenFolders]       Folders whose sessions are left out of the list.
  */
-function createSessions({ store, knownFolders, trashRoot }) {
+function createSessions({ store, knownFolders, trashRoot, hiddenFolders = [] }) {
+  const realOf = p => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+  /** A folder of Prompter's own (hiddenFolders), whose sessions are not the user's. */
+  const isHidden = cwd => typeof cwd === 'string' && !!cwd && hiddenFolders.some(h => realOf(h) === realOf(cwd));
   const metaCache = new Map();   // file -> { mtimeMs, size, meta }
   const hashCache = new Map();   // folder -> [hashes]
   let registry = { key: null, bySlug: {} };
@@ -252,11 +272,18 @@ function createSessions({ store, knownFolders, trashRoot }) {
     if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) return cached.meta;
     if (metaCache.size > 20000) metaCache.clear(); // deleted sessions would otherwise stay forever
     const { meta: m, messages } = readSession(file);
-    let firstPrompt = null, model = null, lastActive = null;
+    let firstPrompt = null, firstReply = null, model = null, lastActive = null, contextTokens = null, lastApiAt = null;
     for (const r of messages) {
       if (r.type !== 'user' && r.type !== 'gemini') continue;
       if (r.type === 'user' && !firstPrompt) { const t = (partsText(r.displayContent) || partsText(r.content)).trim(); if (t) firstPrompt = t; }
       if (r.type === 'gemini' && typeof r.model === 'string' && r.model) model = r.model;
+      if (r.type === 'gemini' && firstPrompt && !firstReply) { const t = partsText(r.content).trim(); if (t) firstReply = t; }
+      // The last call to the model: what it read and wrote is what the next one sends again (the
+      // CLI's own usage_update counts the same: prompt + candidates, acpSession.ts).
+      if (r.type === 'gemini' && isObj(r.tokens) && Number(r.tokens.input) > 0) {
+        contextTokens = Number(r.tokens.input) + (Number(r.tokens.output) || 0) + (Number(r.tokens.thoughts) || 0);
+        lastApiAt = time(r.timestamp) || lastApiAt;
+      }
       const t = time(r.timestamp);
       if (t && (!lastActive || t > lastActive)) lastActive = t;
     }
@@ -265,10 +292,12 @@ function createSessions({ store, knownFolders, trashRoot }) {
       id: m.sessionId, title: (summary || firstPrompt || '(empty session)').slice(0, 140), model,
       mtime: lastActive || time(m.lastUpdated) || st.mtimeMs, fileMtime: st.mtimeMs, size: st.size,
       projectHash: typeof m.projectHash === 'string' ? m.projectHash : null,
+      // No cacheTtlMs: Google gives implicit caches no guaranteed lifetime, so there is no honest number.
+      contextTokens, contextWindow: contextTokens ? contextWindowOf(model) : null, lastApiAt,
     };
     if (!firstPrompt) meta.empty = true;
     if (m.kind === 'subagent') meta.subagent = true;
-    metaCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, meta });
+    metaCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, meta, untitled: summary || !firstPrompt ? null : { prompt: firstPrompt, reply: firstReply || '', model } });
     return meta;
   }
   function sessionMeta(file, memo) {
@@ -301,7 +330,7 @@ function createSessions({ store, knownFolders, trashRoot }) {
     const memo = new Map(), out = [];
     for (const { file, meta } of newestPerId(listSessionFiles()).values()) {
       if (meta.empty) continue;
-      try { out.push(sessionMeta(file, memo)); } catch {}
+      try { const m = sessionMeta(file, memo); if (!isHidden(m.cwd)) out.push(m); } catch {}
     }
     out.sort((a, b) => b.mtime - a.mtime);
     return out.slice(0, Math.max(0, Number(limit) || 0) || out.length);
@@ -316,7 +345,51 @@ function createSessions({ store, knownFolders, trashRoot }) {
   }
   function transcript(file) {
     const { messages } = readSession(file);
-    return { meta: sessionMeta(file), messages: toMessages(messages), cost: null };
+    return { meta: sessionMeta(file), messages: toMessages(messages), cost: costs.sessionCost(messages, subagentRecords(file)) };
+  }
+  const sessionCost = file => costs.sessionCost(readSession(file).messages, subagentRecords(file));
+  /** { prompt, reply, model } of a session without a name of its own (the CLI's `summary`), else null. */
+  function untitled(file) { baseMeta(file); const c = metaCache.get(file); return (c && c.untitled) || null; }
+
+  /**
+   * Names a session with the CLI's own record: `{ $set: { summary } }`, what its
+   * chatRecordingService.saveSummary appends, so `gemini --resume` lists the same name. Only the
+   * JSON Lines format can be appended to; an old one-document .json session is left alone.
+   */
+  function renameSession(file, title) {
+    const t = String(title || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+    if (!t) throw new Error('empty name');
+    if (!/\.jsonl$/i.test(file)) throw new Error('This session is in the old Gemini CLI format. Resume it once in the CLI, then rename it.');
+    const text = fs.readFileSync(file, 'utf8');
+    fs.appendFileSync(file, (text && !text.endsWith('\n') ? '\n' : '') + JSON.stringify({ $set: { summary: t } }) + '\n');
+    metaCache.delete(file);
+  }
+
+  /**
+   * A copy of the session under a new id, optionally only up to one message (`atUuid`, a record id).
+   * Written as a fresh log: the metadata line and the messages as they are after every patch and
+   * rewind, in a file named the way the CLI names a new session (session-<minute>-<id8>.jsonl in
+   * the same chats folder), which is how its --resume and session/load find a session
+   * (cli/src/utils/sessionUtils.ts: by that suffix, then the sessionId inside).
+   */
+  function forkSession(file, { atUuid = null, title = null } = {}) {
+    const { meta, messages } = readSession(file);
+    let kept = messages;
+    if (atUuid) {
+      if (typeof atUuid !== 'string' || atUuid.length > 200) throw new Error('bad message id');
+      const at = messages.findIndex(m => m.id === atUuid);
+      if (at < 0) throw new Error('message not found in this session');
+      kept = messages.slice(0, at + 1);
+    }
+    if (!kept.some(m => m.type === 'user' || m.type === 'gemini')) throw new Error('nothing to fork before this message');
+    const id = crypto.randomUUID(), now = new Date().toISOString(), dir = path.dirname(file);
+    const stamp = now.slice(0, 16).replace(/:/g, '-');
+    let dest = path.join(dir, `session-${stamp}-${id.slice(0, 8)}.jsonl`);
+    for (let i = 1; fs.existsSync(dest); i++) dest = path.join(dir, `session-${stamp}-${i}-${id.slice(0, 8)}.jsonl`);
+    const name = title ? String(title).replace(/\s+/g, ' ').trim().slice(0, 200) : typeof meta.summary === 'string' ? meta.summary : '';
+    const head = { sessionId: id, projectHash: meta.projectHash, startTime: now, lastUpdated: now, ...(meta.kind ? { kind: meta.kind } : {}), ...(Array.isArray(meta.directories) ? { directories: meta.directories } : {}), ...(name ? { summary: name } : {}) };
+    fs.writeFileSync(dest, [head, ...kept].map(r => JSON.stringify(r)).join('\n') + '\n', { flag: 'wx', mode: 0o600 });
+    return { sessionId: id, file: dest, records: kept.length };
   }
 
   function move(from, to) {
@@ -347,28 +420,101 @@ function createSessions({ store, knownFolders, trashRoot }) {
     return dst;
   }
 
-  const sessionUsage = file => usageFor(readSession(file).messages);
-  return { listSessions, findSession, sessionMeta: f => sessionMeta(f), transcript, sessionUsage, trashSession, restoreSession, rememberFolder, folderOf };
+  return { listSessions, findSession, sessionMeta: f => sessionMeta(f), transcript, sessionCost, untitled, renameSession, forkSession, trashSession, restoreSession, rememberFolder, folderOf, isHidden };
+}
+
+/** The message records of a session's sub-agent sessions: chats/<session id>/<agent id>.jsonl (chatRecordingService.ts). */
+function subagentRecords(file) {
+  const out = [];
+  let id; try { id = parseHead(file); } catch { return out; }
+  if (!id || !/^[A-Za-z0-9_-]+$/.test(id)) return out;
+  const dir = path.join(path.dirname(file), id);
+  let names = []; try { names = fs.readdirSync(dir); } catch { return out; }
+  for (const n of names.filter(x => x.endsWith('.jsonl')).slice(0, 500)) {
+    try { const st = fs.statSync(path.join(dir, n)); if (!st.isFile() || st.size > MAX_FILE) continue; const s = parseSession(fs.readFileSync(path.join(dir, n), 'utf8')); if (s) out.push(s.messages); } catch {}
+  }
+  return out;
+}
+/** The sessionId in a session file's first line (all of an old one-document file is read for it). */
+function parseHead(file) {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const buf = Buffer.alloc(4096), len = fs.readSync(fd, buf, 0, 4096, 0), line = buf.toString('utf8', 0, len).split('\n')[0];
+    try { const r = JSON.parse(line); if (isObj(r) && typeof r.sessionId === 'string') return r.sessionId; } catch {}
+  } finally { fs.closeSync(fd); }
+  const s = parseSession(fs.readFileSync(file, 'utf8'));
+  return s && typeof s.meta.sessionId === 'string' ? s.meta.sessionId : null;
+}
+
+/** A session file's cost and tokens per model and day, for the stats of another user folder (statsImport.js). */
+function sessionCostOf(file) {
+  if (fs.statSync(file).size > MAX_FILE) return null;
+  const s = parseSession(fs.readFileSync(file, 'utf8'));
+  return s ? costs.sessionCost(s.messages, subagentRecords(file)) : null;
+}
+/** The Gemini CLI chats in `home` (another user's folder): [{ id, file }], sub-agent sessions left out. */
+function chatsIn(home) {
+  const out = [], root = path.join(home, '.gemini', 'tmp');
+  let dirs = []; try { dirs = fs.readdirSync(root); } catch { return out; }
+  for (const d of dirs) {
+    let names = []; try { names = fs.readdirSync(path.join(root, d, 'chats')); } catch { continue; }
+    for (const n of names) {
+      if (!FILE_RE.test(n)) continue;
+      const file = path.join(root, d, 'chats', n);
+      try { const id = parseHead(file); if (id && ID_RE.test(id)) out.push({ id, file }); } catch {}
+    }
+  }
+  return out;
 }
 
 /**
- * What a session used, per model, for the lifetime stats: replies and tokens as the CLI wrote them
- * with each of the model's messages. No prices are known for the CLI, so nothing is priced.
+ * A tool call as the CLI recorded it, for the bridge: the session file has the call's name,
+ * arguments and result, where ACP gives a title and what the terminal UI would display. The record
+ * was appended a moment ago (the whole message again, chatRecordingService.recordToolCalls), so
+ * the file is read from its end, a larger piece each time, never all of a long session at once.
+ * @returns {{ name:string, args:object, result:string, status:string } | null}
  */
-function usageFor(messages) {
-  const byModel = {}, byDay = {};
-  const blank = () => ({ usd: 0, replies: 0, inp: 0, out: 0, cr: 0, cw: 0, priced: false });
-  for (const m of Array.isArray(messages) ? messages : []) {
-    if (!isObj(m) || m.type !== 'gemini') continue;
-    const u = usageOf(m.tokens); if (!u) continue;
-    const model = typeof m.model === 'string' && m.model ? m.model : 'gemini';
-    const at = Date.parse(m.timestamp), dk = at ? dayOf(at) : '?', day = byDay[dk] || (byDay[dk] = {});
-    for (const b of [byModel[model] || (byModel[model] = blank()), day[model] || (day[model] = blank())]) {
-      b.replies++; b.inp += u.input_tokens; b.out += u.output_tokens; b.cr += u.cache_read_input_tokens;
+function findToolCall(file, callId) {
+  if (typeof callId !== 'string' || !callId) return null;
+  let fd; try { fd = fs.openSync(file, 'r'); } catch { return null; }
+  try {
+    const size = fs.fstatSync(fd).size;
+    for (let want = 256 * 1024; ; want *= 8) {
+      const len = Math.min(size, want, 64 * 1024 * 1024), buf = Buffer.alloc(len);
+      fs.readSync(fd, buf, 0, len, size - len);
+      const lines = buf.toString('utf8').split('\n');
+      if (len < size) lines.shift(); // cut in the middle of a line
+      let patched;
+      for (let i = lines.length - 1; i >= 0; i--) {
+        if (!lines[i].includes(callId)) continue;
+        let r; try { r = JSON.parse(lines[i]); } catch { continue; }
+        if (!isObj(r)) continue;
+        const p = isObj(r.$patch) ? [r.$patch, ...(Array.isArray(r.$patch.updates) ? r.$patch.updates : [])] : null;
+        if (p) { for (const u of p) for (const t of isObj(u) && Array.isArray(u.toolCalls) ? u.toolCalls : []) if (isObj(t) && t.id === callId && 'result' in t && patched === undefined) patched = t.result; continue; }
+        const tc = (Array.isArray(r.toolCalls) ? r.toolCalls : []).find(t => isObj(t) && t.id === callId);
+        if (tc) return { name: String(tc.name || ''), args: isObj(tc.args) ? tc.args : {}, result: toolResultText(patched !== undefined && tc.result == null ? { ...tc, result: patched } : tc), status: String(tc.status || '') };
+      }
+      if (len >= size || len >= 64 * 1024 * 1024) return null;
+    }
+  } catch { return null; } finally { fs.closeSync(fd); }
+}
+/** The file of session `id` under the CLI's folder, or null (the bridge has no provider instance). */
+function fileOf(id) {
+  if (!ID_RE.test(String(id || ''))) return null;
+  const short = id.slice(0, 8);
+  let dirs = []; try { dirs = fs.readdirSync(paths.tmpDir()); } catch { return null; }
+  let best = null;
+  for (const d of dirs) {
+    let names = []; try { names = fs.readdirSync(path.join(paths.tmpDir(), d, 'chats')); } catch { continue; }
+    for (const n of names) {
+      if (!FILE_RE.test(n) || !n.endsWith(`-${short}.jsonl`)) continue;
+      const file = path.join(paths.tmpDir(), d, 'chats', n);
+      try { if (parseHead(file) !== id) continue; const m = fs.statSync(file).mtimeMs; if (!best || m > best.m) best = { file, m }; } catch {}
     }
   }
-  return { byModel, byDay };
+  return best && best.file;
 }
-const usageByModel = messages => usageFor(messages).byModel;
 
-module.exports = { createSessions, parseSession, toMessages, partsText, usageByModel, ID_RE };
+const usageByModel = messages => costs.sessionCost(messages).byModel;
+
+module.exports = { createSessions, parseSession, toMessages, partsText, usageByModel, sessionCostOf, chatsIn, findToolCall, fileOf, subagentRecords, contextWindowOf, ID_RE };

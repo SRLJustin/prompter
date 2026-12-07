@@ -62,7 +62,7 @@ function createAgentTools({ agents }) {
       inputSchema: {
         type: 'object',
         properties: {
-          provider: { type: 'string', description: 'Provider id from agents_list, e.g. "codex", "claude", "deepseek", "ollama".' },
+          provider: { type: 'string', description: 'Provider id from agents_list.' },
           prompt: { type: 'string', description: 'The complete task, self-contained.' },
           model: { type: 'string', description: "Model ID from agents_list. Default: the provider's default model." },
           mode: { type: 'string', enum: ['read', 'edit'], description: '"read": may only read and search (reviews, questions). "edit" (default): may also change files in the folder.' },

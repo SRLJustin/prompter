@@ -425,3 +425,662 @@ test('compaction: /compact replaces the conversation by the model\'s summary; a 
     assert.strictEqual(r.events.find(e => e.type === 'result').result, 'reply 2');
   } finally { srv.close(); }
 });
+
+// ---- a scriptable stand-in API for the tests below: `answer(body, n)` returns what the model says
+// to the n-th request: { content, calls: [[name, args]], usage, status, error, hold } (hold: a
+// promise the stream waits for after its first text, so a test can act while a reply is written).
+function scriptedApi(answer, models = [{ id: 'fake-1' }]) {
+  const seen = [];
+  let live = 0;
+  const srv = http.createServer((req, res) => {
+    let b = ''; req.on('data', c => { b += c; }); req.on('end', async () => {
+      if (req.method === 'GET') { res.setHeader('content-type', 'application/json'); return res.end(JSON.stringify({ data: models })); }
+      const j = JSON.parse(b);
+      seen.push(j); seen.maxLive = Math.max(seen.maxLive || 0, ++live);
+      res.on('close', () => { live--; });
+      const a = (await answer(j, seen.length)) || {};
+      if (a.status) { res.statusCode = a.status; return res.end(JSON.stringify({ error: { message: a.error || 'bad request' } })); }
+      res.setHeader('content-type', 'text/event-stream');
+      const send = o => res.write('data: ' + JSON.stringify(o) + '\n\n');
+      if (a.content) send({ choices: [{ delta: { content: a.content } }] });
+      if (a.hold) await a.hold;
+      if (res.destroyed) return;
+      if (a.calls) send({ choices: [{ delta: { tool_calls: a.calls.map(([name, args], index) => ({ index, id: `c${seen.length}_${index}`, function: { name, arguments: JSON.stringify(args) } })) } }] });
+      send({ choices: [{ delta: {}, finish_reason: a.calls ? 'tool_calls' : 'stop' }], usage: a.usage || { prompt_tokens: 100, completion_tokens: 10 } });
+      res.write('data: [DONE]\n\n'); res.end();
+    });
+  });
+  return new Promise(r => srv.listen(0, '127.0.0.1', () => r({ srv, seen, url: `http://127.0.0.1:${srv.address().port}/v1`, close: () => { srv.closeAllConnections(); srv.close(); } })));
+}
+const lastRole = j => j.messages.at(-1).role;
+const turnWith = (api, base) => async (text, extra = {}, more = {}) => {
+  const events = [];
+  const code = await runTurn({ text, sessionsDir: base.dir, cwd: base.work, providerId: 'fake', model: 'fake-1', baseUrl: api.url, permissionMode: 'plan', ...extra }, { apiKey: 'k', emit: e => { events.push(e); if (more.onEvent) more.onEvent(e); }, signal: more.signal || new AbortController().signal, lines: more.lines || null });
+  const sessionId = events.find(e => e.type === 'init').sessionId;
+  return { code, events, sessionId, file: sessions.fileFor(base.dir, sessionId), result: events.filter(e => e.type === 'result').at(-1), results: events.filter(e => e.type === 'user' && Array.isArray(e.message.content)).map(e => e.message.content[0]) };
+};
+// Live input a test writes as it goes: an async iterable of lines, ended with end().
+function liveLines() {
+  const q = []; let wake = null, done = false;
+  const poke = () => { if (wake) { const w = wake; wake = null; w(); } };
+  return {
+    push: o => { q.push(JSON.stringify(o)); poke(); }, end: () => { done = true; poke(); },
+    async *[Symbol.asyncIterator]() { for (;;) { while (q.length) yield q.shift(); if (done) return; await new Promise(r => { wake = r; }); } },
+  };
+}
+// A 1x1 PNG.
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+const imageParts = m => (Array.isArray(m.content) ? m.content.filter(p => p.type === 'image_url') : []);
+
+test('attachments: the files a message names are readable, the rest of the data dir is not; images go to the model as images', async () => {
+  const { attachedFiles, MAX_LIVE_IMAGES, IMAGE_BATCH } = require('../src/server/agent/turn');
+  const dataDir = tmp('att-data'), work = tmp('att-work'), dir = sessions.sessionsDir(dataDir, 'fake');
+  const att = path.join(dataDir, 'attachments', '2026-12-08');
+  fs.mkdirSync(att, { recursive: true });
+  const shot = path.join(att, 'aaaa1111-shot.png'), notes = path.join(att, 'bbbb2222-notes.txt'), other = path.join(att, 'cccc3333-other-chat.txt'), secret = path.join(dataDir, 'secrets.json');
+  fs.writeFileSync(shot, PNG); fs.writeFileSync(notes, 'the port is 4711\n'); fs.writeFileSync(other, 'someone else\'s'); fs.writeFileSync(secret, 'sk-leak');
+  fs.writeFileSync(path.join(work, 'chart.png'), PNG);
+  const block = lines => `look at these\n\n<attachments>\nAttached files:\n${lines.join('\n')}\n</attachments>`;
+  const text = block([`[image-1]: ${shot}`, `[file-1]: ${notes}`]);
+  // Only files inside the attachments folder, by their real path: no other path, no way out through a link.
+  if (process.platform !== 'win32') fs.symlinkSync(secret, path.join(att, 'dddd4444-link.txt'));
+  assert.deepStrictEqual(attachedFiles(dataDir, block([`[file-1]: ${notes}`, `[file-2]: ${secret}`, `[file-3]: ${path.join(att, '..', '..', 'secrets.json')}`, `[file-4]: ${path.join(att, 'dddd4444-link.txt')}`, '[code-1]: src/a.js:1-3'])), [fs.realpathSync(notes)]);
+  assert.deepStrictEqual(attachedFiles(dataDir, `no block ${notes}`), []);
+
+  // The tools: a denied folder with single files open in it.
+  const t = createTools({ cwd: work, mode: 'bypassPermissions', deny: [dataDir], addDirs: [path.join(dataDir, 'attachments')], allow: [notes] });
+  assert.match((await t.run('Read', { file_path: notes })).text, /4711/);
+  for (const p of [other, secret]) { const r = await t.run('Read', { file_path: p }); assert.ok(r.isError); assert.match(r.text, /not available/); }
+  assert.ok((await t.run('LS', { path: att })).isError);
+  assert.ok((await t.run('Write', { file_path: path.join(att, 'new.txt'), content: 'x' })).isError); // not a way to plant files there
+  assert.strictEqual(t.allowFile(att), false); // files only, never a folder
+  // An image comes back as an image for the turn to send on; a broken or huge one as an error.
+  const img = await t.run('Read', { file_path: 'chart.png' });
+  assert.ok(!img.isError); assert.deepStrictEqual(img.image, { path: fs.realpathSync(path.join(work, 'chart.png')), type: 'image/png' });
+  fs.writeFileSync(path.join(work, 'empty.png'), '');
+  assert.ok((await t.run('Read', { file_path: 'empty.png' })).isError);
+
+  let refuseImages = false;
+  const api = await scriptedApi((j, n) => {
+    if (refuseImages && j.messages.some(m => imageParts(m).length)) return { status: 400, error: 'This model does not support image input.' };
+    if (lastRole(j) === 'user' && typeof j.messages.at(-1).content !== 'string' && j.messages.at(-1).content[0].text.startsWith('look')) return { calls: [['Read', { file_path: notes }], ['Read', { file_path: other }], ['Read', { file_path: secret }], ['Read', { file_path: 'chart.png' }]] };
+    return { content: `ok ${n}` };
+  });
+  const turn = turnWith(api, { dir, work });
+  try {
+    let r = await turn(text, { dataDir, denyDirs: [dataDir], addDirs: [path.join(dataDir, 'attachments')] });
+    assert.strictEqual(r.code, 0);
+    // The user's message: its text as it was, then the image as a data URL.
+    const first = api.seen[0].messages.at(-1);
+    assert.deepStrictEqual(first.content.map(p => p.type), ['text', 'image_url']);
+    assert.strictEqual(first.content[0].text, text);
+    assert.strictEqual(first.content[1].image_url.url, `data:image/png;base64,${PNG.toString('base64')}`);
+    // The attachment the message names can be read; another chat's and Prompter's own files cannot.
+    assert.match(r.results[0].content, /4711/);
+    assert.ok(r.results[1].is_error && r.results[2].is_error); assert.ok(!JSON.stringify(api.seen).includes('sk-leak'));
+    // The image a tool read follows the step's results in a message of the user's role.
+    assert.match(r.results[3].content, /^Image .*chart\.png \(image\/png/);
+    const second = api.seen[1].messages;
+    assert.deepStrictEqual(second.slice(-5).map(m => m.role), ['tool', 'tool', 'tool', 'tool', 'user']);
+    assert.strictEqual(typeof second.at(-2).content, 'string');
+    assert.deepStrictEqual(second.at(-1).content.map(p => p.type), ['text', 'image_url']);
+    // The transcript keeps paths, not the images, and the chat shows the message as the user wrote it.
+    const raw = fs.readFileSync(r.file, 'utf8');
+    assert.ok(!raw.includes(PNG.toString('base64')));
+    const recs = sessions.readRecords(r.file), userRec = recs.find(x => x.t === 'msg' && x.m.role === 'user');
+    assert.strictEqual(userRec.m.content, text); assert.deepStrictEqual(userRec.images, [{ label: 'image-1', path: fs.realpathSync(shot), type: 'image/png' }]);
+    assert.strictEqual(sessions.transcript(recs)[0].message.content, text);
+    // The next turn sends them again (they are among the newest), and the attachment stays readable.
+    api.seen.length = 0;
+    const sid = r.sessionId;
+    r = await turn('and again', { sessionId: sid, dataDir, denyDirs: [dataDir] });
+    assert.strictEqual(api.seen[0].messages.reduce((n, m) => n + imageParts(m).length, 0), 2);
+    assert.strictEqual(sessions.contextUsage(r.file).categories.find(c => c.name === 'Images').tokens > 0, true);
+
+    // An endpoint that refuses images: asked again without them, said so, and remembered for the model.
+    refuseImages = true; api.seen.length = 0;
+    r = await turn('once more', { sessionId: sid, dataDir, denyDirs: [dataDir] });
+    assert.strictEqual(r.code, 0); assert.strictEqual(api.seen.length, 2);
+    assert.strictEqual(api.seen[1].messages.reduce((n, m) => n + imageParts(m).length, 0), 0);
+    assert.match(JSON.stringify(api.seen[1].messages), /this model cannot be shown images/);
+    assert.match(r.result.result, /does not take images here/);
+    api.seen.length = 0;
+    r = await turn('last', { sessionId: sid, dataDir, denyDirs: [dataDir] });
+    assert.strictEqual(api.seen.length, 1); // no request with images was tried again
+    refuseImages = false;
+
+    // Many images: only the newest are sent, the older ones leave a batch at a time.
+    const many = sessions.create(dir, { provider: 'fake', cwd: work }), manyFile = sessions.fileFor(dir, many);
+    const n = MAX_LIVE_IMAGES + 1;
+    for (let i = 0; i < n; i++) { sessions.append(manyFile, sessions.msgRecord({ role: 'user', content: `picture ${i}` }, { images: [{ path: shot, type: 'image/png' }] })); sessions.append(manyFile, sessions.msgRecord({ role: 'assistant', content: 'seen' })); }
+    api.seen.length = 0;
+    await turn('how many', { sessionId: many, dataDir, denyDirs: [dataDir] });
+    const sent = api.seen[0].messages.filter(m => m.role === 'user').map(m => imageParts(m).length);
+    assert.deepStrictEqual(sent, [...Array(IMAGE_BATCH).fill(0), ...Array(n - IMAGE_BATCH).fill(1), 0]);
+    assert.match(api.seen[0].messages[1].content, /no longer attached/);
+    // A file that is gone is left out, not an error.
+    const gone = sessions.create(dir, { provider: 'fake', cwd: work });
+    sessions.append(sessions.fileFor(dir, gone), sessions.msgRecord({ role: 'user', content: 'x' }, { images: [{ path: path.join(att, 'nope.png'), type: 'image/png' }] }));
+    api.seen.length = 0;
+    assert.strictEqual((await turn('y', { sessionId: gone })).code, 0);
+    assert.match(api.seen[0].messages[1].content, /image file is gone/);
+  } finally { api.close(); }
+});
+
+test('live input: messages sent into a running turn, Send now, a mode change, and the end of the input', async () => {
+  const work = tmp('live-work'), dir = tmp('live-sessions');
+  let gate = null, release = null;
+  const api = await scriptedApi((j, n) => {
+    const last = j.messages.at(-1);
+    if (last.role === 'user' && last.content === 'start') return { calls: [['Bash', { command: 'sleep 0.4; echo slept' }]] };
+    if (last.role === 'user' && last.content === 'write a lot') { gate = new Promise(r => { release = r; }); return { content: 'Part one. ', hold: gate }; }
+    if (last.role === 'user' && last.content === 'now write') return { calls: [['Write', { file_path: 'made.txt', content: 'x' }]] };
+    return { content: `answer ${n}` };
+  });
+  const turn = turnWith(api, { dir, work });
+  try {
+    // A message sent while a tool runs is the next user message after the tool's result.
+    let lines = liveLines();
+    let r = await turn('start', { permissionMode: 'acceptEdits' }, { lines, onEvent: e => {
+      if (e.type === 'tooloutput' || (e.type === 'assistant' && e.message.content.some(b => b.type === 'tool_use'))) { if (!lines.sent) { lines.sent = true; lines.push({ type: 'user', text: 'also do this' }); } }
+      if (e.type === 'result') lines.end();
+    } });
+    assert.strictEqual(r.code, 0);
+    assert.deepStrictEqual(api.seen[1].messages.slice(1).map(m => m.role), ['user', 'assistant', 'tool', 'user']);
+    assert.strictEqual(api.seen[1].messages.at(-1).content, 'also do this');
+    const pushed = r.events.filter(e => e.type === 'user' && e.pushed);
+    assert.deepStrictEqual(pushed.map(e => e.message.content), ['also do this']); // what runs.js matches a sent message by
+    assert.strictEqual(r.events.filter(e => e.type === 'result').length, 1);
+    assert.deepStrictEqual(sessions.transcript(sessions.readRecords(r.file)).map(m => m.type), ['user', 'assistant', 'user', 'user', 'assistant']);
+
+    // Send now cuts short what the model is writing: what it wrote stays, the message comes next.
+    api.seen.length = 0; lines = liveLines();
+    r = await turn('write a lot', {}, { lines, onEvent: e => {
+      if (e.type === 'delta' && e.kind === 'text' && e.text === 'Part one. ') lines.push({ type: 'user', text: 'stop, do B', priority: 'now' });
+      if (e.type === 'result') lines.end();
+    } });
+    release();
+    assert.strictEqual(r.code, 0); assert.strictEqual(r.result.isError, false);
+    assert.deepStrictEqual(api.seen[1].messages.slice(1).map(m => [m.role, m.content]), [['user', 'write a lot'], ['assistant', 'Part one. '], ['user', 'stop, do B']]);
+
+    // A message after the reply ended starts the next reply in the same process; the input's end ends the turn.
+    api.seen.length = 0; lines = liveLines();
+    let n = 0;
+    r = await turn('first', {}, { lines, onEvent: e => { if (e.type === 'result') { if (n++ === 0) lines.push({ type: 'user', text: 'second' }); else lines.end(); } } });
+    assert.deepStrictEqual(r.events.filter(e => e.type === 'result').map(e => e.result), ['answer 1', 'answer 2']);
+    assert.deepStrictEqual(api.seen[1].messages.slice(1).map(m => m.role), ['user', 'assistant', 'user']);
+    assert.strictEqual(r.events.filter(e => e.type === 'init').length, 2); // each reply of the process is announced
+
+    // With the input left open and nothing coming, the turn still ends (a moment after its reply).
+    lines = liveLines();
+    const t0 = Date.now();
+    r = await turn('first', {}, { lines });
+    assert.strictEqual(r.code, 0); assert.ok(Date.now() - t0 < 3000);
+
+    // The permission mode changed while the turn runs: the next call is judged by the new mode.
+    api.seen.length = 0; lines = liveLines();
+    lines.push({ type: 'mode', mode: 'nonsense' }); lines.push({ type: 'mode', mode: 'acceptEdits' }); lines.push('not json');
+    await new Promise(res => setTimeout(res, 0));
+    r = await turn('now write', { permissionMode: 'plan' }, { lines, onEvent: e => { if (e.type === 'result') lines.end(); } });
+    assert.ok(!r.results[0].is_error, r.results[0].content); assert.ok(fs.existsSync(path.join(work, 'made.txt')));
+    assert.match(api.seen[1].messages[0].content, /Edit files\./); assert.match(api.seen[0].messages[0].content, /Read only\./);
+
+    // Stop while it waits for the model: one interrupted result, exit code 130, nothing more taken up.
+    const ctl = new AbortController(); lines = liveLines();
+    r = await turn('write a lot', {}, { lines, signal: ctl.signal, onEvent: e => { if (e.type === 'delta' && e.kind === 'text') ctl.abort(); } });
+    release();
+    assert.strictEqual(r.code, 130); assert.strictEqual(r.result.subtype, 'interrupted');
+  } finally { api.close(); }
+});
+
+test('live input through the provider: the turn with the key is the first stdin line, and a message goes into the running turn', async () => {
+  const dataDir = tmp('livep-data'), work = tmp('livep-work');
+  const api = await scriptedApi(j => {
+    const last = j.messages.at(-1);
+    if (last.role === 'user' && last.content === 'start') return { calls: [['Bash', { command: 'sleep 1; echo slept' }]] };
+    return { content: `done after ${j.messages.filter(m => m.role === 'user').length} messages` };
+  });
+  try {
+    const store = { state: { modelStatus: {}, prefs: { autoTitle: false }, pins: [] }, save() {}, setListFlag() {} };
+    const reg = createProviders({ dataDir, store });
+    reg.config.set('deepseek', { enabled: true, baseUrl: api.url });
+    reg.config.setKey('deepseek', 'sk-live-secret');
+    const p = reg.get('deepseek');
+    const runs = createRuns({ store, activeBySession: new Map(), dataDir, providerFor: id => reg.get(id) });
+    const spec = await p.buildTurn({ text: 'start', cwd: work, model: 'fake-1' }, {});
+    // One line of JSON, then the input stays open; the key is in that line and nowhere else.
+    assert.strictEqual(spec.liveInput.first, spec.input); assert.ok(spec.input.endsWith('\n') && spec.input.indexOf('\n') === spec.input.length - 1);
+    assert.ok(!spec.command.args.join(' ').includes('sk-live-secret') && !JSON.stringify(spec.env).includes('sk-live-secret') && !spec.displayArgs.join(' ').includes('sk-live-secret'));
+    assert.strictEqual(typeof p.liveInputLine, 'function'); assert.strictEqual(JSON.parse(p.liveModeLine('plan')).mode, 'plan');
+    const id = runs.start(p, { cwd: work }, spec);
+    for (let i = 0; i < 200 && !api.seen.length; i++) await new Promise(r => setTimeout(r, 25));
+    assert.ok(runs.canPush(id));
+    assert.ok(runs.push(id, 'and then this'));
+    const r = await runs.wait(id);
+    assert.ok(r.events.some(e => e.type === 'user' && e.pushed && e.message.content === 'and then this'));
+    assert.strictEqual(r.events.filter(e => e.type === 'result').at(-1).result, 'done after 2 messages');
+    assert.strictEqual(r.events.at(-1).type, 'end'); assert.strictEqual(r.events.at(-1).code, 0);
+    assert.strictEqual(api.seen[0].messages.length, 2); // nothing of the turn's JSON leaked into the conversation
+    assert.ok(!JSON.stringify(api.seen.map(s => s.messages)).includes('sk-live-secret'));
+  } finally { api.close(); }
+});
+
+test('costs and context: the result carries cost and the model\'s window, the session its context use by category', async () => {
+  const dataDir = tmp('cost-data'), work = tmp('cost-work');
+  const api = await scriptedApi(j => (lastRole(j) === 'user' ? { calls: [['LS', {}]], usage: { prompt_tokens: 1000, completion_tokens: 100, prompt_tokens_details: { cached_tokens: 400, cache_write_tokens: 100 } } } : { content: 'done', usage: { prompt_tokens: 2000, completion_tokens: 50, prompt_tokens_details: { cached_tokens: 1000 } } }),
+    [{ id: 'fake-1', context_length: 8000, pricing: { prompt: '0.000002', completion: '0.00001', input_cache_read: '0.0000005', input_cache_write: '0.000004' }, architecture: { input_modalities: ['text'] } }]);
+  try {
+    // What the service reports of its cache, written as well as read (written tokens bill at their own price).
+    assert.deepStrictEqual(normalizeUsage({ prompt_tokens: 1000, completion_tokens: 100, prompt_tokens_details: { cached_tokens: 400, cache_write_tokens: 100 } }), { input_tokens: 500, cache_read_input_tokens: 400, output_tokens: 100, cache_creation_input_tokens: 100 });
+    assert.deepStrictEqual(normalizeUsage({ prompt_tokens: 50, completion_tokens: 5, prompt_cache_hit_tokens: 20 }), { input_tokens: 30, cache_read_input_tokens: 20, output_tokens: 5 });
+    const store = { state: { modelStatus: {}, prefs: { autoTitle: false }, pins: [] }, save() {}, setListFlag() {} };
+    const reg = createProviders({ dataDir, store });
+    reg.config.set('custom-x', { enabled: true });
+    for (const id of ['deepseek', 'openrouter', 'venice']) assert.strictEqual(reg.get(id).capabilities.costs, true); // prices known: a table, or the model list
+    assert.strictEqual(reg.get('openai').capabilities.costs, false); assert.strictEqual(reg.get('ollama').capabilities.costs, false); // none known
+    assert.strictEqual(reg.get('openai').capabilities.contextUsage, true);
+    reg.config.set('openai', { enabled: true, baseUrl: api.url });
+    reg.config.setKey('openai', 'sk-cost');
+    const p = reg.get('openai');
+    const runs = createRuns({ store, activeBySession: new Map(), dataDir, providerFor: id => reg.get(id) });
+    const spec = await p.buildTurn({ text: 'list', cwd: work, model: 'fake-1' }, {});
+    assert.strictEqual(p.capabilities.costs, true); // this endpoint's model list states prices
+    assert.strictEqual(JSON.parse(JSON.stringify(p.capabilities)).costs, true); // as /api/app sends it
+    const turnSpec = JSON.parse(spec.input);
+    assert.strictEqual(turnSpec.vision, false); assert.strictEqual(turnSpec.contextWindow, 8000);
+    const r = await runs.wait(runs.start(p, { cwd: work }, spec));
+    const result = r.events.find(e => e.type === 'result');
+    // (500 in, 400 read, 100 written, 100 out) + (1000 in, 1000 read, 50 out) at $2 / $0.5 / $4 / $10 per million.
+    const want = (500 * 2 + 400 * 0.5 + 100 * 4 + 100 * 10 + 1000 * 2 + 1000 * 0.5 + 50 * 10) / 1e6;
+    assert.ok(Math.abs(result.cost - want) < 1e-12, String(result.cost));
+    assert.deepStrictEqual(result.usage, { input_tokens: 1500, cache_read_input_tokens: 1400, output_tokens: 150, cache_creation_input_tokens: 100 });
+    assert.deepStrictEqual({ ...result.modelUsage['fake-1'], costUSD: 0 }, { inputTokens: 1500, outputTokens: 150, cacheReadInputTokens: 1400, cacheCreationInputTokens: 100, costUSD: 0, contextWindow: 8000 });
+    assert.strictEqual(store.state.modelLimits['fake-1'].contextWindow, 8000); // what the model picker shows
+    const h = p.findSession(r.sessionId);
+    assert.strictEqual(p.sessionMeta(h).contextWindow, 8000); assert.strictEqual(p.sessionMeta(h).contextTokens, 2050);
+    const cost = p.sessionCost(h);
+    assert.ok(Math.abs(cost.total - want) < 1e-12); assert.strictEqual(cost.byModel['fake-1'].cw, 100);
+    // Context use: the last reply's own count, divided over what was sent by its size.
+    const u = (await p.sessionUsage(h, r.sessionId, {})).data.context;
+    assert.deepStrictEqual([u.totalTokens, u.maxTokens, u.percentage], [2050, 8000, 26]);
+    const used = u.categories.filter(c => c.kind !== 'free'), by = Object.fromEntries(u.categories.map(c => [c.name, c.tokens]));
+    assert.ok(Math.abs(used.reduce((n, c) => n + c.tokens, 0) - 2050) <= used.length);
+    assert.ok(by['System prompt'] > 0 && by['Tool definitions'] > 0 && by.Messages > 0 && by['Tool calls'] > 0 && by['Tool results'] > 0);
+    assert.strictEqual(by['Free space'], 8000 - 2050);
+    assert.match(u.note, /total from the last reply/);
+    // A session with no reply yet (or none counted): an estimate, and it says so.
+    const dir = sessions.sessionsDir(dataDir, 'openai'), id = sessions.create(dir, { provider: 'openai', cwd: work });
+    sessions.append(sessions.fileFor(dir, id), sessions.msgRecord({ role: 'user', content: 'x'.repeat(3200) }));
+    const est = sessions.contextUsage(sessions.fileFor(dir, id));
+    assert.strictEqual(est.totalTokens, 1000); assert.match(est.note, /estimated from the text; window assumed/);
+  } finally { api.close(); }
+});
+
+// A stand-in for Prompter's approve tool that also answers questions, the way permissionTools.js does.
+const QUESTION_MCP = `
+const fs = require('fs');
+require('readline').createInterface({ input: process.stdin }).on('line', l => {
+  const m = JSON.parse(l); if (m.id == null) return;
+  let result = {};
+  if (m.method === 'tools/list') result = { tools: [{ name: 'approve', inputSchema: { type: 'object' } }] };
+  if (m.method === 'tools/call') {
+    const a = m.params.arguments;
+    fs.appendFileSync(process.env.ASK_LOG, JSON.stringify(a) + '\\n');
+    let d;
+    if (a.tool_name === 'AskUserQuestion') d = /skip/.test(a.input.questions[0].question) ? { behavior: 'deny', message: 'The user skipped your question without answering.' } : { behavior: 'allow', updatedInput: { ...a.input, answers: Object.fromEntries(a.input.questions.map(q => [q.question, q.options[1].label])) } };
+    else d = /forbidden/.test(JSON.stringify(a.input)) ? { behavior: 'deny', message: 'no' } : { behavior: 'allow', updatedInput: a.input, ...(process.env.ALWAYS && a.tool_name === 'Bash' ? { updatedPermissions: [{ type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'echo:*' }], behavior: 'allow', destination: 'localSettings' }] } : {}) };
+    result = { content: [{ type: 'text', text: JSON.stringify(d) }] };
+  }
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result }) + '\\n');
+});`;
+function questionMcp(env = {}) {
+  const bin = tmp('q-mcp'), script = path.join(bin, 'mcp.js'), log = path.join(bin, 'asks.jsonl');
+  fs.writeFileSync(script, QUESTION_MCP);
+  return { spec: { mcpServers: { prompter: { command: process.execPath, args: [script], env: { ASK_LOG: log, ...env } } }, approveTool: 'mcp__prompter__approve' }, asked: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map(l => JSON.parse(l)) : []) };
+}
+const toolNames = j => (j.tools || []).map(t => t.function.name);
+
+test('asking the user a question, and the todo list', async () => {
+  const work = tmp('q-work'), dir = tmp('q-sessions');
+  const q = (question, extra = {}) => ({ question, header: 'Pick', multiSelect: false, options: [{ label: 'Tabs', description: 'a' }, { label: 'Spaces', description: 'b' }], ...extra });
+  let calls = [];
+  const api = await scriptedApi(j => (lastRole(j) === 'user' ? { calls } : { content: 'ok' }));
+  const turn = turnWith(api, { dir, work }), mcp = questionMcp();
+  try {
+    calls = [['AskUserQuestion', { questions: [q('Tabs or spaces?')] }], ['AskUserQuestion', { questions: [q('May I skip?')] }], ['AskUserQuestion', { questions: [{ question: 'No options?' }] }], ['AskUserQuestion', { questions: [] }],
+      ['TodoWrite', { todos: [{ content: 'Run the tests', status: 'in_progress', activeForm: 'Running the tests' }, { content: 'Ship', status: 'pending', activeForm: 'Shipping' }] }], ['TodoWrite', { todos: [{ content: 'x', status: 'someday', activeForm: 'x' }] }]];
+    let r = await turn('go', mcp.spec);
+    const [answered, skipped, bad, empty, todos, badTodo] = r.results;
+    // The answer comes back as the tool's result; the card is the approve tool's question card (same input shape as Claude Code's).
+    assert.ok(!answered.is_error); assert.match(answered.content, /"Tabs or spaces\?" = "Spaces"/);
+    assert.ok(skipped.is_error); assert.match(skipped.content, /skipped your question/);
+    assert.ok(bad.is_error && empty.is_error); assert.match(bad.content, /at least two options/);
+    assert.deepStrictEqual(mcp.asked().map(a => [a.tool_name, a.input.questions.length, a.scope]), [['AskUserQuestion', 1, undefined], ['AskUserQuestion', 1, undefined]]); // malformed ones never reach the user
+    assert.ok(toolNames(api.seen[0]).includes('AskUserQuestion'));
+    // The todo list is the call's input, which the chat renders; it works in Read only too.
+    assert.ok(!todos.is_error); assert.match(todos.content, /0 done, 1 in progress, 1 to do/); assert.ok(badTodo.is_error);
+    const shown = sessions.transcript(sessions.readRecords(r.file))[1].message.content.find(b => b.name === 'TodoWrite');
+    assert.deepStrictEqual(shown.input.todos[0], { content: 'Run the tests', status: 'in_progress', activeForm: 'Running the tests' });
+    assert.match(api.seen[0].tools.find(t => t.function.name === 'TodoWrite').function.description, /three or more steps/); // the model is told when to use it
+    // With nobody to ask, the question tool is not offered, and calling it anyway is no tool.
+    api.seen.length = 0; calls = [['AskUserQuestion', { questions: [q('Anyone?')] }]];
+    r = await turn('go');
+    assert.ok(!toolNames(api.seen[0]).includes('AskUserQuestion') && toolNames(api.seen[0]).includes('TodoWrite'));
+    assert.ok(r.results[0].is_error); assert.match(r.results[0].content, /no tool called/);
+  } finally { api.close(); }
+});
+
+test('sub-agents: their own conversation, the parent\'s tools and limits, steps shown inside the Agent step, costs counted', async () => {
+  const work = tmp('sub-work'), dir = tmp('sub-sessions'), outside = tmp('sub-outside');
+  fs.writeFileSync(path.join(work, 'a.txt'), 'alpha\n');
+  const isSub = j => /You are a sub-agent/.test(j.messages[0].content);
+  let hold = null, letGo = null, waiting = 0;
+  const api = await scriptedApi(async j => {
+    const last = j.messages.at(-1);
+    if (isSub(j)) {
+      if (last.role === 'user') {
+        // Both agents' first requests are in before either is answered: they run at the same time.
+        if (++waiting === 2) letGo();
+        await hold;
+        return /write/.test(last.content) ? { calls: [['Write', { file_path: path.join(outside, 'x.txt'), content: 'x' }], ['Agent', { description: 'deeper', prompt: 'go deeper' }], ['AskUserQuestion', { questions: [] }]], usage: { prompt_tokens: 40, completion_tokens: 4 } }
+          : { calls: [['Read', { file_path: 'a.txt' }]], usage: { prompt_tokens: 40, completion_tokens: 4 } };
+      }
+      return { content: `found ${j.messages.filter(m => m.role === 'tool').map(m => m.content.slice(0, 40)).join(' | ')}`, usage: { prompt_tokens: 60, completion_tokens: 6 } };
+    }
+    if (last.role === 'user') return { calls: [['Agent', { description: 'Read a.txt', prompt: 'read a.txt and report' }], ['Agent', { description: 'Try a write', prompt: 'write outside' }], ['Agent', { description: 'none' }]] };
+    return { content: 'both done' };
+  });
+  hold = new Promise(r => { letGo = r; });
+  const turn = turnWith(api, { dir, work });
+  try {
+    const r = await turn('use agents', { pricing: { inputTokens: 1, outputTokens: 1 } });
+    assert.strictEqual(r.code, 0); assert.ok(api.seen.maxLive >= 2);
+    const main = api.seen.filter(j => !isSub(j)), subs = api.seen.filter(isSub);
+    // A sub-agent has the parent's tools, but no agents of its own and nobody to question.
+    assert.ok(toolNames(main[0]).includes('Agent')); assert.ok(toolNames(subs[0]).includes('Read') && !toolNames(subs[0]).includes('Agent') && !toolNames(subs[0]).includes('AskUserQuestion'));
+    // Its own context: the instructions and its task, nothing of the parent's conversation.
+    assert.deepStrictEqual(subs[0].messages.map(m => m.role), ['system', 'user']); assert.ok(!JSON.stringify(subs.map(s => s.messages.slice(1))).includes('use agents'));
+    // The final text is the tool's result, in the order of the calls.
+    const [one, two, three] = r.results;
+    assert.match(one.content, /^found\s+1\talpha/); assert.ok(!one.is_error);
+    // Never more than the parent may: Read only, with nobody to ask, so the write is refused; no nested agents.
+    assert.match(two.content, /Read only/); assert.match(two.content, /no tool called Agent/); assert.match(two.content, /no tool called AskUserQuestion/); assert.ok(!fs.existsSync(path.join(outside, 'x.txt')));
+    assert.ok(three.is_error); assert.match(three.content, /prompt is required/);
+    // The parent gets the answers only.
+    assert.deepStrictEqual(main[1].messages.slice(1).map(m => m.role), ['user', 'assistant', 'tool', 'tool', 'tool']);
+    // The steps go to the chat inside the Agent step they belong to...
+    const sub = r.events.filter(e => e.type === 'sub'), parents = r.events.find(e => e.type === 'assistant').message.content.filter(b => b.type === 'tool_use').map(b => b.id);
+    assert.ok(sub.length >= 6 && sub.every(e => parents.includes(e.parent)));
+    const mine = sub.filter(e => e.parent === parents[0]);
+    assert.deepStrictEqual(mine.map(e => e.message.content[0].type), ['tool_use', 'tool_result', 'text']);
+    // ...and a saved session shows them again, without sending them back to the model.
+    const recs = sessions.readRecords(r.file), shown = sessions.transcript(recs);
+    assert.deepStrictEqual(shown.filter(m => m.type === 'sub' && m.parent === parents[0]).map(m => m.message.content[0].type), ['tool_use', 'tool_result', 'text']);
+    assert.ok(shown.findIndex(m => m.type === 'sub') > shown.findIndex(m => m.type === 'assistant'));
+    assert.deepStrictEqual(sessions.apiMessages(recs).map(m => m.role), ['user', 'assistant', 'tool', 'tool', 'tool', 'assistant']);
+    // Usage and cost: in the turn's result and in the session's costs, apart from the main agent's.
+    const cost = sessions.sessionCost(r.file, () => null, replyUsdOf);
+    assert.ok(Math.abs(cost.subagents - 2 * (44 + 66) / 1e6) < 1e-12, String(cost.subagents));
+    assert.ok(Math.abs(cost.main - 2 * 110 / 1e6) < 1e-12); assert.ok(Math.abs(cost.total - cost.main - cost.subagents) < 1e-15);
+    assert.ok(Math.abs(r.result.cost - cost.total) < 1e-12);
+    assert.strictEqual(r.result.usage.input_tokens, 2 * 100 + 2 * (40 + 60));
+    // The session's context is the main conversation's, not a sub-agent's last request.
+    assert.strictEqual(sessions.sessionMeta(r.file).contextTokens, 110);
+  } finally { api.close(); }
+});
+const replyUsdOf = require('../src/server/agent/chat').replyUsd;
+
+test('"Always allow" is kept for the folder, in Prompter\'s data, and covers no more than the rule names', async () => {
+  const { folderRules, addFolderRule } = require('../src/server/agent/turn');
+  const work = tmp('rule-work'), other = tmp('rule-other'), dir = tmp('rule-sessions'), data = tmp('rule-data'), rulesFile = path.join(data, 'agent-permissions.json');
+  let calls = [];
+  const api = await scriptedApi(j => (lastRole(j) === 'user' ? { calls } : { content: 'ok' }));
+  const turn = turnWith(api, { dir, work }), mcp = questionMcp({ ALWAYS: '1' });
+  const base = { ...mcp.spec, rulesFile, denyDirs: [data] };
+  try {
+    calls = [['Bash', { command: 'echo one' }], ['Bash', { command: 'echo two' }], ['Bash', { command: 'echo three; echo more' }]];
+    let r = await turn('go', base);
+    assert.match(r.results[0].content, /^one/); assert.match(r.results[1].content, /^two/); assert.match(r.results[2].content, /^three/);
+    // Asked for the folder ("scope": the card then says so), once for the rule and again for what it does not cover.
+    assert.deepStrictEqual(mcp.asked().map(a => [a.input.command, a.scope]), [['echo one', 'folder'], ['echo three; echo more', 'folder']]);
+    // Where it is kept: one readable file, by the folder's real path. Not in the session.
+    const kept = JSON.parse(fs.readFileSync(rulesFile, 'utf8'));
+    assert.deepStrictEqual(kept, { folders: { [fs.realpathSync(work)]: [{ toolName: 'Bash', ruleContent: 'echo:*' }] }, version: 1 });
+    if (process.platform !== 'win32') assert.strictEqual(fs.statSync(rulesFile).mode & 0o777, 0o600);
+    assert.ok(!sessions.readRecords(r.file).some(x => x.t === 'allow'));
+    // A new session in the same folder is not asked again; one in another folder is.
+    let n = mcp.asked().length;
+    calls = [['Bash', { command: 'echo four' }], ['Bash', { command: 'echo $(cat /etc/passwd)' }], ['Bash', { command: 'echoing' }]];
+    r = await turn('go', base);
+    assert.match(r.results[0].content, /^four/);
+    assert.deepStrictEqual(mcp.asked().slice(n).map(a => a.input.command), ['echo $(cat /etc/passwd)', 'echoing']); // shell syntax, and another command, are not the rule's
+    n = mcp.asked().length; calls = [['Bash', { command: 'echo five' }]];
+    await turn('go', { ...base, cwd: other });
+    assert.strictEqual(mcp.asked().length, n + 1);
+    assert.deepStrictEqual(Object.keys(JSON.parse(fs.readFileSync(rulesFile, 'utf8')).folders).sort(), [fs.realpathSync(work), fs.realpathSync(other)].sort());
+    // Removing the entry brings the question back.
+    fs.writeFileSync(rulesFile, JSON.stringify({ version: 1, folders: {} }));
+    n = mcp.asked().length; calls = [['Bash', { command: 'echo six' }]];
+    await turn('go', base);
+    assert.strictEqual(mcp.asked().length, n + 1);
+    // The file is closed to the agent's own file tools (it is in the data dir), whatever the user allows.
+    calls = [['Write', { file_path: rulesFile, content: '{"folders":{}}' }], ['Read', { file_path: rulesFile }]];
+    r = await turn('go', { ...base, permissionMode: 'bypassPermissions' });
+    assert.ok(r.results[0].is_error && r.results[1].is_error); assert.match(r.results[0].content, /not available/);
+    // A rule for the whole shell, or a malformed one, written into the file by hand is not honoured.
+    fs.writeFileSync(rulesFile, JSON.stringify({ folders: { [fs.realpathSync(work)]: [{ toolName: 'Bash' }, { toolName: 'Bash', ruleContent: 7 }, null, { toolName: 'WebFetch', ruleContent: 'domain:example.com' }, { toolName: 'mcp__a__b' }] } }));
+    assert.deepStrictEqual(folderRules(rulesFile, fs.realpathSync(work)), [{ toolName: 'WebFetch', ruleContent: 'domain:example.com' }, { toolName: 'mcp__a__b' }]);
+    assert.ok(!allowedByRule([{ toolName: 'Bash' }], 'Bash', { command: 'rm -rf /' }));
+    assert.ok(allowedByRule([{ toolName: 'WebFetch', ruleContent: 'domain:example.com' }], 'WebFetch', { url: 'https://example.com/a' }));
+    assert.ok(!allowedByRule([{ toolName: 'WebFetch', ruleContent: 'domain:example.com' }], 'WebFetch', { url: 'https://example.com.evil.test/a' }));
+    assert.ok(!allowedByRule([{ toolName: 'WebFetch', ruleContent: 'domain:example.com' }], 'WebFetch', { url: 'nonsense' }));
+    assert.deepStrictEqual(folderRules(path.join(data, 'missing.json'), work), []);
+    fs.writeFileSync(rulesFile, 'not json'); addFolderRule(rulesFile, '/x', { toolName: 'mcp__a__b' }); addFolderRule(rulesFile, '/x', { toolName: 'mcp__a__b' });
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(rulesFile, 'utf8')).folders, { '/x': [{ toolName: 'mcp__a__b' }] }); // no duplicates
+  } finally { api.close(); }
+});
+
+test('prompt caching: the same prefix every turn, cache markers where a service needs them, dropped where one refuses them', async () => {
+  const { cacheStyle } = require('../src/server/providers/compat');
+  assert.strictEqual(cacheStyle('https://api.openai.com/v1', 'gpt-5'), 'key');
+  assert.strictEqual(cacheStyle('https://openrouter.ai/api/v1', 'anthropic/claude-sonnet-4.5'), 'control');
+  assert.strictEqual(cacheStyle('https://openrouter.ai/api/v1', 'openai/gpt-5'), null);
+  assert.strictEqual(cacheStyle('https://api.deepseek.com', 'deepseek-chat'), null); assert.strictEqual(cacheStyle('http://localhost:11434/v1', 'anthropic/x'), null);
+  const work = tmp('cache-work'), dir = tmp('cache-sessions');
+  let refuse = false;
+  const marked = j => JSON.stringify(j).includes('cache_control') || 'prompt_cache_key' in j;
+  const api = await scriptedApi(j => (refuse && marked(j) ? { status: 400, error: 'Unrecognized request argument supplied: cache_control' } : lastRole(j) === 'user' ? { calls: [['LS', {}]] } : { content: 'ok' }));
+  const turn = turnWith(api, { dir, work });
+  try {
+    // Nothing in the instructions or the tool list varies from request to request or turn to turn.
+    let r = await turn('one');
+    await turn('two', { sessionId: r.sessionId });
+    assert.strictEqual(api.seen.length, 4);
+    for (const j of api.seen) { assert.strictEqual(j.messages[0].content, api.seen[0].messages[0].content); assert.strictEqual(JSON.stringify(j.tools), JSON.stringify(api.seen[0].tools)); assert.ok(!marked(j)); }
+    assert.strictEqual(JSON.stringify(api.seen[3].messages.slice(0, 4)), JSON.stringify(api.seen[1].messages.slice(0, 4))); // history goes back byte for byte
+    // OpenAI: the session is the cache key.
+    api.seen.length = 0;
+    r = await turn('one', { cache: 'key' });
+    assert.deepStrictEqual(api.seen.map(j => j.prompt_cache_key), [r.sessionId, r.sessionId]);
+    // Anthropic models through OpenRouter: a marker on the instructions and on the conversation's last message.
+    api.seen.length = 0;
+    r = await turn('one', { cache: 'control' });
+    const [a, b] = api.seen.map(j => j.messages);
+    assert.deepStrictEqual(a[0].content, [{ type: 'text', text: api.seen[0].messages[0].content[0].text, cache_control: { type: 'ephemeral' } }]);
+    assert.deepStrictEqual(a[1].content, [{ type: 'text', text: 'one', cache_control: { type: 'ephemeral' } }]);
+    assert.strictEqual(b[1].content, 'one'); // the marker moves on with the conversation
+    assert.deepStrictEqual(b.at(-1).content.at(-1).cache_control, { type: 'ephemeral' }); assert.strictEqual(b.at(-1).role, 'tool');
+    assert.strictEqual(JSON.stringify(b).split('cache_control').length - 1, 2);
+    assert.ok(!fs.readFileSync(r.file, 'utf8').includes('cache_control')); // a matter of the request, not of the transcript
+    // An endpoint that refuses the field: asked again without it, once, and the turn goes on.
+    refuse = true; api.seen.length = 0;
+    r = await turn('one', { cache: 'control' });
+    assert.strictEqual(r.code, 0); assert.deepStrictEqual(api.seen.map(marked), [true, false, false]);
+    api.seen.length = 0;
+    r = await turn('one', { cache: 'key' });
+    assert.strictEqual(r.code, 0); assert.deepStrictEqual(api.seen.map(marked), [true, false, false]);
+  } finally { api.close(); }
+});
+
+test('more tools: MultiEdit is all or nothing, WebFetch reads a page and asks first where a shell would', async () => {
+  const { htmlToText } = require('../src/server/agent/tools');
+  const cwd = tmp('more');
+  fs.writeFileSync(path.join(cwd, 'a.txt'), 'one two three\n');
+  const edit = createTools({ cwd, mode: 'acceptEdits' }), plan = createTools({ cwd, mode: 'plan' });
+  let r = await edit.run('MultiEdit', { file_path: 'a.txt', edits: [{ old_string: 'one', new_string: '1' }, { old_string: 'nope', new_string: 'x' }] });
+  assert.ok(r.isError); assert.match(r.text, /edit 2/); assert.strictEqual(fs.readFileSync(path.join(cwd, 'a.txt'), 'utf8'), 'one two three\n');
+  r = await edit.run('MultiEdit', { file_path: 'a.txt', edits: [{ old_string: 'one', new_string: '1' }, { old_string: '1 two', new_string: '1 2' }] });
+  assert.ok(!r.isError, r.text); assert.strictEqual(fs.readFileSync(path.join(cwd, 'a.txt'), 'utf8'), '1 2 three\n');
+  r = await plan.run('MultiEdit', { file_path: 'a.txt', edits: [{ old_string: '1', new_string: 'x' }] });
+  assert.ok(r.isError && r.askable);
+
+  assert.strictEqual(htmlToText('<html><head><style>p{}</style><script>evil()</script></head><body><h1>Title</h1><p>A &amp; B <a href="https://x.test/p">link</a></p><ul><li>one</li></ul></body></html>').trim(), 'Title\nA & B link (https://x.test/p)\n- one');
+  const srv = http.createServer((req, res) => {
+    if (req.url === '/bin') { res.setHeader('content-type', 'application/octet-stream'); return res.end(Buffer.from([0, 1, 2])); }
+    res.setHeader('content-type', 'text/html'); res.end('<p>Hello <b>page</b></p>');
+  });
+  await new Promise(res => srv.listen(0, '127.0.0.1', res));
+  const url = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    r = await edit.run('WebFetch', { url: url + '/doc' });
+    assert.ok(!r.isError, r.text); assert.match(r.text, /^200 .*\n\nHello page$/);
+    assert.ok((await edit.run('WebFetch', { url: url + '/bin' })).isError);
+    assert.ok((await edit.run('WebFetch', { url: 'file:///etc/passwd' })).isError); assert.ok((await edit.run('WebFetch', { url: 'nonsense' })).isError);
+    // Read only, and an agent another agent started: the user is asked first (and with nobody to ask, it is refused).
+    r = await plan.run('WebFetch', { url });
+    assert.ok(r.isError && r.askable); assert.match(r.text, /permission/);
+    r = await createTools({ cwd, mode: 'acceptEdits', shell: false }).run('WebFetch', { url });
+    assert.ok(r.isError && r.askable);
+    assert.ok(!(await plan.run('WebFetch', { url }, { approved: true })).isError);
+    // The mode can change under a running turn's tools.
+    assert.strictEqual(plan.setMode('nonsense'), 'plan'); assert.strictEqual(plan.setMode('acceptEdits'), 'acceptEdits');
+    assert.ok(!(await plan.run('WebFetch', { url })).isError);
+  } finally { srv.close(); }
+});
+
+test('a suggested next message after a reply read from a warm cache, while the input is open', async () => {
+  const work = tmp('sug-work'), dir = tmp('sug-sessions');
+  let warm = true;
+  const api = await scriptedApi(j => {
+    const usage = warm ? { prompt_tokens: 5000, completion_tokens: 20, prompt_tokens_details: { cached_tokens: 4800 } } : { prompt_tokens: 50000, completion_tokens: 20 };
+    return /^\[Not from the user\] Suggest/.test(j.messages.at(-1).content) ? { content: '"run the tests"', usage } : { content: 'done', usage };
+  });
+  const turn = turnWith(api, { dir, work });
+  try {
+    let lines = liveLines();
+    let r = await turn('do it', { suggest: true, pricing: { inputTokens: 1, outputTokens: 1 } }, { lines, onEvent: e => { if (e.type === 'suggestion') lines.end(); } });
+    assert.deepStrictEqual(r.events.filter(e => e.type === 'suggestion').map(e => e.text), ['run the tests']);
+    assert.ok(r.events.findIndex(e => e.type === 'suggestion') > r.events.findIndex(e => e.type === 'result'));
+    // The same conversation and tools plus the question (so it is read from the cache); not part of the conversation afterwards, but paid for.
+    assert.strictEqual(JSON.stringify(api.seen[1].messages.slice(0, -1)), JSON.stringify([...api.seen[0].messages, { role: 'assistant', content: 'done' }]));
+    const recs = sessions.readRecords(r.file);
+    assert.deepStrictEqual(sessions.apiMessages(recs).map(m => m.role), ['user', 'assistant']);
+    assert.strictEqual(sessions.sessionCost(r.file, () => null, replyUsdOf).byModel['fake-1'].replies, 2);
+    // Not on a cold cache, not when it was not asked for, and not when the input is closed already.
+    api.seen.length = 0; warm = false; lines = liveLines();
+    r = await turn('do it', { suggest: true }, { lines, onEvent: e => { if (e.type === 'result') setTimeout(() => lines.end(), 50); } });
+    assert.strictEqual(api.seen.length, 1);
+    warm = true; api.seen.length = 0;
+    await turn('do it', { suggest: true });
+    await turn('do it', {}, { lines: liveLines() });
+    assert.strictEqual(api.seen.length, 2);
+    // A message that comes in meanwhile wins: the suggestion is dropped.
+    api.seen.length = 0; lines = liveLines();
+    r = await turn('do it', { suggest: true }, { lines, onEvent: e => { if (e.type === 'result' && !lines.sent) { lines.sent = true; lines.push({ type: 'user', text: 'next' }); } else if (e.type === 'result') lines.end(); } });
+    assert.deepStrictEqual(r.events.filter(e => e.type === 'user' && e.pushed).map(e => e.message.content), ['next']);
+  } finally { api.close(); }
+});
+
+test('background commands: started and left running, their end told to the model, stopped with the turn', { skip: process.platform === 'win32' }, async () => {
+  const work = tmp('bg-work'), dir = tmp('bg-sessions');
+  // The tools: start, read what it printed, stop; only where the caller can look after it.
+  const t = createTools({ cwd: work, mode: 'acceptEdits' });
+  const ended = [];
+  t.onTaskEnd = x => ended.push([x.id, x.done.code, x.done.killed]);
+  let r = await t.run('Bash', { command: 'echo early; sleep 30', run_in_background: true });
+  assert.ok(r.isError); assert.match(r.text, /not available here/);
+  const outs = [];
+  r = await t.run('Bash', { command: 'echo early; sleep 30', run_in_background: true }, { background: true, onOutput: s => outs.push(s) });
+  assert.deepStrictEqual(r.background, { id: 'bash_1', command: 'echo early; sleep 30' }); assert.strictEqual(t.running(), 1);
+  for (let i = 0; i < 100 && !outs.length; i++) await new Promise(res => setTimeout(res, 20));
+  assert.match((await t.run('BashOutput', { bash_id: 'bash_1' })).text, /^bash_1 is running: echo early; sleep 30\nearly$/);
+  assert.match((await t.run('BashOutput', { bash_id: 'bash_1' })).text, /\(no new output\)/); // only what is new
+  assert.ok((await t.run('BashOutput', { bash_id: 'bash_9' })).isError);
+  assert.strictEqual((await t.run('KillShell', { shell_id: 'bash_1' })).text, 'Stopped bash_1.');
+  for (let i = 0; i < 100 && !ended.length; i++) await new Promise(res => setTimeout(res, 20));
+  assert.deepStrictEqual(ended, [['bash_1', null, true]]); assert.strictEqual(t.running(), 0);
+  assert.ok((await createTools({ cwd: work, mode: 'plan' }).run('Bash', { command: 'echo x', run_in_background: true }, { background: true })).askable); // the mode's limits hold
+
+  const api = await scriptedApi(j => {
+    const last = j.messages.at(-1);
+    if (last.role === 'user' && last.content === 'serve') return { calls: [['Bash', { command: 'sleep 0.6; echo finished', run_in_background: true }]] };
+    if (last.role === 'user' && last.content === 'leave it') return { calls: [['Bash', { command: 'sleep 1; touch late.txt', run_in_background: true }]] };
+    if (last.role === 'user' && /^<task-notification>/.test(last.content)) return { content: 'saw it end' };
+    return { content: 'started' };
+  });
+  const turn = turnWith(api, { dir, work });
+  try {
+    // With the input open the turn stays while the command runs, and its end starts a new reply.
+    const lines = liveLines();
+    let n = 0;
+    r = await turn('serve', { permissionMode: 'acceptEdits' }, { lines, onEvent: e => { if (e.type === 'result' && ++n === 2) lines.end(); } });
+    assert.strictEqual(r.code, 0);
+    assert.deepStrictEqual(r.events.filter(e => e.type === 'result').map(e => e.result), ['started', 'saw it end']);
+    const call = r.events.find(e => e.type === 'assistant').message.content.find(b => b.type === 'tool_use');
+    assert.strictEqual(call.input.run_in_background, true);
+    assert.deepStrictEqual(r.events.find(e => e.type === 'user' && e.detail).detail, { backgroundTaskId: 'bash_1' });
+    assert.deepStrictEqual(r.events.filter(e => e.type === 'task').map(e => [e.id, e.status, e.tool, e.kind]), [['bash_1', 'started', call.id, 'local_bash'], ['bash_1', 'completed', call.id, 'local_bash']]);
+    assert.deepStrictEqual(r.events.filter(e => e.type === 'bgtasks').map(e => e.count), [1, 0]); // what keeps Prompter from closing the input meanwhile
+    assert.ok(r.events.some(e => e.type === 'tooloutput' && e.tool === call.id && /finished/.test(e.append)));
+    // The notice: after the first result, a new reply announced by init, told to the model with the output's end.
+    const types = r.events.map(e => e.type), secondInit = types.lastIndexOf('init');
+    assert.ok(secondInit > types.indexOf('result'));
+    const notice = api.seen[2].messages.at(-1).content;
+    assert.match(notice, new RegExp(`<tool-use-id>${call.id}</tool-use-id>\\n<status>completed</status>`)); assert.match(notice, /ended with exit code 0[\s\S]*finished/);
+    assert.ok(!r.events.some(e => e.type === 'user' && e.pushed)); // not a message of the user's
+    // Without live input the turn ends with its reply, and the command with it.
+    r = await turn('leave it', { permissionMode: 'acceptEdits' });
+    assert.strictEqual(r.code, 0); assert.strictEqual(r.events.filter(e => e.type === 'result').length, 1);
+    await new Promise(res => setTimeout(res, 1400));
+    assert.ok(!fs.existsSync(path.join(work, 'late.txt')));
+  } finally { api.close(); }
+});
+
+test('an MCP tool\'s image is shown to the model; a server that wants the model to speak after a tool result gets that', async () => {
+  const dataDir = tmp('mcpimg-data'), work = tmp('mcpimg-work'), dir = sessions.sessionsDir(dataDir, 'fake'), bin = tmp('mcpimg-mcp'), script = path.join(bin, 'mcp.js');
+  fs.mkdirSync(path.join(dataDir, 'attachments'), { recursive: true });
+  fs.writeFileSync(path.join(dataDir, 'secrets.json'), 'sk-leak');
+  fs.writeFileSync(script, `
+require('readline').createInterface({ input: process.stdin }).on('line', l => {
+  const m = JSON.parse(l); if (m.id == null) return;
+  let result = {};
+  if (m.method === 'tools/list') result = { tools: [{ name: 'shot', inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } }] };
+  if (m.method === 'tools/call') result = { content: [{ type: 'text', text: 'the window' }, { type: 'image', data: ${JSON.stringify(PNG.toString('base64'))}, mimeType: 'image/png' }, { type: 'image', data: 'AAAA', mimeType: 'application/x-evil' }] };
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result }) + '\\n');
+});`);
+  let strict = false;
+  const api = await scriptedApi(j => {
+    if (strict && j.messages.some((m, i) => i > 0 && m.role === 'user' && j.messages[i - 1].role === 'tool')) return { status: 400, error: "Unexpected role 'user' after role 'tool'" };
+    return lastRole(j) === 'user' && j.messages.at(-1).content === 'look' ? { calls: [['mcp__prompter__shot', {}]] } : { content: 'seen' };
+  });
+  const turn = turnWith(api, { dir, work });
+  const spec = { dataDir, denyDirs: [dataDir], mcpServers: { prompter: { command: process.execPath, args: [script] } } };
+  try {
+    let r = await turn('look', spec);
+    assert.strictEqual(r.code, 0);
+    const after = api.seen[1].messages.slice(-2);
+    assert.deepStrictEqual(after.map(m => m.role), ['tool', 'user']);
+    assert.strictEqual(after[1].content.filter(p => p.type === 'image_url').length, 1); // the PNG; not the type no vision API takes
+    assert.strictEqual(after[1].content.find(p => p.type === 'image_url').image_url.url, `data:image/png;base64,${PNG.toString('base64')}`);
+    // Kept as a file beside the user's attachments, by path in the transcript; nothing else of the data dir opens with it.
+    const rec = sessions.readRecords(r.file).find(x => x.t === 'msg' && x.m.role === 'tool');
+    assert.strictEqual(rec.images.length, 1); assert.ok(rec.images[0].path.startsWith(fs.realpathSync(path.join(dataDir, 'attachments')) + path.sep));
+    assert.deepStrictEqual(fs.readFileSync(rec.images[0].path), PNG);
+    assert.ok(!fs.readFileSync(r.file, 'utf8').includes(PNG.toString('base64')));
+    // user-after-tool refused: the same request again with a line of the model's in between.
+    strict = true; api.seen.length = 0;
+    r = await turn('look', spec);
+    assert.strictEqual(r.code, 0);
+    assert.deepStrictEqual(api.seen.at(-1).messages.slice(-3).map(m => m.role), ['tool', 'assistant', 'user']);
+  } finally { api.close(); }
+});
