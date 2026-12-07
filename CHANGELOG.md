@@ -4,6 +4,10 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Added
+
+- **Backslash and Enter makes a new line**, as in Claude Code: typing `\` and then Enter replaces the backslash with a line break instead of sending.
+
 ## [0.1.15]
 
 ### Fixed

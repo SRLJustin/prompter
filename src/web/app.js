@@ -4792,6 +4792,14 @@ $('#input').addEventListener('keydown', e => {
     if (k === 'x') { e.preventDefault(); clearTimeout(S.chordX); S.chordX = setTimeout(() => { S.chordX = null; sendNow('now'); }, 450); return; }
   }
   if (S.chordX && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f') { e.preventDefault(); e.stopPropagation(); clearTimeout(S.chordX); S.chordX = null; sendNow('faster'); return; }
+  // A backslash right before the cursor and then Enter makes a new line in place of the
+  // backslash, as in Claude Code's terminal. insertText keeps it undoable and fires 'input'.
+  if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && !e.isComposing && noSel && inp.selectionStart > 0 && inp.value[inp.selectionStart - 1] === '\\') {
+    e.preventDefault();
+    inp.setSelectionRange(inp.selectionStart - 1, inp.selectionStart);
+    if (!document.execCommand('insertText', false, '\n')) { inp.setRangeText('\n', inp.selectionStart, inp.selectionEnd, 'end'); inp.dispatchEvent(new Event('input')); }
+    return;
+  }
   if (queueKey(e)) return;
   if (slashKey(e)) return;
   if (listKey(e)) return;
