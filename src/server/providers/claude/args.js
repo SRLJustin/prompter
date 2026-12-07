@@ -99,6 +99,7 @@ function mcpConfigArgs(servers, tempFiles) {
 
 // Settings shared by chat turns (print mode) and the interactive terminal.
 // extras.mcpServers: the built-in MCP server from routes.js (never from the request body).
+// extras.noAiCredit: Prompter's commit checks are on.
 async function settingArgs(o, extras = {}) {
   const args = [], tempFiles = [];
   const isNew = !o.sessionId;
@@ -110,6 +111,9 @@ async function settingArgs(o, extras = {}) {
   const settings = {};
   if (typeof o.fast === 'boolean') settings.fastMode = o.fast;
   if (o.outputStyle) { if (!NAME_RE.test(o.outputStyle)) throw new Error('bad output style'); settings.outputStyle = o.outputStyle; }
+  // Commit checks are on (src/server/commitGuard): Claude Code is not told to sign commits and
+  // pull requests with its own credit lines, which the hook would only reject.
+  if (extras.noAiCredit) { settings.attribution = { commit: '', pr: '', sessionUrl: false }; settings.includeCoAuthoredBy = false; }
   if (Object.keys(settings).length) args.push('--settings', JSON.stringify(settings));
   if (o.fallbackModel) {
     const list = String(o.fallbackModel).split(',').map(s => s.trim()).filter(Boolean);

@@ -163,6 +163,13 @@ test('long system prompts go through a temp file that is removed afterwards', as
   assert.ok(!fs.existsSync(built.tempFiles[0]));
 });
 
+test('with the commit checks on, Claude Code is told not to add its credit lines', async () => {
+  const { settingArgs } = require('../src/server/providers/claude/args');
+  const of = async extras => { const { args } = await settingArgs({ fast: true }, extras); return JSON.parse(args[args.indexOf('--settings') + 1]); };
+  assert.deepStrictEqual(await of({ noAiCredit: true }), { fastMode: true, attribution: { commit: '', pr: '', sessionUrl: false }, includeCoAuthoredBy: false });
+  assert.deepStrictEqual(await of({}), { fastMode: true });
+});
+
 test('get_usage limits normalize to 0..100 windows, scoped ones keyed by model', () => {
   const { fromGetUsage, fromRateLimitEvent } = require('../src/server/providers/claude/limits');
   const w = fromGetUsage({

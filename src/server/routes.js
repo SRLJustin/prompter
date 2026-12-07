@@ -72,6 +72,8 @@ function createRouter(ctx) {
   const onDevice = ctx.onDevice || null;
   const mcpStatus = ctx.mcpStatus || (() => ({ state: 'off', error: null, socket: null, bridge: null, command: null }));
   const scratchRoot = path.join(dataDir, 'scratch');
+  // With the commit checks on, an agent CLI that signs commits by itself is told not to (see providers/claude/args.js).
+  const noAiCredit = () => { try { return ctx.commitGuard && ctx.commitGuard.settings().level !== 'off' ? { noAiCredit: true } : {}; } catch { return {}; } };
   const P = () => providers.default();
   const installer = ctx.installer || createInstaller();
   // Providers the user turned on (Settings > Providers). Sessions find their provider by id; other
@@ -162,7 +164,7 @@ function createRouter(ctx) {
     // A provider whose CLI can hand its permission prompts to a tool gets the built-in server's
     // approve tool: the turn asks in the chat instead of denying what would have prompted.
     const asks = !!(g.bind && provider.capabilities && provider.capabilities.permissionPrompts);
-    const extras = { ...g.extras, ...(asks ? { permissionPromptTool: g.approveTool } : {}), ...(addDirs.length ? { addDirs } : {}), ...(noShell ? { noShell: true } : {}) };
+    const extras = { ...g.extras, ...(asks ? { permissionPromptTool: g.approveTool } : {}), ...(addDirs.length ? { addDirs } : {}), ...(noShell ? { noShell: true } : {}), ...noAiCredit() };
     let spec; try { spec = await provider.buildTurn(body, extras); } catch (e) { g.revoke(); throw fail(400, e.message); }
     const runId = runs.start(provider, { sessionId: body.sessionId, cwd: body.cwd, noPin }, withRevoke(spec, g.revoke));
     if (asks) g.bind(runId); // the approve tool only works for this turn's own grant
@@ -1222,7 +1224,7 @@ function createRouter(ctx) {
       // Only the agent itself gets the built-in tools, not sign-in / sign-out terminals.
       const g = isAgent ? mcpGrant(provider, isDir(body.cwd) ? body.cwd : null, body.sessionId) : { extras: {}, revoke() {} };
       let spec;
-      try { spec = await provider.buildTerminal({ kind: isAgent ? null : body.kind, sessionId: body.sessionId, cwd: body.cwd, opts, ...g.extras }); }
+      try { spec = await provider.buildTerminal({ kind: isAgent ? null : body.kind, sessionId: body.sessionId, cwd: body.cwd, opts, ...g.extras, ...(isAgent ? noAiCredit() : {}) }); }
       catch (e) { g.revoke(); return json(res, 400, { error: e.message }); }
       withRevoke(spec, g.revoke);
       const cwd = isDir(body.cwd) ? body.cwd : os.homedir();
