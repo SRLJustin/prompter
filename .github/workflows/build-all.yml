@@ -187,9 +187,14 @@ jobs:
     if: ${{ github.repository_owner == 'roe69' && github.actor == 'roe69' && github.triggering_actor == 'roe69' }}
     runs-on: ${{ fromJSON(matrix.runner) }}
     # Bounds a wedged BUILD (a leg takes about 3 min, signed): without it a hung step holds the
-    # release for GitHub's 6 h default. The usual hang, a stuck Defender in the arm64 VM, is caught
-    # within a minute by the PowerShell check below; this is the backstop for anything else.
+    # release for GitHub's 6 h default.
     timeout-minutes: 8
+    # No PowerShell in this job: a wedged Defender in the arm64 VM blocks every powershell/pwsh
+    # start (AMSI) while bash, cmd and node are unaffected (house docs/mac-mini.md, "Hung build,
+    # guest idle"), and steps without a shell of their own default to pwsh on Windows.
+    defaults:
+      run:
+        shell: bash
     # id-token: the OIDC token Google's workload identity pool trades for KMS sign rights. The
     # provider's attribute condition must accept roe69/prompter on the ref this runs from.
     permissions:
@@ -231,27 +236,11 @@ jobs:
           # Nothing on the persistent runner keeps a token in .git/config.
           persist-credentials: false
 
-      # A wedged Defender in the arm64 VM (house docs/mac-mini.md, "Hung build, guest idle") makes
-      # every powershell/pwsh start hang at 0 CPU (AMSI) while bash and cmd still work, and the job
-      # used to sit in its first pwsh step until the timeout. Fail in under a minute instead, with
-      # what to do. The VM's watchdog restarts it when it finds this state (house
-      # mac/parallels/winarm-watchdog.sh), so re-running the job is usually enough.
-      - name: Check that PowerShell starts (self-hosted only)
-        if: ${{ matrix.selfhosted }}
-        shell: bash
-        timeout-minutes: 2
-        run: |
-          if ! timeout -k 5 45 pwsh -NoProfile -NonInteractive -Command 'exit 0'; then
-            echo "::error::PowerShell did not start within 45 s on $RUNNER_NAME: Windows Defender in the VM is wedged. Restart the VM (house docs/mac-mini.md, 'Hung build, guest idle') and re-run this job."
-            exit 1
-          fi
-
       # Before the build too: an always() sweep does not run if the runner process dies, and a
       # stale out/ or staging/ would be shipped, as would a leftover auth credentials file.
       - name: Clear anything a previous run left (self-hosted only)
         if: ${{ matrix.selfhosted }}
-        shell: pwsh
-        run: Remove-Item -Recurse -Force -ErrorAction SilentlyContinue out, staging, lan-staging, gha-creds-*.json
+        run: rm -rf out staging lan-staging gha-creds-*.json
 
       - name: Setup Node.js
         uses: actions/setup-node@v6
@@ -273,18 +262,16 @@ jobs:
       # node-pty ships N-API prebuilds for win32-x64 and win32-arm64; scripts/rebuild-native.js
       # skips compiling on Windows and forge's afterPrune drops the other arch's binaries.
       - name: Install dependencies
-        shell: pwsh
         run: |
-          if ('${{ steps.cache-nm.outputs.cache-hit }}' -eq 'true') { 'node_modules restored from cache - skipping npm ci'; exit 0 }
+          if [ '${{ steps.cache-nm.outputs.cache-hit }}' = 'true' ]; then echo 'node_modules restored from cache - skipping npm ci'; exit 0; fi
           # Self-hosted: no cache step, the workspace persists. Compare the lockfile rather than
           # trusting "node_modules exists".
-          $want = '${{ steps.lockhash.outputs.hash }}'
-          $marker = 'node_modules/.prompter-lock-hash'
-          $have = if (Test-Path $marker) { (Get-Content $marker -Raw).Trim() } else { 'none' }
-          if ((Test-Path node_modules) -and $want -eq $have) { 'node_modules already matches package-lock.json - skipping npm ci'; exit 0 }
+          want='${{ steps.lockhash.outputs.hash }}'
+          marker=node_modules/.prompter-lock-hash
+          have=$(cat "$marker" 2>/dev/null | tr -d '[:space:]')
+          if [ -d node_modules ] && [ "$want" = "$have" ]; then echo 'node_modules already matches package-lock.json - skipping npm ci'; exit 0; fi
           npm ci
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Set-Content -NoNewline -Encoding ascii $marker $want
+          printf '%s' "$want" > "$marker"
 
       # EV code signing (Cloud KMS key RoeLite-27 via jsign + kmsp11). See the action.
       - name: Set up code signing
@@ -304,23 +291,10 @@ jobs:
       - name: Verify package contents
         run: node scripts/verify-package.js out --platform win32 --arch ${{ matrix.arch }}
 
+      # Ours, or (a few DLLs Electron ships) Microsoft's; valid and timestamped. With signtool.
       - name: Verify Authenticode signatures
         if: ${{ env.PROMPTER_CODESIGN == '1' }}
-        shell: pwsh
-        run: |
-          $files = @(Get-Item "out/make/squirrel.windows/${{ matrix.arch }}/${{ matrix.artifact_name }}") +
-                   @(Get-ChildItem "out/Prompter-win32-${{ matrix.arch }}" -Recurse -Include *.exe,*.dll,*.node)
-          $bad = 0
-          foreach ($f in $files) {
-            $s = Get-AuthenticodeSignature $f.FullName
-            "{0,-10} {1} | {2}" -f $s.Status, $f.Name, $s.SignerCertificate.Subject
-            # Our files carry our EV signature. Electron ships a few DLLs already signed by Microsoft
-            # (d3dcompiler_47.dll, dxil.dll); those are left as they are - we never re-sign third-party binaries.
-            $ours = $s.SignerCertificate.Subject -match 'Roelof Solutions Pty Ltd'
-            $microsoft = $s.SignerCertificate.Subject -match 'O=Microsoft Corporation'
-            if ($s.Status -ne 'Valid' -or -not ($ours -or $microsoft) -or -not $s.TimeStamperCertificate) { $bad++ }
-          }
-          if ($bad) { throw "$bad file(s) not validly signed and timestamped" }
+        run: node scripts/codesign/verify-windows.js ${{ matrix.arch }} ${{ matrix.artifact_name }}
 
       - name: Smoke-test the packaged app
         continue-on-error: ${{ vars.PROMPTER_SMOKE_OPTIONAL == '1' }}
@@ -366,8 +340,7 @@ jobs:
       # node_modules is kept (that is the point); the build output is not.
       - name: Free the build output (self-hosted only)
         if: ${{ always() && matrix.selfhosted }}
-        shell: pwsh
-        run: Remove-Item -Recurse -Force -ErrorAction SilentlyContinue out, staging, lan-staging, gha-creds-*.json
+        run: rm -rf out staging lan-staging gha-creds-*.json
 
   build-macos:
     needs: [preflight]

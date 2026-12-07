@@ -40,32 +40,7 @@ runs:
         path: ~/.codesign-tools
         key: codesign-tools-jsign-7.6-kmsp11-1.9
 
+    # Node, not PowerShell: a wedged Defender in the arm64 build VM blocks every PowerShell start.
     - name: Fetch signing tools
-      shell: pwsh
-      run: |
-        $ErrorActionPreference = 'Stop'
-        $dir = Join-Path $env:RUNNER_TEMP 'codesign'
-        $dl = Join-Path $HOME '.codesign-tools'
-        New-Item -ItemType Directory -Force $dir, $dl | Out-Null
-        $tools = @(
-          @{ url = 'https://github.com/ebourg/jsign/releases/download/7.6/jsign-7.6.jar'; file = 'jsign.jar'; sha = '6CF58AA080E7FF82656F320CFF8D4A3BFF30408DF8766806DCBA3740DD839FA5' },
-          @{ url = 'https://github.com/GoogleCloudPlatform/kms-integrations/releases/download/pkcs11-v1.9/libkmsp11-1.9-windows-amd64.zip'; file = 'kmsp11.zip'; sha = '2592C65FA78B07F4F112FA137FCCE1F5497BC47907FFCED51AB5AD0F9E3904A0' }
-        )
-        foreach ($t in $tools) {
-          $cached = Join-Path $dl $t.file
-          if (-not (Test-Path $cached) -or (Get-FileHash $cached -Algorithm SHA256).Hash -ne $t.sha) {
-            Invoke-WebRequest $t.url -OutFile $cached
-          } else {
-            "cached: $($t.file)"
-          }
-          $out = Join-Path $dir $t.file
-          Copy-Item $cached $out -Force
-          if ((Get-FileHash $out -Algorithm SHA256).Hash -ne $t.sha) { throw "checksum mismatch: $($t.url)" }
-        }
-        Expand-Archive (Join-Path $dir 'kmsp11.zip') -DestinationPath $dir -Force
-        $dll = (Join-Path $dir 'libkmsp11-1.9-windows-amd64\kmsp11.dll') -replace '\\', '/'
-        "name = kmsp11`nlibrary = $dll`nslotListIndex = 0`n" | Set-Content -Encoding ascii (Join-Path $dir 'pkcs11.cfg')
-        "generate_certs: true`ntokens:`n  - key_ring: `"projects/roelite-codesign/locations/australia-southeast2/keyRings/codesign-keyring`"`n" | Set-Content -Encoding ascii (Join-Path $dir 'kms.yaml')
-        "JSIGN_JAR=$(Join-Path $dir 'jsign.jar')" | Add-Content $env:GITHUB_ENV
-        "PROMPTER_PKCS11_CFG=$(Join-Path $dir 'pkcs11.cfg')" | Add-Content $env:GITHUB_ENV
-        "KMS_PKCS11_CONFIG=$(Join-Path $dir 'kms.yaml')" | Add-Content $env:GITHUB_ENV
+      shell: bash
+      run: node "$GITHUB_WORKSPACE/scripts/codesign/fetch-tools.js"
