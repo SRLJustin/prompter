@@ -123,13 +123,16 @@ async function runTurn(spec, { apiKey, emit, signal }) {
     if (validRule(rule)) { rules.push(rule); sessions.append(file, { t: 'allow', rule }); }
     return { allow: true };
   }
-  // One tool call under the session's mode; what the mode refuses goes to the user first.
-  async function callTool(name, args) {
+  // One tool call under the session's mode; what the mode refuses goes to the user first. A shell
+  // command's output goes to the chat as it comes (a 'tooloutput' event with what is new: Prompter
+  // keeps the tail, ../taskOutput.js), before its result.
+  async function callTool(name, args, id) {
     if (name !== approve && tools.has(name)) {
-      const res = await tools.run(name, args);
+      const onOutput = id ? append => emit({ type: 'tooloutput', tool: id, append }) : null;
+      const res = await tools.run(name, args, { onOutput });
       if (!res.askable) return res;
       const d = await askUser(name, args);
-      return !d ? res : d.allow ? tools.run(name, args, { approved: true }) : { text: d.message, isError: true };
+      return !d ? res : d.allow ? tools.run(name, args, { approved: true, onOutput }) : { text: d.message, isError: true };
     }
     if (name !== approve && mcp.has(name)) {
       if (mcpAllowed(mcp, name, mode)) return mcp.run(name, args);
@@ -199,7 +202,7 @@ async function runTurn(spec, { apiKey, emit, signal }) {
         else {
           const args = parsed(tc);
           if (!args) res = { text: 'The arguments were not valid JSON. Call the tool again with a JSON object.', isError: true };
-          else res = await callTool(tc.name, args);
+          else res = await callTool(tc.name, args, tc.id);
         }
         const trec = sessions.msgRecord({ role: 'tool', tool_call_id: tc.id, content: res.text }, res.isError ? { err: true } : {});
         sessions.append(file, trec);

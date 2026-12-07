@@ -24,6 +24,7 @@ const MODES = ['plan', 'acceptEdits', 'bypassPermissions'];
 const MODE_NAME = { plan: 'Read only', acceptEdits: 'Edit files', bypassPermissions: 'Full access' };
 const MAX_READ_BYTES = 2 * 1024 * 1024;
 const MAX_OUT = 30000;
+const OUTPUT_MS = 400;
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.hg', '.svn', 'dist', 'out', 'build', 'target', '.venv', 'venv', '__pycache__', '.next', '.cache']);
 
 class Refused extends Error { constructor(msg, askable = false) { super(msg); this.askable = askable; } }
@@ -199,12 +200,12 @@ function createTools({ cwd, mode, addDirs = [], signal = null, deny = [], shell 
       fs.writeFileSync(p, a.replace_all ? text.split(a.old_string).join(a.new_string) : text.replace(a.old_string, () => a.new_string));
       return `Edited ${p} (${n} replacement${n > 1 ? 's' : ''})`;
     },
-    Bash(a, approved) {
+    Bash(a, approved, onOutput) {
       if (!shell) throw new Refused('Shell commands are not available to an agent another agent started. Say in your answer which command you wanted to run.');
       if (mode === 'plan' && !approved) throw new Refused(`Shell commands need the "${MODE_NAME.acceptEdits}" permission mode; this session is in "${MODE_NAME.plan}". Tell the user which command you wanted to run (they can run it in the terminal pane) or ask them to switch the mode.`, true);
       const command = str(a, 'command', 100000);
       const secs = Math.min(Math.max(1, Number.isInteger(a.timeout) ? a.timeout : 120), 600);
-      return runShell(command, secs);
+      return runShell(command, secs, onOutput);
     },
   };
 
@@ -234,8 +235,12 @@ function createTools({ cwd, mode, addDirs = [], signal = null, deny = [], shell 
     });
   }
 
-  function runShell(command, secs) {
+  // onOutput(text): what the command printed since the last call, while it runs (at most every
+  // OUTPUT_MS), so the chat can show it before the result.
+  function runShell(command, secs, onOutput) {
     return new Promise(resolve => {
+      let fresh = '', flushT = null;
+      const flush = () => { flushT = null; if (!fresh || !onOutput) return; const s = fresh; fresh = ''; try { onOutput(s); } catch {} };
       const win = process.platform === 'win32';
       const child = win
         ? spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${command}"`], { cwd, windowsVerbatimArguments: true, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -244,6 +249,7 @@ function createTools({ cwd, mode, addDirs = [], signal = null, deny = [], shell 
       let out = '', tail = '', dropped = 0, done = false, timedOut = false;
       const add = d => {
         const s = d.toString('utf8');
+        if (onOutput) { fresh += s; if (fresh.length > MAX_OUT) fresh = fresh.slice(-MAX_OUT); if (!flushT) flushT = setTimeout(flush, OUTPUT_MS); }
         if (out.length < MAX_OUT / 2) { out += s; return; }
         tail += s;
         if (tail.length > MAX_OUT) { dropped += tail.length - MAX_OUT / 2; tail = tail.slice(-MAX_OUT / 2); }
@@ -258,7 +264,7 @@ function createTools({ cwd, mode, addDirs = [], signal = null, deny = [], shell 
       child.stdout.on('data', add); child.stderr.on('data', add);
       const end = (code, sig) => {
         if (done) return; done = true;
-        clearTimeout(timer); if (signal) signal.removeEventListener('abort', onAbort);
+        clearTimeout(timer); clearTimeout(flushT); flushT = null; fresh = ''; if (signal) signal.removeEventListener('abort', onAbort);
         try { child.stdout.destroy(); child.stderr.destroy(); } catch {}
         let text = dropped ? `${out}\n... (${dropped} characters not shown) ...\n${tail}` : out + tail;
         text = text.replace(/\s+$/, '');
@@ -280,11 +286,11 @@ function createTools({ cwd, mode, addDirs = [], signal = null, deny = [], shell 
    * Run one tool call. Never throws: { text, isError }, with `askable: true` when the mode refused
    * a call the user could allow. `approved`: they did, so the mode's limits don't apply to it.
    */
-  async function run(name, args, { approved = false } = {}) {
+  async function run(name, args, { approved = false, onOutput = null } = {}) {
     const fn = Object.hasOwn(impl, name) ? impl[name] : null;
     if (!fn) return { text: `Unknown tool ${name}`, isError: true };
     try {
-      const r = await fn(args && typeof args === 'object' ? args : {}, approved);
+      const r = await fn(args && typeof args === 'object' ? args : {}, approved, onOutput);
       return typeof r === 'string' ? { text: r, isError: false } : r;
     } catch (e) {
       const msg = e instanceof Refused ? e.message : e.code === 'ENOENT' ? `No such file or folder: ${e.path || ''}`.trim() : String(e.message || e);

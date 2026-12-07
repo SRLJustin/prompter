@@ -48,3 +48,28 @@ test('createTaskTails: sends what a running command printed, its tail when long,
   assert.strictEqual(sent.length, 0);
   assert.deepStrictEqual(tails.snapshot(run), []);
 });
+
+test('createTaskTails: a parser\'s own appended output (Prompter\'s agent), kept until the step\'s result', () => {
+  const sent = [], run = {};
+  const tails = createTaskTails({ locate: () => null, send: (r, ev) => sent.push(ev), pollMs: 1e9 });
+  tails.onOutput(run, { type: 'tooloutput', tool: 'call_1', append: 'a\n' });
+  tails.onOutput(run, { type: 'tooloutput', tool: 'call_1', append: 'b\n' });
+  tails.onOutput(run, { type: 'tooloutput', tool: 'call_1', append: '' }); // nothing new: nothing sent
+  assert.deepStrictEqual(sent.map(e => e.text), ['a\n', 'a\nb\n']);
+  assert.deepStrictEqual(tails.snapshot(run), [{ type: 'tooloutput', tool: 'call_1', text: 'a\nb\n', cut: false }]);
+  tails.onOutput(run, { type: 'tooloutput', tool: 'call_1', append: 'y'.repeat(20000) });
+  const last = sent.pop(); assert.ok(last.cut && last.text.length === 16000);
+  tails.onEvent(run, { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'call_1', content: 'done' }] } });
+  assert.deepStrictEqual(tails.snapshot(run), []);
+});
+
+test('agent tools: Bash reports output while the command runs, before its result', { skip: process.platform === 'win32' }, async () => {
+  const { createTools } = require('../src/server/agent/tools');
+  const cwd = tmp(), parts = [], at = [];
+  const tools = createTools({ cwd, mode: 'bypassPermissions', addDirs: [], deny: [], shell: true });
+  const t0 = Date.now();
+  const r = await tools.run('Bash', { command: 'echo one; sleep 1; echo two' }, { onOutput: s => { parts.push(s); at.push(Date.now() - t0); } });
+  assert.strictEqual(r.text, 'one\ntwo');
+  assert.strictEqual(parts.join(''), 'one\n'); // "two" came with the end, as the result
+  assert.ok(at[0] < 900, `first output after ${at[0]}ms`);
+});

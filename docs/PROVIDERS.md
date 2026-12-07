@@ -191,6 +191,7 @@ UI events:
 | `assistant` | `message`: the complete assistant message (content blocks as in `transcript`). Replaces streamed deltas. |
 | `user` | `message`: a user message, typically carrying `tool_result` blocks. |
 | `result` | End of the turn: `isError`, `result`, `cost`, `durationMs`, `subtype`, `usage`, `modelUsage`. |
+| `tooloutput` | A shell command's output while it runs, before its `tool_result`: `tool` (the step's `tool_use` id) and `append` (what was printed since the last one) or `text` (all of it so far). The back end keeps the tail, passes it to the window and does not store it with the run's events. Emit it if your CLI reports output as it comes. If your CLI writes it to a file instead, implement `taskOutputFile` (below). |
 
 The back end itself adds `ratelimit`, `error` (spawn failures and stderr on a non-zero exit) and `end` events, and for providers with `permissionPrompts` the pair `permission` (`id`, `tool`, `input`, `rule`, `scope?`: a tool call waits for the user's answer; `scope: 'session'` when "Always allow" lasts for the session instead of becoming a rule in the folder's settings) and `permission_result` (`id`, `behavior`, `always?`, `message?`). Skip sub-agent traffic (the Claude parser drops events with a `parent_tool_use_id`).
 
@@ -213,6 +214,7 @@ Leave out what your CLI can't do and set the matching capability to `false`. A r
 | `listModels({ recheck, probe })` | `GET /api/models` | Model picker list. |
 | `isValidModel(id)` | `POST /api/models/mark`, `/probe` | Strict model id validation. |
 | `markModelUnavailable(id, error)` | `POST /api/models/mark` | A reply failed because the model isn't available to this account. |
+| `taskOutputFile(sessionId, taskId)` | `runs.js`, while a turn runs | The file the CLI writes a running shell command's output to, or `null` while there is none. Followed after a `task` event with `status: 'started'`, `kind: 'local_bash'` and `tool` (the step's `tool_use` id), and stopped at the task's end. See [`taskOutput.js`](../src/server/taskOutput.js). |
 | `probeModel(id)` | `POST /api/models/probe` | Queue an access check. Must go through the user's own CLI. |
 | `flags()` | `GET /api/flags` | CLI flags for the advanced options modal: `[{ flag, aliases, arg, description, takesValue, variadic, managed, blocked }]`. Flags with `blocked` are filtered out. |
 | `capturedPrompts()` | `GET /api/prompts` | Captured system prompts, with a `label` each. |

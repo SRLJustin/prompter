@@ -138,6 +138,8 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
         broadcast(run, { type: 'ratelimit', info: store.state.rateLimit });
       }
       for (const ev of r.events) {
+        // A running command's output: to the windows, not kept with the run's events (./taskOutput.js).
+        if (ev.type === 'tooloutput') { tails.onOutput(run, ev); continue; }
         // Whether the turn has nothing left to do as far as its output says (see endIfIdle).
         if (ev.type === 'result') run.outIdle = true;
         else if (ev.type === 'init' || ev.type === 'assistant' || ev.type === 'delta' || (ev.type === 'user' && ev.pushed)) run.outIdle = false;
