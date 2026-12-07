@@ -288,10 +288,21 @@ const lastLine = r => (r.stderr || (r.error && r.error.message) || '').trim().sp
 // to it never reached the real app. The staged copy only becomes an app when renamed into place.
 const macStagingPath = (bundle, pid = process.pid) => path.join(path.dirname(bundle), `.${path.basename(bundle, '.app')}.update-${pid}`);
 
-/** Copy Prompter.app out of a verified DMG to .<name>.update-<pid> beside it. Resolves with { staged }. */
-async function stageMacBundle(dmg, bundle, { pid = process.pid } = {}) {
+/**
+ * Copy Prompter.app out of a verified DMG for the swap. Resolves with { staged }. Into `stagingDir`
+ * (the updater's folder) when that is on the same volume as the bundle, so the swap stays a rename:
+ * macOS scans Applications folders and registered even a hidden copy's helper apps there. Else
+ * beside the bundle as .<name>.update-<pid>.
+ */
+async function stageMacBundle(dmg, bundle, { pid = process.pid, stagingDir = null } = {}) {
   if (!path.isAbsolute(dmg) || !path.isAbsolute(bundle)) throw new Error('paths must be absolute');
-  const staged = macStagingPath(bundle, pid);
+  let staged = macStagingPath(bundle, pid);
+  if (stagingDir && path.isAbsolute(stagingDir)) {
+    try {
+      await fs.promises.mkdir(stagingDir, { recursive: true });
+      if ((await fs.promises.stat(stagingDir)).dev === (await fs.promises.stat(path.dirname(bundle))).dev) staged = path.join(stagingDir, `Prompter-${pid}.staged`);
+    } catch {}
+  }
   const mnt = await fs.promises.mkdtemp(path.join(require('os').tmpdir(), 'prompter-update-'));
   let attached = false;
   try {
@@ -349,7 +360,7 @@ function swapMacBundleSync(bundle, staged, oldDir) {
  * process keeps the path it was started with (ps shows /Applications/Prompter.app for a bridge
  * that runs from the moved bundle), so that cannot be told; a chat turn lasts far less than a day.
  */
-async function removeOldMacBundles(oldDir, bundle, { maxAgeMs = 24 * 3600 * 1000, now = Date.now() } = {}) {
+async function removeOldMacBundles(oldDir, bundle, { maxAgeMs = 24 * 3600 * 1000, now = Date.now(), stagingDir = null } = {}) {
   const parent = path.dirname(bundle), base = path.basename(bundle);
   const list = [];
   const old = async p => { const st = await fs.promises.lstat(p).catch(() => null); return !!st && now - st.mtimeMs > maxAgeMs; };
@@ -364,6 +375,11 @@ async function removeOldMacBundles(oldDir, bundle, { maxAgeMs = 24 * 3600 * 1000
     if (isOld(n) && await old(path.join(parent, n))) list.push(path.join(parent, n));
     const pid = stagedPid(n);
     if (pid && pid !== process.pid) { let alive = false; try { process.kill(pid, 0); alive = true; } catch (e) { alive = e.code === 'EPERM'; } if (!alive) list.push(path.join(parent, n)); }
+  }
+  // Copies staged in the updater's folder (Prompter-<pid>.staged) whose Prompter is gone.
+  for (const n of stagingDir ? await fs.promises.readdir(stagingDir).catch(() => []) : []) {
+    const m = /^Prompter-(\d+)\.staged$/.exec(n);
+    if (m && Number(m[1]) !== process.pid) { let alive = false; try { process.kill(Number(m[1]), 0); alive = true; } catch (e) { alive = e.code === 'EPERM'; } if (!alive) list.push(path.join(stagingDir, n)); }
   }
   for (const p of list) await fs.promises.rm(p, { recursive: true, force: true }).catch(() => {});
   return list;

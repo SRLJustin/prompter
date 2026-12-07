@@ -333,6 +333,10 @@ test('install: a macOS update swaps whole bundles by rename, and old ones go onc
     gone = await install.removeOldMacBundles(oldDir, bundle, { now: Date.now() + 25 * 3600 * 1000 });
     assert.deepStrictEqual(gone, [old]);
     assert.ok(!fs.existsSync(old) && fs.existsSync(bundle));
+    // A copy staged in the updater's folder by a Prompter that is gone is removed too.
+    const stagingDir = path.join(d, 'staging');
+    mk(path.join(stagingDir, 'Prompter-999997.staged'), 'stale');
+    assert.deepStrictEqual(await install.removeOldMacBundles(oldDir, bundle, { stagingDir }), [path.join(stagingDir, 'Prompter-999997.staged')]);
     // A failed second rename puts the old bundle back.
     assert.throws(() => install.swapMacBundleSync(bundle, path.join(d, 'missing.app'), oldDir));
     assert.strictEqual(fs.readFileSync(path.join(bundle, 'Contents', 'MacOS', 'Prompter'), 'utf8'), 'v2');

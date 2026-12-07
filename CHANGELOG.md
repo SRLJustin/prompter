@@ -4,6 +4,21 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.20]
+
+### Added
+
+- **What's new shows every change since your version.** The update's **What's new** opens the new changelog page on the website with every release between the version you had and the one you are getting, each with its date, instead of only the newest release's notes. The page also works on its own: https://roe69.github.io/prompter/changelog/
+
+### Changed
+
+- **Updates show in the sidebar**, above the plan usage, instead of over the chat. One card of the same size at every step: the version, a bar that fills while it downloads and moves while it checks and prepares, then Restart, What's new and Later.
+- **macOS updates are prepared in Prompter's own folder**, not in Applications, so macOS no longer registers the copy waiting to be installed (or its helper apps) as another app.
+
+### Fixed
+
+- **No sign of an update on its way.** An update downloading in the background showed nothing until it was ready, so a slow download looked like nothing happening.
+
 ## [0.1.19]
 
 ### Added
@@ -386,7 +401,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.19...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.20...HEAD
+[0.1.20]: https://github.com/roe69/prompter/compare/v0.1.19...v0.1.20
 [0.1.19]: https://github.com/roe69/prompter/compare/v0.1.18...v0.1.19
 [0.1.18]: https://github.com/roe69/prompter/compare/v0.1.17...v0.1.18
 [0.1.17]: https://github.com/roe69/prompter/compare/v0.1.16...v0.1.17

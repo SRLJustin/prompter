@@ -22,33 +22,40 @@
   banner.id = 'updBanner';
   banner.setAttribute('role', 'status');
   banner.setAttribute('aria-live', 'polite');
-  document.body.appendChild(banner);
+  // In the sidebar, between the chats and the footer with the plan usage: the list gets shorter by
+  // its height, so it never covers a chat or the message box. With the sidebar hidden (collapsed,
+  // or a narrow window) the stylesheet floats it in the bottom-left corner instead.
+  const foot = document.getElementById('sidefoot');
+  if (foot && foot.parentNode) { banner.classList.add('inside'); foot.parentNode.insertBefore(banner, foot); }
+  else document.body.appendChild(banner);
 
   function renderBanner() {
     const s = st, a = s && s.available;
     let html = '';
     if (s && s.enabled) {
       const v = a ? esc(a.version) : '';
+      // Every state has the same three rows, so the card keeps one height: a title with a figure on
+      // the right, an activity bar (filling while it downloads, moving while it checks or prepares,
+      // full when ready), then the actions or a line on what is happening. Nothing is cut short.
+      const notes = '<button class="linkbtn" data-upd="notes">What\'s new</button>';
+      const card = (title, aside, bar, foot) => `<div class="ut"><b>${title}</b>${aside ? `<small>${aside}</small>` : ''}</div><div class="ubar ${bar.cls || ''}"><i style="width:${bar.w == null ? 0 : bar.w}%"></i></div><div class="ub">${foot}</div>`;
+      const note = t => `<span class="uhint">${t}</span>`;
       if (s.phase === 'available' && a && !s.dismissed) {
         const self = !s.install || s.install.selfInstall;
-        html = `<div class="ut"><b>Prompter ${v} is available${a.prerelease ? ' <em>pre-release</em>' : ''}</b><small>You have ${esc(s.current)}</small></div>
-          <div class="ub"><button class="pill upd-go" data-upd="install">${icon('refresh')}${self ? 'Update' : 'Download'}</button><button class="linkbtn" data-upd="notes">Release notes</button><button class="linkbtn" data-upd="dismiss">Later</button></div>`;
-      } else if (s.auto && ['downloading', 'verifying', 'installing'].includes(s.phase)) {
-        html = ''; // background update: quiet until it is ready
-      } else if (s.phase === 'restart') {
-        html = `<div class="ut"><b>Prompter ${esc(s.installed || v)} is installed</b><small>It starts the next time you open Prompter</small></div>
-          <div class="ub"><button class="pill upd-go" data-upd="restart">${icon('refresh')}Restart now</button><button class="linkbtn" data-upd="dismiss">Later</button></div>`;
-        if (s.dismissed) html = '';
+        html = card(`Update to ${v}${a.prerelease ? ' <em>pre</em>' : ''}`, `from ${esc(s.current)}`, { cls: 'idle', w: 0 }, `<button class="pill upd-go" data-upd="install">${self ? 'Update' : 'Download'}</button>${notes}<button class="linkbtn" data-upd="dismiss">Later</button>`);
       } else if (s.phase === 'downloading') {
-        html = `<div class="ut"><b>Downloading Prompter ${v}...</b><small>${s.progress && s.progress.total ? pct(s.progress) + '%' : ''}</small></div><div class="ubar"><i style="width:${pct(s.progress)}%"></i></div>`;
+        const p = s.progress && s.progress.total ? pct(s.progress) : null;
+        html = card(`Downloading ${v}`, p == null ? '' : p + '%', p == null ? { cls: 'busy' } : { w: p }, note('Installs when you restart'));
       } else if (s.phase === 'verifying') {
-        html = `<div class="ut"><b>Verifying Prompter ${v}...</b><small>checksum${navigator.userAgent.includes('Windows') ? ' and signature' : ''}</small></div>`;
+        html = card(`Checking ${v}`, '', { cls: 'busy' }, note('Verifying the download'));
       } else if (s.phase === 'installing') {
-        html = `<div class="ut"><b>Installing Prompter ${v}...</b><small>Prompter restarts when it is done</small></div>`;
+        html = card(`Preparing ${v}`, '', { cls: 'busy' }, note(s.auto ? 'Almost ready' : 'Prompter restarts when done'));
+      } else if (s.phase === 'restart' && !s.dismissed) {
+        html = card(`Prompter ${esc(s.installed || v)}`, 'ready', { cls: 'done', w: 100 }, `<button class="pill upd-go" data-upd="restart">Restart</button>${notes}<button class="linkbtn" data-upd="dismiss">Later</button>`);
       } else if (s.phase === 'ready') {
-        html = `<div class="ut"><b>Prompter ${v} disk image opened</b><small>Quit Prompter, then drag it to Applications</small></div><div class="ub"><button class="linkbtn" data-upd="dismiss">Dismiss</button></div>`;
+        html = card(`Prompter ${v}`, 'disk image open', { cls: 'done', w: 100 }, note('Quit, then drag it to Applications') + '<button class="linkbtn" data-upd="dismiss">OK</button>');
       } else if (s.phase === 'error') {
-        html = `<div class="ut"><b>Update failed</b><small>${esc(s.error || '')}</small></div><div class="ub">${a ? '<button class="pill" data-upd="install">Retry</button>' : ''}<button class="linkbtn" data-upd="dismiss">Dismiss</button></div>`;
+        html = card('Update failed', '', { cls: 'fail', w: 100 }, (s.error ? note(esc(s.error)) : '') + `${a ? '<button class="pill" data-upd="install">Retry</button>' : ''}<button class="linkbtn" data-upd="dismiss">Dismiss</button>`);
       }
     }
     banner.innerHTML = html;

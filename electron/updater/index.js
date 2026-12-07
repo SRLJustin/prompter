@@ -62,7 +62,7 @@ function createUpdater({ app, dialog, shell, safeStorage, dataDir, send, getWind
   // through the restart run their bridges from them).
   if (!off && process.platform === 'darwin') {
     const bundle = install.macBundle(process.execPath);
-    if (bundle) setTimeout(() => { install.removeOldMacBundles(path.join(dir, 'old'), bundle).catch(() => {}); }, 60000).unref();
+    if (bundle) setTimeout(() => { install.removeOldMacBundles(path.join(dir, 'old'), bundle, { stagingDir: path.join(dir, 'staging') }).catch(() => {}); }, 60000).unref();
   }
   function readyToRestart(version) {
     state.phase = 'restart'; state.installed = version; state.progress = null; state.error = null; emit();
@@ -347,7 +347,7 @@ function createUpdater({ app, dialog, shell, safeStorage, dataDir, send, getWind
         // Copy the new app next to this one now; quitting swaps them (applyPendingSync) and the
         // restart opens the new one. Chat turns that are running carry on through the restart.
         state.phase = 'installing'; emit();
-        const { staged } = await install.stageMacBundle(file, info.detail.bundle);
+        const { staged } = await install.stageMacBundle(file, info.detail.bundle, { stagingDir: path.join(dir, 'staging') });
         fs.rmSync(file, { force: true });
         pending = { mac: true, bundle: info.detail.bundle, staged };
         if (auto) { readyToRestart(version); return publicState(); }
@@ -376,7 +376,14 @@ function createUpdater({ app, dialog, shell, safeStorage, dataDir, send, getWind
     app.quit();
   }
 
+  // What changed between the version running and the one on offer: the site's changelog page shows
+  // every release in that range (a release's own notes only cover that one release).
+  const CHANGELOG_PAGE = 'https://roe69.github.io/prompter/changelog/';
   function openNotes() {
+    const to = (state.available && state.available.version) || state.installed;
+    const from = app.getVersion();
+    const ok = v => typeof v === 'string' && /^\d+\.\d+\.\d+$/.test(v);
+    if (ok(to) && ok(from)) { shell.openExternal(`${CHANGELOG_PAGE}?from=${from}&to=${to}`); return; }
     const url = state.available && state.available.notesUrl;
     if (typeof url === 'string' && /^https:\/\/github\.com\//.test(url)) shell.openExternal(url);
   }
@@ -412,6 +419,27 @@ function createUpdater({ app, dialog, shell, safeStorage, dataDir, send, getWind
       case 'clearToken': tokens.clear(); emit(); return publicState();
       default: throw new Error('unknown updates op');
     }
+  }
+
+  // PROMPTER_UPDATE_DEMO=1, unpackaged runs only: walk the window through an update's states
+  // (available, background download with progress, verifying, preparing, restart) every 25 s, to
+  // look at the update UI without a release. Clicks do nothing.
+  if (!app.isPackaged && process.env.PROMPTER_UPDATE_DEMO) {
+    let t0 = Date.now();
+    const demo = () => {
+      const s = (Date.now() - t0) / 1000 % 25, base = { ...publicState(), enabled: true, offReason: null, available: { version: '9.9.9', prerelease: false }, error: null, dismissed: false };
+      if (s < 4) return { ...base, phase: 'available', auto: false, progress: null };
+      if (s < 14) return { ...base, phase: 'downloading', auto: true, progress: { received: Math.round((s - 4) / 10 * 136e6), total: 136e6 } };
+      if (s < 16) return { ...base, phase: 'verifying', auto: true, progress: null };
+      if (s < 18) return { ...base, phase: 'installing', auto: true, progress: null };
+      return { ...base, phase: 'restart', auto: true, installed: '9.9.9', progress: null };
+    };
+    return {
+      start() { const t = setInterval(() => send('prompter:update-state', demo()), 500); t.unref && t.unref(); },
+      check: async () => { t0 = Date.now(); return demo(); },
+      handle: async () => demo(),
+      state: demo,
+    };
   }
 
   return {
