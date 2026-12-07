@@ -4,6 +4,8 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.17]
+
 ### Fixed
 
 - **macOS: "Prompter.app.update-..." appeared as another app in System Settings.** The updater staged each new version as `Prompter.app.update-<number>` in Applications, and macOS registers every app it finds there, so Screen Recording and similar lists showed extra Prompters, and a permission given to one never reached the app you run. Staged and kept-aside copies now have names macOS does not take for apps, and the swap refreshes macOS's app registry.
@@ -364,7 +366,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.16...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.17...HEAD
+[0.1.17]: https://github.com/roe69/prompter/compare/v0.1.16...v0.1.17
 [0.1.16]: https://github.com/roe69/prompter/compare/v0.1.15...v0.1.16
 [0.1.15]: https://github.com/roe69/prompter/compare/v0.1.14...v0.1.15
 [0.1.14]: https://github.com/roe69/prompter/compare/v0.1.13...v0.1.14
