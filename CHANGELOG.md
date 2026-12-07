@@ -4,6 +4,8 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.21]
+
 ### Fixed
 
 - **No keychain password prompts when opening Settings on macOS.** Listing the API providers asked whether keys could be stored in the keychain, and on macOS that question itself read "Prompter Safe Storage", which after every update meant entering the login password twice. The keychain is now only used when an API key is actually saved or read.
@@ -406,7 +408,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.20...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.21...HEAD
+[0.1.21]: https://github.com/roe69/prompter/compare/v0.1.20...v0.1.21
 [0.1.20]: https://github.com/roe69/prompter/compare/v0.1.19...v0.1.20
 [0.1.19]: https://github.com/roe69/prompter/compare/v0.1.18...v0.1.19
 [0.1.18]: https://github.com/roe69/prompter/compare/v0.1.17...v0.1.18
