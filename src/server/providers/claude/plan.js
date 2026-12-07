@@ -195,6 +195,7 @@ function createPlan(store) {
     cache = { at: 0, data: null, pending: null };
     delete store.state.planLimits;
     store.state.rateLimit = null; // the windows the last reply reported, also the old account's
+    if (store.state.rateLimits && typeof store.state.rateLimits === 'object') delete store.state.rateLimits.claude;
     if (store.state.usage && typeof store.state.usage === 'object') delete store.state.usage.claude;
     store.save();
   }

@@ -71,6 +71,9 @@ process.stdin.on('data', d => {
         out({ id: m.id, result: { turn: { id: TURN, status: 'inProgress', items: [] } } });
         playTurn(m.params.input[0].text);
         break;
+      case 'account/rateLimits/read':
+        out({ id: m.id, result: { rateLimits: { limitId: 'codex', limitName: null, primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: 1797000000 }, secondary: { usedPercent: 41, windowDurationMins: 10080, resetsAt: 1797300000 }, credits: { hasCredits: true, unlimited: false, balance: '7.50' }, planType: 'plus' }, rateLimitsByLimitId: null } });
+        break;
       case 'turn/steer':
         if (!active) out({ id: m.id, error: { code: -32600, message: 'no active turn to steer' } });
         else out({ id: m.id, result: { turnId: TURN } });

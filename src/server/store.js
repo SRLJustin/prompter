@@ -5,7 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const DEFAULTS = () => ({ rateLimit: null, pins: [], pinnedAt: {}, tops: [], topAt: {}, archived: [], modelStatus: {}, prefs: {}, trash: {}, subchats: {}, usage: {} });
+const DEFAULTS = () => ({ rateLimit: null, rateLimits: {}, pins: [], pinnedAt: {}, tops: [], topAt: {}, archived: [], modelStatus: {}, prefs: {}, trash: {}, subchats: {}, usage: {} });
 // theme: a colour theme id from src/web/theme.js (THEMES). mode: 'system' | 'dark' | 'light',
 // used by themes that have both variants. cacheWarn: what the cold-cache warning shows ('both' =
 // % of plan limit with $ in brackets, 'pct', 'usd', 'off'). confirmAboveTokens: ask for a second
@@ -46,6 +46,8 @@ function createStore(dataDir) {
   // Older versions stored the CLI's raw rate-limit payloads (fractions and integers mixed);
   // only the normalized { windows } shape is understood now.
   if (state.rateLimit && !Array.isArray(state.rateLimit.windows)) state.rateLimit = null;
+  if (!state.rateLimits || typeof state.rateLimits !== 'object' || Array.isArray(state.rateLimits)) state.rateLimits = {};
+  for (const [k, v] of Object.entries(state.rateLimits)) if (!v || !Array.isArray(v.windows)) delete state.rateLimits[k];
   for (const id of state.pins) if (!state.pinnedAt[id]) state.pinnedAt[id] = Date.now();
 
   function save() {

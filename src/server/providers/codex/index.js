@@ -20,6 +20,7 @@ const sessions = require('./sessions');
 const { turnArgs, terminalArgs, bridgeArgs, MODEL_RE, EFFORTS, PERMISSION_MODES, DEFAULT_MODE } = require('./args');
 const { createTurnParser } = require('./stream');
 const { listModels } = require('./models');
+const limits = require('./limits');
 const { codexHome, configFile } = require('./paths');
 
 const AUTH_COMMANDS = { login: ['login'], logout: ['logout'], status: ['login', 'status'] };
@@ -50,7 +51,7 @@ module.exports = {
     const config = () => { const c = typeof ctx.config === 'function' ? ctx.config() : null; return c && typeof c === 'object' ? c : {}; };
     const cli = createCli({ name: 'codex', label: 'Codex CLI', envVar: 'CODEX_BIN', installHint: 'Install it in Settings > Providers.', configured: () => config().bin });
     const trashRoot = path.join(ctx.dataDir, 'trash');
-    let catalogCache = null, versionLine = null;
+    let catalogCache = null, versionLine = null, usageCache = null;
     // The installed CLI's version (asked once, again after the CLI path changes or a failed check).
     async function cliVersion() {
       if (versionLine && cli.resolve()) return versionLine;
@@ -67,7 +68,7 @@ module.exports = {
       kind: 'cli',
       vendor: 'OpenAI',
       description: 'Runs your own codex CLI, signed in with your ChatGPT plan or an OpenAI API key.',
-      capabilities: { terminal: true, models: true, auth: true, effort: true, permissionModes: true, rename: false, trash: true, restore: true, export: true, mcp: true, instructionSets: true, permissionPrompts: true },
+      capabilities: { terminal: true, models: true, auth: true, effort: true, permissionModes: true, rename: false, trash: true, restore: true, export: true, mcp: true, instructionSets: true, permissionPrompts: true, rateLimits: true },
       permissionModes: PERMISSION_MODES,
       defaultPermissionMode: DEFAULT_MODE,
       efforts: EFFORTS,
@@ -129,7 +130,21 @@ module.exports = {
         }
         return { command: cli.commandFor(args), env: cleanEnv({ TERM: 'xterm-256color', COLORTERM: 'truecolor' }), displayArgs, authChange: kind === 'login' || kind === 'logout' };
       },
-      onAuthChanged() { catalogCache = null; versionLine = null; },
+      onAuthChanged() { catalogCache = null; versionLine = null; usageCache = null; },
+
+      // ---- plan usage
+      // The ChatGPT plan's five-hour and weekly windows and its credits (limits.js): asked of a
+      // short-lived app-server (no model call), else read from the newest rollout. Asked at most
+      // every 30 seconds, and every 5 minutes unless forced.
+      async usage(force) {
+        const age = usageCache ? Date.now() - usageCache.at : Infinity;
+        if (usageCache && (age < 30000 || (!force && age < 5 * 60000))) return usageCache.value;
+        let value = null;
+        try { if (versionAtLeast(await cliVersion(), APP_SERVER_MIN)) value = await limits.fromAppServer(cli.commandFor(['app-server']), { env: cleanEnv() }); } catch {}
+        if (!value) { try { value = limits.fromRollouts(sessions.listSessionFiles); } catch {} }
+        usageCache = { at: Date.now(), value };
+        return value;
+      },
 
       // ---- account
       async authStatus() { return parseAuthStatus(await cli.run(AUTH_COMMANDS.status, { env: cleanEnv() })); },

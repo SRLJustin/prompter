@@ -130,6 +130,8 @@ function createBridgeParser(fallback) {
     if (mode === 'cli') return inner(line);
     let ev; try { ev = JSON.parse(line); } catch { return { events: [] }; }
     if (!ev || typeof ev.type !== 'string') return { events: [] };
+    // A provider's plan windows ({ type: 'ratelimits', windows, source }): stored by runs.js, per provider.
+    if (ev.type === 'ratelimits') return { events: [], ...(Array.isArray(ev.windows) && ev.windows.length ? { rateLimit: { windows: ev.windows, source: String(ev.source || 'bridge') } } : {}) };
     return { events: [ev], ...(ev.type === 'init' && ev.sessionId ? { sessionId: ev.sessionId } : {}) };
   };
 }

@@ -156,6 +156,15 @@ function createStats({ dataDir = null, now = Date.now } = {}) {
   }
 
   /** Everything, summed up for the window. `names`: provider id -> display name. */
+  /** A provider's figures over its last `days` days (today included): { usd, tokens, replies }. */
+  function recent(providerId, days = 7) {
+    const from = dayOf(now() - (days - 1) * 86400e3), out = row();
+    for (const [day, bucket] of Object.entries(st.d)) {
+      if (day < from) continue;
+      for (const [k, r] of Object.entries(bucket)) if (k.slice(0, k.indexOf(SEP)) === providerId) add(out, r);
+    }
+    return { usd: out[5] / 1e6, tokens: out[1] + out[2] + out[3] + out[4], replies: out[0] };
+  }
   function summary(names = {}) {
     const obj = r => ({ replies: r[0], input: r[1], output: r[2], cacheRead: r[3], cacheWrite: r[4], tokens: r[1] + r[2] + r[3] + r[4], usd: r[5] / 1e6 });
     const total = row(), models = new Map(), provs = new Map(), days = [];
@@ -191,7 +200,7 @@ function createStats({ dataDir = null, now = Date.now } = {}) {
     };
   }
 
-  return { record, counted, forget, drop, extra, turn, percent, summary, flush, file };
+  return { record, counted, forget, drop, extra, turn, percent, recent, summary, flush, file };
 }
 
 /**

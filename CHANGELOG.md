@@ -6,6 +6,12 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ### Added
 
+- **Usage for every provider in the sidebar.** Each provider that is on has its own line in the sidebar footer:
+  - **Codex CLI** shows the 5-hour and weekly limits of your ChatGPT plan, and its credits. Codex reads them without making a model call, and refreshes them after every reply.
+  - **New balances** for Moonshot (Kimi), SiliconFlow and Novita, also when you add one of them as your own endpoint.
+  - **Providers that report no limits or balance** (OpenAI, Google AI Studio, xAI, Mistral, Groq, local models, Gemini CLI) show what their chats used over the last 7 days: the cost at API prices where it's priced, else the tokens.
+  - Each provider's figures are kept separately, so a Codex reply can't replace Claude's numbers.
+  - Gemini CLI doesn't expose your plan's quota to other programs, so it shows its weekly use instead of a percent.
 - **Codex CLI and Gemini CLI chats run over their richer protocols.** Codex chats now go through the CLI's app-server and Gemini chats through its Agent Client Protocol mode, instead of the one-way output of `codex exec --json` and `gemini -o stream-json`:
   - **Approvals in the chat.** When Codex or Gemini wants to run a command, change a file, use the network or call an MCP tool that its mode doesn't allow, you get the same Allow / Deny card as for Claude Code. Before, the request was refused. Codex has a new **Ask** mode (it asks before any command not known to be safe), and Gemini's Ask and Accept edits modes now ask instead of denying.
   - **Live output.** Codex shows a command's output while it runs, and its replies and reasoning as they are written. Gemini streams its thinking.
@@ -24,6 +30,7 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ### Fixed
 
+- **OpenRouter balance.** OpenRouter's account credits now need a management key, so with an ordinary key the balance stayed empty. Prompter now falls back to what is left of the key's own spending limit, when it has one.
 - **macOS updates no longer leave the previous copy registered as a second Prompter.** The old version moved aside during an update stayed registered with macOS under the updater folder, so the Dock and Open With could find two Prompters; it is now unregistered when the new version is put in place.
 - **Clicking a covered button in the Prompter window fails instead of hitting what covers it.** An agent's `app_click` on a button under an open dialog used to click the dialog and report success; it now says what is in the way.
 

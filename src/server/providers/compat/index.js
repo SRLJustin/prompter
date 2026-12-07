@@ -27,14 +27,35 @@ const NOT_CHAT = /embed|whisper|tts|dall-e|moderation|transcri|image|audio|realt
 const MODELS_TTL_MS = 5 * 60 * 1000;
 const BALANCE_TTL_MS = 60 * 1000;
 
-// What is left on the account, for the services that say so: the path under the base URL and how
-// to read the answer into [{ label, amount, currency }]. Chosen by a preset's `balance`.
+// What is left on the account, for the services that say so with an ordinary API key: where to
+// ask (`urls`, from the base URL; the first that answers is used) and how to read the answer into
+// [{ label, amount, currency }]. Chosen by a preset's `balance`, or for an endpoint the user added,
+// by its host (balanceFor). Checked against each service's API reference (December 2026).
 const num = v => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+const originOf = base => { try { return new URL(base).origin; } catch { return ''; } };
 const BALANCES = {
-  venice: { path: '/api_keys/rate_limits', read: j => [['USD', 'USD', 'USD'], ['DIEM', 'DIEM', 'DIEM'], ['BUNDLED_CREDITS', 'Credits', 'USD']].map(([k, label, currency]) => ({ label, amount: num(((j.data || {}).balances || {})[k]), currency })).filter(b => b.amount) },
-  deepseek: { path: '/user/balance', read: j => (Array.isArray(j.balance_infos) ? j.balance_infos : []).map(b => ({ label: 'Balance', amount: num(b.total_balance), currency: String(b.currency || 'USD') })) },
-  openrouter: { path: '/credits', read: j => [{ label: 'Credits', amount: num((j.data || {}).total_credits) == null ? null : num(j.data.total_credits) - (num(j.data.total_usage) || 0), currency: 'USD' }] },
+  venice: { urls: b => [b + '/api_keys/rate_limits'], read: j => [['USD', 'USD', 'USD'], ['DIEM', 'DIEM', 'DIEM'], ['BUNDLED_CREDITS', 'Credits', 'USD']].map(([k, label, currency]) => ({ label, amount: num(((j.data || {}).balances || {})[k]), currency })).filter(b => b.amount) },
+  deepseek: { urls: b => [b + '/user/balance'], read: j => (Array.isArray(j.balance_infos) ? j.balance_infos : []).map(b => ({ label: 'Balance', amount: num(b.total_balance), currency: String(b.currency || 'USD') })) },
+  // /credits (the account's credits) takes a management key only; with an ordinary key, /key says
+  // what is left of that key's own limit (null: no limit, nothing to show).
+  openrouter: { urls: b => [b + '/credits', b + '/key'], read: (j, url) => /\/key$/.test(url)
+    ? [{ label: 'Key limit', amount: num((j.data || {}).limit_remaining), currency: 'USD' }]
+    : [{ label: 'Credits', amount: num((j.data || {}).total_credits) == null ? null : num(j.data.total_credits) - (num(j.data.total_usage) || 0), currency: 'USD' }] },
+  // Moonshot (Kimi): USD at api.moonshot.ai, CNY at api.moonshot.cn.
+  moonshot: { urls: b => [originOf(b) + '/v1/users/me/balance'], read: (j, url) => [{ label: 'Balance', amount: num((j.data || {}).available_balance), currency: /\.cn\//.test(url) ? 'CNY' : 'USD' }] },
+  // SiliconFlow: the reference names no currency; the .cn platform bills in CNY.
+  siliconflow: { urls: b => [originOf(b) + '/v1/user/info'], read: (j, url) => [{ label: 'Balance', amount: num((j.data || {}).totalBalance), currency: /\.cn\//.test(url) ? 'CNY' : '' }] },
+  // Novita: amounts in 1/10000 USD.
+  novita: { urls: b => [originOf(b) + '/openapi/v1/billing/balance/detail'], read: j => [{ label: 'Balance', amount: num(j.availableBalance) == null ? null : num(j.availableBalance) / 10000, currency: 'USD' }] },
 };
+const BALANCE_HOSTS = [[/(^|\.)deepseek\.com$/, 'deepseek'], [/(^|\.)openrouter\.ai$/, 'openrouter'], [/(^|\.)venice\.ai$/, 'venice'], [/^api\.moonshot\.(ai|cn)$/, 'moonshot'], [/^api\.siliconflow\.(com|cn)$/, 'siliconflow'], [/^api\.novita\.ai$/, 'novita']];
+/** The BALANCES entry for a preset (its `balance`) or, failing that, for the endpoint's host. */
+function balanceFor(def, base) {
+  if (def.balance && BALANCES[def.balance]) return BALANCES[def.balance];
+  let host = ''; try { host = new URL(base).hostname; } catch {}
+  const hit = BALANCE_HOSTS.find(([re]) => re.test(host));
+  return hit ? BALANCES[hit[1]] : null;
+}
 
 // Prices of services whose model list does not state them, in USD per million tokens, as a
 // function of the model and the time of the reply. DeepSeek: its pricing page (December 2026);
@@ -189,13 +210,16 @@ function createCompat(def, ctx) {
     },
     /** What is left on the account: { limits: [{ label, amount, currency }], at }, or null when the service does not say. */
     async usage(force) {
-      const how = BALANCES[def.balance], k = apiKey();
+      const how = balanceFor(def, baseUrl()), k = apiKey();
       if (!how || !k.key) return null;
       if (balanceCache && !force && balanceCache.key === baseUrl() + '|' + k.source && Date.now() - balanceCache.at < BALANCE_TTL_MS) return balanceCache.value;
       let value = null;
       try {
-        const limits = how.read(await getJson({ url: baseUrl() + how.path, apiKey: k.key, extraHeaders: extraHeaders() })).filter(b => b.amount != null);
-        if (limits.length) value = { limits, at: Date.now() };
+        for (const url of how.urls(baseUrl())) {
+          let j; try { j = await getJson({ url, apiKey: k.key, extraHeaders: extraHeaders() }); } catch { continue; } // refused (wrong kind of key) or not there: the next one
+          const limits = how.read(j || {}, url).filter(b => b.amount != null);
+          if (limits.length) { value = { limits, at: Date.now() }; break; }
+        }
       } catch {}
       balanceCache = { at: Date.now(), key: baseUrl() + '|' + k.source, value };
       return value;
@@ -296,4 +320,4 @@ function createCompat(def, ctx) {
   return provider;
 }
 
-module.exports = { createCompat, PRESETS, PERMISSION_MODES, MODEL_RE };
+module.exports = { createCompat, PRESETS, PERMISSION_MODES, MODEL_RE, BALANCES, balanceFor };

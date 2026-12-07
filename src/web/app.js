@@ -205,7 +205,7 @@ async function loadPrompts() { if (!PROV().capabilities.capturedPrompts) { S.pro
 // Prompter's own instruction sets (src/server/instructions): the same list for every provider.
 async function loadInstrSets() { if (!S.instrSets) { try { S.instrSets = (await getJSON('/api/instructions')).sets; } catch {} } return S.instrSets || []; }
 async function loadPrintCmds() { try { S.printCmds = await getJSON('/api/commands'); } catch {} }
-async function loadLimits() { try { S.limits = (await getJSON('/api/limits')).rateLimit; } catch {} renderLimits(); loadPlan(); loadUsage(true); }
+async function loadLimits() { try { S.limits = (await getJSON(pq('/api/limits'))).rateLimit; } catch {} renderLimits(); loadPlan(); loadUsage(true); }
 // Every provider that is on: its plan windows or what is left on its account (the server keeps the last known figures).
 async function loadUsage(refresh) { try { S.usage = (await getJSON('/api/usage' + (refresh ? '?refresh' : ''))).providers || []; store.set('prompter.usageCache', S.usage); } catch {} renderLimits(); }
 // Plan windows with "$ per 1%" calibration (provider-computed; no model call). Cached 2 min server-side.
@@ -234,6 +234,8 @@ function syncProvider() {
   S.models = store.get(provCache('modelsCache'), null); S.catalog = store.get(provCache('catalogCache'), null);
   S.prompts = null; S.promptsLoaded = false; S.flags = null; S.auth = null;
   sanitizeRunOpts();
+  // The live figures are per provider: the new one's are asked for.
+  S.limits = null; getJSON(pq('/api/limits')).then(r => { if (provId() === id) { S.limits = r.rateLimit; renderLimits(); } }).catch(() => {});
   applyProvider(); syncPills(); renderAccount(); renderLimits(); updateCache();
   loadCatalog(); loadModels(); loadAuth(); Promise.all([loadPrompts(), loadInstrSets()]).then(() => { syncInstr(); syncPills(); });
   return true;
@@ -694,13 +696,19 @@ const shortLabel = w => String(w.label || w.short || '').replace(/^Current\s+/i,
 // One entry per provider that has figures: the provider of the open chat from what this window
 // knows live (its plan, or the last reply's rate limits), the others from the server's last known.
 function usageList() {
-  const cur = PROV(), caps = cur.capabilities || {}, live = caps.rateLimits || caps.planLimits ? usageWindows() : { ws: [] };
-  const list = (S.usage || []).map(u => (u.id === cur.id && live.ws.length ? { ...u, limits: live.ws, at: live.at, plan: live.plan } : u));
+  // The plan (S.plan) is Claude Code's own; S.limits holds the open chat's provider's last figures.
+  const cur = PROV(), caps = cur.capabilities || {};
+  const live = caps.planLimits ? usageWindows() : caps.rateLimits ? { ws: S.limits?.windows || [], at: S.limits?.at } : { ws: [] };
+  const list = (S.usage || []).map(u => (u.id === cur.id && live.ws.length ? { ...u, limits: [...live.ws, ...(u.limits || []).filter(isBalance)], at: live.at, plan: live.plan } : u));
   if (live.ws.length && !list.some(u => u.id === cur.id)) list.unshift({ id: cur.id, name: cur.displayName, limits: live.ws, at: live.at, plan: live.plan });
   const on = new Set((APP?.providers || []).map(p => p.id));
   return list.filter(u => (!on.size || on.has(u.id)) && u.limits?.length);
 }
-const isBalance = w => w.percent == null && w.amount != null;
+const isBalance = w => w.percent == null && w.amount != null && !w.spent;
+// What a provider without plan windows used lately (the server's `spent` entry): its cost when it
+// is priced, else its tokens.
+const isSpent = w => !!w.spent;
+const spentText = w => (w.amount > 0 ? balanceText(w) : `${fmtK(Math.round(w.tokens || 0))} tok`);
 const balanceText = w => (w.currency === 'USD' ? (w.amount < 0 ? '-$' : '$') + Math.abs(w.amount).toFixed(2) : `${Number(w.amount).toFixed(2)} ${w.currency || ''}`.trim());
 // How far through its window a limit is (0..1), for the pace tick on its bar: the window's own
 // start when the server knows it, else the usual length of a weekly or five-hour window.
@@ -733,7 +741,7 @@ function renderLimits() {
   const bals = [];
   for (const u of list) {
     const groups = [];
-    for (const w of u.limits.filter(w => !isBalance(w)).slice(0, 4)) {
+    for (const w of u.limits.filter(w => !isBalance(w) && !isSpent(w)).slice(0, 4)) {
       const g = groups.find(x => x.at && w.resetsAt && Math.abs(x.at - w.resetsAt) < 60e3);
       if (g) g.ws.push(w); else groups.push({ at: w.resetsAt || 0, ws: [w] });
       }
@@ -751,10 +759,13 @@ name: k ? shortLabel(w).replace(head, '').replace(new RegExp(`^\\s*${GL.dot}\\s*
       const title = ws.map(x => `${u.name}, ${x.w.label}: ${x.pct}% used`).join('\n') + (g.at ? `\n${until(g.at)} (${new Date(end).toLocaleString([], { weekday: 'long', hour: '2-digit', minute: '2-digit' })})${gone != null ? `, ${Math.round(gone * 100)}% of the time gone` : ''}` : '');
       html += `<span class="lgrp" title="${esc(title)}"><span class="lrow"><span class="lfigs">${figs}</span>${g.at ? `<span class="lr">${end > Date.now() ? esc(leftShort(end - Date.now())) : 'now'}</span>` : ''}</span></span>`;
     }
-    const bal = u.limits.filter(isBalance);
-    if (bal.length) {
-      const left = `${u.name}: ${bal.map(w => `${balanceText(w)}${w.label && w.label !== w.currency ? ' ' + w.label.toLowerCase() : ''}`).join(', ')} left`;
-      bals.push(`<span class="lbal" title="${esc(left)}"><span class="ln">${esc(u.name)}</span><span class="lp">${esc(bal.map(balanceText).join(` ${GL.dot} `))}</span></span>`);
+    const bal = u.limits.filter(isBalance), sp = u.limits.find(isSpent);
+    if (bal.length || sp) {
+      // Named like its plan lines: the assistant's name ("Codex"), else the provider's.
+      const pv = APP?.providers.find(x => x.id === u.id), who = (pv && pv.cliName && pv.assistantName) || u.name;
+      const left = [bal.length ? `${u.name}: ${bal.map(w => `${balanceText(w)}${w.label && w.label !== w.currency ? ' ' + w.label.toLowerCase() : ''}`).join(', ')} left` : '', sp ? `${bal.length ? '' : u.name + ': '}${spentText(sp)} used in the last 7 days (${sp.replies} repl${sp.replies === 1 ? 'y' : 'ies'}${sp.amount > 0 ? ', API prices' : ''})` : ''].filter(Boolean).join('\n');
+      const figs = [...bal.map(balanceText), ...(sp ? [`${spentText(sp)}/7d`] : [])];
+      bals.push(`<span class="lbal" title="${esc(left)}"><span class="ln">${esc(who)}</span><span class="lp">${esc(figs.join(` ${GL.dot} `))}</span></span>`);
     }
   }
   if (bals.length) html += `<span class="lbals">${bals.join('')}</span>`;
@@ -771,7 +782,8 @@ function renderLimitsPop() {
   if (!list.length) html += `<div class="lh"><span>Usage</span><span></span></div><div class="note">Appears after your next reply.</div>`;
   for (const u of list) {
     html += `<div class="lh"><span>${esc(u.name)}</span><span>${u.at ? 'updated ' + ago(u.at) + (ago(u.at) === 'now' ? '' : ' ago') : ''}</span></div>`;
-    for (const w of u.limits) html += isBalance(w) ? `<div class="lim"><span class="ln">${esc(w.label || 'Balance')} left</span><span class="lp">${esc(balanceText(w))}</span></div>` : limitRow(w, u.plan ? (w.usdPerPercent ? `${GL.approx}${money(w.usdPerPercent)} of API-priced use per 1%` : 'Calibrating: needs a few percent of use in this window') : '');
+    for (const w of u.limits) html += isSpent(w) ? `<div class="lim" title="What its chats used, counted from their transcripts${w.amount > 0 ? ', at API prices' : ''}"><span class="ln">Used, last 7 days</span><span class="lp">${esc(spentText(w))}${w.amount > 0 && w.tokens ? ` ${GL.dot} ${esc(fmtK(Math.round(w.tokens)))} tok` : ''}</span></div>`
+      : isBalance(w) ? `<div class="lim"><span class="ln">${esc(w.label || 'Balance')} left</span><span class="lp">${esc(balanceText(w))}</span></div>` : limitRow(w, u.plan ? (w.usdPerPercent ? `${GL.approx}${money(w.usdPerPercent)} of API-priced use per 1%` : 'Calibrating: needs a few percent of use in this window') : '');
     if (u.plan) html += `<div class="lcal">${u.limits.map(w => `<div><span>${esc(w.label)}</span><span>${w.usdPerPercent ? `${GL.approx}${money(w.usdPerPercent)} per 1%` : 'calibrating'}</span></div>`).join('')}</div>`;
   }
   $('#limitsPop').innerHTML = html;
@@ -4106,7 +4118,8 @@ function attachRun(runId, fromHistory) {
       case 'sub': addSubagentMessage(ev); return;
       case 'divider': case 'compact': if (!S.replaying) addMessage(ev); return;
       case 'note': if (!S.replaying) addNote(ev); return;
-      case 'ratelimit': S.limits = ev.info; renderLimits(); return;
+      // A run's provider's figures: live for the open chat's provider, the others through /api/usage.
+      case 'ratelimit': if (!ev.provider || ev.provider === provId()) { S.limits = ev.info; renderLimits(); } else loadUsage(); return;
       case 'permission': { const w = $('#working'); addPermission(ev, runId); if (w && !S.replaying) thread().appendChild(w); return; }
       case 'permission_result': settlePermission(ev); return;
       case 'permission_hold': S.perms.get(ev.id)?.el.querySelector('.permauto')?.remove(); return;

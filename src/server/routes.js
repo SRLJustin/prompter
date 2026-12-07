@@ -27,6 +27,7 @@ const { createRunWatch } = require('./runWatch');
 const { createAutoCompact } = require('./autocompact');
 const { createStats, sweep: sweepStats, usageFn } = require('./stats');
 const statsImport = require('./statsImport');
+const { setRateLimit, getRateLimit } = require('./limitsStore');
 const { createShellAgents } = require('./shellAgents');
 
 // Working folders from the UI must be absolute paths to existing directories (a relative path
@@ -771,7 +772,7 @@ function createRouter(ctx) {
       store.save();
       return json(res, 200, store.state.prefs);
     }
-    if (req.method === 'GET' && p === '/api/limits') return json(res, 200, { rateLimit: store.state.rateLimit });
+    if (req.method === 'GET' && p === '/api/limits') return json(res, 200, { rateLimit: getRateLimit(store, provider.id) });
     if (req.method === 'GET' && p === '/api/usage') {
       // What is left with every provider that is on: plan windows (a percent each) or an account
       // balance. The last known figures are kept in state.usage, so they are there after a restart
@@ -787,9 +788,18 @@ function createRouter(ctx) {
           if (caps.planLimits && typeof pr.plan === 'function') { const pl = await pr.plan(false); if (pl && Array.isArray(pl.limits) && pl.limits.length) cur = { limits: pl.limits, at: pl.at || Date.now() }; }
           else if (typeof pr.usage === 'function') cur = await pr.usage(refresh);
         } catch {}
-        if (!cur && caps.rateLimits && st.rateLimit && Array.isArray(st.rateLimit.windows) && st.rateLimit.windows.length) cur = { limits: st.rateLimit.windows, at: st.rateLimit.at || Date.now() };
+        const rl = caps.rateLimits ? getRateLimit(store, pr.id) : null;
+        // What the provider's last reply reported, when that is newer than what it answered.
+        if (rl && rl.windows.length && (!cur || (rl.at || 0) > (cur.at || 0))) cur = { limits: [...rl.windows, ...(cur ? cur.limits.filter(w => w.percent == null && w.amount != null) : [])], at: rl.at || Date.now() };
+        // A provider with no plan windows to show (an API service, Gemini CLI, a local model) gets
+        // what its chats used over the last 7 days, as counted from its transcripts (stats.js):
+        // the API-priced cost where it is priced, else the tokens.
+        if (!(cur && cur.limits.some(w => w.percent != null)) && typeof stats.recent === 'function') {
+          const r = stats.recent(pr.id, 7);
+          if (r.replies > 0) cur = { limits: [...(cur ? cur.limits : []), { label: 'Last 7 days', spent: true, amount: Math.round(r.usd * 100) / 100, currency: 'USD', tokens: r.tokens, replies: r.replies }], at: (cur && cur.at) || Date.now() };
+        }
         if (cur && cur.limits.length) {
-          const limits = cur.limits.map(w => ({ label: w.label, short: w.short, percent: w.percent, resetsAt: w.resetsAt, active: w.active, amount: w.amount, currency: w.currency }));
+          const limits = cur.limits.map(w => ({ label: w.label, short: w.short, percent: w.percent, resetsAt: w.resetsAt, active: w.active, amount: w.amount, currency: w.currency, ...(w.spent ? { spent: true, tokens: w.tokens, replies: w.replies } : {}) }));
           if (JSON.stringify(st.usage[pr.id] && st.usage[pr.id].limits) !== JSON.stringify(limits)) dirty = true;
           st.usage[pr.id] = { limits, at: cur.at };
           stats.percent(pr.id, limits);
@@ -850,7 +860,7 @@ function createRouter(ctx) {
         // background tasks were stopped, which they were not.
         if (activeBySession.has(id) || shellAgents.running(id) || writtenElsewhere(h, id)) return json(res, 409, { error: 'session busy' });
         const r = await provider.sessionUsage(h, id, { refresh: url.searchParams.has('refresh') });
-        if (r.rateLimit) { store.state.rateLimit = { ...r.rateLimit, at: Date.now() }; store.save(); }
+        if (r.rateLimit) setRateLimit(store, provider.id, r.rateLimit);
         return json(res, 200, r.data);
       }
       if (seg[4] === 'cost') return lacks('sessionCost') ? unsupported() : json(res, 200, provider.sessionCost(h));

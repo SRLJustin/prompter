@@ -82,7 +82,7 @@ test('codex bridge: a turn over the app-server, with live command output, diffs,
   // What Codex was sent: no "jsonrpc" member, the thread's settings, the turn's overrides.
   const got = r.logged.filter(x => x.got).map(x => x.got);
   assert.ok(got.every(m => !('jsonrpc' in m)));
-  assert.deepStrictEqual(got.map(m => m.method), ['initialize', 'initialized', 'thread/start', 'turn/start']);
+  assert.deepStrictEqual(got.map(m => m.method), ['initialize', 'initialized', 'thread/start', 'turn/start', 'account/rateLimits/read']);
   assert.deepStrictEqual(got[2].params, { cwd: os.tmpdir(), approvalPolicy: 'never', sandbox: 'workspace-write', approvalsReviewer: 'user', model: 'gpt-5.5', developerInstructions: 'Be brief.' });
   const t = got[3].params;
   assert.deepStrictEqual(t.input, [{ type: 'text', text: 'hello', text_elements: [] }]);
@@ -250,6 +250,62 @@ test('providers: Codex and Gemini chat turns run through the bridge, end to end'
     assert.strictEqual(result.isError, false, `${id}: ${result.result}`);
     assert.strictEqual(result.result, 'Done: hello', id);
     if (id === 'codex') assert.deepStrictEqual(events.filter(e => e.type === 'tooloutput').map(e => e.text), ['a.txt\n', 'a.txt\nb.txt\n']);
+    // Codex's plan windows went to its own slot and out to the window, named by provider.
+    if (id === 'codex') {
+      assert.strictEqual(store.state.rateLimits.codex.windows[0].percent, 41);
+      assert.ok(!store.state.rateLimit, 'Claude Code\'s slot is left alone');
+      assert.deepStrictEqual(events.find(e => e.type === 'ratelimit').provider, 'codex');
+    }
     assert.strictEqual(events.find(e => e.type === 'end').code, 0, id);
   }
+});
+
+test('codex limits: plan windows and credits from the app-server, after each turn, and from rollouts', async () => {
+  const limits = require('../src/server/providers/codex/limits');
+  // After the turn, before its result.
+  const r = await runTurn({ bridge: 'codex', command: node('fake-codex-app-server.js'), cwd: os.tmpdir(), text: 'x' });
+  const i = r.events.findIndex(e => e.type === 'ratelimits'), j = r.events.findIndex(e => e.type === 'result');
+  assert.ok(i >= 0 && i < j, 'ratelimits before the result');
+  assert.deepStrictEqual(r.events[i].windows.map(w => [w.label, w.percent, w.active]), [['Weekly', 41, true], ['Session (5h)', 12, false]]);
+  const parsed = createBridgeParser(() => null)('{"type":"bridge"}');
+  assert.deepStrictEqual(parsed.events, []);
+  const p = createBridgeParser(() => null); p('{"type":"bridge"}');
+  assert.deepStrictEqual(p(JSON.stringify(r.events[i])), { events: [], rateLimit: { windows: r.events[i].windows, source: 'codex' } });
+  // A short-lived app-server.
+  const got = await limits.fromAppServer({ file: process.execPath, args: [path.join(FIX, 'fake-codex-app-server.js')] }, { env: childEnv({}) });
+  assert.deepStrictEqual(got.limits.map(w => [w.label, w.currency]), [['Weekly', undefined], ['Session (5h)', undefined], ['Credits', 'credits']]);
+  assert.strictEqual(got.limits[2].amount, 7.5);
+  assert.strictEqual(got.limits[0].resetsAt, 1797300000 * 1000);
+  // The newest rollout's last snapshot (snake_case; resets_in_seconds in older CLIs).
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-codex-rl-'));
+  const old = path.join(dir, 'rollout-2026-12-01T10-00-00-0199aaaa-0000-7000-8000-000000000001.jsonl');
+  const neu = path.join(dir, 'rollout-2026-12-08T10-00-00-0199aaaa-0000-7000-8000-000000000002.jsonl');
+  fs.writeFileSync(old, JSON.stringify({ timestamp: '2026-12-01T10:00:00Z', type: 'event_msg', payload: { type: 'token_count', info: null, rate_limits: { primary: { used_percent: 99, window_minutes: 300 } } } }) + '\n');
+  fs.writeFileSync(neu, [
+    { timestamp: '2026-12-08T10:00:00Z', type: 'event_msg', payload: { type: 'token_count', info: null, rate_limits: { primary: { used_percent: 5, window_minutes: 300, resets_in_seconds: 3600 }, secondary: { used_percent: 20, window_minutes: 10080, resets_at: 1797300000 } } } },
+    { timestamp: '2026-12-08T10:05:00Z', type: 'event_msg', payload: { type: 'token_count', info: null, rate_limits: { primary: { used_percent: 6, window_minutes: 300, resets_in_seconds: 3000 }, secondary: { used_percent: 21, window_minutes: 10080, resets_at: 1797300000 }, credits: { has_credits: true, unlimited: true, balance: null } } } },
+    { timestamp: '2026-12-08T10:06:00Z', type: 'response_item', payload: { type: 'message' } },
+  ].map(x => JSON.stringify(x)).join('\n') + '\n');
+  const now = Date.now(); fs.utimesSync(old, new Date(now - 60000), new Date(now - 60000));
+  const rl = limits.fromRollouts(() => [{ file: old }, { file: neu }]);
+  assert.deepStrictEqual(rl.limits.map(w => [w.label, w.percent]), [['Weekly', 21], ['Session (5h)', 6]]); // unlimited credits: no balance
+  assert.strictEqual(rl.at, Date.parse('2026-12-08T10:05:00Z'));
+  assert.strictEqual(rl.limits[1].resetsAt, Date.parse('2026-12-08T10:05:00Z') + 3000 * 1000);
+});
+
+test('limits store: each provider keeps its own figures; Claude Code\'s also in the old place', () => {
+  const { setRateLimit, getRateLimit, clearRateLimit } = require('../src/server/limitsStore');
+  const store = { state: { rateLimit: null }, saved: 0, save() { this.saved++; } };
+  const w = p => ({ windows: [{ label: 'Weekly', percent: p }], source: 'x' });
+  setRateLimit(store, 'claude', w(10));
+  setRateLimit(store, 'codex', w(40));
+  assert.strictEqual(getRateLimit(store, 'claude').windows[0].percent, 10);
+  assert.strictEqual(getRateLimit(store, 'codex').windows[0].percent, 40);
+  assert.strictEqual(store.state.rateLimit.windows[0].percent, 10); // not Codex's
+  assert.strictEqual(getRateLimit(store, 'gemini'), null);
+  clearRateLimit(store, 'claude');
+  assert.strictEqual(getRateLimit(store, 'claude'), null);
+  assert.strictEqual(getRateLimit(store, 'codex').windows[0].percent, 40);
+  // A store from before: only state.rateLimit, Claude Code's.
+  assert.strictEqual(getRateLimit({ state: { rateLimit: w(7) } }, 'claude').windows[0].percent, 7);
 });

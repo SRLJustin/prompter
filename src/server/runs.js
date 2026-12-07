@@ -13,6 +13,7 @@ const crypto = require('crypto');
 const { spawn, spawnSync } = require('child_process');
 const { stopProcess } = require('./proc');
 const { createTaskTails } = require('./taskOutput');
+const { setRateLimit } = require('./limitsStore');
 
 const RUN_ID_RE = /^[0-9a-f-]{36}$/;
 const POLL_MS = 80;
@@ -134,8 +135,9 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
       }
       if (r.commands) lastCommands = r.commands;
       if (r.rateLimit && !run.replaying) {
-        store.state.rateLimit = { ...r.rateLimit, at: Date.now() }; store.save();
-        broadcast(run, { type: 'ratelimit', info: store.state.rateLimit });
+        // Each provider's figures by themselves: a Codex reply's never replace Claude's.
+        const info = setRateLimit(store, run.provider, r.rateLimit);
+        if (info) broadcast(run, { type: 'ratelimit', provider: run.provider, info });
       }
       for (const ev of r.events) {
         // A running command's output: to the windows, not kept with the run's events (./taskOutput.js).

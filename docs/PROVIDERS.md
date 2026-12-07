@@ -91,7 +91,7 @@ The Claude provider sets all of these to `true`:
 | `modelProbe` | Per-model access checks | `probeModel` |
 | `costs` | API-equivalent cost display | `transcript().cost`, `sessionCost` |
 | `contextUsage` | Context usage ring | `sessionUsage` |
-| `rateLimits` | Plan usage bars | `rateLimit` from the turn parser, `sessionUsage` |
+| `rateLimits` | Plan usage bars | `rateLimit` from the turn parser (a bridge emits `{ type: 'ratelimits', windows }`), `sessionUsage`, or `usage`. Kept per provider (`state.rateLimits[id]`, see `limitsStore.js`), so one provider's figures never replace another's |
 | `planLimits` | Plan usage from the provider, and the cold-cache warning as "~X% of your limit" | `plan` |
 | `instructions` | Instruction sets / system prompt choice | `buildTurn` options |
 | `capturedPrompts` | Captured system prompts | `capturedPrompts`, `sessionPrompt` |
@@ -229,7 +229,7 @@ Leave out what your CLI can't do and set the matching capability to `false`. A r
 | Member | Called by | Meaning |
 | --- | --- | --- |
 | `status(force)` | `GET /api/providers/<id>/status` | API providers: `{ ok, error?, models, baseUrl, key }`, whether the endpoint answers with this key. CLI providers are checked with `detect()` and `authStatus()` instead. |
-| `usage(force)` | `GET /api/usage` | What is left on the account, for a provider without plan windows: `{ limits: [{ label, amount, currency }], at }`, or `null`. API presets name a reader with `balance` (see `BALANCES` in `compat/index.js`). Shown in the sidebar and kept in `state.usage`. |
+| `usage(force)` | `GET /api/usage` | What is left on the account: `{ limits: [...], at }`, or `null`. A limit is a plan window (`{ label, percent, resetsAt, ... }`, the shape of `makeWindow` in `claude/limits.js`) or a balance (`{ label, amount, currency }`). API presets name a reader with `balance`, and an endpoint the user added is matched by host (see `BALANCES` and `balanceFor` in `compat/index.js`); Codex CLI asks its app-server (`codex/limits.js`). Windows from the provider's last reply replace older ones from here. A provider with no windows also gets a "Last 7 days" line from the stats (`spent: true`: cost at API prices, tokens, replies). Shown in the sidebar and kept in `state.usage`. |
 | `onConfigChanged()` | `POST /api/providers/<id>` | The user changed this provider's settings: drop caches that depend on them. |
 
 ## API providers

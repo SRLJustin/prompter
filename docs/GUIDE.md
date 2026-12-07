@@ -56,9 +56,15 @@ an **Install** button there (see [Installing tools](#installing-tools)).
   the ones that change the conversation (`/compact`, `/rewind`, ...).
 - **Cost per conversation**: what each conversation and each reply would cost
   at API prices, priced with the CLI's own price data and broken down by model.
-- **Plan usage limits in percent**: the 5-hour and weekly limits of your
-  Claude plan as bars in the sidebar, and on subscription plans the share of
-  your limit each conversation used.
+- **Usage for every provider**: the sidebar footer has a line per provider
+  that is on. Plan limits show in percent: the 5-hour and weekly limits of
+  your Claude plan (and on subscription plans the share of your limit each
+  conversation used), and those of your ChatGPT plan for Codex CLI, plus its
+  credits. API services show their balance where the service tells (DeepSeek,
+  OpenRouter, Venice, Moonshot, SiliconFlow, Novita). Providers with neither
+  (OpenAI, Google, xAI, Mistral, Groq, local models, Gemini CLI) show what
+  their chats used over the last 7 days: the cost at API prices where it is
+  priced, else the tokens. Click the footer for the details.
 - **Lifetime usage**: spend at API prices, tokens, replies, turns and working
   time since you started using Prompter, per day, model and provider, and the
   plan percent used over all windows. Open it with the Stats button next to

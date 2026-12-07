@@ -71,4 +71,4 @@ function fromRateLimitEvent(info) {
 /** The normalized record stored as state.rateLimit and sent to the UI. */
 const snapshot = (windows, source) => windows.length ? { windows, source } : null;
 
-module.exports = { fromGetUsage, fromRateLimitEvent, snapshot, scopeFamily, WINDOW_MS };
+module.exports = { fromGetUsage, fromRateLimitEvent, snapshot, scopeFamily, makeWindow, WINDOW_MS };

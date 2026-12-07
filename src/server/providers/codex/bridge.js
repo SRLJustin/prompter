@@ -18,6 +18,7 @@
 // are the rollout ids `codex resume <id>` takes, so sessions.js reads these sessions as before.
 
 const { shellString, webSearchInput, itemText } = require('./tools');
+const { limitsOf } = require('./limits');
 
 // Prompter's permission modes -> sandbox and approval policy. Like the CLI's own presets: Read only
 // and Workspace ask (on-request) when a command needs more than the sandbox allows, Ask also asks
@@ -280,6 +281,7 @@ function createSession({ spec, rpc, emit, ask, signal }) {
     const t = await done; turnDone = null;
     signal.removeEventListener('abort', onAbort);
     for (const [id, s] of streamed) { streamed.delete(id); if (s.kind === 'text' && s.text) { lastMessage = s.text; assistant({ type: 'text', text: s.text }); } }
+    await reportLimits();
     const status = str(t.status);
     const err = t.error && str(t.error.message) ? [t.error.message, str(t.error.additionalDetails)].filter(Boolean).join('\n\n') : fatal;
     const usage = { ...total };
@@ -288,6 +290,16 @@ function createSession({ spec, rpc, emit, ask, signal }) {
     if (status === 'failed' || err) { emit({ type: 'result', isError: true, subtype: 'error', result: err || 'Codex reported an error', ...extra }); return 1; }
     emit({ type: 'result', isError: false, result: lastMessage, ...extra });
     return 0;
+  }
+
+  // The plan's windows after the turn (account/rateLimits/read: no model call), for the sidebar.
+  // Before the result, so they are in while the turn is still followed. Never holds the turn up long.
+  async function reportLimits() {
+    try {
+      const r = await Promise.race([rpc.request('account/rateLimits/read'), new Promise(res => setTimeout(() => res(null), 3000).unref())]);
+      const windows = r ? limitsOf(r.rateLimits, r.rateLimitsByLimitId, Date.now()).filter(w => w.percent != null) : [];
+      if (windows.length) emit({ type: 'ratelimits', windows, source: 'codex' });
+    } catch {}
   }
 
   async function interrupt() {
