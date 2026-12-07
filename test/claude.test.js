@@ -208,5 +208,5 @@ test('a generated name is used for a session until the user renames it', () => {
   assert.strictEqual(cleanTitle('## Title: Fix `login` test'), 'Fix `login` test');
   assert.strictEqual(cleanTitle('  \n '), null);
   assert.strictEqual(cleanTitle(null), null);
-  assert.ok(cleanTitle('word '.repeat(40)).length <= 80);
+  assert.strictEqual(cleanTitle('word '.repeat(40)), 'word word word word word word word word'); // cut at a word, 40 characters at most
 });

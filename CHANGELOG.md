@@ -42,6 +42,7 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 ### Changed
 
 - **Shorter settings text.** Descriptions and hints in Settings are cut to the essentials.
+- **Shorter session names.** Generated names are now 2 to 4 words (about 28 characters) and leave out the project's name, so they fit the sidebar. Applies to Claude Code and to API and local models; sessions already named keep their names.
 - **Agents commit finished work.** Prompter's instructions now tell agents to commit a fix or feature locally as soon as it is done and checked, instead of only when asked. Pushing, branches, pull requests and git configuration still wait for you to ask.
 
 ### Fixed

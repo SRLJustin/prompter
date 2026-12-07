@@ -32,7 +32,7 @@ const limits = require('./limits');
 const { ensureTrusted } = require('./globalConfig');
 const settings = require('./settings');
 const { CONFIG_DIR } = require('./paths');
-const { cleanTitle } = require('../title');
+const { cleanTitle, TITLE_HINT } = require('../title');
 
 const shortArgs = args => args.map(a => a.length < 200 ? a : `<${a.length} chars>`);
 
@@ -103,13 +103,14 @@ module.exports = {
       renameSession: (h, id, title) => transcripts.renameSession(h, id, title),
       // The CLI names a session itself only when run interactively. For chat turns Prompter asks
       // it for the name (one small request on the CLI's own title model) and records it the way
-      // the CLI would, so the CLI and other apps show the same name.
+      // the CLI would, so the CLI and other apps show the same name. TITLE_HINT keeps it short
+      // enough for the sidebar: the CLI's own prompt asks for up to 7 words.
       async autoTitle(h, id) {
         const prompt = transcripts.untitledPrompt(h);
         const tries = titleTries.get(id) || 0;
         if (!prompt || tries >= 2) return;
         titleTries.set(id, tries + 1);
-        const r = await claudeControl({ cwd: transcripts.sessionMeta(h).cwd, requests: [{ subtype: 'generate_session_title', description: prompt.slice(0, 1000), persist: false }] });
+        const r = await claudeControl({ cwd: transcripts.sessionMeta(h).cwd, requests: [{ subtype: 'generate_session_title', description: prompt.slice(0, 1000) + TITLE_HINT, persist: false }] });
         const title = cleanTitle(r.generate_session_title && r.generate_session_title.title);
         if (!title || !transcripts.untitledPrompt(h)) return; // named in the meantime
         const before = fs.statSync(h);

@@ -2,8 +2,13 @@
 // Generated session names: the request the built-in agent sends and the clean-up every
 // provider's answer goes through before it is shown in the sidebar.
 
-const TITLE_PROMPT = 'Name this conversation in 3 to 7 words, in the language of the first message. Say what it is about, like a concise subject line. Keep code identifiers and product names as written. Answer with the name only: no quotes, no punctuation at the end, no explanation.';
-const MAX = 80;
+// The sidebar shows about 25 characters of a name at its default width, so names are asked for
+// short: the subject in a few words, without the project's name (its group already shows that).
+const TITLE_PROMPT = 'Name this conversation in 2 to 4 words and under 28 characters, in the language of the first message. Name the subject only, like a short label: no project or app name, no filler words ("the", "for", "issue", "help with"). Keep code identifiers and product names as written. Answer with the name only: no quotes, no punctuation at the end, no explanation.';
+// The same limits for a provider that writes names with its own prompt (Claude Code's title
+// request): added after the text it is asked to name.
+const TITLE_HINT = '\n\n[Title rules: 2 to 4 words, under 28 characters, no project or app name, no filler words.]';
+const MAX = 40;
 // Built from code points: the source stays plain ASCII (the commit hooks refuse anything else).
 const cp = String.fromCodePoint, range = (a, b) => `${cp(a)}-${cp(b)}`;
 // Control characters, zero-width characters and text-direction controls.
@@ -27,4 +32,4 @@ function cleanTitle(raw) {
   return t || null;
 }
 
-module.exports = { cleanTitle, TITLE_PROMPT };
+module.exports = { cleanTitle, TITLE_PROMPT, TITLE_HINT };
