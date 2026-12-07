@@ -71,6 +71,18 @@ process.stdin.on('data', d => {
         out({ id: m.id, result: { turn: { id: TURN, status: 'inProgress', items: [] } } });
         playTurn(m.params.input[0].text);
         break;
+      case 'thread/compact/start':
+        // Answers {} at once; the compaction then runs as a turn of its own (app-server README).
+        out({ id: m.id, result: {} });
+        (async () => {
+          note('turn/started', { threadId: T, turn: { id: 'turn-c', status: 'inProgress', items: [] } });
+          note('item/started', { threadId: T, turnId: 'turn-c', item: { type: 'contextCompaction', id: 'cc1' } });
+          await wait(30);
+          note('item/completed', { threadId: T, turnId: 'turn-c', item: { type: 'contextCompaction', id: 'cc1' } });
+          note('thread/compacted', { threadId: T, turnId: 'turn-c' });
+          note('turn/completed', { threadId: T, turn: { id: 'turn-c', status: 'completed', items: [], error: null, durationMs: 30 } });
+        })();
+        break;
       case 'account/rateLimits/read':
         out({ id: m.id, result: { rateLimits: { limitId: 'codex', limitName: null, primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: 1797000000 }, secondary: { usedPercent: 41, windowDurationMins: 10080, resetsAt: 1797300000 }, credits: { hasCredits: true, unlimited: false, balance: '7.50' }, planType: 'plus' }, rateLimitsByLimitId: null } });
         break;

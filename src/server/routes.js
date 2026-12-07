@@ -348,6 +348,7 @@ function createRouter(ctx) {
       id: p.id, displayName: p.displayName, assistantName: p.assistantName, cliName: p.cliName || null, kind: p.kind || 'cli',
       custom: !!p.custom, vendor: p.vendor || null, description: p.description || '', capabilities: p.capabilities || {}, paths: p.paths ? p.paths() : {},
       permissionModes: p.permissionModes || null, defaultPermissionMode: p.defaultPermissionMode || null, efforts: p.efforts || null,
+      terminalCommands: p.terminalCommands || null,
     };
   }
 
@@ -383,6 +384,7 @@ function createRouter(ctx) {
     if (f.type === 'model' && (p.isValidModel ? !p.isValidModel(sv) : false)) throw new Error(`${f.label}: not a valid model ID`);
     if (key === 'baseUrl') return checkBaseUrl(sv);
     if (key === 'keyEnv' && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(sv)) throw new Error(`${f.label} must be an environment variable name`);
+    if (key === 'cacheMinutes' && !(/^\d{1,5}$/.test(sv) && Number(sv) <= 10080)) throw new Error(`${f.label}: minutes, as a whole number`);
     return sv;
   }
 

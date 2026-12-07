@@ -56,6 +56,11 @@ function userPrompt(r) {
   return t && !isNoise(t) ? t : null;
 }
 
+// How long OpenAI keeps a prompt cached after its last use (prompt caching guide, December 2026):
+// typically around 30 minutes under the default "24h" retention, and a 30-minute lifetime by
+// default from GPT-5.6 on. Unknown for a model of another provider configured in the CLI.
+const cacheTtlMs = model => (/^(gpt-|o\d|codex-|chatgpt-)/i.test(String(model || '')) ? 30 * 60e3 : null);
+
 const metaCache = new Map(); // file -> { mtimeMs, size, meta }
 function sessionMeta(file) {
   const st = fs.statSync(file);
@@ -79,12 +84,28 @@ function sessionMeta(file) {
     }
     if (!title) title = userPrompt(r);
   }
+  // The last call to the model (a token_count event follows each one): what it read and wrote is
+  // the context a next turn sends again, and its time is when the prompt cache was last used.
+  // A compaction after it leaves a context nobody has counted yet.
+  let contextTokens = null, contextWindow = null, lastApiAt = null;
   for (const r of head === tail ? head : [...head, ...tail]) {
-    if (r.type !== 'turn_context' || !r.payload) continue;
-    if (typeof r.payload.model === 'string') model = r.payload.model;
-    if (!cwd && typeof r.payload.cwd === 'string') cwd = r.payload.cwd;
+    const p = r.payload && typeof r.payload === 'object' ? r.payload : null;
+    if (!p) continue;
+    if (r.type === 'compacted') { contextTokens = null; lastApiAt = Date.parse(r.timestamp) || lastApiAt; continue; }
+    if (r.type === 'event_msg' && p.type === 'token_count' && p.info && typeof p.info === 'object') {
+      const u = p.info.last_token_usage;
+      if (u && typeof u === 'object' && (Number(u.input_tokens) > 0 || Number(u.output_tokens) > 0)) {
+        contextTokens = (Number(u.input_tokens) || 0) + (Number(u.output_tokens) || 0); // input includes the cached part
+        lastApiAt = Date.parse(r.timestamp) || lastApiAt;
+      }
+      if (Number(p.info.model_context_window) > 0) contextWindow = Number(p.info.model_context_window);
+      continue;
+    }
+    if (r.type !== 'turn_context') continue;
+    if (typeof p.model === 'string') model = p.model;
+    if (!cwd && typeof p.cwd === 'string') cwd = p.cwd;
   }
-  const meta = { id, cwd, title: title ? title.replace(/\s+/g, ' ').trim().slice(0, 80) : '(empty session)', mtime: st.mtimeMs, model, size: st.size };
+  const meta = { id, cwd, title: title ? title.replace(/\s+/g, ' ').trim().slice(0, 80) : '(empty session)', mtime: st.mtimeMs, model, size: st.size, contextTokens, contextWindow, lastApiAt, cacheTtlMs: cacheTtlMs(model) };
   if (!title) meta.empty = true;
   if (subagent) meta.subagent = true;
   metaCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, meta });
@@ -241,4 +262,4 @@ function usageOf(recs) {
 const usageByModel = recs => usageOf(recs).byModel;
 const sessionUsage = file => usageOf(readRecords(file));
 
-module.exports = { usageByModel, sessionUsage, ID_RE, FILE_RE, idOf, parseLines, readText, readRecords, sessionMeta, forget, listSessionFiles, findSessionFile, listSessions, loadTranscript, trashSession, restoreSession, isNoise };
+module.exports = { cacheTtlMs, usageByModel, sessionUsage, ID_RE, FILE_RE, idOf, parseLines, readText, readRecords, sessionMeta, forget, listSessionFiles, findSessionFile, listSessions, loadTranscript, trashSession, restoreSession, isNoise };

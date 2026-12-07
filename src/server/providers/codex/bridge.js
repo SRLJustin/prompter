@@ -68,7 +68,7 @@ function patchText(files) {
 function createSession({ spec, rpc, emit, ask, signal }) {
   let threadId = spec.sessionId || null, turnId = null, model = spec.model || null, mode = MODES[spec.permissionMode] ? spec.permissionMode : 'acceptEdits';
   const askable = !!spec.approveTool; // without the approve tool nobody can answer: Codex is told never to ask
-  let lastMessage = '', fatal = null, turnDone = null;
+  let lastMessage = '', fatal = null, turnDone = null, resumed = false;
   const items = new Map();   // itemId -> latest item (a file change's diff, for its approval)
   const opened = new Set();  // tool_use ids shown
   const streamed = new Map(); // itemId -> { kind: 'text' | 'thinking', text } while it is written
@@ -77,6 +77,11 @@ function createSession({ spec, rpc, emit, ask, signal }) {
   let ctxWindow = null;
   const queue = []; let inputDone = false, wake = null;
 
+  // A compaction is announced by its item (contextCompaction) and, in older CLIs, by
+  // thread/compacted: one divider for both.
+  let compactSeen = false;
+  function compacted() { if (compactSeen) return; compactSeen = true; emit({ type: 'divider', text: 'Conversation compacted' }); if (compactDone) compactDone(); }
+  let compactDone = null;
   const assistant = block => emit({ type: 'assistant', message: { role: 'assistant', ...(model ? { model } : {}), content: [block] } });
   const result = (id, content, isError, detail) => emit({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: String(content ?? ''), is_error: !!isError }] }, ...(detail ? { detail } : {}) });
   function open(id, name, input) { if (opened.has(id)) return; opened.add(id); assistant({ type: 'tool_use', id, name, input }); }
@@ -122,7 +127,7 @@ function createSession({ spec, rpc, emit, ask, signal }) {
         return;
       }
       case 'plan': return; // the plan itself comes with turn/plan/updated
-      case 'contextCompaction': if (done) emit({ type: 'divider', text: 'Conversation compacted' }); return;
+      case 'contextCompaction': if (done) compacted(); return;
       case 'userMessage': case 'hookPrompt': case 'sleep': case 'enteredReviewMode': case 'exitedReviewMode': case 'subAgentActivity': case 'functionCallOutput': return;
       default:
     }
@@ -199,6 +204,7 @@ function createSession({ spec, rpc, emit, ask, signal }) {
         if (p.tokenUsage && Number(p.tokenUsage.modelContextWindow) > 0) ctxWindow = Number(p.tokenUsage.modelContextWindow);
         return;
       }
+      case 'thread/compacted': compacted(); return;
       case 'model/rerouted': if (str(p.toModel)) { model = p.toModel; emit({ type: 'note', kind: 'retry', title: `Codex switched to ${p.toModel}`, text: str(p.reason) }); } return;
       case 'error': {
         const e = p.error || {}, msg = str(e.message) || 'Codex reported an error';
@@ -268,18 +274,28 @@ function createSession({ spec, rpc, emit, ask, signal }) {
 
   async function turn(text) {
     const started = Date.now();
-    lastMessage = ''; fatal = null; turnId = null;
+    lastMessage = ''; fatal = null; turnId = null; compactSeen = false;
     const done = new Promise(res => { turnDone = res; });
+    // /compact is the CLI's own compaction (thread/compact/start; it answers {} at once and
+    // reports through the usual turn/* and item/* notifications), not a message to the model.
+    const compacting = /^\/compact\s*$/.test(text);
+    if (compacting && !resumed) { turnDone = null; emit({ type: 'result', isError: true, result: 'There is nothing to compact yet.', durationMs: 0, usage: { ...total }, sessionId: threadId }); return 1; }
     const params = { threadId, input: [{ type: 'text', text, text_elements: [] }], cwd: spec.cwd, approvalPolicy: policy().approvalPolicy, approvalsReviewer: 'user', sandboxPolicy: sandboxPolicy(), ...(spec.model ? { model: spec.model } : {}), ...(spec.effort ? { effort: spec.effort } : {}), summary: 'auto' };
     let r;
-    try { r = await rpc.request('turn/start', params); }
+    try {
+      r = compacting ? await rpc.request('thread/compact/start', { threadId }) : await rpc.request('turn/start', params);
+      // A CLI that reports the compaction without a turn around it (not seen in the source, but
+      // the turn must not wait for ever on one): the compaction's own notice ends it, a moment later.
+      if (compacting) compactDone = () => { compactDone = null; setTimeout(() => turnDone && turnDone({ status: 'completed' }), 3000).unref(); };
+    }
     catch (e) { turnDone = null; emit({ type: 'result', isError: true, result: String(e.message || e), durationMs: Date.now() - started, usage: { ...total }, sessionId: threadId }); return 1; }
     if (r && r.turn && str(r.turn.id)) turnId = r.turn.id;
     // Stopped: the CLI ends the turn as interrupted; one that does not say so in time is taken as ended.
     const onAbort = () => setTimeout(() => turnDone && turnDone({ status: 'interrupted' }), 8000).unref();
     signal.addEventListener('abort', onAbort, { once: true });
-    const t = await done; turnDone = null;
+    const t = await done; turnDone = null; compactDone = null;
     signal.removeEventListener('abort', onAbort);
+    if (compacting && !lastMessage && compactSeen) lastMessage = 'Conversation compacted';
     for (const [id, s] of streamed) { streamed.delete(id); if (s.kind === 'text' && s.text) { lastMessage = s.text; assistant({ type: 'text', text: s.text }); } }
     await reportLimits();
     const status = str(t.status);
@@ -312,6 +328,7 @@ function createSession({ spec, rpc, emit, ask, signal }) {
     await rpc.request('initialize', { clientInfo: { name: 'prompter', title: 'Prompter', version: String(spec.clientVersion || '') }, capabilities: { experimentalApi: false, requestAttestation: false } });
     rpc.notify('initialized');
     const common = { cwd: spec.cwd, ...policy(), approvalsReviewer: 'user', ...(spec.model ? { model: spec.model } : {}), ...(spec.developerInstructions ? { developerInstructions: spec.developerInstructions } : {}) };
+    resumed = !!threadId;
     const r = threadId ? await rpc.request('thread/resume', { threadId, ...common, excludeTurns: true }) : await rpc.request('thread/start', common);
     const th = r && r.thread;
     if (!th || !str(th.id)) throw new Error('Codex started no thread');

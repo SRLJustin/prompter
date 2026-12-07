@@ -119,13 +119,19 @@ an **Install** button there (see [Installing tools](#installing-tools)).
 - **Compaction**: when a conversation is compacted (the context filled up, or
   `/compact`), the chat stays one conversation: a line marks the place and
   says how much was dropped, and the summary the agent continues from is
-  folded under it. By default Prompter also compacts an idle Claude Code
-  session a random 2 to 5 minutes before its prompt cache expires, so taking
-  it up hours later sends a summary instead of the whole conversation at the
-  full price. It does so once per reply, only for sessions whose last turn
-  ran in Prompter, with a one-hour cache and at least 40k tokens of
-  context. The agent then knows the summary, not every detail; turn it off
-  under **Settings, Compact before expiry**.
+  folded under it. `/compact` and **Compact conversation** work in Claude
+  Code, Codex CLI and API provider chats (the built-in agent also compacts by
+  itself when the model's context is nearly full); Gemini CLI compacts only
+  in its own terminal, so there the command opens the Terminal view with
+  `/compress`. By default Prompter also compacts an idle session a random 2
+  to 5 minutes before its prompt cache expires, so taking it up hours later
+  sends a summary instead of the whole conversation at the full price. It
+  does so once per reply, only for sessions whose last turn ran in Prompter,
+  with at least 40k tokens of context and a cache lifetime that is known:
+  Claude Code's one-hour cache, 30 minutes for Codex CLI and the OpenAI API,
+  and for any other API provider the **Cache lifetime** you set on its card
+  in Settings, Providers. The agent then knows the summary, not every
+  detail; turn it off under **Settings, Compact before expiry**.
 - **Terminal pane** (Ctrl+J): tabs of your own shell in the session's folder.
 - **Browser pane** (Ctrl+Shift+B): open your local dev server next to the
   chat. Pages run sandboxed in their own profile.

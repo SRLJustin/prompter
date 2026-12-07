@@ -95,6 +95,24 @@ test('codex bridge: a turn over the app-server, with live command output, diffs,
   assert.ok(parsed.flatMap(p => p.events).some(e => e.type === 'tooloutput'));
 });
 
+test('codex bridge: /compact is the CLI\'s own compaction (thread/compact/start), never a message to the model', async () => {
+  const r = await runTurn({ bridge: 'codex', label: 'Codex CLI', command: node('fake-codex-app-server.js'), cwd: os.tmpdir(), text: '/compact', sessionId: 'th-0199', model: 'gpt-5.5', permissionMode: 'acceptEdits' });
+  assert.strictEqual(r.code, 0, r.err);
+  const methods = r.logged.filter(l => l.got && l.got.method).map(l => l.got.method);
+  assert.ok(methods.includes('thread/resume'));
+  assert.deepStrictEqual(r.logged.find(l => l.got && l.got.method === 'thread/compact/start').got.params, { threadId: 'th-0199' });
+  assert.ok(!methods.includes('turn/start'));
+  // One divider, although the CLI announces it twice (its item, and thread/compacted).
+  assert.deepStrictEqual(r.events.filter(e => e.type === 'divider'), [{ type: 'divider', text: 'Conversation compacted' }]);
+  const res = r.events.find(e => e.type === 'result');
+  assert.strictEqual(res.isError, false); assert.strictEqual(res.result, 'Conversation compacted'); assert.strictEqual(res.sessionId, 'th-0199');
+  // A new session has nothing to compact: no thread is compacted, and nothing goes to the model.
+  const n = await runTurn({ bridge: 'codex', label: 'Codex CLI', command: node('fake-codex-app-server.js'), cwd: os.tmpdir(), text: '/compact', permissionMode: 'acceptEdits' });
+  const nm = n.logged.filter(l => l.got && l.got.method).map(l => l.got.method);
+  assert.ok(!nm.includes('turn/start') && !nm.includes('thread/compact/start'));
+  assert.ok(n.events.find(e => e.type === 'result').isError);
+});
+
 test('codex bridge: approvals go to the user (approve tool) and come back as decisions', async () => {
   for (const [answer, decision] of [['allow', 'accept'], ['always', 'acceptForSession'], ['deny', 'decline']]) {
     const r = await runTurn({ bridge: 'codex', command: node('fake-codex-app-server.js'), cwd: os.tmpdir(), text: 'x', permissionMode: 'default', mcpServers: approveServer(answer), approveTool: 'mcp__fake__approve' }, { env: { FAKE_MODE: 'approve' } });

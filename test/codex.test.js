@@ -334,3 +334,31 @@ test('shell commands and tool outputs are normalised', () => {
   assert.deepStrictEqual(toolResult({ content: 'x', success: false }), { content: 'x', is_error: true });
   assert.deepStrictEqual(toolResult(undefined), { content: '', is_error: false });
 });
+
+test('session meta: the context and the time of the last model call, for the cache and auto-compact', () => {
+  const sessions = require('../src/server/providers/codex/sessions');
+  const dir = path.join(process.env.CODEX_HOME, 'sessions', '2026', '12', '02');
+  fs.mkdirSync(dir, { recursive: true });
+  const id = '0199aaaa-bbbb-7ccc-8ddd-eeeeeeeeeeee', file = path.join(dir, `rollout-2026-12-02T09-00-00-${id}.jsonl`);
+  const count = (ts, input, output) => ({ timestamp: ts, type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: input, output_tokens: output }, last_token_usage: { input_tokens: input, cached_input_tokens: input - 100, output_tokens: output, total_tokens: input + output }, model_context_window: 272000 }, rate_limits: null } });
+  const recs = [
+    { timestamp: '2026-12-02T09:00:00.000Z', type: 'session_meta', payload: { id, cwd: '/work' } },
+    { timestamp: '2026-12-02T09:00:01.000Z', type: 'turn_context', payload: { model: 'gpt-5.5', cwd: '/work' } },
+    { timestamp: '2026-12-02T09:00:01.000Z', type: 'event_msg', payload: { type: 'user_message', message: 'hello' } },
+    count('2026-12-02T09:00:05.000Z', 50000, 400),
+    count('2026-12-02T09:01:00.000Z', 61000, 900),
+    { timestamp: '2026-12-02T09:01:01.000Z', type: 'event_msg', payload: { type: 'token_count', info: null, rate_limits: {} } }, // limits only: not a call
+  ];
+  fs.writeFileSync(file, recs.map(r => JSON.stringify(r)).join('\n') + '\n');
+  let m = sessions.sessionMeta(file);
+  assert.strictEqual(m.contextTokens, 61900); assert.strictEqual(m.contextWindow, 272000);
+  assert.strictEqual(m.lastApiAt, Date.parse('2026-12-02T09:01:00.000Z'));
+  assert.strictEqual(m.cacheTtlMs, 30 * 60e3);
+  // After a compaction nobody has counted the context yet: nothing to compact again.
+  fs.appendFileSync(file, JSON.stringify({ timestamp: '2026-12-02T09:30:00.000Z', type: 'compacted', payload: { message: 'summary' } }) + '\n');
+  m = sessions.sessionMeta(file);
+  assert.strictEqual(m.contextTokens, null);
+  // A model of another provider set up in the CLI: its cache lifetime is not known.
+  assert.strictEqual(sessions.cacheTtlMs('llama3.3'), null);
+  fs.rmSync(file);
+});

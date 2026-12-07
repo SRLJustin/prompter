@@ -12,6 +12,7 @@
 
 const fs = require('fs');
 const os = require('os');
+const crypto = require('crypto');
 const path = require('path');
 const sessions = require('./sessions');
 const { createTools, MODES, MODE_NAME } = require('./tools');
@@ -21,6 +22,25 @@ const { runBridge, readLines } = require('./bridge');
 const instructionSets = require('../instructions');
 
 const MAX_STEPS = 200;
+
+// Compaction: the conversation so far is replaced by a summary the model writes of it, and the
+// session carries on from that summary (a { t: 'compact' } record, ./sessions.js). Asked for with
+// the message /compact (optionally followed by what to keep in mind), as agent CLIs have it, and
+// done unasked at the start of a turn whose conversation has nearly filled the model's context.
+// The request is the conversation as it was sent before (same instructions, same tools) with this
+// as its last message, so it reads the service's prompt cache where one is still warm.
+const COMPACT_RE = /^\/compact(?:\s+([\s\S]*))?$/;
+const COMPACT_AT = 0.8; // of the context window
+const COMPACT_PROMPT = `The conversation up to here is about to be replaced by a summary, to free context. Write that summary now; it is all you will have of the conversation afterwards. Do not call any tools, and write nothing but the summary.
+
+Cover, in this order and as plain text:
+1. What the user asked for and wants, in their own words where the wording matters, including standing instructions and preferences.
+2. What was done: decisions and why, files read, created or changed (with paths, and the code or values that matter), commands run and what they showed.
+3. Problems met and how they were solved; what was tried and did not work.
+4. The state now: what is finished, what is in progress, what is still to do.
+5. The next step, if the work was in the middle of something.
+
+Be specific (names, paths, numbers, error texts) and leave out what no longer matters.`;
 
 // `sys` is the session's instruction choice: { set, custom, append } (see runTurn). Without a
 // custom prompt it is one of Prompter's instruction sets (../instructions), the default one unless
@@ -103,8 +123,9 @@ async function runTurn(spec, { apiKey, emit, signal }) {
     sys = { t: 'system', set, custom, append: spec.appendSystemPrompt || null };
     sessions.append(file, sys);
   }
-  const userRec = sessions.msgRecord({ role: 'user', content: spec.text });
-  sessions.append(file, userRec);
+  const compactCmd = COMPACT_RE.exec(spec.text.trim());
+  const userRec = compactCmd ? null : sessions.msgRecord({ role: 'user', content: spec.text });
+  if (userRec) sessions.append(file, userRec);
   const tools = createTools({ cwd: spec.cwd, mode, addDirs: spec.addDirs || [], signal, deny: spec.denyDirs || [], shell: !spec.noShell });
   const mcp = await connectAll(spec.mcpServers);
   // Prompter's approve tool, when this turn has one: a call the mode refuses is put to the user
@@ -143,36 +164,70 @@ async function runTurn(spec, { apiKey, emit, signal }) {
     }
     return { text: `There is no tool called ${name}.`, isError: true };
   }
-  const messages = [{ role: 'system', content: systemPrompt(spec, mode, sys, !!approve) }, ...history, userRec.m];
+  const system = { role: 'system', content: systemPrompt(spec, mode, sys, !!approve) };
   const total = { input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 };
   // What the endpoint turned out not to support, found by its 400 answers and left out afterwards.
   const without = { usage: false, tools: false, effort: !spec.effort };
   const budget = Math.round((spec.contextWindow > 0 ? spec.contextWindow : 120000) * 3.2 * 0.85);
   let last = '', notes = [];
+  /** One model call for `msgs`, without the optional fields the endpoint turns out not to take. */
+  async function request(msgs, onDelta) {
+    for (;;) {
+      const specs = without.tools ? [] : [...tools.specs(), ...mcp.specs().filter(s => s.function.name !== approve)];
+      const body = { model: spec.model, messages: fitContext(msgs, budget) };
+      if (specs.length) body.tools = specs;
+      if (!without.usage) body.stream_options = { include_usage: true };
+      if (!without.effort) body.reasoning_effort = spec.effort;
+      try { return await streamChat({ baseUrl: spec.baseUrl, apiKey, body, signal, extraHeaders: spec.extraHeaders, onDelta }); }
+      catch (e) {
+        // Not every server takes every optional field: drop the one it objects to and retry.
+        const msg = String(e.message || '');
+        if (e.status !== 400 && e.status !== 422 && !(e.status === 404 && /tool/i.test(msg))) throw e;
+        if (!without.usage && /stream_options|include_usage/i.test(msg)) { without.usage = true; continue; }
+        if (!without.effort && /reasoning_effort|reasoning effort/i.test(msg)) { without.effort = true; notes.push(`${spec.model} does not take a reasoning effort; it was left out.`); continue; }
+        if (!without.tools && specs.length && /tools?\b|function call/i.test(msg) && /not support|unsupported|not allowed|unknown|unrecognized/i.test(msg)) { without.tools = true; notes.push(`${spec.model} does not support tools here, so it can only chat: it cannot read or change files.`); continue; }
+        if (!without.usage) { without.usage = true; continue; }
+        throw e;
+      }
+    }
+  }
+  /** Replaces `prior` (the conversation as sent so far) by the model's summary of it; returns the record. */
+  async function compact(prior, { auto = false, extra = '' } = {}) {
+    const ask = { role: 'user', content: COMPACT_PROMPT + (extra ? `\n\nAlso keep in mind: ${extra}` : '') };
+    // Only the counter moves while the summary is written: it is shown once it is whole.
+    const r = await request([system, ...prior, ask], d => emit({ type: 'delta', kind: 'tick', chars: d.kind === 'tick' ? d.chars : (d.text || '').length }));
+    const usage = normalizeUsage(r.usage);
+    if (usage) for (const k of Object.keys(total)) total[k] += usage[k] || 0;
+    const summary = String(r.content || '').trim();
+    if (!summary) throw new Error('The model wrote no summary, so the conversation was left as it is.');
+    const cost = r.usage && typeof r.usage.cost === 'number' && r.usage.cost >= 0 ? r.usage.cost : replyUsd(usage, spec.pricing);
+    const rec = { t: 'compact', uuid: crypto.randomUUID(), ts: Date.now(), summary, ...(auto ? { auto: true } : {}), model: r.model || spec.model, ...(usage ? { usage } : {}), ...(cost != null ? { cost } : {}) };
+    sessions.append(file, rec);
+    for (const ev of sessions.compactMessages(rec)) emit(ev);
+    return rec;
+  }
 
   try {
+    if (compactCmd) {
+      if (!history.length) throw new Error('There is nothing to compact yet.');
+      await compact(history, { extra: (compactCmd[1] || '').trim() });
+      emit({ type: 'result', isError: false, result: 'Conversation compacted', durationMs: Date.now() - started, usage: total, sessionId });
+      return 0;
+    }
+    // The conversation has nearly filled the context: compact it first. What the last reply read
+    // and wrote is the measure (after a compaction there is no such reply yet).
+    let prior = history;
+    const lastRec = [...recs].reverse().find(r => (r.t === 'msg' && r.m && r.m.role === 'assistant' && r.usage) || sessions.isCompact(r));
+    const used = lastRec && lastRec.t === 'msg' ? (lastRec.usage.input_tokens || 0) + (lastRec.usage.cache_read_input_tokens || 0) + (lastRec.usage.output_tokens || 0) : 0;
+    if (spec.contextWindow > 0 && used >= spec.contextWindow * COMPACT_AT && history.length) {
+      try { prior = [sessions.summaryMessage((await compact(history, { auto: true })).summary)]; }
+      catch (e) { if (e.name === 'AbortError' || signal.aborted) throw e; } // not compacted: old tool output is dropped instead (fitContext)
+    }
+    const messages = [system, ...prior, userRec.m];
     for (let step = 0; step < (spec.maxSteps || MAX_STEPS); step++) {
       if (signal.aborted) throw Object.assign(new Error('Interrupted'), { name: 'AbortError' });
       emit({ type: 'delta', kind: 'start' });
-      let r;
-      for (;;) {
-        const specs = without.tools ? [] : [...tools.specs(), ...mcp.specs().filter(s => s.function.name !== approve)];
-        const body = { model: spec.model, messages: fitContext(messages, budget) };
-        if (specs.length) body.tools = specs;
-        if (!without.usage) body.stream_options = { include_usage: true };
-        if (!without.effort) body.reasoning_effort = spec.effort;
-        try { r = await streamChat({ baseUrl: spec.baseUrl, apiKey, body, signal, extraHeaders: spec.extraHeaders, onDelta: d => emit(d.kind === 'tick' ? { type: 'delta', kind: 'tick', chars: d.chars } : { type: 'delta', kind: d.kind, text: d.text }) }); break; }
-        catch (e) {
-          // Not every server takes every optional field: drop the one it objects to and retry.
-          const msg = String(e.message || '');
-          if (e.status !== 400 && e.status !== 422 && !(e.status === 404 && /tool/i.test(msg))) throw e;
-          if (!without.usage && /stream_options|include_usage/i.test(msg)) { without.usage = true; continue; }
-          if (!without.effort && /reasoning_effort|reasoning effort/i.test(msg)) { without.effort = true; notes.push(`${spec.model} does not take a reasoning effort; it was left out.`); continue; }
-          if (!without.tools && specs.length && /tools?\b|function call/i.test(msg) && /not support|unsupported|not allowed|unknown|unrecognized/i.test(msg)) { without.tools = true; notes.push(`${spec.model} does not support tools here, so it can only chat: it cannot read or change files.`); continue; }
-          if (!without.usage) { without.usage = true; continue; }
-          throw e;
-        }
-      }
+      const r = await request(messages, d => emit(d.kind === 'tick' ? { type: 'delta', kind: 'tick', chars: d.chars } : { type: 'delta', kind: d.kind, text: d.text }));
       const usage = normalizeUsage(r.usage);
       if (usage && usage.output_tokens > 0) emit({ type: 'delta', kind: 'usage', output: usage.output_tokens }); // exact, for the live counter
       if (usage) for (const k of Object.keys(total)) total[k] += usage[k] || 0;
@@ -281,4 +336,4 @@ function main({ input: stdin = process.stdin, exit = code => process.exit(code) 
 
 if (require.main === module) main();
 
-module.exports = { main, runTurn, systemPrompt, fitContext, allowedByRule };
+module.exports = { main, runTurn, systemPrompt, fitContext, allowedByRule, COMPACT_RE, COMPACT_PROMPT, COMPACT_AT };

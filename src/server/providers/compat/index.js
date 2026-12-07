@@ -178,11 +178,18 @@ const PERMISSION_MODES = [
  * @property {boolean} [echoReasoning]  Wants the thinking text back during a tool loop.
  * @property {string} [balance]      Its account balance can be read: a key of BALANCES.
  * @property {string} [prices]       Its prices are not in its model list: a key of PRICES.
+ * @property {number} [cacheMinutes] How long the service keeps a prompt cached after its last use, where
+ *   it says so. Idle sessions are compacted just before that (../../autocompact.js). The user can
+ *   set it for any endpoint (settings field cacheMinutes), which also covers the services that
+ *   cache but name no time.
  * @property {string} description
  */
 /** @type {Preset[]} */
 const PRESETS = [
-  { id: 'openai', admin: 'openai', name: 'OpenAI API', vendor: 'OpenAI', baseUrl: 'https://api.openai.com/v1', keyEnv: 'OPENAI_API_KEY', keyUrl: 'https://platform.openai.com/api-keys', models: ['gpt-5.1', 'gpt-5', 'gpt-5-mini', 'gpt-4.1', 'o4-mini'], effort: true, description: 'GPT models, billed per token. For a ChatGPT plan, use Codex CLI.' },
+  { id: 'openai', admin: 'openai', name: 'OpenAI API', vendor: 'OpenAI', baseUrl: 'https://api.openai.com/v1', keyEnv: 'OPENAI_API_KEY', keyUrl: 'https://platform.openai.com/api-keys', models: ['gpt-5.1', 'gpt-5', 'gpt-5-mini', 'gpt-4.1', 'o4-mini'], effort: true,
+    // Prompt caching guide (December 2026): cached prefixes are typically kept for around 30
+    // minutes (the default "24h" retention), and GPT-5.6 and later default to a 30-minute lifetime.
+    cacheMinutes: 30, description: 'GPT models, billed per token. For a ChatGPT plan, use Codex CLI.' },
   { id: 'deepseek', name: 'DeepSeek', vendor: 'DeepSeek', baseUrl: 'https://api.deepseek.com', keyEnv: 'DEEPSEEK_API_KEY', keyUrl: 'https://platform.deepseek.com/api_keys', models: ['deepseek-chat', 'deepseek-reasoner'], echoReasoning: true, balance: 'deepseek', prices: 'deepseek', description: 'DeepSeek models.' },
   { id: 'ollama', name: 'Ollama', vendor: 'Ollama', baseUrl: 'http://localhost:11434/v1', keyless: true, models: [], description: 'Local models via Ollama. Pick one that supports tools.' },
   { id: 'openrouter', admin: 'openrouter', name: 'OpenRouter', vendor: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', keyEnv: 'OPENROUTER_API_KEY', keyUrl: 'https://openrouter.ai/keys', models: [], effort: true, balance: 'openrouter', description: 'Hundreds of models, one key.' },
@@ -224,6 +231,11 @@ function createCompat(def, ctx) {
     if (env && /^[A-Za-z_][A-Za-z0-9_]*$/.test(env) && process.env[env]) return { key: process.env[env], source: 'env:' + env };
     return { key: null, source: null };
   }
+  // The prompt cache's lifetime in ms: the user's setting, else what the service documents, else unknown (null).
+  const cacheTtlMs = () => { const m = Number(cfg().cacheMinutes != null && cfg().cacheMinutes !== '' ? cfg().cacheMinutes : def.cacheMinutes); return m > 0 ? m * 60e3 : null; };
+  // sessionMeta with what only the provider knows: `cacheTtlMs`, for sessions whose requests are
+  // cached at all (the last reply read from the cache, or the service names a lifetime).
+  const metaOf = h => { const m = sessions.sessionMeta(h), ttl = cacheTtlMs(); return ttl ? { ...m, cacheTtlMs: ttl } : m; };
   const extraHeaders = () => (def.id === 'openrouter' ? { 'HTTP-Referer': 'https://github.com/roe69/prompter', 'X-Title': 'Prompter' } : null);
 
   const titleTries = new Map(); // sessionId -> generated-name attempts by this Prompter
@@ -272,7 +284,7 @@ function createCompat(def, ctx) {
       terminal: false, models: true, modelProbe: false, costs: false, contextUsage: false, rateLimits: false, planLimits: false,
       instructions: false, customInstructions: true, instructionSets: true, capturedPrompts: false, settingsFile: false, auth: false, apiKey: true, advancedFlags: false,
       effort: !!def.effort || !!def.custom, fastMode: false, permissionModes: true, folderTrust: false,
-      rename: true, trash: true, restore: true, fork: true, export: true, mcp: true, permissionPrompts: true,
+      rename: true, trash: true, restore: true, fork: true, export: true, mcp: true, permissionPrompts: true, compact: true,
     },
     permissionModes: PERMISSION_MODES, defaultPermissionMode: 'acceptEdits', efforts: def.effort || def.custom ? EFFORTS : [],
     settingsFields: [
@@ -282,6 +294,7 @@ function createCompat(def, ctx) {
       { key: 'keyEnv', label: 'Or read the key from', type: 'text', placeholder: def.keyEnv || 'ENVIRONMENT_VARIABLE', help: 'Environment variable, used when no key is saved.' },
       { key: 'defaultModel', label: 'Default model', type: 'model' },
       { key: 'models', label: 'Extra model IDs', type: 'list', placeholder: 'one per line', help: 'Models the endpoint doesn\'t list.' },
+      { key: 'cacheMinutes', label: 'Cache lifetime', type: 'text', placeholder: def.cacheMinutes ? `${def.cacheMinutes} minutes` : 'minutes', help: 'Idle chats are compacted just before it ends.' },
     ],
 
     /** For an API there is nothing to install: "installed" means it can be used (a key, or none needed). */
@@ -324,10 +337,10 @@ function createCompat(def, ctx) {
 
     // ---- sessions
     isValidSessionId: id => sessions.ID_RE.test(String(id || '')),
-    listSessions: limit => sessions.listSessions(dir, limit),
+    listSessions: limit => { const ttl = cacheTtlMs(); return sessions.listSessions(dir, limit).map(m => (ttl ? { ...m, cacheTtlMs: ttl } : m)); },
     findSession: id => sessions.findSession(dir, id),
-    sessionMeta: h => sessions.sessionMeta(h),
-    transcript(h) { return { meta: sessions.sessionMeta(h), messages: sessions.transcript(sessions.readRecords(h)), cost: sessions.sessionCost(h, priceFor, replyUsd) }; },
+    sessionMeta: h => metaOf(h),
+    transcript(h) { return { meta: metaOf(h), messages: sessions.transcript(sessions.readRecords(h)), cost: sessions.sessionCost(h, priceFor, replyUsd) }; },
     sessionCost: h => sessions.sessionCost(h, priceFor, replyUsd),
     renameSession(h, id, title) { sessions.append(h, { t: 'title', title }); },
     // A short name from the session's own model once its first answer is in: one small request.

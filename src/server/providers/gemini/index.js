@@ -98,6 +98,11 @@ module.exports = {
         // Per run, through GEMINI_CLI_SYSTEM_DEFAULTS_PATH: see mcpDefaults in args.js for how and its limits.
         mcp: true,
       },
+      // No `compact`: the CLI compacts only with /compress in its own terminal UI. Its ACP mode has
+      // six commands (memory, extensions, init, restore, about, help: acp/acpCommandHandler.ts) and
+      // /compress is not one of them, so a chat turn cannot ask for it, and neither can auto-compact.
+      // The CLI does compact by itself once the context is half full (chatCompressionService.ts).
+      terminalCommands: { compact: '/compress' },
       permissionModes: PERMISSION_MODES,
       defaultPermissionMode: DEFAULT_MODE,
       settingsFields: [

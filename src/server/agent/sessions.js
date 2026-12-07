@@ -9,6 +9,8 @@
 //   { t: 'aititle', title }                       a name the model gave; shown until a rename
 //   { t: 'system', set, custom, append }          the session's instructions from here on (./turn.js)
 //   { t: 'msg', uuid, ts, m, model?, usage?, cost?, err? }   cost: USD, for a reply whose price was known
+//   { t: 'compact', uuid, ts, summary, auto?, model?, usage?, cost? }   the conversation so far was replaced by
+//                                                 this summary (./turn.js): what is sent starts here
 // `m` is the message exactly as the chat completions API takes it back: { role: 'user', content },
 // { role: 'assistant', content, tool_calls?, reasoning? } or { role: 'tool', tool_call_id, content }.
 // `reasoning` (the model's thinking text) is kept for display only and never sent back.
@@ -39,9 +41,16 @@ function create(dir, { provider, cwd }) {
 }
 const msgRecord = (m, extra = {}) => ({ t: 'msg', uuid: crypto.randomUUID(), ts: Date.now(), m, ...extra });
 
-/** The messages to send back to the API: as stored, without display-only fields. */
+/** How a compaction's summary goes back to the model: as the message the conversation continues from. */
+const summaryMessage = summary => ({ role: 'user', content: `This conversation continues from an earlier part that was compacted to save context. Summary of that part:\n\n${summary}` });
+const isCompact = r => r.t === 'compact' && typeof r.summary === 'string' && !!r.summary;
+
+/** The messages to send back to the API: as stored, without display-only fields, from the last compaction on. */
 function apiMessages(recs) {
   const out = [];
+  let from = -1;
+  for (let i = recs.length - 1; i >= 0; i--) if (isCompact(recs[i])) { from = i; break; }
+  if (from >= 0) { out.push(summaryMessage(recs[from].summary)); recs = recs.slice(from + 1); }
   let open = []; // tool call ids of the last assistant message still without a result
   // A turn that was killed mid-tool leaves calls unanswered, which strict APIs reject for good:
   // answer them here.
@@ -77,7 +86,9 @@ function displayMessage(r) {
   for (const tc of m.tool_calls || []) content.push({ type: 'tool_use', id: tc.id, name: tc.function && tc.function.name, input: parseArgs(tc.function && tc.function.arguments) });
   return { type: 'assistant', message: { role: 'assistant', id: r.uuid, content, ...(r.model ? { model: r.model } : {}), ...(r.usage ? { usage: r.usage } : {}) }, ts, uuid: r.uuid };
 }
-const transcript = recs => recs.filter(r => r.t === 'msg' && r.m).map(displayMessage);
+/** A compaction as the chat shows it: a divider, then the summary (folded). */
+const compactMessages = r => [{ type: 'divider', text: `Conversation compacted${r.auto ? ' (the context was full)' : ''}`, uuid: r.uuid }, { type: 'compact', text: r.summary, uuid: r.uuid }];
+const transcript = recs => recs.flatMap(r => (r.t === 'msg' && r.m ? [displayMessage(r)] : isCompact(r) ? compactMessages(r) : []));
 
 /**
  * What a session cost, in the shape the Claude provider's has (providers/claude/costs.js):
@@ -89,7 +100,9 @@ function sessionCost(file, priceFor, usd) {
   const out = { total: 0, main: 0, subagents: 0, subagentFiles: 0, byModel: {}, byDay: {}, unpriced: [], perReply: {} };
   const unpriced = new Set();
   for (const r of readRecords(file)) {
-    if (r.t !== 'msg' || !r.m || r.m.role !== 'assistant' || !r.usage) continue;
+    // A compaction is a model call too, and is paid like a reply.
+    if (!(r.t === 'msg' && r.m && r.m.role === 'assistant') && !isCompact(r)) continue;
+    if (!r.usage) continue;
     const model = r.model || 'unknown', u = r.usage;
     const c = typeof r.cost === 'number' ? r.cost : usd(u, priceFor(model, r.ts));
     const b = out.byModel[model] || (out.byModel[model] = { usd: 0, replies: 0, inp: 0, out: 0, cr: 0, cw: 0, priced: false });
@@ -110,11 +123,13 @@ function sessionMeta(file) {
   const st = fs.statSync(file);
   const c = metaCache.get(file);
   if (c && c.mtimeMs === st.mtimeMs && c.size === st.size) return c.meta;
-  let id = path.basename(file, '.jsonl'), cwd = null, provider = null, title = null, aiTitle = null, first = null, reply = null, model = null, usage = null, lastAt = null, n = 0;
+  let id = path.basename(file, '.jsonl'), cwd = null, provider = null, title = null, aiTitle = null, first = null, reply = null, model = null, usage = null, lastAt = null, n = 0, compacted = null;
   for (const r of readRecords(file)) {
     if (r.t === 'meta') { cwd = r.cwd || cwd; provider = r.provider || provider; id = r.id || id; }
     else if (r.t === 'title' && r.title) title = r.title;
     else if (r.t === 'aititle' && r.title) aiTitle = r.title;
+    // A compaction since the last reply: the next request sends the summary, not what that reply read.
+    else if (isCompact(r)) { compacted = Math.ceil(r.summary.length / 3.2); lastAt = r.ts || lastAt; model = r.model || model; }
     else if (r.t === 'msg' && r.m) {
       n++;
       // The last request, not the last reply: a message from the user or a tool result is written
@@ -122,14 +137,14 @@ function sessionMeta(file) {
       // (the turn was stopped, failed, or is one the app lost track of).
       lastAt = r.ts || lastAt;
       if (!first && r.m.role === 'user') first = textOf(r.m.content);
-      if (r.m.role === 'assistant') { model = r.model || model; usage = r.usage || usage; if (!reply) reply = textOf(r.m.content); }
+      if (r.m.role === 'assistant') { compacted = null; model = r.model || model; usage = r.usage || usage; if (!reply) reply = textOf(r.m.content); }
     }
   }
   const named = title || aiTitle;
   const clean = String(named || first || 'New session').replace(/\s+/g, ' ').trim();
   const meta = {
     id, cwd, provider, title: clean.length > 80 && !named ? clean.slice(0, 80) + '...' : clean, model, mtime: st.mtimeMs, size: st.size, empty: n === 0,
-    contextTokens: usage ? (usage.input_tokens || 0) + (usage.cache_read_input_tokens || 0) + (usage.output_tokens || 0) : null, lastApiAt: lastAt,
+    contextTokens: compacted != null ? compacted : usage ? (usage.input_tokens || 0) + (usage.cache_read_input_tokens || 0) + (usage.output_tokens || 0) : null, lastApiAt: lastAt,
   };
   metaCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, meta, untitled: named || !first ? null : { prompt: first, reply: reply || '', model } });
   return meta;
@@ -195,4 +210,4 @@ function restore(from, to, trashDir, dir) {
   return to;
 }
 
-module.exports = { ID_RE, sessionsDir, fileFor, readRecords, append, create, msgRecord, apiMessages, displayMessage, transcript, sessionCost, sessionMeta, untitled, listSessions, findSession, fork, trash, restore, textOf, parseArgs };
+module.exports = { summaryMessage, isCompact, compactMessages, ID_RE, sessionsDir, fileFor, readRecords, append, create, msgRecord, apiMessages, displayMessage, transcript, sessionCost, sessionMeta, untitled, listSessions, findSession, fork, trash, restore, textOf, parseArgs };

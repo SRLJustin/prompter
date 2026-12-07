@@ -96,7 +96,7 @@ function watcher(file, o = {}) {
   const hour = 3600e3, state = { now: 1e12, busy: false, started: [] };
   const metas = { s1: { id: 's1', cwd: '/w', lastApiAt: state.now, cacheTtlMs: hour, contextTokens: 300000 } };
   const prov = { id: 'claude', capabilities: { compact: true }, findSession: id => (metas[id] ? id : null), sessionMeta: id => ({ ...metas[id] }) };
-  // The other providers as they are: no `compact`, whatever their sessions report.
+  // Providers without `compact` (Gemini CLI today), whatever their sessions report.
   const others = Object.fromEntries(['codex', 'gemini', 'deepseek'].map(id => [id, { id, capabilities: {}, findSession: () => 'h', sessionMeta: () => ({ ...metas.s1 }) }]));
   const ac = createAutoCompact({
     enabled: () => true, provider: id => (id === 'claude' ? prov : others[id] || null), busy: () => state.busy, file,

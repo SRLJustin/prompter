@@ -8,11 +8,14 @@
 // send. The cost is detail: after it the agent has the summary, not the conversation.
 //
 // So it only happens where it pays and can be done right:
-//   - the provider can compact a session with a message (capability `compact`: its `/compact`),
+//   - the provider can compact a session when sent `/compact` (capability `compact`: Claude Code's
+//     own command, Codex CLI's thread/compact/start, the built-in agent's summary for the API
+//     providers; Gemini CLI has no way to be asked outside its terminal UI),
 //   - the session's last turn ran in Prompter (the compaction must run with that turn's model and
 //     options, or it would miss the cache it is there to use),
-//   - the cache lifetime is known and longer than the lead time (a five-minute cache would be
-//     compacted the moment each reply ends),
+//   - the cache lifetime is known (`cacheTtlMs` in the provider's sessionMeta: read from the
+//     transcript, documented by the service, or set by the user) and longer than the lead time (a
+//     five-minute cache would be compacted the moment each reply ends),
 //   - the conversation is large enough for a cold resume to cost something,
 //   - nothing runs or waits in the session, and it was not compacted since its last turn.
 // The lead time is a random 2 to 5 minutes, drawn once per reply, so sessions that went idle

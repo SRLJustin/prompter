@@ -129,7 +129,7 @@
     const c = S.ctx?.context; if (!c) return '';
     return [`Context ${c.percentage}% ${GL.dot} ${fmtK(c.totalTokens)} of ${fmtK(c.maxTokens)} tokens`, ...c.categories.filter(x => x.tokens > 0).map(x => `${x.name}: ${fmtK(x.tokens)}`)].join('\n');
   }
-  const compactItem = () => ({ id: 'compact', label: 'Compact conversation', icon: 'refresh', visible: !!S.current && caps().terminal !== false, enabled: !S.runId, hint: 'Wait for the reply to finish', run: () => { if (!routeToTerminal('/compact')) dispatch('/compact'); } });
+  const compactItem = () => ({ id: 'compact', label: 'Compact conversation', icon: 'refresh', visible: !!S.current && !!(caps().compact || PROV().terminalCommands?.compact), enabled: !S.runId, hint: 'Wait for the reply to finish', run: () => { if (!routeToTerminal('/compact')) dispatch('/compact'); } });
   const newHere = () => ({ id: 'new', label: 'New session in this folder', icon: 'plus', visible: !!S.cwd && !isScratch(S.cwd), run: () => newSession(S.cwd) });
   pill('#ctxBtn', 'Context and cost', () => [
     { id: 'open', label: 'Show details', icon: 'list', run: openDrop('ctxMenu') },

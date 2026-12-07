@@ -363,3 +363,65 @@ test('what the mode refuses is asked of the user: allowed once, always for the s
     assert.ok(r.results[0].is_error); assert.match(r.results[0].content, /not available/);
   } finally { srv.close(); }
 });
+
+test('compaction: /compact replaces the conversation by the model\'s summary; a nearly full context is compacted unasked', async () => {
+  const dir = tmp('compact-sessions'), work = tmp('compact-work');
+  const seen = [];
+  let promptTokens = 100;
+  const srv = http.createServer((req, res) => {
+    let b = ''; req.on('data', c => { b += c; }); req.on('end', () => {
+      const j = JSON.parse(b);
+      seen.push(j.messages);
+      res.setHeader('content-type', 'text/event-stream');
+      const summary = /about to be replaced by a summary/.test(j.messages.at(-1).content);
+      res.write('data: ' + JSON.stringify({ choices: [{ delta: { content: summary ? `SUMMARY ${seen.length}` : `reply ${seen.length}` }, finish_reason: 'stop' }], usage: { prompt_tokens: promptTokens, completion_tokens: 10 } }) + '\n\ndata: [DONE]\n\n');
+      res.end();
+    });
+  });
+  await new Promise(r => srv.listen(0, '127.0.0.1', r));
+  const turn = async (text, extra = {}) => {
+    const events = [];
+    const code = await runTurn({ text, cwd: work, sessionsDir: dir, providerId: 'fake', model: 'fake-1', baseUrl: `http://127.0.0.1:${srv.address().port}/v1`, permissionMode: 'plan', ...extra }, { apiKey: 'k', emit: e => events.push(e), signal: new AbortController().signal });
+    return { code, events, sessionId: events.find(e => e.type === 'init').sessionId };
+  };
+  try {
+    // Nothing to compact in a new session: no request is made.
+    let r = await turn('/compact');
+    assert.strictEqual(r.code, 1); assert.strictEqual(seen.length, 0);
+
+    r = await turn('first question');
+    const sessionId = r.sessionId, file = sessions.fileFor(dir, sessionId);
+    r = await turn('/compact keep the port number', { sessionId });
+    assert.strictEqual(r.code, 0);
+    // The request: the conversation as it was sent, then the instruction to summarize (with the user's addition).
+    assert.deepStrictEqual(seen[1].map(m => m.role), ['system', 'user', 'assistant', 'user']);
+    assert.strictEqual(seen[1][0].content, seen[0][0].content); // same prefix: the cache is read
+    assert.match(seen[1][3].content, /keep the port number/);
+    assert.deepStrictEqual(r.events.filter(e => e.type === 'divider' || e.type === 'compact').map(e => [e.type, e.text]), [['divider', 'Conversation compacted'], ['compact', 'SUMMARY 2']]);
+    assert.strictEqual(r.events.find(e => e.type === 'result').result, 'Conversation compacted');
+    // "/compact" itself is not a message of the conversation.
+    assert.ok(!sessions.readRecords(file).some(x => x.t === 'msg' && /^\/compact/.test(x.m.content || '')));
+    // The session shows the summary folded, and counts what the compaction cost and left.
+    const shown = sessions.transcript(sessions.readRecords(file));
+    assert.deepStrictEqual(shown.map(m => m.type), ['user', 'assistant', 'divider', 'compact']);
+    assert.strictEqual(sessions.sessionMeta(file).contextTokens, Math.ceil('SUMMARY 2'.length / 3.2));
+    assert.strictEqual(sessions.sessionCost(file, () => ({ inputTokens: 1, outputTokens: 1 }), (u, p) => (p ? 1 : null)).byModel['fake-1'].replies, 2);
+
+    // The next turn sends the summary, not the old conversation.
+    r = await turn('second question', { sessionId });
+    assert.deepStrictEqual(seen[2].map(m => m.role), ['system', 'user', 'user']);
+    assert.match(seen[2][1].content, /SUMMARY 2/); assert.strictEqual(seen[2][2].content, 'second question');
+
+    // The last reply nearly filled the model's context (>= 80%): compacted first, then answered.
+    promptTokens = 900;
+    await turn('third question', { sessionId, contextWindow: 1000 });
+    seen.length = 0;
+    r = await turn('fourth question', { sessionId, contextWindow: 1000 });
+    assert.strictEqual(r.code, 0); assert.strictEqual(seen.length, 2);
+    assert.match(seen[0].at(-1).content, /about to be replaced by a summary/);
+    assert.deepStrictEqual(seen[1].map(m => m.role), ['system', 'user', 'user']);
+    assert.match(seen[1][1].content, /SUMMARY 1/); assert.strictEqual(seen[1][2].content, 'fourth question');
+    assert.strictEqual(r.events.find(e => e.type === 'divider').text, 'Conversation compacted (the context was full)');
+    assert.strictEqual(r.events.find(e => e.type === 'result').result, 'reply 2');
+  } finally { srv.close(); }
+});

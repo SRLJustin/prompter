@@ -3627,7 +3627,7 @@ function renderSettings() {
       <div class="sgrid" style="margin-bottom:10px"><label>Theme</label>${themePicker()}
         <label>Mode</label><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><div class="seg" id="modeSeg" style="width:240px">${[['system', 'System'], ['dark', 'Dark'], ['light', 'Light']].map(([v, t]) => `<button data-modepick="${v}">${t}</button>`).join('')}</div><span class="note" id="modeNote"></span></div>
         <label>Cache warning shows</label><select class="fi" id="cacheWarn" style="max-width:340px">${[['both', '% of plan ($)'], ['pct', '% of plan'], ['usd', '$ only'], ['off', 'Off']].map(([v, t]) => `<option value="${v}" ${warnMode() === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
-        <label>Compact before expiry</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="autoCompact" ${S.prefs?.autoCompact !== false ? 'checked' : ''} style="margin-top:3px"><span>Compact idle chats just before their cache expires, so resuming costs less<br><span class="note">Claude Code chats with a 1-hour cache and 40k+ tokens.</span></span></label>
+        <label>Compact before expiry</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="autoCompact" ${S.prefs?.autoCompact !== false ? 'checked' : ''} style="margin-top:3px"><span>Compact idle chats just before their cache expires, so resuming costs less<br><span class="note">Chats with 40k+ tokens and a known cache lifetime.</span></span></label>
         <label>Conversation cost shows</label><select class="fi" id="costShow" style="max-width:340px">${[['both', '% of plan limit ($)'], ['pct', '% only'], ['usd', '$ only'], ['off', 'Hidden']].map(([v, t]) => `<option value="${v}" ${costMode() === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
         <label>Thought process</label><select class="fi" id="thinkingOpen" style="max-width:340px"><option value="open" ${CFG.thinkingOpen !== false ? 'selected' : ''}>Expanded by default</option><option value="closed" ${CFG.thinkingOpen === false ? 'selected' : ''}>Collapsed by default</option></select>
         <label>Thinking text</label><select class="fi" id="thinkingSummaries" style="max-width:340px"><option value="on" ${CFG.thinkingSummaries !== false ? 'selected' : ''}>Show</option><option value="off" ${CFG.thinkingSummaries === false ? 'selected' : ''}>Hide</option></select>
@@ -4086,6 +4086,9 @@ function slashKey(e) {
 function routeToTerminal(text) {
   const m = text.trim().match(/^\/([\w:.-]+)(?:\s+([\s\S]*))?$/);
   if (m && NATIVE[m[1]] && NATIVE[m[1]]((m[2] || '').trim())) return true;
+  // A command this provider has only in its terminal UI, under its own name (Gemini CLI: /compress).
+  const own = m && !NATIVE[m[1]] && PROV().terminalCommands?.[m[1]];
+  if (own) { if (S.runId) return 'busy'; toast(`${own} runs in the terminal`); openTerminal({ then: own }); return true; }
   if (!m || NATIVE[m[1]] || !needsTerminal(m[1])) return false;
   if (S.runId && CONVERSATION_CMDS.has(m[1])) return 'busy';
   toast(`/${m[1]} runs in the terminal`);
