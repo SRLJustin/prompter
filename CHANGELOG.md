@@ -4,6 +4,8 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.22]
+
 ### Added
 
 - **On-device model.** A small language model that runs on your computer for the small jobs around a chat, the same for every provider, free and without sending anything anywhere. On first start a card in the sidebar offers it (**Turn on** or **Not now**); Settings, On-device model turns it on, off or deletes its files later.
@@ -496,7 +498,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.21...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.22...HEAD
+[0.1.22]: https://github.com/roe69/prompter/compare/v0.1.21...v0.1.22
 [0.1.21]: https://github.com/roe69/prompter/compare/v0.1.20...v0.1.21
 [0.1.20]: https://github.com/roe69/prompter/compare/v0.1.19...v0.1.20
 [0.1.19]: https://github.com/roe69/prompter/compare/v0.1.18...v0.1.19
