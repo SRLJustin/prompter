@@ -2,7 +2,7 @@
 
 Prompter gives every agent CLI session it launches a small set of tools of its own, the way the Claude desktop app gives its sessions browser and terminal tools, plus tools to look at and drive Prompter's own window. They form an [MCP](https://modelcontextprotocol.io) server named `prompter`. Claude Code shows them as `mcp__prompter__<tool>`.
 
-There is no HTTP endpoint. The MCP server lives in the app's main process and listens on a local socket only the user can open; MCP clients reach it through `prompter --mcp`, a stdio bridge. Any MCP client can be pointed at it (see [Using it from any MCP client](#using-it-from-any-mcp-client)), which is how agents and CI look at and fix Prompter's UI.
+There is no HTTP endpoint. The MCP server lives in the app's main process and listens on a local socket only the user can open; MCP clients reach it through `prompter --mcp`, a stdio bridge. Any MCP client can be pointed at it (see [Using it from any MCP client](#using-it-from-any-mcp-client)), which is how agents and CI look at and fix Prompter's UI. On macOS the packaged app's bridge is `prompter-mcp` in `Prompter.app/Contents/Resources` (`native/mcp-relay.c`): a plain command-line program, so chat turns that start it never put a Prompter icon in the Dock. It works like `prompter --mcp` and also finds the app through `mcp-endpoint.json`.
 
 ## Tools
 

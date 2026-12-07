@@ -132,6 +132,20 @@ module.exports = {
     },
   ],
   hooks: {
+    // macOS: the stdio bridge chat turns start for Prompter's MCP server is a plain command-line
+    // program (native/mcp-relay.c -> Contents/Resources/prompter-mcp), not the Electron app: every
+    // process started from Prompter.app is born a regular app and showed in the Dock until it hid
+    // itself, once per chat turn. Built for the package's arch and signed with the app.
+    prePackage: async (forgeConfig, platform, arch) => {
+      if (platform !== 'darwin') return;
+      const fs = require('fs');
+      const { execFileSync } = require('child_process');
+      const outDir = path.join(__dirname, 'build', 'native', `darwin-${arch}`);
+      fs.mkdirSync(outDir, { recursive: true });
+      const out = path.join(outDir, 'prompter-mcp');
+      execFileSync('cc', ['-O2', '-Wall', '-arch', arch === 'x64' ? 'x86_64' : 'arm64', '-mmacosx-version-min=12.0', '-o', out, path.join(__dirname, 'native', 'mcp-relay.c')], { stdio: 'inherit' });
+      forgeConfig.packagerConfig.extraResource = [...(forgeConfig.packagerConfig.extraResource || []).filter(f => !/prompter-mcp$/.test(f)), out];
+    },
     // node-pty's npm tarball ships prebuilds/darwin-*/spawn-helper as 0644, so every macOS
     // terminal failed with "posix_spawnp failed". Make the helper executable in the copied app
     // before asar packing (the unpacked copy keeps the mode).

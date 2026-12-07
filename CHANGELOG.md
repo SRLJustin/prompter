@@ -4,6 +4,10 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed
+
+- **macOS: a Prompter icon appeared in the Dock for every chat turn.** Each turn starts a bridge to Prompter's built-in tools, and it was the Prompter app itself started with `--mcp`; macOS creates every process started from the app bundle as a regular app, so it showed in the Dock until it hid itself 30 ms later. On macOS the bridge is now `prompter-mcp`, a small command-line program inside the app (`native/mcp-relay.c`) that is never an app: no Dock icon, and it starts in a millisecond instead of loading Electron. It does what the Electron bridge did, including waiting for Prompter while it restarts.
+
 ## [0.1.15]
 
 ### Fixed

@@ -36,6 +36,7 @@ node-pty is the terminal's native module. It runs outside `app.asar`, in `app.as
 helpers cannot load from inside an asar. Each target is built on a native runner for its own
 architecture:
 
+- **macOS** builds also compile `native/mcp-relay.c` (the `prompter-mcp` stdio bridge) for the package's arch in forge's `prePackage` hook, so they need a C compiler (`cc`, from the Xcode Command Line Tools).
 - **Windows and macOS** use node-pty's per-arch N-API prebuilds. `scripts/rebuild-native.js` skips
   compiling there. Forge's `afterPrune` (`scripts/packaging/prune.js`) drops the binaries for other
   targets.

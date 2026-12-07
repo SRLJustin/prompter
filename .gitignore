@@ -8,3 +8,6 @@ __pycache__/
 staging/
 dist-*/
 gha-creds-*.json
+
+# macOS stdio bridge built at packaging (forge.config.js prePackage)
+build/native/

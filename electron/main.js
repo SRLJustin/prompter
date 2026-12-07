@@ -206,20 +206,33 @@ function routeLink(url, disposition) {
   shell.openExternal(url);
 }
 
-/** How an MCP client starts the stdio bridge: this same executable with --mcp. */
-function mcpBridgeCommand() {
+/** This same executable with a flag (--mcp, --agent-turn): no window, no profile. */
+function selfCommand(flag) {
   const args = app.isPackaged ? [] : [app.getAppPath()];
-  // The bridge opens no renderer, so Chromium's sandbox has nothing to protect there, and some
-  // systems (AppImage on Ubuntu 23.10+) cannot start it at all.
+  // These open no renderer, so Chromium's sandbox has nothing to protect there, and some systems
+  // (AppImage on Ubuntu 23.10+) cannot start it at all.
   if (process.platform === 'linux') args.push('--no-sandbox');
-  args.push('--mcp');
+  args.push(flag);
   return { command: process.execPath, args };
+}
+
+/**
+ * How an MCP client starts the stdio bridge. macOS (packaged): prompter-mcp in the bundle's
+ * Resources (native/mcp-relay.c), a plain command-line program; every process started from the
+ * app bundle itself is born a regular app, and each chat turn's bridge showed in the Dock until
+ * it hid itself. Elsewhere, and as a fallback: this same executable with --mcp.
+ */
+function mcpBridgeCommand() {
+  if (process.platform === 'darwin' && app.isPackaged) {
+    const relay = path.join(process.resourcesPath, 'prompter-mcp');
+    if (fs.existsSync(relay)) return { command: relay, args: [] };
+  }
+  return selfCommand('--mcp');
 }
 
 /** How the API providers start the built-in agent's turn process: this same executable with --agent-turn. */
 function agentTurnCommand() {
-  const b = mcpBridgeCommand();
-  return { command: b.command, args: b.args.map(a => (a === '--mcp' ? '--agent-turn' : a)) };
+  return selfCommand('--agent-turn');
 }
 
 // API keys of API providers (Settings > Providers) are encrypted with the OS keychain when there is one.
