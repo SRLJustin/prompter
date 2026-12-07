@@ -4,6 +4,10 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed
+
+- **A sent message still showed as queued.** When a message queued during a reply went into the turn by itself (the agent had finished its own reply and only waited for its background agents), it showed in the chat and was answered, but its Queued row with Send now and Send faster stayed above the message box until you switched chats. The row now goes as soon as the message is sent.
+
 ## [0.1.22]
 
 ### Added

@@ -4328,7 +4328,14 @@ function attachRun(runId, fromHistory) {
       case 'task': onTask(ev); return;
       case 'tooloutput': showLiveOutput(ev); return;
       case 'bgtasks': S.bgCount = ev.count; if (!S.replaying && S.afterResult && !S.waiting && ev.count > 0) showWaiting(); return;
-      case 'pushing': S.pushing.push({ text: ev.text, now: ev.now }); if (!S.replaying) renderQueue(); return;
+      case 'pushing': {
+        // The back end can send a queued message into the reply by itself (the agent only waits for
+        // its background agents): it is out of the queue then, so its Queued row goes too.
+        S.pushing.push({ text: ev.text, now: ev.now });
+        if (S.replaying) return;
+        const qi = S.queueItems.findIndex(q => q.text === ev.text);
+        if (qi >= 0) S.queueItems.splice(qi, 1);
+        renderQueue(); loadQueue(); return; }
       case 'sub': addSubagentMessage(ev); return;
       case 'divider': case 'compact': if (!S.replaying) addMessage(ev); return;
       case 'note': if (!S.replaying) addNote(ev); return;
