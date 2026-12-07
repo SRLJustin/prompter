@@ -4,6 +4,8 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.16]
+
 ### Fixed
 
 - **macOS: a Prompter icon appeared in the Dock for every chat turn.** Each turn starts a bridge to Prompter's built-in tools, and it was the Prompter app itself started with `--mcp`; macOS creates every process started from the app bundle as a regular app, so it showed in the Dock until it hid itself 30 ms later. On macOS the bridge is now `prompter-mcp`, a small command-line program inside the app (`native/mcp-relay.c`) that is never an app: no Dock icon, and it starts in a millisecond instead of loading Electron. It does what the Electron bridge did, including waiting for Prompter while it restarts.
@@ -358,7 +360,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.15...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.16...HEAD
+[0.1.16]: https://github.com/roe69/prompter/compare/v0.1.15...v0.1.16
 [0.1.15]: https://github.com/roe69/prompter/compare/v0.1.14...v0.1.15
 [0.1.14]: https://github.com/roe69/prompter/compare/v0.1.13...v0.1.14
 [0.1.13]: https://github.com/roe69/prompter/compare/v0.1.12...v0.1.13
