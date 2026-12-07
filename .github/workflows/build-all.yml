@@ -401,9 +401,41 @@ jobs:
             echo "$want" > node_modules/.prompter-lock-hash
           fi
 
-      # Unsigned: forge.config.js only applies an ad-hoc signature (no Developer ID, no
-      # notarization), and CSC_IDENTITY_AUTO_DISCOVERY=false keeps any identity in the runner's
-      # keychain out of it.
+      # Developer ID signing + notarization (docs/SIGNING.md) when the repository has the Apple
+      # secrets; without them (forks) the app keeps its ad-hoc signature. The certificate goes into
+      # a keychain of this job's own (both legs run side by side on the Mac mini), never into the
+      # runner's search list: osx-sign is pointed at it. The notarization key is a file for the
+      # length of the job.
+      - name: Import the Developer ID certificate
+        env:
+          MAC_CERT_P12: ${{ secrets.MAC_CERT_P12 }}
+          MAC_CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          set -euo pipefail
+          if [ -z "$MAC_CERT_P12" ] || [ "${{ vars.PROMPTER_MAC_SIGN }}" = "0" ]; then
+            echo "No Developer ID certificate: ad-hoc signature only"; exit 0
+          fi
+          dir="$RUNNER_TEMP/macsign-${{ github.run_id }}-${{ matrix.arch }}"
+          rm -rf "$dir"; mkdir -m 700 -p "$dir"
+          kc="$dir/sign.keychain-db"; kcpw=$(openssl rand -hex 24)
+          echo "$MAC_CERT_P12" | base64 --decode > "$dir/cert.p12"
+          security create-keychain -p "$kcpw" "$kc"
+          security set-keychain-settings -lut 3600 "$kc"
+          security unlock-keychain -p "$kcpw" "$kc"
+          security import "$dir/cert.p12" -k "$kc" -P "$MAC_CERT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kcpw" "$kc" >/dev/null
+          rm -f "$dir/cert.p12"
+          id=$(security find-identity -v -p codesigning "$kc" | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -1)
+          if [ -z "$id" ]; then echo "::error::No Developer ID Application identity in MAC_CERT_P12"; exit 1; fi
+          echo "$APPLE_API_KEY_P8" > "$dir/AuthKey.p8"; chmod 600 "$dir/AuthKey.p8"
+          { echo "PROMPTER_MAC_IDENTITY=$id"; echo "PROMPTER_MAC_KEYCHAIN=$kc"; echo "APPLE_API_KEY_PATH=$dir/AuthKey.p8"
+            echo "APPLE_API_KEY_ID=$APPLE_API_KEY_ID"; echo "APPLE_API_ISSUER=$APPLE_API_ISSUER"; echo "MACSIGN_DIR=$dir"; } >> "$GITHUB_ENV"
+          echo "Signing as: $id"
+
+      # CSC_IDENTITY_AUTO_DISCOVERY=false keeps any identity in the runner's own keychain out of it.
       # The in-app updater reads releases from the repository they are published to, and
       # compares the release tag with the version the app was built as.
       - name: Set the build version and update repository
@@ -416,6 +448,18 @@ jobs:
 
       - name: Verify package contents
         run: node scripts/verify-package.js out --platform darwin --arch ${{ matrix.arch }}
+
+      # A Developer ID build must verify, carry the hardened runtime and pass Gatekeeper as notarized.
+      - name: Check the Developer ID signature
+        if: ${{ env.PROMPTER_MAC_IDENTITY != '' }}
+        run: |
+          set -euo pipefail
+          app="out/Prompter-darwin-${{ matrix.arch }}/Prompter.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -dv --verbose=2 "$app" 2>&1 | grep -E '^(Authority=Developer ID Application|TeamIdentifier|Runtime Version|Timestamp)'
+          codesign -dv "$app" 2>&1 | grep -q 'flags=.*runtime' || { echo "::error::no hardened runtime"; exit 1; }
+          spctl --assess --type execute --verbose=2 "$app"
+          xcrun stapler validate "$app"
 
       # The self-hosted Mac mini runners are LaunchDaemons with no window server, so a screenshot
       # cannot be taken there (macOS blocks a GUI session for them on a Keychain dialog). On those
@@ -468,6 +512,12 @@ jobs:
       - name: Free the build output (self-hosted only)
         if: ${{ always() && matrix.selfhosted }}
         run: rm -rf out dist staging lan-staging
+
+      - name: Remove the signing keychain and notarization key
+        if: ${{ always() && env.MACSIGN_DIR != '' }}
+        run: |
+          security delete-keychain "$PROMPTER_MAC_KEYCHAIN" 2>/dev/null || true
+          rm -rf "$MACSIGN_DIR"
 
   build-linux:
     needs: [preflight]

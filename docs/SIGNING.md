@@ -91,28 +91,46 @@ No secrets are needed for signing. Release publishing has its own optional varia
 When the certificate is renewed, update `scripts/codesign/roelite-27-chain.pem`, the key alias in
 `sign-windows.js` and the subject check, in the same way as in installer-src.
 
-## macOS: intentionally unsigned
+## macOS: Developer ID and notarization
 
-Prompter has no Developer ID signing and no notarization. Its config has no Apple identity, no
-`osxNotarize`, no Apple secrets (`APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`, API keys,
-`CSC_*`) and no keychain import. `forge.config.js` applies an **ad-hoc** signature only
-(`osxSign.identity: '-'`, no hardened runtime). Apple silicon needs that to launch the app at all, and the
-explicit `-` keeps osx-sign from picking up a real identity that might be in a runner's keychain.
-CI also sets `CSC_IDENTITY_AUTO_DISCOVERY=false`, as installer-src does. The DMGs build without any
-secrets.
+Release builds are signed with a **Developer ID Application** certificate, with the hardened runtime
+(`build/entitlements.mac.plist`: only V8's JIT exceptions), and notarized with `notarytool`; the ticket
+is stapled to the app. A stable Developer ID is what lets the login keychain ("Prompter Safe Storage")
+and the privacy settings (screen recording) keep trusting Prompter across updates: with the ad-hoc
+signature every build was a new identity, so macOS asked for the login password again after each
+update. Downloaded copies also open without the right-click > Open step.
 
-Because the app is not notarized, Gatekeeper blocks the first launch of a downloaded copy. Users must do
-one of the following:
+The CI macOS job does it when these repository secrets exist (without them, for example in a fork,
+the build keeps an **ad-hoc** signature, as every local build does):
 
-- Right-click (or Control-click) **Prompter** in Applications, choose **Open**, then **Open** again.
-- Try to open it once, then go to **System Settings > Privacy & Security** and click **Open Anyway**.
+| Secret | What |
+| --- | --- |
+| `MAC_CERT_P12` | the Developer ID Application certificate and its private key, `.p12`, base64 |
+| `MAC_CERT_PASSWORD` | the `.p12` password |
+| `APPLE_API_KEY_P8` | an App Store Connect API key (Team key, Developer access), the `.p8` text |
+| `APPLE_API_KEY_ID` | that key's id |
+| `APPLE_API_ISSUER` | the issuer id shown above the keys |
 
-macOS remembers the choice after that.
+The job imports the certificate into a keychain of its own (never the runner's search list; both
+legs run side by side on the Mac mini), sets `PROMPTER_MAC_IDENTITY` / `PROMPTER_MAC_KEYCHAIN` /
+`APPLE_API_KEY_*` for `forge.config.js`, checks the result (`codesign --verify --deep --strict`,
+hardened runtime, `spctl --assess`, `stapler validate`) and deletes the keychain and key afterwards.
+Repository variable `PROMPTER_MAC_SIGN=0` turns it off.
+
+The updater: once the running copy is signed with a Developer ID, a macOS update is only installed
+if its bundle verifies and carries the same Team ID (`checkMacSignature` in
+`electron/updater/install.js`), on top of the sha256 check every platform gets.
+
+Renewing (the certificate lasts five years): make a new key and CSR (`openssl req -new -newkey
+rsa:2048 -nodes -keyout devid.key -out devid.csr -subj "/CN=Prompter Developer ID"`), create a
+Developer ID Application (G2 Sub-CA) certificate from it at developer.apple.com, build the `.p12`
+(`openssl pkcs12 -export -legacy -inkey devid.key -in devid.pem -certfile DeveloperIDG2CA.pem`)
+and replace the two `MAC_CERT_*` secrets. The Team ID stays the same, so installed copies accept it.
 
 ## Building unsigned locally
 
-Every local build is unsigned, because `PROMPTER_CODESIGN` is not set and the signing tools exist only in
-CI:
+Every local build is unsigned (macOS: ad-hoc), because `PROMPTER_CODESIGN` and `PROMPTER_MAC_IDENTITY`
+are not set and the signing tools and certificates exist only in CI:
 
 ```sh
 npm ci

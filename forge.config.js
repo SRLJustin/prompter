@@ -6,8 +6,10 @@
 // Signing (docs/SIGNING.md), ported from RoeLite's installer-src:
 //   Windows: EV Authenticode (Cloud KMS HSM key via jsign + kmsp11) - only the CI Windows job
 //            sets PROMPTER_CODESIGN=1; local builds stay unsigned. See scripts/codesign/sign-windows.js.
-//   macOS:   intentionally NOT signed with a Developer ID and NOT notarized. The bundle only gets
-//            an ad-hoc signature, which Apple silicon needs to launch it at all.
+//   macOS:   Developer ID + hardened runtime + notarization when the CI macOS job provides the
+//            identity (PROMPTER_MAC_IDENTITY, its keychain, and an App Store Connect API key for
+//            notarytool); otherwise (local builds, forks) an ad-hoc signature, which Apple silicon
+//            needs to launch the app at all. See docs/SIGNING.md.
 
 const path = require('path');
 const { version } = require('./package.json');
@@ -23,6 +25,26 @@ const COPYRIGHT = `Copyright (c) ${new Date().getFullYear()} roe69. Not affiliat
 // EV Authenticode signing (Cloud KMS HSM key) - only the CI Windows job sets PROMPTER_CODESIGN=1;
 // local builds stay unsigned. See scripts/codesign/sign-windows.js.
 const SIGN_HOOK = path.join(__dirname, 'scripts', 'codesign', 'sign-windows.js');
+
+// macOS Developer ID signing, only when the CI job imported the certificate (docs/SIGNING.md).
+// A stable Developer ID is what lets the keychain and the privacy settings (screen recording...)
+// keep trusting Prompter across updates; an ad-hoc signature is a new identity with every build.
+const MAC_IDENTITY = process.env.PROMPTER_MAC_IDENTITY || '';
+const MAC_ENTITLEMENTS = path.join(__dirname, 'build', 'entitlements.mac.plist');
+const osxSign = MAC_IDENTITY
+  ? {
+    identity: MAC_IDENTITY,
+    ...(process.env.PROMPTER_MAC_KEYCHAIN ? { keychain: process.env.PROMPTER_MAC_KEYCHAIN } : {}),
+    optionsForFile: () => ({ hardenedRuntime: true, entitlements: MAC_ENTITLEMENTS }),
+  }
+  // Ad-hoc ("-"): an explicit '-' also stops osx-sign from picking up any real identity that
+  // happens to be in the build machine's keychain.
+  : { identity: '-', identityValidation: false, optionsForFile: () => ({ hardenedRuntime: false, timestamp: 'none' }) };
+// notarytool with an App Store Connect API key (Developer role); the ticket is stapled to the app.
+const osxNotarize = MAC_IDENTITY && process.env.APPLE_API_KEY_PATH
+  ? { appleApiKey: process.env.APPLE_API_KEY_PATH, appleApiKeyId: process.env.APPLE_API_KEY_ID, appleApiIssuer: process.env.APPLE_API_ISSUER }
+  : undefined;
+if (MAC_IDENTITY && !osxNotarize && process.env.CI) throw new Error('PROMPTER_MAC_IDENTITY is set but the notarization key (APPLE_API_KEY_PATH, APPLE_API_KEY_ID, APPLE_API_ISSUER) is not');
 const windowsSign = process.env.PROMPTER_CODESIGN === '1' ? { hookModulePath: SIGN_HOOK } : undefined;
 
 // Squirrel downloads this at install time for the Add/Remove Programs icon and silently skips it
@@ -71,11 +93,8 @@ module.exports = {
       // (electron/mcp-stdio.js, electron/agent-turn.js).
       NSHumanReadableCopyright: COPYRIGHT,
     },
-    // Ad-hoc ("-") only: no Developer ID, no hardened runtime, no notarization. An explicit '-'
-    // also stops osx-sign from picking up any real identity that happens to be in the build
-    // machine's keychain. Users open the app with right-click > Open (or allow it in
-    // System Settings > Privacy & Security) the first time.
-    osxSign: { identity: '-', identityValidation: false, optionsForFile: () => ({ hardenedRuntime: false, timestamp: 'none' }) },
+    osxSign,
+    ...(osxNotarize ? { osxNotarize } : {}),
     // Windows signing is NOT done by the packager (its hook starts one signer per file): the
     // postPackage hook below signs the finished app directory in a single call.
     // Electron fuses (no RunAsNode/NODE_OPTIONS/--inspect, asar only), flipped before signing.
