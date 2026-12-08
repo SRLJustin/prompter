@@ -4,6 +4,8 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.29]
+
 ### Fixed
 
 - **Your own chats no longer end up under another chat.** A chat that a command of another chat's agent merely resumed (a test copy of Prompter opening it, say) was filed as a chat that agent started and left the list. It stays where it is now, and chats filed that way come back when Prompter starts.
@@ -581,7 +583,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.28...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.29...HEAD
+[0.1.29]: https://github.com/roe69/prompter/compare/v0.1.28...v0.1.29
 [0.1.28]: https://github.com/roe69/prompter/compare/v0.1.27...v0.1.28
 [0.1.27]: https://github.com/roe69/prompter/compare/v0.1.26...v0.1.27
 [0.1.26]: https://github.com/roe69/prompter/compare/v0.1.25...v0.1.26
