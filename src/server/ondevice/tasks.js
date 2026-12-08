@@ -59,7 +59,7 @@ function titleRequest(prompt, attempt = 0) {
 const nameable = prompt => titleInput(prompt).split(' ').filter(w => /[\p{L}\p{N}]{2}/u.test(w)).length >= 3;
 const DANGLING = /^(a|an|the|and|or|of|on|in|at|to|for|with|by|from|is|are|my|your|this|that|over|under|after|before|when|not|into|still|just|also|while|but|so)$/i;
 // Words that say nothing about the subject.
-const VAGUE = /^(issues?|problems?|things?|stuff|help|question|request|task|message|title|users?|reports?|various|general|some)$/i;
+const VAGUE = /^(issues?|problems?|things?|stuff|help|question|request|task|title|users?|reports?|various|general|some)$/i;
 const wordsOf = s => flat(s).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(w => w.length > 2);
 const TITLE_MAX = 28; // what the sidebar shows of a name at its default width, about
 /** A usable name from the model's answer, or null. `prompt`: the message it names, when known. */
@@ -88,12 +88,12 @@ function titleFrom(text, prompt) {
 /**
  * How well a name fits its message: below 0 it is not about the message (an answer to it, or
  * made up from the examples), and the higher the more of the message's own words it carries.
- * A word counts as the message's when they start alike ("reinstalling" for "reinstall").
+ * A word counts as the message's when they start alike ("reinstalling" for "reinstall", "editing" for "edit").
  */
 function titleScore(title, prompt) {
   const pw = wordsOf(titleInput(prompt)), tw = wordsOf(title);
   if (!tw.length) return -1;
-  const has = w => pw.some(p => p === w || (w.length >= 4 && p.length >= 4 && p.slice(0, 5) === w.slice(0, 5)) || (w.length >= 6 && p.includes(w)) || (p.length >= 6 && w.includes(p)));
+  const has = w => pw.some(p => p === w || (w.length >= 4 && p.length >= 4 && p.slice(0, 4) === w.slice(0, 4)) || (w.length >= 6 && p.includes(w)) || (p.length >= 6 && w.includes(p)));
   const own = tw.filter(has), other = tw.length - own.length;
   // More made-up words than words of the message, or two of them: not its name.
   if (!own.length || other >= 2 || other >= own.length) return -1;

@@ -31,6 +31,9 @@ test('the catalog: https addresses, a size and a SHA-256 for every download, wit
 
 test('a name is a short label; an answer to the message is not a name', () => {
   assert.strictEqual(tasks.titleFrom('CSV export button'), 'CSV export button');
+  // A name about messages is a name; a word of the message in another form ("editing" for "edit") is the message's.
+  assert.strictEqual(tasks.titleFrom('Sending message editing', 'when something is marked as sending now and its queued there is no way to undo, cancel or edit the message'), 'Sending message editing');
+  assert.strictEqual(tasks.titleFrom('Queued message', 'cancel it just like any other queued message'), 'Queued message');
   assert.strictEqual(tasks.titleFrom('**Title: "Nightly Postgres backup."**\nmore'), 'Nightly Postgres backup');
   assert.strictEqual(tasks.titleFrom('What can I help you with today?'), null);
   assert.strictEqual(tasks.titleFrom('Sure, here is a script that renames all of them'), null);

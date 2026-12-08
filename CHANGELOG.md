@@ -4,6 +4,10 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed
+
+- **Session names: fewer messages left unnamed.** A name with the word "message" in it, or with a word of the message in another form ("editing" for "edit"), was thrown away, and the session kept its first message as its name until the reply ended.
+
 ## [0.1.25]
 
 ### Changed
