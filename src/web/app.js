@@ -2268,7 +2268,7 @@ function addMessage(rec) {
     if (typeof content === 'string') { if (!isNoise(content)) { if (!addNotice(content)) { flushTurnCost(); closeAssistant(); thread().appendChild(userBubble(content, rec)); } } return; }
     let isText = false;
     for (const b of content || []) {
-      if (b.type === 'tool_result') { if (!seen('r:' + b.tool_use_id)) applyResult(b, rec); if (S.runId) { S.sleeps.delete(b.tool_use_id); S.fgRuns.delete(b.tool_use_id); setWork('Thinking'); } }
+      if (b.type === 'tool_result') { if (!seen('r:' + b.tool_use_id)) applyResult(b, rec); if (S.runId) { S.sleeps.delete(b.tool_use_id); endRunCall(b.tool_use_id); setWork('Thinking'); } }
       else if (b.type === 'text' && !isNoise(b.text)) { if (addNotice(b.text)) continue; isText = true; flushTurnCost(); closeAssistant(); thread().appendChild(userBubble(b.text, rec)); }
     }
     // Tool results belong to the reply in progress: its last uuid is where "Fork from here" cuts.
@@ -2339,7 +2339,7 @@ function onDelta(ev) {
   // S.mainDone: the session's own agent ended its message with nothing more to do (its agents
   // may still run, and the turn's result only comes when the CLI reports it).
   if (ev.kind === 'stop') { S.mainDone = ev.reason === 'end_turn'; if (!S.replaying) renderWork(); return; }
-  if (ev.kind === 'start') { S.mainDone = false; S.sleeps.clear(); S.fgRuns.clear(); } // a new model message: every tool call before it is over
+  if (ev.kind === 'start') { S.mainDone = false; S.sleeps.clear(); endRunCall(); } // a new model message: every tool call before it is over
   countTokens(ev);
   if (ev.kind === 'usage' || ev.kind === 'tick') { if (!S.replaying) renderWork(); return; }
   if (S.replaying) { S.work = ev.kind === 'text' ? 'Writing' : 'Thinking'; return; }
@@ -2399,13 +2399,25 @@ function spinnerVerb(runId) {
 function setWork(label) { if (S.work === label) return; S.work = label; if (!S.replaying) renderWork(); }
 // A command that sleeps first ("sleep 580; ssh ...") is the agent waiting, and the command says
 // for how long: the status line counts that down. S.sleeps: tool call id -> when its sleep is over.
-// A command that watches a workflow run in the foreground ("gh run watch 123") gets the run's chip
-// on the status line while it runs. S.fgRuns: tool call id -> the run (PWait.ghRun).
-S.sleeps = new Map(); S.fgRuns = new Map();
+// A tool call about a workflow run (a command that watches or reads one, a GitHub MCP tool, a
+// fetch of its page: PWait.ghRunInput) puts the run's chip on the status line. It stays there for
+// the rest of the turn while the run goes on, so a wait done as one check after another (`sleep
+// 60; gh run view 123`, again and again) keeps its chip between the checks. A run that has ended
+// is shown only while a call about it runs. S.turnRuns: run key -> { ref, calls: ids still running }.
+S.sleeps = new Map(); S.turnRuns = new Map();
+function endRunCall(id) { for (const t of S.turnRuns.values()) { if (id) t.calls.delete(id); else t.calls.clear(); } }
+function turnRunRefs() {
+  const out = [];
+  for (const [k, t] of S.turnRuns) {
+    const e = runEntry(t.ref);
+    if (t.calls.size || (e && runGoing(e))) out.push(t.ref); else S.turnRuns.delete(k);
+  }
+  return out;
+}
 function noteSleep(b, rec) {
   const inp = b.input || {};
-  const run = typeof inp.command === 'string' && inp.run_in_background !== true ? PWait.ghRun(inp.command) : null;
-  if (run) S.fgRuns.set(b.id, run);
+  const run = PWait.ghRunInput(inp);
+  if (run) { const k = JSON.stringify(run), t = S.turnRuns.get(k) || { ref: run, calls: new Set() }; t.calls.add(b.id); S.turnRuns.set(k, t); }
   const secs = typeof inp.command === 'string' && inp.run_in_background !== true ? PWait.sleepSeconds(inp.command) : 0;
   if (secs >= 3 && !S.sleeps.has(b.id)) S.sleeps.set(b.id, (rec.at || (rec.ts && Date.parse(rec.ts)) || Date.now()) + secs * 1000);
 }
@@ -2425,7 +2437,7 @@ function trackBackground(ev) {
   if (ev.type === 'assistant' && Array.isArray(c)) {
     for (const b of c) if (b.type === 'tool_use' && b.input && b.input.run_in_background === true) {
       const label = String(b.input.description || toolInfo(b.name, b.input).arg || b.name || 'background task').split('\n')[0].slice(0, 120);
-      S.bg.set(b.id, { label, at: ev.ts ? Date.parse(ev.ts) || Date.now() : Date.now(), secs: typeof b.input.command === 'string' ? PWait.sleepSeconds(b.input.command) : 0, run: typeof b.input.command === 'string' ? PWait.ghRun(b.input.command) : null });
+      S.bg.set(b.id, { label, at: ev.ts ? Date.parse(ev.ts) || Date.now() : Date.now(), secs: typeof b.input.command === 'string' ? PWait.sleepSeconds(b.input.command) : 0, run: PWait.ghRunInput(b.input) });
     }
   } else if (ev.type === 'user') {
     const text = typeof c === 'string' ? c : Array.isArray(c) ? c.map(b => (b.type === 'text' ? b.text : '')).join('\n') : '';
@@ -2473,16 +2485,23 @@ const runSlug = url => (String(url || '').match(/github\.com\/([\w.-]+\/[\w.-]+)
 const chipHtml = (key, r) => (r && r.url ? `<button type="button" class="runchip" data-ghrun="${esc(key)}">${runIcon(r.state)}<span>${esc(r.workflow || r.title || 'Workflow run')}${r.number ? ` #${r.number}` : ''}</span>${icon('open')}</button>` : '');
 // A wait for several runs at once (PWait.ghRun: a commit's, a pull request's, a branch's or a
 // workflow's) gets a chip for each run.
-function runChip(ref) {
-  if (!ref || !S.cwd) return '';
+// Whether what an entry shows can still change: a run going on, a set with none yet, or "the
+// newest run" that has ended (the run the command waits for may not have started yet: looked for
+// again for three minutes).
+const runGoing = e => (!e.d ? (e.fail || 0) < 3 : e.set ? !e.d.runs.length || e.d.runs.some(runActive) : runActive(e.d.run) || (e.d.guessed && Date.now() - e.first < 180000));
+function runEntry(ref) {
+  if (!ref || !S.cwd) return null;
   const set = ref.commit || ref.branch || ref.workflow || ref.pr != null ? { commit: ref.commit, branch: ref.branch, workflow: ref.workflow, pr: ref.pr } : null;
   const key = `${S.cwd}|${ref.slug || ''}|${ref.id || ''}|${ref.job || ''}${set ? '|' + JSON.stringify(set) : ''}`;
   let e = S.ghRuns.get(key);
-  if (!e) { if (S.ghRuns.size > 200) S.ghRuns.clear(); S.ghRuns.set(key, e = { cwd: S.cwd, slug: ref.slug, id: ref.id, job: ref.job || null, set, d: null, at: 0, busy: false }); }
-  const active = !e.d || (e.set ? !e.d.runs.length || e.d.runs.some(runActive) : runActive(e.d.run));
-  if (!e.busy && Date.now() - e.at > 15000 && active && !document.hidden) loadRunChip(key, e);
+  if (!e) { if (S.ghRuns.size > 200) S.ghRuns.clear(); S.ghRuns.set(key, e = { key, cwd: S.cwd, slug: ref.slug, id: ref.id, job: ref.job || null, set, d: null, at: 0, first: Date.now(), busy: false }); }
+  if (!e.busy && Date.now() - e.at > 15000 && runGoing(e) && !document.hidden) loadRunChip(key, e);
+  return e;
+}
+function runChip(ref) {
+  const e = runEntry(ref); if (!e) return '';
   if (e.set) return (e.d?.runs || []).map(r => chipHtml(setRunKey(e, r), r)).join('');
-  return chipHtml(key, e.d?.run);
+  return chipHtml(e.key, e.d?.run);
 }
 // One run of a set, kept like a run asked for by itself: its jobs are read when the pointer is on it.
 const setRunKey = (e, r) => `${e.cwd}|${runSlug(r.url) || e.slug || ''}|${r.id}|`;
@@ -2499,9 +2518,10 @@ async function loadRunChip(key, e) {
       }
     } else {
       e.d = await getJSON('/api/git/session-run?' + q);
-      e.id = e.d.run.id || e.id; // a run found by "the newest" stays the one shown
+      if (!e.d.guessed || runActive(e.d.run)) e.id = e.d.run.id || e.id; // a run found by "the newest" stays the one shown once it is going
     }
-  } catch { /* no gh, not signed in, no such run: no chip */ }
+    e.fail = 0;
+  } catch { e.fail = (e.fail || 0) + 1; /* no gh, not signed in, no such run: no chip, and after three tries no more asking */ }
   e.busy = false;
   if (S.replaying) return;
   renderWork(); if (S.wakes.length) renderWakes();
@@ -2761,8 +2781,8 @@ function renderWork() {
   if (S.tasks.size) renderTasks();
   const t = $('#workText'); if (!t) return;
   $('#working').hidden = workIsAgents();
-  if (S.waiting && $('#working')?.classList.contains('waiting')) { t.textContent = waitingText(); t.title = [...S.bg.values()].map(x => x.label).join('\n'); workRuns([...S.bg.values()].map(x => x.run)); return; }
-  workRuns([...S.fgRuns.values()]);
+  if (S.waiting && $('#working')?.classList.contains('waiting')) { t.textContent = waitingText(); t.title = [...S.bg.values()].map(x => x.label).join('\n'); workRuns([...[...S.bg.values()].map(x => x.run), ...turnRunRefs()]); return; }
+  workRuns(turnRunRefs());
   const secs = S.startedAt ? Math.round((Date.now() - S.startedAt) / 1000) : 0;
   const left = sleepLeft();
   const w = left ? `Waiting (${PWait.duration(left)} left)` : !S.work || S.work === 'Thinking' ? (S.verb || 'Thinking') : S.work;
@@ -2771,7 +2791,14 @@ function renderWork() {
   t.textContent = `${w}...` + (secs ? `  ${PWait.duration(secs)}` : '') + tok;
   t.title = n ? 'Output tokens of this reply so far' + (TOK.exact ? '' : ' (estimated until the provider reports them)') : '';
 }
-function workRuns(refs) { const box = $('#workRuns'), h = [...new Set(refs.map(runChip))].join(''); if (box && box._h !== h) { box._h = h; box.innerHTML = h; } }
+// The chips of the runs a status line is about: each run once, at most eight.
+function workRuns(refs) {
+  const box = $('#workRuns'); if (!box) return;
+  // The same run can be found two ways (by its id and as "the newest"): one chip.
+  const seen = new Set(), chips = refs.map(runChip).join('').split(/(?=<button type="button" class="runchip")/).filter(c => { const k = S.ghRuns.get((c.match(/data-ghrun="([^"]*)"/) || [])[1]?.replace(/&amp;/g, '&'))?.d?.run.url || c; return c && !seen.has(k) && seen.add(k); });
+  const h = chips.slice(0, 8).join('') + (chips.length > 8 ? `<span class="runmore">+${chips.length - 8}</span>` : '');
+  if (box._h !== h) { box._h = h; box.innerHTML = h; }
+}
 function keepWorkingLast() { const w = $('#working'); if (w && w !== thread().lastElementChild) thread().appendChild(w); }
 function hideWorking() { $('#working')?.remove(); }
 
@@ -4336,7 +4363,7 @@ function syncRunMode(runId) {
 function attachRun(runId, fromHistory) {
   closeStream(); setSuggestion(null);
   S.runId = runId; S.replaying = !!fromHistory; S.live = null; S.perms = new Map(); S.streamTools = []; S.runMode = null;
-  S.bg = new Map(); S.bgCount = 0; S.sleeps = new Map(); S.fgRuns = new Map(); S.waiting = null; S.afterResult = false; clearTimeout(S.waitTimer);
+  S.bg = new Map(); S.bgCount = 0; S.sleeps = new Map(); S.turnRuns = new Map(); S.waiting = null; S.afterResult = false; clearTimeout(S.waitTimer);
   setBusy(true); S.verb = spinnerVerb(runId); S.phased = false; S.lastAt = 0; S.mainDone = false; S.pushing = []; showWorking();
   const es = openStream('/api/run/' + runId); S.es = es;
   es.onmessage = e => {
@@ -4411,7 +4438,7 @@ function attachRun(runId, fromHistory) {
       case 'error': if (S.stopIntent) return; thread().insertAdjacentHTML('beforeend', errBoxHtml(ev.text)); scrollDown(); checkModelError(ev.text); return;
       case 'end':
         es.close(); S.es = null; S.runId = null; S.replaying = false; S.live = null;
-        S.stopIntent = null; S.waiting = null; S.afterResult = false; clearTimeout(S.waitTimer); S.bg = new Map(); S.sleeps = new Map(); S.fgRuns = new Map(); S.tasks.clear(); renderTasks(); S.pushing = []; renderQueue();
+        S.stopIntent = null; S.waiting = null; S.afterResult = false; clearTimeout(S.waitTimer); S.bg = new Map(); S.sleeps = new Map(); S.turnRuns = new Map(); S.tasks.clear(); renderTasks(); S.pushing = []; renderQueue();
         $$('#thread .pending').forEach(p => p.remove()); $$('#thread .caret').forEach(c => c.classList.remove('caret'));
         setBusy(false); closeAssistant();
         if (ev.sessionId) { if (S.current !== ev.sessionId) browserScope(ev.sessionId, S.current || ''); S.current = ev.sessionId; }
@@ -4626,7 +4653,7 @@ function renderWakes() {
   row.classList.toggle('on', S.wakes.length > 0);
   const now = Date.now();
   row.innerHTML = S.wakes.map(w => {
-    const chips = w.kind === 'command' ? runChip(PWait.ghRun(w.command)) : '', many = chips.split('data-ghrun=').length > 2;
+    const chips = runChip(PWait.ghRun(w.kind === 'command' ? w.command : w.reason)), many = chips.split('data-ghrun=').length > 2;
     const detail = w.kind === 'timer' ? `wakes at ${clockTime(w.due)} ${GL.dot} in ${span(w.due - now)}` : `running for ${span(now - w.startedAt)} ${GL.dot} checks in every ${span(w.checkInMs || 60000)} ${GL.dot} gives up at ${clockTime(w.timeoutAt)}`;
     return `<div class="witem${many ? ' multi' : ''}" data-w="${esc(w.id)}">${w.kind === 'timer' ? icon('clock', 'i wic') : spinHtml()}<span class="wt"><b>Waiting:</b> ${esc(w.reason)}</span><span class="wd" title="${esc(w.kind === 'command' ? w.command : '')}">${w.kind === 'command' ? `<code>${esc(w.command.split('\n')[0].slice(0, 60))}</code> ${GL.dot} ` : ''}${esc(detail)}</span>${many ? '' : chips}<button class="qb" data-wcancel="1" title="Cancel: the session is not woken for this">${icon('x')}</button>${many ? `<div class="wruns">${chips}</div>` : ''}</div>`;
   }).join('');

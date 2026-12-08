@@ -98,18 +98,59 @@ test('ghRun: the workflow run a command watches', () => {
   assert.deepStrictEqual(H.ghRun('gh run watch 1 ; gh api repos/roe/app/actions/runs/47706705929 --jq .status'), { id: '47706705929', slug: 'roe/app' });
   assert.deepStrictEqual(H.ghRun('until [ "$(gh api repos/roe69/prompter/actions/jobs/146262878782 --jq .status)" = completed ]; do sleep 20; done'), { id: null, slug: 'roe69/prompter', job: '146262878782' });
   assert.deepStrictEqual(H.ghRun('curl -s https://github.com/roe/app/actions/runs/123456789/job/5'), { id: '123456789', slug: 'roe/app' });
-  assert.strictEqual(H.ghRun('gh run list -L 5'), null);
   // Several runs at once: a commit's, a branch's or a workflow's, a pull request's checks.
   assert.deepStrictEqual(H.ghRun('sha=55960c0f5b2dc915db85cec301b5ee775c4b06b5; for i in $(seq 1 110); do out=$(gh run list -c $sha -L 20 --json status --jq \'.[]|[.status]|@tsv\'); n=$(echo "$out" | grep -c "^Build "); sleep 30; done'), { id: null, slug: null, commit: '55960c0f5b2dc915db85cec301b5ee775c4b06b5' });
   assert.deepStrictEqual(H.ghRun('gh run list --commit=$(git rev-parse HEAD) -R roe/app'), { id: null, slug: 'roe/app', commit: 'HEAD' });
   assert.deepStrictEqual(H.ghRun('gh run list -w "Build all" -b dev --json status'), { id: null, slug: null, branch: 'dev', workflow: 'Build all' });
-  assert.strictEqual(H.ghRun('gh run list -c $X'), null);
-  assert.strictEqual(H.ghRun('gh run list | grep -c x'), null);
   assert.deepStrictEqual(H.ghRun('gh pr checks 12 --watch'), { id: null, slug: null, pr: '12' });
   assert.deepStrictEqual(H.ghRun('gh pr checks --watch --interval 30'), { id: null, slug: null, pr: '' });
   assert.deepStrictEqual(H.ghRun('gh pr checks https://github.com/roe/app/pull/7 --watch'), { id: null, slug: 'roe/app', pr: '7' });
   assert.strictEqual(H.ghRun('gh pr checks "$PR"'), null);
   assert.strictEqual(H.ghRun('npm test'), null);
+});
+
+test('ghRun: the other ways a command waits for a run', () => {
+  const SHA = '55960c0f5b2dc915db85cec301b5ee775c4b06b5';
+  // A variable the command sets itself (sh and PowerShell), gh.exe, a wrapper in front.
+  assert.deepStrictEqual(H.ghRun('RUN=47967220474; gh run watch $RUN --exit-status'), { id: '47967220474', slug: null });
+  assert.deepStrictEqual(H.ghRun('RUN_ID="47967220474" && sleep 60 && gh run view "${RUN_ID}" --json status'), { id: '47967220474', slug: null });
+  assert.deepStrictEqual(H.ghRun('$id = 47967220474; gh.exe run view $id'), { id: '47967220474', slug: null });
+  assert.deepStrictEqual(H.ghRun('timeout 110 gh run watch 47967220474 --repo=roe/app'), { id: '47967220474', slug: 'roe/app' });
+  assert.deepStrictEqual(H.ghRun('gh run view 47967220474 --log-failed -R github.com/roe/app'), { id: '47967220474', slug: 'roe/app' });
+  assert.deepStrictEqual(H.ghRun('gh run rerun 47967220474 --failed'), { id: '47967220474', slug: null });
+  // The id comes from a list: the runs that list is narrowed to, or else the newest run.
+  assert.deepStrictEqual(H.ghRun('gh run watch $(gh run list --workflow deploy.yml -L 1 --json databaseId -q ".[0].databaseId")'), { id: null, slug: null, workflow: 'deploy.yml' });
+  assert.deepStrictEqual(H.ghRun('id=$(gh run list -L1 --json databaseId -q .[0].databaseId); gh run watch $id'), { id: null, slug: null });
+  assert.deepStrictEqual(H.ghRun('git push && sleep 5 && gh run watch'), { id: null, slug: null });
+  assert.deepStrictEqual(H.ghRun('gh run list --limit 1 --json status -R https://github.com/roe/app'), { id: null, slug: 'roe/app' });
+  assert.deepStrictEqual(H.ghRun('gh run list -c $X'), { id: null, slug: null });
+  // The REST API: through gh, curl or a script; one run, a job, or a list.
+  assert.deepStrictEqual(H.ghRun('curl -s -H "Authorization: Bearer $T" https://api.github.com/repos/roe/app/actions/runs/47967220474 | jq .status'), { id: '47967220474', slug: 'roe/app' });
+  assert.deepStrictEqual(H.ghRun('curl -s https://api.github.com/repos/roe/app/actions/jobs/146262878782'), { id: null, slug: 'roe/app', job: '146262878782' });
+  assert.deepStrictEqual(H.ghRun('gh api repos/{owner}/{repo}/actions/runs/47967220474 --jq .conclusion'), { id: '47967220474', slug: null });
+  assert.deepStrictEqual(H.ghRun(`gh api -H "Accept: x" "/repos/roe/app/actions/runs?head_sha=${SHA}"`), { id: null, slug: 'roe/app', commit: SHA });
+  assert.deepStrictEqual(H.ghRun('gh api repos/roe/app/actions/runs -f branch=main --jq .workflow_runs[0].status'), { id: null, slug: 'roe/app', branch: 'main' });
+  assert.deepStrictEqual(H.ghRun('gh api repos/roe/app/actions/runs --jq .workflow_runs[0].status'), { id: null, slug: 'roe/app' });
+  assert.deepStrictEqual(H.ghRun('gh api repos/roe/app/actions/workflows/deploy.yml/runs?per_page=1'), { id: null, slug: 'roe/app', workflow: 'deploy.yml' });
+  assert.deepStrictEqual(H.ghRun('gh api repos/roe/app/commits/$(git rev-parse HEAD)/check-runs'), { id: null, slug: 'roe/app', commit: 'HEAD' });
+  assert.deepStrictEqual(H.ghRun('SHA=55960c0f5b2dc915; gh api repos/roe/app/commits/$SHA/check-suites'), { id: null, slug: 'roe/app', commit: '55960c0f5b2dc915' });
+  assert.deepStrictEqual(H.ghRun('gh api repos/roe/app/commits/main/status'), { id: null, slug: 'roe/app', branch: 'main' });
+  // A pull request's checks read as JSON, a workflow's runs.
+  assert.deepStrictEqual(H.ghRun('gh pr view 12 --json statusCheckRollup -q .statusCheckRollup'), { id: null, slug: null, pr: '12' });
+  assert.strictEqual(H.ghRun('gh pr view --json title'), null);
+  assert.deepStrictEqual(H.ghRun('gh workflow view deploy.yml'), { id: null, slug: null, workflow: 'deploy.yml' });
+  assert.strictEqual(H.ghRun('python3 poll.py'), null);
+  assert.strictEqual(H.ghRun('X=1 npm test'), null);
+});
+
+test('ghRunInput: the run a tool call is about', () => {
+  assert.deepStrictEqual(H.ghRunInput({ command: 'gh run watch 47967220474' }), { id: '47967220474', slug: null });
+  assert.deepStrictEqual(H.ghRunInput({ owner: 'roe', repo: 'app', run_id: 47967220474 }), { id: '47967220474', slug: 'roe/app' });
+  assert.deepStrictEqual(H.ghRunInput({ owner: 'roe', repo: 'app', job_id: '146262878782' }), { id: null, slug: 'roe/app', job: '146262878782' });
+  assert.deepStrictEqual(H.ghRunInput({ url: 'https://github.com/roe/app/actions/runs/47967220474/job/1' }), { id: '47967220474', slug: 'roe/app' });
+  assert.strictEqual(H.ghRunInput({ url: 'https://example.com' }), null);
+  assert.strictEqual(H.ghRunInput({ file_path: '/x' }), null);
+  assert.strictEqual(H.ghRunInput(null), null);
 });
 
 test('sleepSeconds: the time a command spends waiting, when the text says it', () => {

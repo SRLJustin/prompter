@@ -594,7 +594,7 @@ body.home #composer .wrap { max-width: calc(900px + 2 * var(--gutter)); }
 .sysnote { margin: 0 6px; }
 .divider { margin: 8px 0; }
 .errbox { margin: 0; align-self: flex-start; max-width: min(92%, 1000px); }
-.working { margin: -10px 0 -6px; align-self: flex-start; padding: 0 6px; gap: 8px; line-height: 20px; max-width: 100%; min-width: 0; }
+.working { margin: -10px 0 -6px; align-self: flex-start; padding: 0 6px; gap: 8px; line-height: 20px; max-width: 100%; min-width: 0; flex-wrap: wrap; row-gap: 2px; }
 .working svg { width: 15px; height: 15px; flex: none; }
 #workText { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 
@@ -982,6 +982,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { box-shadow: 
 .working.waiting { flex-wrap: wrap; row-gap: 2px; color: var(--text2); }
 .working.waiting > svg { color: var(--accentText); animation: none; }
 #workRuns { display: contents; }
+.runmore { color: var(--muted); font-size: 11.5px; }
 .runchip { display: inline-flex; align-items: center; gap: 5px; flex: none; max-width: 260px; height: 20px; padding: 0 7px; border: 1px solid var(--border); border-radius: 10px; background: var(--inset); color: var(--text2); font: inherit; font-size: 11.5px; cursor: pointer; }
 .runchip:hover { background: var(--hover); color: var(--text); }
 .runchip > span:not(.gstate) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

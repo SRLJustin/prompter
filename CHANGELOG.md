@@ -6,7 +6,7 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ### Fixed
 
-- **A workflow run watched in the foreground shows its chip.** A command that watches a run without going to the background (`gh run watch <id>`, `gh pr checks --watch`) showed only "Running ..." on the status line. It now has the run's chip there too: live state, jobs on hover, a click opens it on GitHub. For all providers.
+- **A workflow run an agent waits for shows its chip, however it waits.** The run's chip (live state, jobs on hover, a click opens it on GitHub) showed only for a background command or a wake-up that named the run. It is now on the status line for any tool call about a run, and stays there for the rest of the turn while the run goes on, so a wait done as one check after another (`sleep 60; gh run view <id>`) keeps it between the checks. Recognised: `gh run watch`, `view`, `rerun`, `download` and `list`, `gh workflow view`, `gh pr checks`, `gh pr view --json statusCheckRollup`, a run's page, the REST API through `gh api`, curl or a script (a run, a job, a commit's check runs, a workflow's or branch's runs), an id kept in a variable or taken from a list, `gh.exe`, a GitHub MCP server's run and job tools, Monitor and terminal commands, and a timed wake-up whose reason has the run's link. A run found two ways shows once. For all providers.
 
 ## [0.1.26]
 

@@ -174,6 +174,33 @@ const PWait = (() => {
    * workflow | pr }: commit is a hash or "HEAD", pr a number or branch ("" for the folder's own
    * branch). null when the command names no such set.
    */
+  // "owner/name" from a repository as gh takes it: also a URL or "host/owner/name".
+  const slugOf = v => { const m = String(v || '').replace(/\.git$/, '').match(/^(?:https?:\/\/)?(?:[\w-]+(?:\.[\w-]+)+\/)?([\w.-]+\/[\w.-]+)\/?$/); return m ? m[1] : null; };
+  /**
+   * The command with the variables it sets itself filled in: `RUN=123; gh run watch $RUN` and
+   * PowerShell's `$run = 123; gh run watch $run`. Only plain values (no spaces, no substitutions).
+   */
+  function expand(cmd) {
+    const vars = new Map();
+    for (const m of cmd.matchAll(/(?:^|[\s;&|(])(?:export\s+|local\s+|readonly\s+)?([A-Za-z_]\w*)=(["']?)([\w./:@#-]+)\2(?=$|[\s;&|)])/g)) vars.set(m[1], m[3]);
+    for (const m of cmd.matchAll(/\$([A-Za-z_]\w*)\s*=\s*(["']?)([\w./:@#-]+)\2(?=$|[\s;&|)])/g)) vars.set(m[1], m[3]);
+    cmd = cmd.replace(/\$\(\s*git\s+rev-parse\s+(?:--verify\s+)?HEAD\s*\)(?=\/)/g, 'HEAD');
+    if (!vars.size) return cmd;
+    return cmd.replace(/\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))(?!\s*=[^=])/g, (all, a, b) => (vars.has(a || b) ? vars.get(a || b) : all));
+  }
+  /** The runs asked from the REST API as a list: a commit's or branch's, a workflow's, a commit's checks. */
+  function apiSet(cmd) {
+    const SLUG = '([\\w.-]+\\/[\\w.-]+|\\{owner\\}\\/\\{repo\\}|:owner\\/:repo)';
+    const slug = v => (/^[\w.-]+\/[\w.-]+$/.test(v) ? v : null);
+    let m = cmd.match(new RegExp(`\\brepos\\/${SLUG}\\/commits\\/([\\w./-]+?)\\/(?:check-runs|check-suites|status|statuses)\\b`));
+    if (m) return /^(HEAD|[0-9a-f]{7,40})$/i.test(m[2]) ? { id: null, slug: slug(m[1]), commit: m[2] } : { id: null, slug: slug(m[1]), branch: m[2] };
+    m = cmd.match(new RegExp(`\\brepos\\/${SLUG}\\/actions\\/workflows\\/([\\w.-]+)\\/runs\\b`));
+    if (m) return { id: null, slug: slug(m[1]), workflow: m[2] };
+    m = cmd.match(new RegExp(`\\brepos\\/${SLUG}\\/actions\\/runs(?![\\w/-])`));
+    if (!m) return null;
+    const sha = (cmd.match(/\bhead_sha=["']?([0-9a-f]{7,40})\b/i) || [])[1], branch = (cmd.match(/\bbranch=["']?([\w./-]+)/) || [])[1];
+    return { id: null, slug: slug(m[1]), ...(sha ? { commit: sha } : branch ? { branch } : {}) };
+  }
   function ghRunSet(cmd) {
     const WORD = /"(?:[^"\\]|\\.)*"|'[^']*'|[;&|]|(?:\$\([^)]*\)|[^\s;&|])+/g;
     // A flag's value as written: a variable set earlier in the command and `git rev-parse HEAD` are followed.
@@ -198,8 +225,8 @@ const PWait = (() => {
       }
       return { flags, args };
     };
-    const repo = f => { const s = val(f['-R'] ?? f['--repo']) || (cmd.match(/\bGH_REPO=["']?([\w.-]+\/[\w.-]+)/) || [])[1] || null; return s && /^[\w.-]+\/[\w.-]+$/.test(s) ? s : null; };
-    const list = cmd.match(/\bgh\s+run\s+(?:list|ls)\b([^\n]*)/);
+    const repo = f => { const s = slugOf(val(f['-R'] ?? f['--repo'])) || (cmd.match(/\bGH_REPO=["']?([\w.-]+\/[\w.-]+)/) || [])[1] || null; return s && /^[\w.-]+\/[\w.-]+$/.test(s) ? s : null; };
+    const list = cmd.match(/\bgh(?:\.exe)?\s+run\s+(?:list|ls)\b([^\n]*)/);
     if (list) {
       const { flags: f } = parse(list[1], ['-c', '--commit', '-b', '--branch', '-w', '--workflow', '-R', '--repo', '-L', '--limit', '-e', '--event', '-s', '--status', '-u', '--user', '--json', '-q', '--jq', '-t', '--template', '--created']);
       const commit = val(f['-c'] ?? f['--commit']), branch = val(f['-b'] ?? f['--branch']), workflow = val(f['-w'] ?? f['--workflow']);
@@ -207,9 +234,17 @@ const PWait = (() => {
       if (commit && /^(HEAD|[0-9a-f]{7,40})$/i.test(commit)) set.commit = commit;
       if (branch) set.branch = branch;
       if (workflow) set.workflow = workflow;
-      if (set.commit || set.branch || set.workflow) return set;
+      // No filter the text gives: the newest run (the server looks for one still going).
+      return set;
     }
-    const pr = cmd.match(/\bgh\s+pr\s+checks\b([^\n]*)/);
+    const wf = cmd.match(/\bgh(?:\.exe)?\s+workflow\s+view\b([^\n]*)/);
+    if (wf) {
+      const { flags: f, args } = parse(wf[1], ['-R', '--repo', '-r', '--ref']);
+      const w = args.length ? val(args[0]) : null;
+      if (w) return { id: null, slug: repo(f), workflow: w };
+    }
+    // A pull request's checks: `gh pr checks`, or `gh pr view --json statusCheckRollup`.
+    const pr = cmd.match(/\bgh(?:\.exe)?\s+pr\s+checks\b([^\n]*)/) || cmd.match(/\bgh(?:\.exe)?\s+pr\s+view\b([^\n]*statusCheckRollup[^\n]*)/);
     if (pr) {
       const { flags: f, args } = parse(pr[1], ['-R', '--repo', '-i', '--interval', '--json', '-q', '--jq', '-t', '--template']);
       const a = args.length ? val(args[0]) : '';
@@ -226,22 +261,41 @@ const PWait = (() => {
    * null for a command that is not about a run.
    */
   function ghRun(command) {
-    const cmd = String(command || '');
+    const cmd = expand(String(command || ''));
+    // A run's page, or the REST API (through `gh api`, curl or a script): `repos/<owner>/<repo>/
+    // actions/runs/<id>` or `.../jobs/<id>` (a job: the server finds its run).
     const url = cmd.match(/github\.com\/([\w.-]+\/[\w.-]+)\/actions\/runs\/(\d+)/);
     if (url) return { id: url[2], slug: url[1] };
-    // The REST API through gh: `gh api repos/<owner>/<repo>/actions/runs/<id>` or `.../jobs/<id>`
-    // (a job: the server finds its run).
-    const api = cmd.match(/\bgh\s+api\s+["']?\/?repos\/([\w.-]+\/[\w.-]+)\/actions\/(runs|jobs)\/(\d+)/);
-    if (api) return api[2] === 'runs' ? { id: api[3], slug: api[1] } : { id: null, slug: api[1], job: api[3] };
-    const m = cmd.match(/\bgh\s+run\s+(?:watch|view)\b([^\n;&|]*)/);
-    if (!m) return ghRunSet(cmd);
+    const api = cmd.match(/\brepos\/([\w.-]+\/[\w.-]+|\{owner\}\/\{repo\}|:owner\/:repo)\/actions\/(runs|jobs)\/(\d+)/);
+    if (api) { const slug = /^[\w.-]+\/[\w.-]+$/.test(api[1]) ? api[1] : null; return api[2] === 'runs' ? { id: api[3], slug } : { id: null, slug, job: api[3] }; }
+    const m = cmd.match(/\bgh(?:\.exe)?\s+run\s+(?:watch|view|rerun|download)\b([^\n;&|]*)/);
+    if (!m) return apiSet(cmd) || ghRunSet(cmd);
     const job = (m[1].match(/(?:--job|-j)[ =]+["']?(\d{5,20})/) || [])[1];
-    const slug = (m[1].match(/(?:-R|--repo)[ =]+["']?([\w.-]+\/[\w.-]+)/) || cmd.match(/\bGH_REPO=["']?([\w.-]+\/[\w.-]+)/) || [])[1] || null;
+    const slug = slugOf((m[1].match(/(?:-R|--repo)[ =]+["']?([^\s"']+)/) || [])[1]) || (cmd.match(/\bGH_REPO=["']?([\w.-]+\/[\w.-]+)/) || [])[1] || null;
     // Numbers that belong to a flag are not the run.
     const rest = m[1].replace(/(?:--job|--interval|--attempt|-i|-a|-j)[ =]+\S+/g, ' ');
     const id = (rest.match(/(?:^|\s)["']?(\d{5,20})["']?(?=\s|$)/) || [])[1] || null;
-    return job && !id ? { id, slug, job } : { id, slug };
+    if (job && !id) return { id, slug, job };
+    // The id comes from somewhere else in the command (`gh run watch $(gh run list -w build.yml ...)`):
+    // the runs that list is narrowed to.
+    if (!id) { const set = apiSet(cmd) || ghRunSet(cmd); if (set && (set.commit || set.branch || set.workflow || set.pr != null)) return slug && !set.slug ? { ...set, slug } : set; }
+    return { id, slug };
   }
-  return { sleepSeconds, duration, ghRun };
+  /**
+   * The run a tool call is about, from its input: a command (any tool that takes one: Bash,
+   * PowerShell, Monitor, a terminal), a GitHub MCP server's run_id / job_id with owner and repo,
+   * or a URL (a fetch, a browser). null when it is about none.
+   */
+  function ghRunInput(input) {
+    const inp = input && typeof input === 'object' ? input : {};
+    if (typeof inp.command === 'string') return ghRun(inp.command);
+    const num = v => (/^\d{5,20}$/.test(String(v ?? '')) ? String(v) : null);
+    const slug = typeof inp.owner === 'string' && typeof inp.repo === 'string' && /^[\w.-]+\/[\w.-]+$/.test(`${inp.owner}/${inp.repo}`) ? `${inp.owner}/${inp.repo}` : null;
+    const id = num(inp.run_id ?? inp.runId ?? inp.workflow_run_id), job = num(inp.job_id ?? inp.jobId);
+    if (id) return { id, slug };
+    if (job) return { id: null, slug, job };
+    return typeof inp.url === 'string' && /\/actions\/(runs|jobs)\/\d/.test(inp.url) ? ghRun(inp.url) : null;
+  }
+  return { sleepSeconds, duration, ghRun, ghRunInput };
 })();
 if (typeof module !== 'undefined') module.exports = Object.assign(PLogic, PDiff, PWait);
