@@ -34,7 +34,17 @@ test('a name is a short label; an answer to the message is not a name', () => {
   assert.strictEqual(tasks.titleFrom('**Title: "Nightly Postgres backup."**\nmore'), 'Nightly Postgres backup');
   assert.strictEqual(tasks.titleFrom('What can I help you with today?'), null);
   assert.strictEqual(tasks.titleFrom('Sure, here is a script that renames all of them'), null);
-  assert.strictEqual(tasks.titleFrom('Z:/ network drive slow over Wireguard'), 'Z:/ network drive slow over');
+  // Cut to five words, and not in the middle of a phrase.
+  assert.strictEqual(tasks.titleFrom('Z:/ network drive slow over Wireguard'), 'Z:/ network drive slow');
+  assert.strictEqual(tasks.titleFrom('Yes'), null);
+  // Not a list, not a word twice, and about the message it names.
+  assert.strictEqual(tasks.titleFrom('Grey Cat, fluffy, fluffy'), null);
+  assert.strictEqual(tasks.titleFrom('Grey cat names: Purr, Whiskers, P'), 'Grey cat names');
+  assert.strictEqual(tasks.titleFrom('Snowdrops fall,', 'write a haiku about autumn'), null);
+  assert.strictEqual(tasks.titleFrom('Autumn haiku', 'write a haiku about autumn'), 'Autumn haiku');
+  // A message too short to have a topic is not named from itself.
+  assert.strictEqual(tasks.nameable('fix it'), false);
+  assert.strictEqual(tasks.nameable('merge the pr on prompter'), true);
   assert.strictEqual(tasks.titleFrom(''), null);
   const req = tasks.titleRequest('x'.repeat(5000));
   assert.ok(req.messages.at(-1).content.length < 600 && req.max_tokens <= 16);
@@ -42,6 +52,14 @@ test('a name is a short label; an answer to the message is not a name', () => {
 
 test('a suggested message is one short line in the user\'s voice', () => {
   assert.strictEqual(tasks.suggestionFrom('"run the tests."'), 'run the tests');
+  assert.strictEqual(tasks.suggestionFrom('**Pewter**'), 'Pewter');
+  assert.strictEqual(tasks.suggestionFrom('implementing a mutex and semaphore'), null);
+  // Not words lifted from the reply, and not asking again for what was just done.
+  const done = { user: 'release it', assistant: 'It is tagged, published and marked Latest on GitHub. Committed and pushed to main.' };
+  assert.strictEqual(tasks.suggestionFrom('tagged, published and marked Latest on GitHub', done), null);
+  assert.strictEqual(tasks.suggestionFrom('push it', done), null);
+  assert.strictEqual(tasks.suggestionFrom('push it', { user: 'fix it', assistant: 'Fixed and committed. It is not pushed yet.' }), 'push it');
+  assert.strictEqual(tasks.suggestionFrom('what should we work on next', done), 'what should we work on next');
   assert.strictEqual(tasks.suggestionFrom('pin node-pty to 1.0.0\nand more'), 'pin node-pty to 1.0.0');
   assert.strictEqual(tasks.suggestionFrom('I can add a rebuild step to CI'), null);
   assert.strictEqual(tasks.suggestionFrom('CUBIC and BBR are congestion control algorithms.'), null);

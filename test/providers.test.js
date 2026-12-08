@@ -287,6 +287,34 @@ test('slash commands a CLI lists in a turn are kept per provider', async () => {
   assert.deepStrictEqual(runs.commands('other'), { names: [], commands: [] }); // another provider's list is its own
 });
 
+test('a new session is named from its first message as soon as it has an id, and the provider records that name at the end', async () => {
+  const { createRuns } = require('../src/server/runs');
+  const store = { state: { prefs: {}, pins: [] }, save() {}, setListFlag() {} };
+  const recorded = [];
+  const provider = {
+    id: 'fake', capabilities: {},
+    createTurnParser: () => line => { const j = JSON.parse(line); return { sessionId: j.sid || null, events: j.sid ? [] : [{ type: 'result', isError: false, result: 'ok' }] }; },
+    findSession: id => id, renameSession() {},
+    async autoTitle(h, id, { name } = {}) { recorded.push(await name('ignored')); },
+  };
+  const asked = [];
+  const runs = createRuns({ store, activeBySession: new Map(), providerFor: () => provider, namer: () => async text => { asked.push(text); return 'Slow dashboard'; } });
+  const script = 'console.log(JSON.stringify({sid:"s-new"}));setTimeout(()=>console.log(JSON.stringify({done:1})),400)';
+  const runId = runs.start(provider, { cwd: process.cwd(), firstText: 'the dashboard is slow for big accounts' }, { command: { file: process.execPath, args: ['-e', script] }, cwd: process.cwd(), env: process.env });
+  const events = [];
+  await new Promise(resolve => {
+    const res = { writeHead() {}, write(d) { for (const part of String(d).split('\n\n').filter(Boolean)) { const ev = JSON.parse(part.slice(6)); events.push(ev); if (ev.type === 'end') resolve(); } }, end() { resolve(); } };
+    runs.attach(runId, { on() {} }, res);
+  });
+  await new Promise(r => setTimeout(r, 50));
+  assert.deepStrictEqual(asked, ['the dashboard is slow for big accounts']); // asked once, at the start
+  const types = events.map(e => e.type);
+  assert.ok(types.indexOf('title') >= 0 && types.indexOf('title') < types.indexOf('result'), String(types));
+  assert.strictEqual(events.find(e => e.type === 'title').title, 'Slow dashboard');
+  assert.deepStrictEqual(recorded, ['Slow dashboard']);       // the same name, not a second request
+  assert.ok(!store.state.titles['s-new']);                    // the provider has it now
+});
+
 test('session names: Prompter keeps them for a provider without a rename record', async () => {
   const { createTitles } = require('../src/server/titles');
   const store = { state: {}, save() {} };
@@ -298,6 +326,16 @@ test('session names: Prompter keeps them for a provider without a rename record'
   assert.strictEqual(titles.apply({ id: 's1', title: 'x' }).title, 'Mine');
   assert.strictEqual(titles.apply({ id: 's2', title: 'x' }).title, 'x');
   assert.strictEqual(titles.rename('s3', '   '), false);
+
+  // An early name (a session that has just started) shows for every provider, never replaces
+  // a name, and goes when the provider has recorded it.
+  assert.strictEqual(titles.early('e1', 'Slow dashboard'), true);
+  assert.strictEqual(titles.early('s1', 'Other'), false);
+  assert.strictEqual(titles.apply({ id: 'e1', title: 'first message' }, false).title, 'Slow dashboard');
+  assert.strictEqual(titles.apply({ id: 's1', title: 'theirs' }, false).title, 'theirs'); // not an early one: the provider's own stands
+  assert.strictEqual(titles.dropEarly('e1'), true);
+  assert.strictEqual(titles.dropEarly('s1'), false);
+  assert.strictEqual(titles.apply({ id: 'e1', title: 'first message' }, false).title, 'first message');
 
   // Through the routes: Rename works whether or not the provider has renameSession.
   const state = { pins: [], archived: [], prefs: {} };

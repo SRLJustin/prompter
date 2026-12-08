@@ -76,10 +76,12 @@
   // ---------- the suggested next message ----------
   // A turn ended and its provider suggested nothing: ask the on-device model. The provider's own
   // suggestion wins when there is one (it has read the whole chat).
-  async function afterReply(sid) {
+  // Asked the moment the reply is complete (`afterResult`: its run may still be open), when the
+  // turn ends, and when an idle chat is opened, so Tab has something in every chat.
+  async function afterReply(sid, { afterResult = false } = {}) {
     if (!sid || !ready('replies') || CFG.promptSuggestions === false || S.current !== sid || S.suggest) return;
-    let r; try { r = await postJSON(`/api/session/${sid}/suggest`, {}); } catch { return; }
-    if (r && r.text && S.current === sid && !S.suggest && !S.runId && !$('#input').value) setSuggestion(r.text);
+    let r; try { r = await postJSON(`/api/session/${sid}/suggest`, afterResult ? { afterResult: true } : {}); } catch { return; }
+    if (r && r.text && S.current === sid && !S.suggest && (afterResult ? S.afterResult : !S.runId) && !$('#input').value) setSuggestion(r.text);
   }
 
   // ---------- Code view ----------

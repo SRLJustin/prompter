@@ -4,6 +4,12 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Changed
+
+- **Session names at once.** With the on-device model on, a new session is named from its first message as soon as it starts (about half a second), instead of after its first reply has ended. The provider records the same name when the turn ends.
+- **Suggested replies sooner and in every chat.** The on-device model's suggestion (Tab in the empty message box) shows the moment a reply is complete, without waiting for the provider's own, which replaces it when it comes. Opening an idle chat suggests one too.
+- **Better names and suggestions from the on-device model.** An unusable answer is asked for again (a few hundredths of a second each). Names that are a list, repeat a word or have nothing to do with the message are dropped, as are suggestions lifted from the reply or asking for what was just done. Requests to write or list something are named instead of carried out.
+
 ## [0.1.24]
 
 ### Changed

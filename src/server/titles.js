@@ -4,7 +4,9 @@
 // renameSession keeps its names itself and is never stored here.
 //   - a name the user gave (POST /api/session/<id>/rename) always wins;
 //   - a generated one (a provider's autoTitle returning the name) is marked `auto` and never
-//     replaces a name the user gave.
+//     replaces a name the user gave;
+//   - an early one (`early`) is the on-device model's name for a session that has just started:
+//     it shows at once for every provider, and goes when the provider has recorded the name.
 // Session lists and metadata go through apply(), so every view shows the same name.
 
 const MAX = 5000;
@@ -30,9 +32,24 @@ function createTitles(store) {
     put(id, { title: t, auto: true, at: Date.now() });
     return true;
   }
-  /** A session's metadata with the stored name in place of the provider's. */
-  function apply(meta) { const r = meta && meta.id ? get(meta.id) : null; if (r) meta.title = r.title; return meta; }
-  return { get, rename, generated, apply };
+  /**
+   * A name made the moment a new session starts (the on-device model's, see runs.js), shown for
+   * every provider until the provider has written it to its own record. Never replaces a name.
+   */
+  function early(id, title) {
+    const t = clean(title);
+    if (!id || !t || get(id)) return false;
+    put(id, { title: t, auto: true, early: true, at: Date.now() });
+    return true;
+  }
+  /** The provider has the name in its own record now (or the user gave another): forget the early one. */
+  function dropEarly(id) { const r = get(id); if (!r || !r.early) return false; delete all()[id]; store.save(); return true; }
+  /**
+   * A session's metadata with the stored name in place of the provider's. `own`: the provider
+   * keeps no names itself; for one that does, only an early name is applied.
+   */
+  function apply(meta, own = true) { const r = meta && meta.id ? get(meta.id) : null; if (r && (own || r.early)) meta.title = r.title; return meta; }
+  return { get, rename, generated, early, dropEarly, apply };
 }
 
 module.exports = { createTitles };

@@ -165,13 +165,26 @@ function createOnDevice(o) {
 
   /** A short name for a session from its first message. */
   async function title(prompt) {
-    if (!prompt || !String(prompt).trim()) return null;
-    return tasks.titleFrom(chatText(await ask('names', '/v1/chat/completions', tasks.titleRequest(prompt), 8000)));
+    if (!prompt || !tasks.nameable(prompt)) return null;
+    // A second and third try when the first answer was unusable: each takes a few hundredths of a second.
+    for (let i = 0; i < tasks.ATTEMPTS; i++) {
+      const r = await ask('names', '/v1/chat/completions', tasks.titleRequest(prompt, i), 8000);
+      if (!r) return null; // off, or the model failed: asking again will not help
+      const t = tasks.titleFrom(chatText(r), prompt);
+      if (t) return t;
+    }
+    return null;
   }
   /** The next message the user is likely to send, from the last exchange. */
   async function suggest(last) {
     if (!last || !String(last.assistant || '').trim()) return null;
-    return tasks.suggestionFrom(chatText(await ask('replies', '/v1/chat/completions', tasks.suggestRequest(last), 6000)));
+    for (let i = 0; i < tasks.ATTEMPTS; i++) {
+      const r = await ask('replies', '/v1/chat/completions', tasks.suggestRequest(last, i), 6000);
+      if (!r) return null;
+      const t = tasks.suggestionFrom(chatText(r), last);
+      if (t) return t;
+    }
+    return null;
   }
   // Code completion: only the newest request matters. A new one cancels the one before it,
   // whether that still waits its turn or is being generated, so the model never works on text
@@ -189,7 +202,10 @@ function createOnDevice(o) {
   // Turned on before, but the download never finished (Prompter was closed): carry on.
   if (conf().enabled && runtime && !installed()) startInstall();
 
-  return { status, set, remove, ready, title, suggest, complete, close() { if (job) job.abort(); server.close(); }, _job: () => job };
+  /** Load the model ahead of a job that is coming (a turn has started): the job then finds it loaded. */
+  function warm() { if (ready() && !server.loaded()) server.request('/health', null, { timeoutMs: 20000, method: 'GET' }).catch(() => {}); }
+
+  return { status, set, remove, ready, title, suggest, complete, warm, close() { if (job) job.abort(); server.close(); }, _job: () => job };
 }
 
 module.exports = { createOnDevice, USES };

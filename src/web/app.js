@@ -2800,6 +2800,8 @@ async function openSession(id) {
     if (S.term && !S.term.done) { if (S.term.sessionId === id) setView('term'); } else openTerminal();
   }
   if (S.view === 'chat') $('#input').focus();
+  // An idle chat: the on-device model's suggested next message (ondevice.js).
+  if (!data.running && S.current === id && window.OnDeviceUI) OnDeviceUI.afterReply(id);
 }
 // ---------- run choices per chat ----------
 // Model, 1M context, effort, fast mode and permission mode belong to the chat they were picked
@@ -4329,6 +4331,7 @@ function attachRun(runId, fromHistory) {
         return;
       case 'delta': endWaiting(); if (S.suggest) setSuggestion(null); onDelta(ev); return;
       case 'suggestion': if (S.current) setSuggestion(ev.text); return;
+      case 'title': if (!S.replaying) loadSessions(); return; // a new session's name (runs.js earlyTitle)
       case 'task': onTask(ev); return;
       case 'tooloutput': showLiveOutput(ev); return;
       case 'bgtasks': S.bgCount = ev.count; if (!S.replaying && S.afterResult && !S.waiting && ev.count > 0) showWaiting(); return;
@@ -4366,6 +4369,8 @@ function attachRun(runId, fromHistory) {
         S.afterResult = !ev.isError;
         if (!ev.isError) { if (S.replaying) S.waiting = ev.at || Date.now(); else { clearTimeout(S.waitTimer); S.waitTimer = setTimeout(() => { if (S.runId === runId) showWaiting(); }, 1200); } }
         if (S.replaying) return;
+        // The on-device model's suggested next message, at once; the provider's own replaces it when it comes.
+        if (!ev.isError && S.current && window.OnDeviceUI) OnDeviceUI.afterReply(S.current, { afterResult: true });
         if (ev.isError && (ev.interrupted || S.stopIntent)) {
           // Stopped on purpose (Stop, Ctrl+C, Send now): a quiet line, not an error.
           const why = S.stopIntent === 'sendnow' ? 'Stopped to send your queued message' : 'Stopped';

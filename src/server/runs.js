@@ -130,6 +130,18 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
     },
   });
 
+  // A new session is named as soon as it has an id, from its first message, when the on-device
+  // model is on: about a tenth of a second, instead of waiting for the first reply to end. The
+  // name is Prompter's (titles.early) until the provider records it at the end of the turn.
+  function earlyTitle(run) {
+    const text = run.firstText, sid = run.sessionId;
+    run.firstText = null;
+    if (!text || !sid || !namer || (store.state.prefs && store.state.prefs.autoTitle === false)) return;
+    let fn = null; try { fn = namer(); } catch {}
+    if (!fn) return;
+    Promise.resolve(fn(text)).then(t => { if (t && titles.early(sid, t) && !run.done) broadcast(run, { type: 'title', title: t, sessionId: sid }); }).catch(() => {});
+  }
+
   function newRun(runId, o) {
     const run = { id: runId, proc: null, pid: o.pid || null, events: [], clients: new Set(), done: false, sessionId: o.sessionId || null, cwd: o.cwd, provider: o.provider, startedAt: o.startedAt || Date.now(), stopped: !!o.stopped, interrupted: !!o.interrupted, buf: '', stderr: '', parse: o.parse };
     runs.set(runId, run);
@@ -148,6 +160,7 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
       if (r.sessionId && !run.sessionId) {
         run.sessionId = r.sessionId; activeBySession.set(r.sessionId, run.id); saveMeta(run);
         if (run.onSession && !run.replaying) { try { run.onSession(r.sessionId); } catch {} }
+        if (!run.replaying) earlyTitle(run);
       }
       if (r.commands) noteCommands(run.provider, r.commands);
       if (r.rateLimit && !run.replaying) {
@@ -437,8 +450,11 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
         const sid = run.sessionId;
         // With the on-device model on, it writes the name (namer: (prompt) -> name or null) and the
         // provider only records it; a provider asks its own model when that gave nothing.
-        const name = namer ? namer() : null;
-        if (h) Promise.resolve(p.autoTitle(h, sid, name ? { name } : {})).then(t => { if (typeof t === 'string' && typeof p.renameSession !== 'function') titles.generated(sid, t); }).catch(() => {});
+        // A name given when the session started (earlyTitle) is the one recorded.
+        const early = titles.get(sid), fixed = early && early.early ? early.title : null;
+        const name = fixed ? async () => fixed : namer ? namer() : null;
+        const own = typeof p.renameSession !== 'function';
+        if (h) Promise.resolve(p.autoTitle(h, sid, name ? { name } : {})).then(t => { if (!own) titles.dropEarly(sid); else if (typeof t === 'string') titles.generated(sid, t); }).catch(() => {});
       } catch {}
     }
     for (const w of run.waiters || []) w({ events: run.events, sessionId: run.sessionId, code });
@@ -483,12 +499,12 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
   }
 
   /** @param {import('./providers').Provider} provider @param {import('./providers').TurnSpec} spec */
-  function start(provider, { sessionId, cwd, noPin = false }, spec) {
+  function start(provider, { sessionId, cwd, noPin = false, firstText = null }, spec) {
     const runId = crypto.randomUUID();
     let cleaned = false;
     const cleanup = () => { if (!cleaned && spec.cleanup) { cleaned = true; try { spec.cleanup(); } catch {} } };
     const parse = provider.createTurnParser();
-    if (!dir) return startPiped(provider, runId, { sessionId, cwd, noPin }, spec, parse, cleanup);
+    if (!dir) return startPiped(provider, runId, { sessionId, cwd, noPin, firstText }, spec, parse, cleanup);
     const f = files(runId);
     let child, wfd = null, holder = null;
     const fds = [];
@@ -509,7 +525,7 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
     finally { for (const fd of fds) { try { fs.closeSync(fd); } catch {} } }
     child.unref();
     const run = newRun(runId, { sessionId, cwd, provider: provider.id, pid: child.pid, parse });
-    run.proc = child; run.cleanup = cleanup; run.onSession = spec.onSession || null; run.resumedSession = !!sessionId || noPin;
+    run.proc = child; run.cleanup = cleanup; run.onSession = spec.onSession || null; run.resumedSession = !!sessionId || noPin; run.firstText = sessionId ? null : firstText;
     child.on('error', err => broadcast(run, { type: 'error', text: String(err) }));
     if (spec.liveInput && (wfd != null || child.stdin)) {
       run.live = { stdin: null, holder, line: spec.liveInput.line, modeLine: spec.liveInput.mode || null, pending: [], bg: 0, idle: false, closed: false, suggest: !!spec.liveInput.suggest && !!sessionId }; // the CLI suggests nothing before a chat's second reply
@@ -523,12 +539,12 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
     return runId;
   }
 
-  function startPiped(provider, runId, { sessionId, cwd, noPin }, spec, parse, cleanup) {
+  function startPiped(provider, runId, { sessionId, cwd, noPin, firstText = null }, spec, parse, cleanup) {
     let proc;
     try { proc = spawn(spec.command.file, spec.command.args, { cwd: spec.cwd, env: withGit(runEnv(spec.env, runId)), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, windowsVerbatimArguments: !!spec.command.verbatim }); }
     catch (e) { cleanup(); throw e; }
     const run = newRun(runId, { sessionId, cwd, provider: provider.id, parse });
-    run.proc = proc; run.cleanup = cleanup; run.onSession = spec.onSession || null; run.resumedSession = !!sessionId || noPin;
+    run.proc = proc; run.cleanup = cleanup; run.onSession = spec.onSession || null; run.resumedSession = !!sessionId || noPin; run.firstText = sessionId ? null : firstText;
     proc.stdout.on('data', chunk => feed(run, chunk.toString('utf8')));
     proc.stderr.on('data', c => { run.stderr = (run.stderr + c.toString('utf8')).slice(-20000); });
     proc.on('error', err => broadcast(run, { type: 'error', text: String(err) }));

@@ -166,13 +166,16 @@ function createRouter(ctx) {
     const asks = !!(g.bind && provider.capabilities && provider.capabilities.permissionPrompts);
     const extras = { ...g.extras, ...(asks ? { permissionPromptTool: g.approveTool } : {}), ...(addDirs.length ? { addDirs } : {}), ...(noShell ? { noShell: true } : {}), ...noAiCredit() };
     let spec; try { spec = await provider.buildTurn(body, extras); } catch (e) { g.revoke(); throw fail(400, e.message); }
-    const runId = runs.start(provider, { sessionId: body.sessionId, cwd: body.cwd, noPin }, withRevoke(spec, g.revoke));
+    // firstText: a new session is named from its first message at once (runs.js earlyTitle); not a command.
+    const firstText = !body.sessionId && typeof body.text === 'string' && !/^\s*\//.test(body.text) ? body.text : null;
+    const runId = runs.start(provider, { sessionId: body.sessionId, cwd: body.cwd, noPin, firstText }, withRevoke(spec, g.revoke));
     if (asks) g.bind(runId); // the approve tool only works for this turn's own grant
     if (g.attach) g.attach(runId);
     rememberOpts(runId, body);
     autoCompact.turnStarted(runId, provider, body, auto);
     if (body.sessionId && (auto || /^\/compact\b/.test(String(body.text || '').trim()))) quietStart.set(runId, sessMtime(provider, body.sessionId));
     turnStart.set(runId, { at: Date.now(), providerId: provider.id });
+    if (onDevice && onDevice.warm) onDevice.warm(); // loaded by the time the name or the suggested message is asked for
     return { runId, args: spec.displayArgs, provider: provider.id };
   }
   // Lifetime usage (./stats.js): a chat is counted when one of its turns ends, and a sweep picks
@@ -743,7 +746,9 @@ function createRouter(ctx) {
       // The suggested next message from the on-device model, for a reply whose provider gave
       // none (the window asks once a turn has ended without one). { text } or { text: null }.
       if (seg[4] === 'suggest') {
-        if (!onDevice || !onDevice.ready('replies') || activeBySession.has(id)) return json(res, 200, { text: null });
+        // body.afterResult: the reply is complete though its run has not ended yet (it waits for
+        // the provider's own suggestion, or for background work).
+        if (!onDevice || !onDevice.ready('replies') || (activeBySession.has(id) && !body.afterResult)) return json(res, 200, { text: null });
         let last = null;
         try { last = lastExchange(provider.transcript(h).messages); } catch {}
         return json(res, 200, { text: last ? await onDevice.suggest(last) : null });
@@ -755,7 +760,7 @@ function createRouter(ctx) {
         // The provider's own rename record where it has one (its CLI shows the name too), else Prompter's.
         // (Awaited: a provider may rename through its CLI, as Codex does with thread/name/set.)
         if (ownTitles(provider)) titles.rename(id, title);
-        else { try { await provider.renameSession(h, id, title); } catch (e) { return json(res, 400, { error: e.message }); } }
+        else { try { await provider.renameSession(h, id, title); } catch (e) { return json(res, 400, { error: e.message }); } titles.dropEarly(id); }
         return json(res, 200, { ok: true });
       }
       if (seg[4] === 'trash') {
@@ -990,7 +995,7 @@ function createRouter(ctx) {
       let list = [];
       for (const pr of enabledList()) {
         let own = []; try { own = pr.listSessions(limit); } catch {}
-        for (const s of own) { s.provider = pr.id; if (ownTitles(pr)) titles.apply(s); if (providers.noteSession) providers.noteSession(s.id, pr.id); }
+        for (const s of own) { s.provider = pr.id; titles.apply(s, ownTitles(pr)); if (providers.noteSession) providers.noteSession(s.id, pr.id); }
         list = list.concat(own);
       }
       if (enabledList().length > 1) list = list.sort((a, b) => (b.mtime || 0) - (a.mtime || 0)).slice(0, limit);
@@ -1046,7 +1051,7 @@ function createRouter(ctx) {
         return res.end(x.text);
       }
       const tr = provider.transcript(h);
-      if (ownTitles(provider) && tr && tr.meta) titles.apply(tr.meta);
+      if (tr && tr.meta) titles.apply(tr.meta, ownTitles(provider));
       return json(res, 200, { ...tr, running: activeBySession.get(id) || null, external: !activeBySession.get(id) && !!shellAgents.running(id), provider: provider.id });
     }
     if (req.method === 'POST' && p === '/api/send') {

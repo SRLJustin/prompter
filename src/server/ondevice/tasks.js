@@ -19,18 +19,37 @@ const TITLE_SHOTS = [
   ['refactor parseConfig in utils/config.ts so it stops throwing on empty files', 'parseConfig empty files'],
   ['wieso startet der docker container nicht mehr nach dem update', 'Docker-Start nach Update'],
   ['our app is really slow when loading the dashboard for big accounts, figure out why and make it faster please', 'Slow dashboard loading'],
+  // A request to write or list something is named too, not carried out.
+  ['write a limerick about my dog chasing the postman', 'Dog limerick'],
+  ['give me five ideas for a birthday present for my dad, he likes fishing', 'Birthday present ideas'],
 ];
 const titleWrap = q => `Message: ${flat(q).slice(0, 500)}\nTitle:`;
-function titleRequest(prompt) {
-  return { messages: [{ role: 'system', content: TITLE_SYSTEM }, ...shots(TITLE_SHOTS, titleWrap), { role: 'user', content: titleWrap(prompt) }], max_tokens: 12, temperature: 0, stop: ['\n'] };
+// `attempt`: 0 is the model's first choice; a later one (asked when the first was unusable) lets it pick another.
+const TEMPS = [0, 0.5, 0.9];
+function titleRequest(prompt, attempt = 0) {
+  return { messages: [{ role: 'system', content: TITLE_SYSTEM }, ...shots(TITLE_SHOTS, titleWrap), { role: 'user', content: titleWrap(prompt) }], max_tokens: 12, temperature: TEMPS[attempt] || 0, seed: attempt, stop: ['\n'] };
 }
-/** A usable name from the model's answer, or null. */
-function titleFrom(text) {
-  const t = cleanTitle(text);
+// A message too short to have a topic ("fix it", "continue") is not named from itself: the model
+// would make one up from its examples.
+const nameable = prompt => flat(prompt).split(' ').filter(w => /[\p{L}\p{N}]{2}/u.test(w)).length >= 3;
+const DANGLING = /^(a|an|the|and|or|of|on|in|at|to|for|with|by|from|is|are|my|your|this|that|over|under|after|before|when|not|into)$/i;
+const wordsOf = s => flat(s).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(w => w.length > 2);
+/** A usable name from the model's answer, or null. `prompt`: the message it names, when known. */
+function titleFrom(text, prompt) {
+  // "Grey cat names: Purr, Whiskers": the label is what stands before the colon.
+  const c = cleanTitle(text), t = c ? c.replace(/:\s.*$/, '').replace(/[\s,;:-]+$/, '') : c;
   if (!t || /[?!]$/.test(t)) return null;               // it answered the message
-  const words = t.split(' ');
-  if (words.length > 6) return null;
-  return words.length > 5 ? words.slice(0, 5).join(' ') : t;
+  // A list, or a word said twice: the model lost the thread ("Grey Cat, fluffy, fluffy").
+  const tw = wordsOf(t);
+  if (/[,;]/.test(t) || new Set(tw).size !== tw.length) return null;
+  // A name is about the message: one that shares no word with it is an answer or made up.
+  if (prompt != null) { const pw = wordsOf(prompt); if (tw.length && !tw.some(w => pw.some(p => p.slice(0, 4) === w.slice(0, 4)))) return null; }
+  if (/^(yes|no|ok(ay)?|sure|done|thanks?)$/i.test(t)) return null;
+  let words = t.split(' ');
+  if (words.length > 7) return null;
+  // Cut to five words, and not in the middle of a phrase ("... slow on").
+  if (words.length > 5) { words = words.slice(0, 5); while (words.length > 2 && DANGLING.test(words[words.length - 1])) words.pop(); }
+  return words.join(' ');
 }
 
 // ---- the next message the user is likely to send
@@ -40,20 +59,28 @@ const SUGGEST_SHOTS = [
   ['USER: add retry to the upload function\nASSISTANT: I added three retries with backoff to upload(). I did not run the tests.', 'run the tests'],
   ['USER: can we cache the api responses\nASSISTANT: Yes. I can use an in-memory map or Redis. Redis survives restarts but needs a server. Which one do you want?', 'use the in-memory map'],
   ['USER: the login page is broken on mobile\nASSISTANT: The form overflowed because of a fixed width. I changed it to max-width and checked it at 375px. It is committed but not pushed.', 'push it'],
+  ['USER: look into the crash on startup\nASSISTANT: It was a null check missing in loadState. I fixed it, added a test, committed it and pushed it to main. Everything passes.', 'what else is left to do'],
+  ['USER: release 2.4\nASSISTANT: 2.4 is tagged and published, and the build passed on every platform. Your app is updated and running it.', 'what should we work on next'],
 ];
 // The end of a reply says what is open (a question, an offer, what was not done), so that is kept.
 const tail = (s, n) => { const t = flat(s); return t.length > n ? '...' + t.slice(-n) : t; };
-function suggestRequest({ user, assistant }) {
+function suggestRequest({ user, assistant }, attempt = 0) {
   const conv = `USER: ${flat(user).slice(0, 300)}\nASSISTANT: ${tail(assistant, 700)}`;
-  return { messages: [{ role: 'system', content: SUGGEST_SYSTEM }, ...shots(SUGGEST_SHOTS, x => x), { role: 'user', content: conv }], max_tokens: 16, temperature: 0, stop: ['\n'] };
+  return { messages: [{ role: 'system', content: SUGGEST_SYSTEM }, ...shots(SUGGEST_SHOTS, x => x), { role: 'user', content: conv }], max_tokens: 16, temperature: TEMPS[attempt] || 0, seed: attempt, stop: ['\n'] };
 }
 /** A usable suggestion, or null: one short line in the user's voice, not a statement of the agent's. */
-function suggestionFrom(text) {
-  const raw = flat(String(text == null ? '' : text).split('\n')[0]).replace(/^(user|next message)\s*:\s*/i, '').replace(/^["'`]+|["'`]+$/g, '');
+function suggestionFrom(text, last) {
+  const raw = flat(String(text == null ? '' : text).split('\n')[0]).replace(/^(user|next message)\s*:\s*/i, '').replace(/^["'`*_]+|["'`*_]+$/g, '');
   const t = raw.replace(/\.$/, ''), words = t.split(' ').length;
   if (!t || t.length > 80 || words > 10) return null;
-  if (/\.$/.test(raw) && words > 4) return null; // a sentence: the model went on with the reply
+  if (/\.$/.test(raw) && words > 5) return null; // a long sentence: the model went on with the reply
   if (/^(assistant\s*:|i (have|did|can|could|will|added|fixed|changed|am)\b|i'(ve|ll|m)\b|sure\b|done\b|here\b)/i.test(t)) return null; // the agent's voice
+  if (/^\w+ing\b/i.test(t)) return null; // a description ("implementing a mutex"), not something to send
+  // Words lifted from the reply are not a message of the user's; nor is asking again for what was just done.
+  const said = last ? flat(last.assistant).toLowerCase() : '';
+  if (said && words > 3 && said.includes(t.toLowerCase())) return null;
+  if (said && /^push( it| this| that)?$/i.test(t) && /\bpushed\b/.test(said) && !/\bnot (yet )?(been )?pushed\b|\bnot pushed\b|n't (yet )?pushed\b/.test(said)) return null;
+  if (said && /^commit( it| this| that)?$/i.test(t) && /\bcommitted\b/.test(said) && !/\bnot (yet )?(been )?committed\b|n't (yet )?committed\b|nothing is committed\b/.test(said)) return null;
   return t;
 }
 
@@ -82,4 +109,4 @@ function completionFrom(text, { suffix } = {}) {
   return t.trim() ? t : null;
 }
 
-module.exports = { titleRequest, titleFrom, suggestRequest, suggestionFrom, infillRequest, completionFrom };
+module.exports = { ATTEMPTS: TEMPS.length, titleRequest, titleFrom, nameable, suggestRequest, suggestionFrom, infillRequest, completionFrom };

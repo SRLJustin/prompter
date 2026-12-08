@@ -140,13 +140,13 @@ function createServer(o) {
    * POST a request to the model, starting it first when needed. One at a time.
    * @returns {Promise<Object>} the server's JSON answer
    */
-  function request(urlPath, body, { timeoutMs = 8000, signal } = {}) {
+  function request(urlPath, body, { timeoutMs = 8000, signal, method = 'POST' } = {}) {
     const run = async () => {
       if (signal && signal.aborted) throw new Error('aborted'); // given up while it waited its turn: the model is not started for it
       clearTimeout(idle); idle = null;
       try {
         await ensure();
-        const r = await call('POST', urlPath, body, timeoutMs, signal);
+        const r = await call(method, urlPath, body, timeoutMs, signal);
         if (r.status !== 200 || !r.json) throw new Error(`model server answered ${r.status}`);
         return r.json;
       } finally {
