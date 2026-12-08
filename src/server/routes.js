@@ -762,6 +762,9 @@ function createRouter(ctx) {
         // body.afterResult: the reply is complete though its run has not ended yet (it waits for
         // the provider's own suggestion, or for background work).
         if (!onDevice || !onDevice.ready('replies') || (activeBySession.has(id) && !body.afterResult)) return json(res, 200, { text: null });
+        // The provider's own suggestion is used where there is one: while the reply may still bring
+        // it, the on-device model is not asked (the window asks again when the turn ends without one).
+        if (typeof runs.suggestDue === 'function' && runs.suggestDue(id)) return json(res, 200, { text: null });
         let last = null;
         try { last = lastExchange(provider.transcript(h).messages); } catch {}
         return json(res, 200, { text: last ? await onDevice.suggest(last) : null });

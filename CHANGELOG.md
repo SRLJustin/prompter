@@ -4,6 +4,10 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Changed
+
+- **Suggested replies: the provider's own first.** Where the provider suggests the next message itself (Claude, Codex, the built-in agent), that one is shown; the on-device model is asked only when the provider gives none (a first reply, a cold cache, Gemini, an idle chat opened later). Session names and code completion stay with the on-device model.
+
 ### Fixed
 
 - **A message marked "Sending now" can be taken back.** A message on its way into a running reply ("Sending now", "Sending at the next step") had only Stop and send. Until the agent reads it, it now has Edit and Cancel like any queued message, and Up in an empty box takes it back to edit. For all providers.

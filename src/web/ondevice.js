@@ -74,10 +74,10 @@
   async function change(b) { try { show(await postJSON('/api/ondevice', b)); } catch (e) { toast(e.message || String(e)); refresh(); } }
 
   // ---------- the suggested next message ----------
-  // A turn ended and its provider suggested nothing: ask the on-device model. The provider's own
-  // suggestion wins when there is one (it has read the whole chat).
-  // Asked the moment the reply is complete (`afterResult`: its run may still be open), when the
-  // turn ends, and when an idle chat is opened, so Tab has something in every chat.
+  // The provider's own suggestion is the one used where it gives one (it has read the whole chat);
+  // the on-device model is the fallback. Asked the moment the reply is complete (`afterResult`:
+  // its run may still be open; the back end answers nothing while the provider's may still come),
+  // when the turn ends without one, and when an idle chat is opened, so Tab has something in every chat.
   async function afterReply(sid, { afterResult = false } = {}) {
     if (!sid || !ready('replies') || CFG.promptSuggestions === false || S.current !== sid || S.suggest) return;
     let r; try { r = await postJSON(`/api/session/${sid}/suggest`, afterResult ? { afterResult: true } : {}); } catch { return; }

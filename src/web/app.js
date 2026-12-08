@@ -4392,7 +4392,7 @@ function attachRun(runId, fromHistory) {
         S.afterResult = !ev.isError;
         if (!ev.isError) { if (S.replaying) S.waiting = ev.at || Date.now(); else { clearTimeout(S.waitTimer); S.waitTimer = setTimeout(() => { if (S.runId === runId) showWaiting(); }, 1200); } }
         if (S.replaying) return;
-        // The on-device model's suggested next message, at once; the provider's own replaces it when it comes.
+        // The on-device model's suggested next message, at once, unless the provider's own may still come (then at the turn's end, if it did not).
         if (!ev.isError && S.current && window.OnDeviceUI) OnDeviceUI.afterReply(S.current, { afterResult: true });
         if (ev.isError && (ev.interrupted || S.stopIntent)) {
           // Stopped on purpose (Stop, Ctrl+C, Send now): a quiet line, not an error.

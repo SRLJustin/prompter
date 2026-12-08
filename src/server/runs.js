@@ -305,6 +305,11 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
   /** Whether a message sent into this run is still waiting to be taken up. */
   function unsent(runId, text) { const run = runs.get(runId); return !!(run && !run.done && run.live && run.live.pending.includes(String(text))); }
   function canPush(runId) { const run = runs.get(runId); return !!(run && !run.done && !run.stopped && run.live && !run.live.closed); }
+  /** Whether the session's running reply may still bring its provider's own suggested next message (settleLive waits for it). */
+  function suggestDue(sessionId) {
+    const run = runs.get(activeBySession.get(sessionId)), L = run && !run.done && run.live;
+    return !!(L && !L.closed && L.suggest && !L.suggestDone && !coldCache(L.lastUsage));
+  }
   /** A message was queued for the run's session: stop waiting for the suggestion, so the turn ends and the queue sends it. */
   function endSuggestWait(runId) {
     const run = runs.get(runId), L = run && run.live;
@@ -671,7 +676,7 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
 
   /** The session a run belongs to, once known. */
   const sessionOf = runId => { const r = runs.get(runId); return (r && r.sessionId) || null; };
-  return { sessionOf, start, attach, stop, stopAll, canPush, push, retract, onLateRetract: fn => { lateHook = fn; }, unsent, waiting, endSuggestWait, onIdle: fn => { idleHook = fn; }, onReply: fn => { replyHook = fn; }, onSuggestWait: fn => { suggestHook = fn; },
+  return { sessionOf, start, attach, stop, stopAll, canPush, push, retract, onLateRetract: fn => { lateHook = fn; }, unsent, waiting, endSuggestWait, suggestDue, onIdle: fn => { idleHook = fn; }, onReply: fn => { replyHook = fn; }, onSuggestWait: fn => { suggestHook = fn; },
     /** The turns running now: [{ runId, pid, sessionId }]. */
     active: () => [...runs.values()].filter(r => !r.done && r.pid).map(r => ({ runId: r.id, pid: r.pid, sessionId: r.sessionId || null })), detachAll, recover, forSession, resumeAfterStop, wait, ask, answer, hold, setMode, asking, onEnd: fn => { endHook = fn; },
     /** What a provider's CLI last listed as its chat-turn commands: { names, commands }. */

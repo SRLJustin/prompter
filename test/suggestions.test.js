@@ -66,6 +66,14 @@ test('endSuggestWait (a message was queued) ends the wait at once', async () => 
   assert.ok(ms < 3000, `${ms} ms`);
 });
 
+test('suggestDue: true while the reply may still bring the provider\'s suggestion (the on-device model is not asked then)', async () => {
+  let due = null, late = null;
+  await runOnce({ suggestAfterMs: 150, suggestWaitMs: 4000, after: (runs) => { due = runs.suggestDue('sid-sug'); } });
+  assert.strictEqual(due, true);
+  await runOnce({ suggestAfterMs: null, suggestWaitMs: 5000, suggest: false, after: (runs) => { late = runs.suggestDue('sid-sug'); } });
+  assert.strictEqual(late, false);
+});
+
 function router(activeBySession, runs) {
   const provider = {
     id: 'mini', displayName: 'Mini CLI', capabilities: {},
