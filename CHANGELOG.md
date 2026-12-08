@@ -4,6 +4,8 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.30]
+
 ### Fixed
 
 - **Workflow runs a run starts get chips too.** When the run an agent waits for (a deploy, say) starts other workflows, each of those shows beside it with its own state.
@@ -589,7 +591,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.29...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.30...HEAD
+[0.1.30]: https://github.com/roe69/prompter/compare/v0.1.29...v0.1.30
 [0.1.29]: https://github.com/roe69/prompter/compare/v0.1.28...v0.1.29
 [0.1.28]: https://github.com/roe69/prompter/compare/v0.1.27...v0.1.28
 [0.1.27]: https://github.com/roe69/prompter/compare/v0.1.26...v0.1.27
