@@ -172,6 +172,22 @@ test('with the commit checks on, Claude Code is told not to add its credit lines
   assert.deepStrictEqual(await of({}), { fastMode: true });
 });
 
+test('a run gets the whole context window, unless the user chose an auto-compact window', async () => {
+  const { settingArgs } = require('../src/server/providers/claude/args');
+  const { getFlags } = require('../src/server/providers/claude/flags');
+  const fs = require('fs'), os = require('os'), path = require('path');
+  const known = (await getFlags()).some(f => f.flag === '--autocompact');
+  const full = async (o, cwd = os.tmpdir()) => (await settingArgs({ cwd, ...o })).args.includes('--autocompact=1000000');
+  assert.strictEqual(await full({ model: 'claude-fable-5-2' }), known);
+  if (!known) return;
+  assert.deepStrictEqual((await settingArgs({ cwd: os.tmpdir(), extraFlags: [{ flag: '--autocompact', value: 'auto' }] })).args.filter(a => a.startsWith('--autocompact')), ['--autocompact=auto']);
+  assert.strictEqual(await full({ env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '300000' } }), false);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-acw-'));
+  fs.mkdirSync(path.join(dir, '.claude'));
+  fs.writeFileSync(path.join(dir, '.claude', 'settings.local.json'), JSON.stringify({ autoCompactWindow: 300000 }));
+  try { assert.strictEqual(await full({}, dir), false); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('get_usage limits normalize to 0..100 windows, scoped ones keyed by model', () => {
   const { fromGetUsage, fromRateLimitEvent } = require('../src/server/providers/claude/limits');
   const w = fromGetUsage({

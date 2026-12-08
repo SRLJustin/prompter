@@ -9,6 +9,7 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 - **A chat moved to another model shows it.** When a model's safeguards stop a reply and the chat carries on with another model, the model button names that model (highlighted) at once, the model menu says why, and the note in the chat stays there when the chat is opened again.
 - **Any model switch during a reply shows at once.** A reply that comes from another model than the one it started on puts a note in the chat and the new model on the model button, right then. The note and the model menu offer the choice for the next message: stay on the new model or go back.
 - **An automatic compaction no longer claims the context was full.** Claude Code compacts at its auto-compact window, which can be well below the model's (400k for a 1M model by its default). The line now reads "Conversation compacted automatically".
+- **Claude chats use the model's whole context window.** Claude Code compacted a chat on a 1M model at about 370k tokens, the window it picks by itself. Prompter now gives it the full window. The Auto-compact window option still sets a smaller one, or `auto` for Claude Code's own choice.
 
 ### Changed
 
