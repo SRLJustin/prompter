@@ -460,13 +460,19 @@ back to that session's own view.
 
 ### The views of a session
 
-Four buttons at the top right, in front of the pane toggles, switch what the
-open session shows: **Prompt** (the chat), **Terminal view** (the same
-session in its own CLI), **Code** and **Git**. A click shows that view alone.
-Ctrl+click (or Cmd, or Shift) adds a view beside the ones on screen, or takes
-it away again, so the chat, the editor and Git can be side by side. The
-session list stays in the sidebar, and each session remembers its views and
-repository, so picking another session shows it as you left it.
+The buttons at the top right are three groups:
+
+- **Prompt, Code, Git**: what the open session shows. A click shows that
+  view alone. Ctrl+click (or Cmd, or Shift) adds a view beside the ones on
+  screen, or takes it away again, so the chat, the editor and Git can be side
+  by side.
+- **Chat, Terminal view**: the form of the Prompt view, the chat or the same
+  session in its own CLI.
+- **Terminal pane, Browser pane**.
+
+The session list stays in the sidebar, and each session remembers its views
+and repository, so picking another session shows it as you left it. The
+session details panel on the right opens with Ctrl+Alt+B.
 
 The Git button has a dot while the session has changed files or commits; its
 tip says how many, and a right click lists the session's repositories (each

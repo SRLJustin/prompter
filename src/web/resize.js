@@ -135,8 +135,6 @@ if (typeof document !== 'undefined') (() => {
   // ------------------------------------------------------------- right sidebar
   function setRightOpen(open, persist = true) {
     body.classList.toggle('rightopen', open);
-    $('#rightToggle').classList.toggle('on', rightShown());
-    $('#rightToggle').setAttribute('aria-pressed', rightShown() ? 'true' : 'false');
     apply('right', W.right); apply('left', W.left);
     if (persist) save({ rightOpen: open }, true);
     renderDetails();
@@ -153,7 +151,6 @@ if (typeof document !== 'undefined') (() => {
   }
   // The browser pane opening or closing changes what the toggle shows and the space left over.
   new MutationObserver(() => {
-    $('#rightToggle').classList.toggle('on', rightShown());
     apply('right', W.right); apply('left', W.left);
     renderDetails();
   }).observe(body, { attributes: true, attributeFilter: ['class'] });
@@ -205,7 +202,6 @@ if (typeof document !== 'undefined') (() => {
   });
 
   // ------------------------------------------------------------- startup
-  $('#rightToggle').onclick = toggleRight;
   $('#infoClose').onclick = () => setRightOpen(false);
   document.addEventListener('keydown', e => {
     const mod = e.ctrlKey || e.metaKey;

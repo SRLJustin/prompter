@@ -54,10 +54,8 @@ const CodeView = (() => {
   side.id = 'codeSide';
   side.innerHTML = `<div class="cside-top">
       <button class="cproj" id="codeProjBtn" title="Switch project" aria-haspopup="listbox"><svg class="i" viewBox="0 0 24 24">${IC.folder}</svg><span class="t"><b id="codeProjName">No project</b><small id="codeProjSub"></small></span><span class="cfiles">Files</span><svg class="i chev" viewBox="0 0 24 24">${IC.chev}</svg></button>
-      <button class="iconbtn sm" id="codeAddFolder" title="Add another folder">${icon('folderPlus')}</button>
       <button class="iconbtn sm" id="codeNewFile" title="New file">${icon('filePlus')}</button>
-      <button class="iconbtn sm" id="codeLocate" title="Select the open file in the tree">${icon('locate')}</button>
-      <button class="iconbtn sm" id="codeCollapse" title="Collapse all folders">${icon('collapse')}</button>
+      <button class="iconbtn sm" id="codeTreeMore" title="More" aria-label="More" aria-haspopup="menu">${icon('more')}</button>
     </div>
     <div id="codeTree"></div>`;
 
@@ -69,8 +67,6 @@ const CodeView = (() => {
         <div class="ctabs" id="codeTabs" role="tablist" aria-label="Open files"></div>
         <div class="cbar-act">
           <button class="iconbtn sm" id="codeSearchBtn" title="Search files">${icon('search')}</button>
-          <button class="iconbtn sm" id="codeTermBtn" title="Terminal">${icon('termBox')}</button>
-          <button class="iconbtn sm" id="codeChatBtn" title="Chat" aria-pressed="false">${icon('chat')}</button>
           <button class="iconbtn sm" id="codeSetBtn" title="Editor settings">${icon('gear')}</button>
         </div>
       </div>
@@ -1050,15 +1046,21 @@ const CodeView = (() => {
   }
 
   $('#codeNewFile').onclick = () => { if (!C.root) return openFolder(); const c = tree.cursor(), r = c && tree.row(c); tree.startNew(r ? (r.dir ? r.path : L.dirName(r.path)) : C.root, false); };
-  $('#codeCollapse').onclick = () => tree.collapseAll();
-  $('#codeAddFolder').onclick = () => addFolder();
-  $('#codeLocate').onclick = () => { const t = cur(); if (t) { tree.reveal(t.path); tree.focus(); } };
+  // The tree's less used actions are one menu, so its header is the project, New file and "more".
+  $('#codeTreeMore').onclick = e => {
+    const b = e.currentTarget, q = b.getBoundingClientRect();
+    if (typeof CM === 'undefined') return;
+    CM.open({ target: b, x: q.left, y: q.bottom + 4, anchor: b, invoker: b, source: 'button', items: [
+      { id: 'locate', label: 'Select the open file', icon: 'locate', enabled: !!cur(), run: () => { const t = cur(); if (t) { tree.reveal(t.path); tree.focus(); } } },
+      { id: 'collapse', label: 'Collapse all folders', icon: 'collapse', run: () => tree.collapseAll() },
+      CM.sep(),
+      { id: 'add', label: 'Add another folder...', icon: 'folderPlus', run: () => addFolder() },
+    ] });
+  };
   $('#codeProjBtn').onclick = () => palette.open('projects');
   $('#codeSearchBtn').onclick = () => palette.open('files');
   $('#codeSetBtn').onclick = () => api.openSettings && api.openSettings();
   $('#codeSideBtn').onclick = () => setCollapsed(!document.body.classList.contains('collapsed'));
-  $('#codeTermBtn').onclick = () => act.terminal();
-  $('#codeChatBtn').onclick = () => chatTo(!C.chat);
 
   // ================================================================ the chat column
   const CHAT = { def: 460, min: 320 };
@@ -1074,8 +1076,6 @@ const CodeView = (() => {
   function setChat(on, { focus = false } = {}) {
     C.chat = !!on; store.set('prompter.code.chat', C.chat);
     document.body.classList.toggle('codechat', C.chat);
-    $('#codeChatBtn').classList.toggle('on', C.chat); $('#codeChatBtn').setAttribute('aria-pressed', C.chat ? 'true' : 'false');
-    $('#codeChatBtn').title = `${C.chat ? 'Hide' : 'Show'} the chat (${accel(viewKey('toggleChat'))})`;
     requestAnimationFrame(() => { S.doFit && S.doFit(); });
     if (C.chat && focus) $('#input').focus();
   }

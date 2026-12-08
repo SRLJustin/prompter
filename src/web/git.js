@@ -126,8 +126,9 @@ const GIT = (() => {
     </div>
     <div id="gitRepoList" role="listbox" aria-label="Repositories"></div>`;
 
-  // The views of the open session are switched at the top right of the window: Prompt (the chat),
-  // Terminal (the same session in its own CLI), Code and Git, in front of the pane toggles. A
+  // The views of the open session are switched at the top right of the window, in three groups of
+  // buttons: the views (Prompt, Code, Git), the form of the Prompt view (Chat, or Terminal: the
+  // same session in its own CLI) and the panes (terminal, browser). For the views a
   // click shows that view alone; Ctrl+click (Cmd, Shift) adds it beside the ones on screen, or
   // takes it away again. The bar is one element, fixed to the window, so its buttons are in the
   // same place in every view (the views' own bars leave the corner free for it). What a session
@@ -135,7 +136,9 @@ const GIT = (() => {
   // changes or commits; its menu (right-click) lists the session's repositories and commits.
   const VIEWS = ['prompt', 'code', 'git'];
   const vbtn = (v, label, key, svg) => `<button class="iconbtn" data-view="${v}" data-label="${label}${key ? ` (${key})` : ''}" aria-label="${label}" aria-pressed="false">${svg}</button>`;
-  const viewTogs = () => `<span class="viewtogs" role="group" aria-label="View">${vbtn('prompt', 'Prompt', '', '<svg class="i" viewBox="0 0 24 24"><path d="M21 12a8 8 0 01-11.6 7.1L4 20l1-4.6A8 8 0 1121 12z"/></svg>')}${vbtn('term', 'Terminal view', 'Ctrl+`', '<svg class="i" viewBox="0 0 24 24"><path d="M4 17l6-5-6-5M12 19h8"/></svg>')}${window.SPLIT ? '' : vbtn('code', 'Code', 'Ctrl+Shift+E', icon('code'))}${vbtn('git', 'Git', 'Ctrl+Shift+G', icon('branch') + '<i class="vdot" hidden></i>')}</span>`;
+const viewTogs = () => `<span class="viewtogs tgroup" role="group" aria-label="View">${vbtn('prompt', 'Prompt', '', '<svg class="i" viewBox="0 0 24 24"><path d="M21 12a8 8 0 01-11.6 7.1L4 20l1-4.6A8 8 0 1121 12z"/></svg>')}${window.SPLIT ? '' : vbtn('code', 'Code', 'Ctrl+Shift+E', icon('code'))}${vbtn('git', 'Git', 'Ctrl+Shift+G', icon('branch') + '<i class="vdot" hidden></i>')}</span>`
+    // The two forms of the Prompt view: the chat, or the same session in its own CLI.
+    + `<span class="viewtogs formtogs tgroup" role="group" aria-label="Prompt as">${vbtn('chat', 'Chat', '', '<svg class="i" viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h9"/></svg>')}${vbtn('term', 'Terminal view', 'Ctrl+`', '<svg class="i" viewBox="0 0 24 24"><path d="M4 17l6-5-6-5M12 19h8"/></svg>')}</span>`;
   /** True while a view is on screen (alone or beside others). */
   const has = v => G.mode === v || G.also.has(v);
   const gitOn = () => has('git');
@@ -143,10 +146,10 @@ const GIT = (() => {
     const glob = !!ws()?.state.global, term = typeof S !== 'undefined' && S.view === 'term';
     $$('.viewtogs [data-view]').forEach(b => {
       const v = b.dataset.view;
-      const on = !glob && (v === 'prompt' ? has('prompt') && !term : v === 'term' ? has('prompt') && term : has(v));
+      const on = !glob && (v === 'chat' ? has('prompt') && !term : v === 'term' ? has('prompt') && term : has(v));
       b.classList.toggle('on', on); b.setAttribute('aria-pressed', on);
-      if (v === 'term') b.hidden = !!$('#termViewBtn')?.hidden;
-      if (v !== 'git') b.title = `${b.dataset.label}\nCtrl+click: beside the others`;
+      if (v === 'term') b.disabled = !!$('#termViewBtn')?.hidden; // a provider without a CLI of its own
+      if (v === 'chat' || v === 'term') b.title = b.dataset.label; else if (v !== 'git') b.title = `${b.dataset.label}\nCtrl+click: beside the others`;
     });
   }
   if (!window.SPLIT && $('#paneToggles')) { $('#paneToggles').insertAdjacentHTML('afterbegin', viewTogs()); document.body.appendChild($('#paneToggles')); }
@@ -238,7 +241,7 @@ const GIT = (() => {
   }
   /** A button of the bar. `multi`: Ctrl+click. Prompt and Terminal are the two forms of the chat. */
   function clickView(b, multi) {
-    const form = b === 'term' ? 'term' : b === 'prompt' ? 'chat' : null, v = form ? 'prompt' : b;
+    const form = b === 'term' || b === 'chat' ? b : null, v = form ? 'prompt' : b;
     if (ws()?.state.global) setMode('prompt'); // from the window's own view (the eye button): back to the session
     const toForm = () => { if (form && typeof switchView === 'function' && S.view !== form) switchView(form); };
     if (multi) {
@@ -1361,12 +1364,14 @@ const GIT = (() => {
 CM.register('git-modeseg', { priority: 50, match: t => t.closest('.viewtogs'), label: 'View', build: ctx => {
       const glob = !!ws()?.state.global, term = S.view === 'term', extra = ctx.target?.closest?.('[data-view="git"]') ? sessionItems() : [];
       return [
-        { id: 'prompt', type: 'radio', label: 'Prompt', checked: !glob && alone('prompt') && !term, run: () => clickView('prompt') },
-        { id: 'term', type: 'radio', label: 'Terminal view', checked: !glob && alone('prompt') && term, accel: 'Mod+`', visible: !$('#termViewBtn')?.hidden, run: () => clickView('term') },
+        { id: 'prompt', type: 'radio', label: 'Prompt', checked: !glob && alone('prompt'), run: () => clickView('prompt') },
         { id: 'code', type: 'radio', label: 'Code', checked: !glob && alone('code'), accel: 'Mod+Shift+E', visible: !window.SPLIT, run: () => clickView('code') },
         { id: 'git', type: 'radio', label: 'Git', checked: !glob && alone('git'), accel: 'Mod+Shift+G', run: () => clickView('git') },
         CM.sep(),
         ...VIEWS.filter(v => v !== 'code' || !window.SPLIT).map(v => ({ id: 'also:' + v, type: 'checkbox', label: `Show ${v === 'prompt' ? 'Prompt' : v === 'code' ? 'Code' : 'Git'} beside`, checked: !glob && has(v), disabled: glob || alone(v), run: () => setShown(v, !has(v)) })),
+        CM.sep(),
+        { id: 'chat', type: 'radio', label: 'Prompt as chat', checked: !term, run: () => clickView('chat', has('prompt')) },
+        { id: 'term', type: 'radio', label: 'Prompt as terminal', checked: term, accel: 'Mod+`', visible: !$('#termViewBtn')?.hidden, run: () => clickView('term', has('prompt')) },
         ...(extra.length ? [CM.sep(), ...extra] : []),
       ];
     } });

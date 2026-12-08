@@ -11,9 +11,9 @@
 .viewtogs .iconbtn.on { color: var(--accentText); background: var(--accentSoft); }
 .viewtogs .iconbtn { position: relative; }
 .viewtogs .iconbtn[hidden] { display: none; }
+.viewtogs .iconbtn:disabled { opacity: .35; pointer-events: none; }
 .viewtogs .vdot { position: absolute; top: 5px; right: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--bg); }
 .viewtogs .vdot[hidden] { display: none; }
-#paneToggles .viewtogs { margin-right: 2px; padding-right: 4px; border-right: 1px solid var(--border); }
 body.gitmode:not(.viewchat) .gtoolbar { padding-right: calc(var(--pane-toggles-w, 190px) + 16px); }
 body.codemode:not(.codechat):not(.gitmode) .cbar { padding-right: calc(var(--pane-toggles-w, 190px) + 16px); }
 /* The open session's repositories: above the Code view's tree (workspace.js) and as the first

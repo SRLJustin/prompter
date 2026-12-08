@@ -4,6 +4,11 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Changed
+
+- **The top right is three groups of buttons:** the views (Prompt, Code, Git), the form of the Prompt view (Chat, Terminal view) and the panes (terminal, browser). The right sidebar's button is gone; Ctrl+Alt+B still opens the session details.
+- **Fewer buttons in the Code view.** Its own Terminal and Chat buttons are gone (the top right has them), and the file tree's header is the project, New file and a More menu (select the open file, collapse all, add another folder).
+
 ## [0.1.28]
 
 ### Removed

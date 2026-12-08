@@ -686,7 +686,9 @@ body.home #composer .wrap { max-width: calc(900px + 2 * var(--gutter)); }
 
 /* ---------- side panes: terminal (bottom) and browser (right, desktop app) ---------- */
 body.rightopen #paneToggles, body.browseropen #paneToggles { right: calc(var(--rightW, 440px) + 10px); }
-#paneToggles { position: fixed; top: 8px; right: 10px; z-index: 5; display: flex; gap: 2px; padding: 2px; border-radius: 10px; background: color-mix(in srgb, var(--bg) 82%, transparent); backdrop-filter: blur(8px); }
+/* Three groups of buttons, each a strip of its own: the views, the form of the Prompt view, the panes. */
+#paneToggles { position: fixed; top: 8px; right: 10px; z-index: 5; display: flex; gap: 6px; }
+#paneToggles .tgroup { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 10px; border: 1px solid var(--border); background: color-mix(in srgb, var(--bg) 86%, transparent); backdrop-filter: blur(8px); }
 #paneToggles .iconbtn { width: 30px; height: 30px; border-radius: var(--pr-radius-sm); }
 #paneToggles .iconbtn.on { color: var(--accentText); background: var(--accentSoft); }
 body:not(.desktop) #browserToggle { display: none; }
@@ -1376,7 +1378,7 @@ body.home #wakeRow, body.home #agentRow, body.home #queueRow { display: none !im
 .lbal { display: inline-flex; gap: 5px; white-space: nowrap; }
 .lbal .ln { color: var(--muted); }
 .lbal .lp { font-variant-numeric: tabular-nums; font-weight: 500; color: var(--text2); }
-#termViewBtn[hidden], body:not(.split) #termViewBtn { display: none; } /* in the window it is a button of the bar at the top right (git.js) */
+#termViewBtn[hidden], body:not(.split) #termViewBtn, body:not(.split) #chatViewBtn { display: none; } /* in the window it is a button of the bar at the top right (git.js) */
 #chatViewBtn .i { width: 13px; height: 13px; }
 /* Narrow sidebar: "New Session" shrinks to its + so the search box keeps room. */
 #side { container-type: inline-size; container-name: side; }
