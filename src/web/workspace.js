@@ -1,0 +1,154 @@
+// The workspace: what Prompting, Code and Git share, so that going from one to the other stays
+// on the same thing. That thing is the open session's repositories: the one its folder is in,
+// the ones nested under the folder, and the ones it committed in (/api/git/session-repos).
+//
+// - In the Code and Git views they are listed on top of the sidebar ("This session"): a click
+//   shows that repository in the view that is open (Git: its changes, history and runs; Code: it
+//   as the project), the button on the row shows it in the other. Repositories the session has
+//   nothing to do in yet are behind "Show n more".
+// - In the Prompting view the same list is behind the Git button of the message box (git.js).
+// - Changing the mode keeps the repository: see gitTarget() here and switchMode() in git.js.
+//
+// Uses app.js ($, esc, icon, store, S, CFG, tilde, copyText, postJSON, newSession), GIT, CodeView
+// and CM. Not in a split view's frame.
+'use strict';
+
+const WS = (() => {
+  if (window.SPLIT || typeof GIT === 'undefined' || !GIT) return null;
+  const code = () => (typeof CodeView !== 'undefined' && CodeView) || null;
+  const G = GIT.state;
+  const W = { cwd: null, repos: [], seq: 0, closed: store.get('prompter.ws.closed', false), all: new Set(), focus: new Map() };
+
+  const norm = p => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '');
+  const under = (root, p) => { const r = norm(root), s = norm(p); return !!r && (s === r || s.startsWith(r + '/')); };
+  /** The folder the lists are about: the open session's, or the one chosen for a new session. */
+  const ctxCwd = () => { const c = S.current ? S.cwd : (CFG.newCwd && CFG.newCwd !== NOFOLDER ? CFG.newCwd : null); return c && !isScratch(c) ? c : null; };
+  const commitDirs = () => [...new Set(((S.current && S.commits) || []).flatMap(c => c.dirs || []))];
+  /** True while the list is the open session's (it is kept on screen until the next one loads). */
+  const current = () => !!W.cwd && W.cwd === ctxCwd();
+  const repos = () => (current() ? W.repos : []);
+  const has = p => repos().some(r => norm(r.path) === norm(p));
+  /** The session's repository a path is in (the innermost one). */
+  const repoOf = p => repos().filter(r => under(r.path, p)).sort((a, b) => b.path.length - a.path.length)[0] || null;
+  /** A repository's name in the lists: where it is under the session's folder, else its own name. */
+  const label = r => (r.inside && r.rel && r.rel.length <= 28 ? r.rel : r.name);
+
+  // ================================================================ loading
+  async function load() {
+    const cwd = ctxCwd(), seq = ++W.seq;
+    let list = [];
+    if (cwd) { try { list = (await postJSON('/api/git/session-repos', { cwd, dirs: commitDirs() })).repos || []; } catch { if (cwd === W.cwd) return; } }
+    if (seq !== W.seq) return;
+    W.cwd = cwd; W.repos = list;
+    render();
+  }
+  let loadT = 0;
+  /** Ask again soon (something changed: a commit, a file, the branch). */
+  function refresh() { clearTimeout(loadT); loadT = setTimeout(load, 300); }
+  // The session, its folder and its commits are plain state of app.js: looked at once a second.
+  // Counts are refreshed when the Git view's status changes, and every 30 s while one of the two
+  // views with the list is open and the window has the focus.
+  let sig = null, statusSig = null, at = 0;
+  setInterval(() => {
+    const s = `${S.current || ''}|${ctxCwd() || ''}|${commitDirs().join(',')}`;
+    const st = G.mode === 'git' && G.status ? G.status.sig : statusSig;
+    const due = !document.hidden && document.hasFocus() && G.mode !== 'prompt' && Date.now() - at > 30000;
+    if (s === sig && st === statusSig && !due) return;
+    const now = s !== sig;
+    sig = s; statusSig = st; at = Date.now();
+    if (now) { clearTimeout(loadT); load(); } else refresh();
+  }, 1000);
+  window.addEventListener('focus', () => { if (W.cwd) refresh(); });
+
+  // ================================================================ going places
+  const remember = p => { if (S.current && has(p)) { W.focus.set(S.current, norm(p)); if (W.focus.size > 200) W.focus.delete(W.focus.keys().next().value); } };
+  /** A repository in the Git view (tab: 'changes' | 'history' | 'actions'; default: as it was). */
+  function openGit(p, tab) { remember(p); return GIT.openRepoAt(p, tab); }
+  /** A repository in the Code view; `file`: a file of it to open. */
+  async function openCode(p, { file = null } = {}) {
+    if (!code()) return;
+    remember(p);
+    await code().showFolder(p, { file });
+    render();
+  }
+  /** Where the Git view goes when it is switched to: the repository in front in the Code view, else the session's. */
+  function gitTarget() {
+    const c = code();
+    if (G.mode === 'code' && c && c.state.root) {
+      const r = repoOf(c.state.active || c.state.root);
+      return r ? r.path : (c.state.git && c.state.git.top) || null;
+    }
+    const rs = repos();
+    if (!rs.length) return null;
+    const f = S.current && W.focus.get(S.current);
+    return (f && rs.find(r => norm(r.path) === f) || rs[0]).path;
+  }
+  /** The repository in front in the open view. */
+  function activePath() {
+    if (G.mode === 'git') return G.repo;
+    const c = code();
+    if (G.mode === 'code' && c && c.state.root) { const r = repoOf(c.state.active || c.state.root); return r ? r.path : null; }
+    return null;
+  }
+
+  /**
+   * The repositories in front: the session's own, the ones it committed in, the ones with work in
+   * them and the one that is open. Lists fold the rest away when that hides at least two.
+   */
+  function inFront(act = norm(activePath())) {
+    const f = S.current && W.focus.get(S.current);
+    return repos().filter((r, i) => !i || r.committed || r.changes || r.ahead || norm(r.path) === act || norm(r.path) === f);
+  }
+
+  // ================================================================ the list on top of the sidebar
+  const bar = document.createElement('div');
+  bar.id = 'wsBar'; bar.hidden = true;
+  document.querySelector('#side > .modeseg').after(bar);
+  let drawn = '';
+  function render() {
+    const rs = repos(), mode = G.mode;
+    if (mode === 'git' && G.repo) remember(G.repo);
+    const show = rs.length > 0 && mode !== 'prompt';
+    bar.hidden = !show;
+    if (!show) { bar.innerHTML = drawn = ''; return; }
+    const act = norm(activePath());
+    const other = mode === 'git' ? (code() ? { k: 'code', t: 'Open in Code', ic: 'code' } : null) : { k: 'git', t: 'Open in Git', ic: 'branch' };
+    const front = inFront(act);
+    const fold = rs.length - front.length >= 2, open = W.all.has(W.cwd);
+    const list = fold && !open ? front : rs;
+    const html = `<div class="group${W.closed ? ' closed' : ''}">
+      <div class="ghead" data-ws="toggle" title="${S.current ? 'Repositories of this session' : 'Repositories in this folder'}">${icon('chev', 'i chev')}<span class="name">${S.current ? 'This session' : 'This folder'}</span><span class="count">${rs.length}</span></div>
+      <div class="gitems">${list.map(r => `<div class="item wsrepo${norm(r.path) === act ? ' active' : ''}" role="option" aria-selected="${norm(r.path) === act}" data-path="${esc(r.path)}" title="${esc(tilde(r.path))}">
+        ${icon('repo', 'i wsic')}<span class="t"><span class="gname">${esc(label(r))}</span>${r.branch ? `<span class="gbranch">${esc(r.branch)}</span>` : ''}</span>
+        <span class="gend">${r.changes ? `<span class="wsn" title="${r.changes} changed file${r.changes === 1 ? '' : 's'}">${r.changes}</span>` : ''}${GIT.abBadges(r)}</span>
+        <span class="wsacts">${other ? `<button data-ws="${other.k}" title="${other.t}" aria-label="${other.t}">${icon(other.ic)}</button>` : ''}<button data-ws="more" title="More" aria-label="More" aria-haspopup="menu">${icon('more')}</button></span></div>`).join('')}${fold ? `<div class="showmore" data-ws="all" role="button">${open ? 'Show fewer' : `Show ${rs.length - front.length} more`}</div>` : ''}</div></div>`;
+    if (html === drawn) return;
+    bar.innerHTML = drawn = html;
+  }
+  function items(r) {
+    const p = r.path;
+    return [
+      { id: 'changes', label: 'Changes', sub: r.changes ? String(r.changes) : undefined, icon: 'branch', run: () => openGit(p, 'changes') },
+      { id: 'history', label: 'History', icon: 'clock', run: () => openGit(p, 'history') },
+      { id: 'actions', label: 'Actions', icon: 'play', run: () => openGit(p, 'actions') },
+      { id: 'code', label: 'Code', icon: 'code', visible: !!code(), run: () => openCode(p) },
+      CM.sep(),
+      { id: 'term', label: 'Open in terminal', icon: 'terminal', visible: !!window.Panes, run: () => Panes.dock.newShell(p) },
+      { id: 'session', label: 'New session here', icon: 'spark', run: () => { GIT.setMode('prompt'); newSession(p); } },
+      { id: 'copy', label: 'Copy path', icon: 'copy', run: () => copyText(p, 'path') },
+    ];
+  }
+  bar.addEventListener('click', e => {
+    const b = e.target.closest('[data-ws]'), row = e.target.closest('.wsrepo');
+    if (b && b.dataset.ws === 'toggle') { W.closed = !W.closed; store.set('prompter.ws.closed', W.closed); return render(); }
+    if (b && b.dataset.ws === 'all') { if (!W.all.delete(W.cwd)) W.all.add(W.cwd); return render(); }
+    if (!row) return;
+    const p = row.dataset.path, k = b ? b.dataset.ws : G.mode;
+    if (k === 'more') { const r = repos().find(x => x.path === p); if (r && typeof CM !== 'undefined') { const q = b.getBoundingClientRect(); CM.open({ target: row, items: items(r), x: q.left, y: q.bottom + 4, anchor: b, invoker: b, source: 'button' }); } return; }
+    if (k === 'code') openCode(p); else openGit(p);
+  });
+  if (typeof CM !== 'undefined') CM.register('ws-repo', { priority: 60, match: t => t.closest('#wsBar .wsrepo[data-path]'), label: 'Repository', build: ctx => { const r = repos().find(x => x.path === ctx.el.dataset.path); return r ? items(r) : []; } });
+  window.addEventListener('prompter-mode', () => { render(); if (W.cwd) refresh(); });
+
+  return { repos, inFront, has, repoOf, label, openGit, openCode, gitTarget, refresh, sync: render, state: W };
+})();

@@ -358,8 +358,8 @@ provider's own for that job.
 
 ## Code view
 
-Ctrl+Shift+E (Cmd on macOS), or the `<>` button in the sidebar footer, opens
-the Code view: the session's folder in an editor. The sidebar becomes the
+Ctrl+Shift+E (Cmd on macOS), or **Code** in the switch on top of the sidebar,
+opens the Code view: the session's folder in an editor. The sidebar becomes the
 project tree, the open files are tabs, the chat stays in a column on the right
 (Cmd+Alt+C hides it) and the terminal pane sits under the editor. Click the
 project name to open another folder or repository. The folder button above the
@@ -423,10 +423,26 @@ Not there: a debugger, a test runner and replace across files.
 
 ## Git view
 
-Press Ctrl+Shift+G, or use the Prompting / Git switch in the sidebar footer,
-to switch between prompting and Git. In a session whose folder is a
-repository, both open that repository (so does the **Git** button in the
-message box), and the same switch or shortcut returns to the session.
+Press Ctrl+Shift+G, or use the Prompt / Code / Git switch on top of the
+sidebar, to switch between prompting and Git. In a session whose folder is a
+repository, both open that repository, and the same switch or shortcut
+returns to the session.
+
+### One session, three views
+
+Prompt, Code and Git stay on the same repository. A session's repositories
+are the one its folder is in, the ones nested under it and the ones it
+committed in:
+
+- In the Code and Git views they are listed on top of the sidebar under
+  **This session**, with branch and changed files. A click shows that
+  repository in the open view; the button on the row shows it in the other
+  one. Repositories the session has no work in are behind **Show n more**.
+- In the Prompt view the **Git** button in the message box lists them, each
+  with Changes, History, Actions and Code, then the session's commits.
+- Switching views keeps the repository: Code opens the one Git shows, Git
+  opens the one Code shows. In Git, **Code** in the toolbar or a double click
+  on a changed file opens it in the editor.
 
 When a session commits, its reply shows a **Committed** line with a **View
 diff** link that opens the commit in History, also for repositories nested

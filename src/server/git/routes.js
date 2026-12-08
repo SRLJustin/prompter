@@ -55,6 +55,7 @@ function createGitRoutes({ git, json, readBody }) {
     'repo-scan': b => git.scanFolder(b.path),
     'repo-remove': async b => { git.removeRepo(b.path); return { ok: true }; },
     'repo-open-path': b => git.openPath(b.path),
+    'session-repos': b => git.sessionRepos(b.cwd, b.dirs),
     favourite: async b => { git.setFavourite(b.path, b.on !== false); return { ok: true }; },
     roots: async b => ({ roots: git.setRoots(b.roots === null ? null : b.roots) }),
     clone: b => git.clone(b.fullName, b.dest),

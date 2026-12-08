@@ -1375,12 +1375,8 @@ body.home #wakeRow, body.home #agentRow, body.home #queueRow { display: none !im
 .lbal { display: inline-flex; gap: 5px; white-space: nowrap; }
 .lbal .ln { color: var(--muted); }
 .lbal .lp { font-variant-numeric: tabular-nums; font-weight: 500; color: var(--text2); }
-/* The buttons are one line at every sidebar width: the mode switch (Prompting, Code, Git) takes
-   the room that is left, Stats and Settings stay at the right edge. */
-#side #sidefoot .modeseg { flex: 1 1 0; min-width: 0; padding: 2px; gap: 2px; border: 0; border-radius: 9px; }
-#side #sidefoot .modeseg button { flex: 1 1 0; min-width: 24px; height: 28px; padding: 0; border-radius: 7px; }
-#side #sidefoot .modeseg svg { width: 16px; height: 16px; }
-#side #sidefoot #account { flex: none; margin-left: 2px; gap: 2px; }
+/* Stats and Settings stay at the right edge. */
+#side #sidefoot #account { flex: none; margin-left: auto; gap: 2px; }
 #side #sidefoot #account .iconbtn { width: 30px; height: 30px; border-radius: 8px; }
 #side #sidefoot #account .iconbtn .i { width: 17px; height: 17px; }
 #side #sidefoot #account .avatar { width: 24px; height: 24px; }

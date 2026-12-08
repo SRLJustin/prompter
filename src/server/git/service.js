@@ -293,6 +293,78 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
     return repos().get(r);
   }
 
+  // ---------------------------------------------------------------- a session's repositories
+  /** Repositories under a folder (nested ones and submodules too), nearest first. A short, bounded walk. */
+  async function nestedRepos(base, { depth = 4, maxDirs = 3000, limitMs = 1500, max = 40 } = {}) {
+    const start = Date.now(), found = [];
+    let level = [base], dirs = 0;
+    for (let d = 0; d <= depth && level.length && found.length < max; d++) {
+      const next = [];
+      for (let i = 0; i < level.length; i += 32) {
+        if (Date.now() - start > limitMs || dirs > maxDirs) return found;
+        await Promise.all(level.slice(i, i + 32).map(async dir => {
+          let ents; try { ents = await fs.promises.readdir(dir, { withFileTypes: true }); } catch { return; }
+          dirs++;
+          if (dir !== base && ents.some(e => e.name === '.git') && hasGit(dir)) found.push(dir);
+          for (const e of ents) if (e.isDirectory() && !e.name.startsWith('.') && !SKIP_DIRS.has(e.name)) next.push(path.join(dir, e.name));
+        }));
+      }
+      level = next.sort();
+    }
+    return found.slice(0, max);
+  }
+  const nestedCache = new Map(); // folder -> { at, list }
+  /**
+   * The repositories a session works in: the one its folder is in, the ones under that folder,
+   * and the ones of `dirs` (folders it committed in, `committed`). Each with its branch, what is to
+   * push and pull, and how many files are changed. Read-only: nothing is added to the Git view.
+   * @returns {Promise<{cwd: string, repos: object[]}>}
+   */
+  async function sessionRepos(cwd, dirs = []) {
+    if (typeof cwd !== 'string' || !path.isAbsolute(cwd) || cwd.length > 4096) throw bad('cwd must be an absolute path');
+    const base = real(cwd);
+    if (!base || !isDir(base)) return { cwd, repos: [] };
+    const paths = [];
+    const add = p => { const r = p && real(p); if (r && !paths.includes(r)) paths.push(r); };
+    const top = real(findTop(base) || '');
+    add(top);
+    const committed = new Set();
+    let n = nestedCache.get(base);
+    if (!n || Date.now() - n.at > 20000) {
+      n = { at: Date.now(), list: await nestedRepos(base) };
+      if (nestedCache.size > 50) nestedCache.clear();
+      nestedCache.set(base, n);
+    }
+    n.list.forEach(add);
+    for (const d of (Array.isArray(dirs) ? dirs : []).slice(0, 40)) {
+      if (typeof d !== 'string' || !path.isAbsolute(d) || d.length > 4096) continue;
+      const r = real(d), t = r && isDir(r) ? real(findTop(r) || '') : null;
+      if (t) { add(t); committed.add(t); }
+    }
+    const list = paths.slice(0, 30).map(p => {
+      const rel = path.relative(base, p);
+      return { ...repoRecord(p), rel: rel.split(path.sep).join('/'), inside: !rel || (!rel.startsWith('..') && !path.isAbsolute(rel)), known: repos().has(p), favourite: state.favourites.includes(p), committed: committed.has(p) };
+    });
+    let i = 0;
+    const work = async () => {
+      while (i < list.length) {
+        const r = list[i++];
+        try {
+          const [sum, st] = await Promise.all([
+            summary(r.path),
+            git(r.path, ['status', '--porcelain', '--untracked-files=normal'], { okCodes: [0, 128], timeout: 15000 }).catch(() => null),
+          ]);
+          Object.assign(r, sum, { changes: st && st.code === 0 ? st.stdout.split('\n').filter(Boolean).length : null });
+        } catch { r.branch = null; r.changes = null; }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(6, list.length) }, work));
+    // The session's own repository first, then where it committed, then what has work in it.
+    const rank = r => (r.path === top ? 0 : r.committed ? 1 : r.changes || r.ahead ? 2 : 3);
+    list.sort((a, b) => rank(a) - rank(b) || a.rel.localeCompare(b.rel, undefined, { sensitivity: 'base' }));
+    return { cwd: base, repos: list };
+  }
+
   // ---------------------------------------------------------------- changes
   const gitDirs = new Map(); // repo -> { gd, common }
   async function dirsOf(repo) {
@@ -854,7 +926,7 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
 
   return {
     subscribe, watching: () => [...live.keys()],
-    listRepos, addRepo, scanFolder, removeRepo, setFavourite, setRoots, openPath, defaultRoots, known,
+    listRepos, addRepo, scanFolder, removeRepo, setFavourite, setRoots, openPath, sessionRepos, defaultRoots, known,
     status, fileDiff, commit, discard, ignore,
     log, commitInfo, commitDiff, findCommits, revert,
     branches, checkout, createBranch, deleteBranch, merge,

@@ -4,6 +4,10 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Changed
+
+- **Prompt, Code and Git work as one.** The switch is on top of the sidebar, labelled, in the same place in every view. Code and Git list the session's repositories under it (its own, nested ones, the ones it committed in) with branch and changed files: one click shows a repository, the button on its row shows it in the other view. Switching views keeps the repository. The message box's Git button lists the same repositories with Changes, History, Actions and Code. In Git, Code in the toolbar or a double click on a changed file opens it in the editor.
+
 ## [0.1.27]
 
 ### Fixed

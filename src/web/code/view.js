@@ -367,6 +367,7 @@ const CodeView = (() => {
     if (C.active !== t.path) { snapshotView(); if (cur() && cur().blame) setBlame(cur(), false); if (E.settings.autoSave === 'onFocusChange' && cur() && cur().dirty) save(cur(), { quiet: true }); }
     hideHunk();
     C.active = t.path;
+    if (typeof WS !== 'undefined' && WS) WS.sync();
     C.recent = L.touch(C.recent, t.path, 50);
     renderTabs();
     if (!t.kind || t.kind === 'missing') { show({ loading: true }); await E.load().then(ensureEditor); await loadTab(t); if (seq !== activating) return; }
@@ -682,7 +683,7 @@ const CodeView = (() => {
       for (const i of infos) for (const f of (i && i.files) || []) if (!seen.has(f[0])) { seen.add(f[0]); files.push(f); }
       const g = { ...infos[0], files };
       const sig = JSON.stringify([g.branch, g.files]);
-      if (sig !== C.gitSig) { C.gitSig = sig; C.git = g; tree.setGit(g.files); renderSideTop(); renderTabs(); renderStatus(); }
+      if (sig !== C.gitSig) { C.gitSig = sig; C.git = g; tree.setGit(g.files); renderSideTop(); renderTabs(); renderStatus(); if (typeof WS !== 'undefined' && WS) WS.refresh(); }
     } catch {} finally { gitBusy = false; if (gitAgain) { gitAgain = false; refreshGitSoon(); } }
   }
 
@@ -1097,12 +1098,17 @@ const CodeView = (() => {
     parent.appendChild(rz); parent.appendChild(dock);
     requestAnimationFrame(() => S.doFit && S.doFit());
   }
+  let selfEnter = false;
   async function enter({ project = null } = {}) {
-    if (!C.on) { C.on = true; if (typeof GIT !== 'undefined' && GIT && GIT.state.mode !== 'code') GIT.setMode('code'); }
+    // (Changing the mode announces it; that announcement must not enter a second time.)
+    if (!C.on) { C.on = true; if (typeof GIT !== 'undefined' && GIT && GIT.state.mode !== 'code') { selfEnter = true; try { GIT.setMode('code'); } finally { selfEnter = false; } } }
     document.body.classList.toggle('codechat', C.chat);
     setChat(C.chat);
     moveDock(true);
-    const want = project || (E.settings.followSession && sessionCwd()) || C.root;
+    // The project follows the session, but a folder of the session opened here on purpose (one of
+    // its repositories) stays open when the view is left and entered again.
+    const sc = E.settings.followSession && sessionCwd();
+    const want = project || (sc && !(C.root && (L.isUnder(sc, C.root) || (typeof WS !== 'undefined' && WS && WS.has(C.root)))) ? sc : null) || C.root || sc;
     if (!E.monaco) { C.loadingEditor = true; show(); }
     try { await E.load(); ensureEditor(); } catch (e) { fail(e); } finally { C.loadingEditor = false; }
     if (!C.on) return;
@@ -1113,6 +1119,13 @@ const CodeView = (() => {
     syncWatch(); refreshGit(); diskChanged(null); syncLsp();
     requestAnimationFrame(() => editor && editor.layout());
   }
+  /** A folder (a repository of the session) as the project of the Code view; `file`: a file to open in it. */
+  async function showFolder(p, { file = null } = {}) {
+    p = String(p || '').replace(/[\\/]+$/, '');
+    if (!p) return;
+    await enter({ project: p });
+    if (file) await openFile(file);
+  }
   function leave() {
     if (!C.on) return;
     C.on = false;
@@ -1121,7 +1134,7 @@ const CodeView = (() => {
     document.body.classList.remove('codechat');
     syncWatch();
   }
-  window.addEventListener('prompter-mode', e => { if (e.detail === 'code') enter(); else leave(); });
+  window.addEventListener('prompter-mode', e => { if (e.detail !== 'code') leave(); else if (!selfEnter) enter(); });
   window.addEventListener('beforeunload', () => { if (C.on) saveState(); });
 
   // ================================================================ keys
@@ -1165,7 +1178,7 @@ const CodeView = (() => {
     focusTree: () => { if (document.body.classList.contains('collapsed')) setCollapsed(false); if (document.activeElement === $('#codeTree') && editor && cur()) editor.focus(); else tree.focus(); },
     save: async () => { const t = cur(); if (!t) return; const n = await saveAll(); const ok = await save(t); if (t.kind === 'text') toast(t.conflict ? `${t.name} changed on disk: see the bar above the editor` : ok ? (n > 1 ? `Saved ${n} files` : `Saved ${t.name}`) : `${t.name} was not saved`, { ms: 1200 }); },
     revealInTree: () => { const t = cur(); if (t) { if (document.body.classList.contains('collapsed')) setCollapsed(false); tree.reveal(t.path); tree.focus(); } },
-    gitView: () => { if (typeof GIT === 'undefined' || !GIT) return; const top = C.git && C.git.top; if (top && GIT.state.repos.some(r => r.path === top)) GIT.selectRepo(top); else GIT.setMode('git'); },
+    gitView: () => { if (typeof GIT !== 'undefined' && GIT) GIT.switchMode('git'); },
     settings: () => api.openSettings && api.openSettings(), addToPrompt: () => api.addSelection && api.addSelection(), annotate: () => api.annotate && api.annotate(),
     toggleChat: () => setChat(!C.chat, { focus: true }),
     copyPath: () => { const t = cur(); if (t) copyText(t.path, 'path'); },
@@ -1232,7 +1245,7 @@ const CodeView = (() => {
   // ================================================================ public
   // prompt.js and settings.js add to this (addFiles, addSelection, annotate, openSettings ...).
   const api = {
-    state: C, tree, palette, applyEdit, movePaths, enter, leave, openFile, openLocation, setProject, openFolder, addFolder, removeFolder, roots, save, saveAll, closeTab, setChat, cur, tabOf, rel, here,
+    state: C, tree, palette, applyEdit, movePaths, enter, leave, showFolder, openFile, openLocation, setProject, openFolder, addFolder, removeFolder, roots, save, saveAll, closeTab, setChat, cur, tabOf, rel, here,
     refreshGit, syncLsp, viewKey, accel, act, renderStatus, menuAt, toggleDiff, gotoChange,
     get editor() { return editor; }, get monaco() { return M; },
     /** How a whole file is named in a prompt: "@path", relative to the session folder when inside it. */

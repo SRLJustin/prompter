@@ -1,6 +1,7 @@
 // Git view: a GitHub Desktop-style client for the repositories next to Prompter's sessions.
-// Prompting, Code and Git are the top-level modes (sidebar footer switch; Ctrl+Shift+G for Git,
-// Ctrl+Shift+E for the Code view, src/web/code/view.js). In Git mode the
+// Prompting, Code and Git are the top-level modes (the switch on top of the sidebar; Ctrl+Shift+G
+// for Git, Ctrl+Shift+E for the Code view, src/web/code/view.js; what the three share, the open
+// session's repositories, is src/web/workspace.js). In Git mode the
 // sidebar lists repositories (favourites, then by owner) and the main area shows the chosen one:
 // toolbar (repository, branch, fetch/pull/push), Changes, History and Actions tabs.
 // Server side: src/server/git (every git/gh call happens there, never in the page).
@@ -22,6 +23,7 @@ const GIT = (() => {
     skip: '<circle cx="12" cy="12" r="9"/><path d="M8 12h8"/>', pr: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="19" r="2"/><path d="M6 7v10M18 17V9a3 3 0 00-3-3h-4M13 3.5L10.5 6 13 8.5"/>',
     user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0116 0"/>', merge: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="12" r="2"/><path d="M6 7v10M6 7c0 4 4 5 10 5"/>',
     undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 010 12h-3"/>',
+    code: '<path d="M8 6l-6 6 6 6M16 6l6 6-6 6"/>',
   });
 
   // What belongs to one repository. Switching repositories parks it in repoCache, so going back
@@ -129,11 +131,11 @@ const GIT = (() => {
 
   const seg = document.createElement('div');
   seg.className = 'seg modeseg'; seg.id = 'modeSeg'; seg.setAttribute('role', 'group'); seg.setAttribute('aria-label', 'Mode');
-  seg.title = 'Prompting, Code (Ctrl+Shift+E) or Git (Ctrl+Shift+G)';
+  
   // The Code view (src/web/code/view.js) is a mode of its own; it does not exist in a split view's frame.
-  seg.innerHTML = `<button data-m="prompt" title="Prompting: back to the session" aria-label="Prompting">${icon('spark')}<span class="lbl">Prompting</span></button>${window.SPLIT ? '' : `<button data-m="code" title="Code: the session's folder in the editor (Ctrl+Shift+E)" aria-label="Code"><svg class="i" viewBox="0 0 24 24"><path d="M8 6l-6 6 6 6M16 6l6 6-6 6"/></svg><span class="lbl">Code</span></button>`}<button data-m="git" title="Git: the open session's repository (Ctrl+Shift+G)" aria-label="Git">${icon('branch')}<span class="lbl">Git</span></button>`;
-  // Prompting / Code / Git is always the footer's first control; Chat / Terminal sits to its right.
-  $('#sidefoot').prepend(seg);
+  seg.innerHTML = `<button data-m="prompt" title="Prompt: the session" aria-label="Prompt">${icon('spark')}<span class="lbl">Prompt</span></button>${window.SPLIT ? '' : `<button data-m="code" title="Code: this session's files (Ctrl+Shift+E)" aria-label="Code"><svg class="i" viewBox="0 0 24 24"><path d="M8 6l-6 6 6 6M16 6l6 6-6 6"/></svg><span class="lbl">Code</span></button>`}<button data-m="git" title="Git: this session's repositories (Ctrl+Shift+G)" aria-label="Git">${icon('branch')}<span class="lbl">Git</span></button>`;
+  // Prompt / Code / Git sits on top of the sidebar, in the same place in every mode.
+  $('#side').prepend(seg);
 
   const main = document.createElement('section');
   main.id = 'gitMain'; main.setAttribute('aria-label', 'Git');
@@ -198,12 +200,20 @@ const GIT = (() => {
       if (!G.loaded) loadRepos(); else { renderSide(); render(); refreshRepo(); }
       loadAccounts();
     } else if (G.mode === 'prompt') document.title = S.meta?.title ? `${S.meta.title} ${GL.dot} Prompter` : 'Prompter';
-    syncOpenBtn(); syncWatch();
+    syncOpenBtn(); syncWatch(); ws()?.sync();
   }
-  // From a session: straight to that session's repository. Back again: the session is still open.
+  const ws = () => (typeof WS !== 'undefined' && WS) || null;
+  // The three modes keep to one repository: Git opens the one the Code view shows (or the
+  // session's), Code opens the one the Git view shows. Prompting is always the open session.
   function switchMode(m) {
     if (m === G.mode) return;
-    if (m === 'git' && S.current && repoForCwd(S.cwd)) openSessionRepo(); else setMode(m);
+    if (m === 'git') {
+      const p = ws()?.gitTarget();
+      if (p) return openRepoAt(p);
+      if (S.current && repoForCwd(S.cwd)) return openSessionRepo();
+    }
+    if (m === 'code' && G.mode === 'git' && G.repo && cur() && ws()) return ws().openCode(G.repo);
+    setMode(m);
   }
   seg.addEventListener('click', e => { const b = e.target.closest('button[data-m]'); if (b) switchMode(b.dataset.m); });
   document.addEventListener('keydown', e => {
@@ -411,8 +421,19 @@ const GIT = (() => {
     resumeLoads();
     refreshRepo({ cached: !!G.status, warm: switching ? takeWarm(p) : null });
     if (switching) loadIdentity();
-    syncWatch();
+    syncWatch(); ws()?.sync();
   }
+  /** The Git view on the repository of a folder, known or not yet (tab: 'changes' | 'history' | 'actions'; default: as it was). */
+  async function openRepoAt(p, tab) {
+    try {
+      let r = G.repos.find(x => x.path === p);
+      if (!r) { r = await post('repo-open-path', { path: p }); if (!G.repos.some(x => x.path === r.path)) await loadRepos({ refresh: true }); }
+      if (tab) G.tab = tab;
+      await selectRepo(r.path);
+      if (tab && G.tab !== tab) setTab(tab);
+    } catch (e) { fail(e); }
+  }
+  const openInCode = (rel, o) => ws()?.openCode(G.repo, { file: rel ? G.repo + (APP?.paths?.sep || '/') + rel : null, ...o });
   /** Re-request whatever the shown tab still lacks (a load cut short by a repository switch). */
   function resumeLoads() {
     if (G.tab === 'changes' && G.status && G.sel && (!G.diff || G.diff.path !== G.sel)) loadDiff(true);
@@ -563,6 +584,7 @@ const GIT = (() => {
       <div class="gtb-grp gtb-split"><button class="gtb${G.busy ? ' busy' : ''}" id="gSyncBtn"${G.busy ? ' disabled' : ''}>${icon(sync.ic)}<span class="gtbt"><small>${esc(sync.title)}</small><b>${esc(sync.sub)}</b></span>${behind ? `<span class="gab">${icon('down')}${behind}</span>` : ''}${ahead ? `<span class="gab">${icon('up')}${ahead}</span>` : ''}</button>
 <button class="gtb-more" id="gSyncMore" title="Fetch, pull or push" aria-haspopup="menu"${G.busy ? ' disabled' : ''}>${icon('chev', 'i chev')}</button></div>
       <span class="sp"></span>
+      ${ws() ? `<button class="chip" id="gCode" title="This repository in the Code view (Ctrl+Shift+E)">${icon('code')}<span class="lbl">Code</span></button>` : ''}
       ${S.current ? `<button class="chip" id="gBack" title="Back to the session: ${esc(S.meta?.title || '')} (Ctrl+Shift+G)">${icon('back')}<span class="lbl">Back to session</span></button>` : ''}
       <button class="chip" id="gSession" title="Start a Prompter session in this repository">${icon('spark')}<span class="lbl">Start session here</span></button>`;
     $('#gRepoBtn').onclick = e => menuAt(e.currentTarget, repoItems(r, { switcher: true }));
@@ -576,6 +598,7 @@ const GIT = (() => {
     ]);
     $('#gSession').onclick = () => startSession(r.path);
     if ($('#gBack')) $('#gBack').onclick = () => setMode('prompt');
+    if ($('#gCode')) $('#gCode').onclick = () => openInCode(null);
     const cc = $('#gChangesCount'); if (cc) { if (G.status) cc.textContent = String(G.status.files.length || ''); else cc.innerHTML = '<span class="gspin sm" aria-hidden="true"></span>'; }
   }
   async function remoteOp(op) {
@@ -913,6 +936,11 @@ const GIT = (() => {
     selectFile(p);
   }
   main.addEventListener('click', e => { if (G.tab === 'changes' && e.target.closest('#gLeft')) onChangesClick(e); });
+  // A double click on a changed file opens it in the Code view.
+  main.addEventListener('dblclick', e => {
+    const row = G.tab === 'changes' && !e.target.closest('.gcb') && e.target.closest('#gLeft .gfile[data-path]');
+    if (row && G.status?.files.find(f => f.path === row.dataset.path)?.kind !== 'deleted') openInCode(row.dataset.path);
+  });
   main.addEventListener('keydown', e => {
     if (!e.target.closest || !e.target.closest('#gLeft') || !['ArrowDown', 'ArrowUp'].includes(e.key)) return;
     e.preventDefault();
@@ -1242,6 +1270,7 @@ const GIT = (() => {
       { id: 'copy', label: 'Copy file path', icon: 'copy', run: () => copyText(abs, 'path') },
       { id: 'copyrel', label: 'Copy relative path', icon: 'copy', run: () => copyText(p, 'relative path') },
       CM.sep(),
+      { id: 'code', label: 'Open in Code view', icon: 'code', visible: f?.kind !== 'deleted' && !!ws(), run: () => openInCode(p) },
       { id: 'open', label: 'Open with default program', icon: 'open', visible: f?.kind !== 'deleted', run: () => openPath(abs) },
       { id: 'editor', label: 'Open in editor', icon: 'edit', visible: f?.kind !== 'deleted', run: () => openPath(abs, 'editor') },
       { id: 'reveal', label: 'Show in folder', icon: 'folder', visible: f?.kind !== 'deleted', run: () => openPath(abs, 'reveal') },
@@ -1288,17 +1317,22 @@ const GIT = (() => {
     return G.repos.filter(r => c === r.path.replace(/\\/g, '/') || c.startsWith(r.path.replace(/\\/g, '/') + '/')).sort((a, b) => b.path.length - a.path.length)[0] || null;
   }
   const sessionCommits = () => (S.current && S.commits) || [];
-  const wantOpenBtn = () => G.mode !== 'git' && !!S.current && (!!repoForCwd(S.cwd) || sessionCommits().length > 0);
-  let lastCommits = -1;
+  const sessionRepos = () => ws()?.repos() || [];
+  const wantOpenBtn = () => G.mode !== 'git' && (sessionRepos().length > 0 || (!!S.current && (!!repoForCwd(S.cwd) || sessionCommits().length > 0)));
+  let lastSig = '';
+  const openSig = () => sessionCommits().length + '|' + sessionRepos().map(r => r.path + ':' + (r.changes || 0)).join(',');
   function syncOpenBtn() {
     openBtn.hidden = !wantOpenBtn();
-    const n = lastCommits = sessionCommits().length;
-    openBtn.querySelector('.gcn').textContent = n ? `${n} commit${n === 1 ? '' : 's'}` : '';
-    openBtn.title = n ? 'This session\'s commits, and its repository in the Git view (Ctrl+Shift+G)' : 'Open this session\'s repository in the Git view (Ctrl+Shift+G)';
+    lastSig = openSig();
+    const n = sessionCommits().length, rs = sessionRepos(), ch = rs.reduce((a, r) => a + (r.changes || 0), 0);
+    openBtn.querySelector('.gcn').textContent = [rs.length > 1 ? `${rs.length} repos` : '', ch ? `${ch} changed` : '', n ? `${n} commit${n === 1 ? '' : 's'}` : ''].filter(Boolean).slice(0, 2).join(', ');
+    openBtn.title = 'This session in the Git and Code views';
   }
   /** The Git view on the open session's repository (tab: 'changes' | 'history'; default: as it was). */
   async function openSessionRepo(tab) {
-    try { const r = await post('repo-open-path', { path: S.cwd }); if (!G.repos.some(x => x.path === r.path)) await loadRepos({ refresh: true }); if (tab) G.tab = tab; await selectRepo(r.path); if (tab && G.tab !== tab) setTab(tab); } catch (e) { fail(e); }
+    // A plain folder with repositories inside it: the first of them.
+    const first = !repoForCwd(S.cwd) && sessionRepos()[0];
+    return openRepoAt(first ? first.path : S.cwd, tab);
   }
   /**
    * A commit's diff in the Git view (History). `dirs`: folders the commit may have been made in,
@@ -1324,18 +1358,30 @@ const GIT = (() => {
     if (G.tab !== 'history') setTab('history');
     selectCommit(hit.sha);
   }
+  // The message box's Git button: the session's repositories (Changes, History, Actions, Code for
+  // each) and the commits the session made.
   openBtn.onclick = () => {
-    const cs = sessionCommits();
-    if (!cs.length) return openSessionRepo('changes');
-    menuAt(openBtn, [
-      { id: 'changes', label: 'Open repository in Git view', icon: 'branch', accel: 'Mod+Shift+G', run: () => openSessionRepo('changes') },
-      { id: 'history', label: 'Repository history', icon: 'clock', run: () => openSessionRepo('history') },
-      CM.sep(), { type: 'header', label: 'Committed by this session', sub: `${cs.length}` },
-      ...cs.slice(-30).reverse().map(c => ({ id: 'c:' + c.sha, label: (c.summary || '(no message)').slice(0, 70), sub: c.sha.slice(0, 7), icon: 'commit', run: () => openCommit(c.sha, c.dirs) })),
-    ]);
+    const cs = sessionCommits(), rs = sessionRepos();
+    const views = (p, r) => [
+      { id: 'changes', label: 'Changes', sub: r && r.changes ? String(r.changes) : undefined, icon: 'branch', accel: rs.length > 1 ? undefined : 'Mod+Shift+G', run: () => openRepoAt(p, 'changes') },
+      { id: 'history', label: 'History', icon: 'clock', run: () => openRepoAt(p, 'history') },
+      { id: 'actions', label: 'Actions', icon: 'play', run: () => openRepoAt(p, 'actions') },
+      { id: 'code', label: 'Code', icon: 'code', visible: !!ws(), run: () => ws().openCode(p) },
+    ];
+    const row = r => ({ id: 'r:' + r.path, label: ws().label(r), sub: [r.branch, r.changes ? `${r.changes} changed` : ''].filter(Boolean).join(', ') || undefined, icon: 'repo', submenu: views(r.path, r) });
+    let items;
+    if (rs.length > 1) {
+      // The ones the session works in; the others one step away.
+      const front = ws().inFront(), rest = rs.filter(r => !front.includes(r)), fold = rest.length >= 2;
+      items = [{ type: 'header', label: 'Repositories', sub: `${rs.length}` }, ...(fold ? front : rs).map(row)];
+      if (fold) items.push({ id: 'rest', label: `${rest.length} more`, icon: 'more', submenu: rest.map(row) });
+    } else items = views(rs[0] ? rs[0].path : S.cwd, rs[0]);
+    if (cs.length) items.push(CM.sep(), { type: 'header', label: 'Committed by this session', sub: `${cs.length}` },
+      ...cs.slice(-30).reverse().map(c => ({ id: 'c:' + c.sha, label: (c.summary || '(no message)').slice(0, 70), sub: c.sha.slice(0, 7), icon: 'commit', run: () => openCommit(c.sha, c.dirs) })));
+    menuAt(openBtn, items);
   };
   setInterval(() => {
-    if (S.cwd !== lastCwd || openBtn.hidden !== !wantOpenBtn() || lastCommits !== sessionCommits().length) { lastCwd = S.cwd; syncOpenBtn(); }
+    if (S.cwd !== lastCwd || openBtn.hidden !== !wantOpenBtn() || lastSig !== openSig()) { lastCwd = S.cwd; syncOpenBtn(); }
   }, 800);
 
   // ================================================================ refresh
@@ -1400,5 +1446,5 @@ const GIT = (() => {
   if (G.mode === 'git') setTimeout(() => setMode('git'), 0);
   else { loadRepos({ fast: true }); if (G.mode === 'code') setTimeout(() => setMode('code'), 0); }
 
-  return { setMode, selectRepo, openCommit, openSessionRepo, state: G, refresh: refreshRepo };
+  return { setMode, switchMode, selectRepo, openRepoAt, openCommit, openSessionRepo, repoForCwd, abBadges, state: G, refresh: refreshRepo };
 })();

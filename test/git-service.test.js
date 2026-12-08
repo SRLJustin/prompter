@@ -242,3 +242,24 @@ test('scanFolder finds and adds every repository under a folder, skipping submod
   assert.ok(r.repos.every(p => list.repos.some(x => x.path === p)), 'all found repositories are in the list');
   await assert.rejects(g.scanFolder('relative/path'), /absolute/);
 });
+
+test('a session\'s repositories: its own, the nested ones and the ones it committed in', { skip }, async () => {
+  const { root, repo, svc, write } = scratch();
+  const init = dir => { fs.mkdirSync(dir, { recursive: true }); execFileSync('git', ['init', '-q', '-b', 'dev'], { cwd: dir }); };
+  init(path.join(repo, 'packages', 'inner'));
+  init(path.join(repo, 'node_modules', 'dep'));
+  init(path.join(root, 'elsewhere'));
+  fs.writeFileSync(path.join(repo, 'packages', 'inner', 'a.txt'), 'a\n');
+  write('src/x.txt', 'x\n');
+  const { repos } = await svc.sessionRepos(path.join(repo, 'src'), [path.join(root, 'elsewhere'), '/nope', 7]);
+  assert.deepStrictEqual(repos.map(r => r.name), ['demo', 'elsewhere']);
+  const all = (await svc.sessionRepos(repo, [path.join(root, 'elsewhere')])).repos;
+  assert.deepStrictEqual(all.map(r => [r.name, r.rel, r.inside, r.branch, r.changes, r.committed]), [
+    ['demo', '', true, 'main', 3, false], // node_modules/, packages/ and src/ are untracked
+    ['elsewhere', '../elsewhere', false, 'dev', 0, true],
+    ['inner', 'packages/inner', true, 'dev', 1, false],
+  ]);
+  assert.strictEqual(all[2].known, false, 'nothing is added to the Git view');
+  assert.deepStrictEqual((await svc.sessionRepos(path.join(root, 'missing'))).repos, []);
+  await assert.rejects(svc.sessionRepos('relative'), /absolute/);
+});
