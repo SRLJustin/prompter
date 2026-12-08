@@ -85,10 +85,21 @@ const thinkingOverrides = effort => [
   { match: { model: 'chat-base-2.5' }, modelConfig: { generateContentConfig: { thinkingConfig: { thinkingBudget: BUDGET[effort] } } } },
 ];
 
+// When the CLI compresses a conversation by itself: settings `model.compressionThreshold`, a
+// fraction of the model's token limit (core/context/chatCompressionService.ts: compressed once
+// the history reaches threshold * tokenLimit(model); DEFAULT_COMPRESSION_TOKEN_THRESHOLD = 0.5,
+// so by itself the CLI uses half of the window). There is no flag, variable or token count for
+// it. Read from the source, not tried against a CLI. Prompter's "Compact at" (`tokens`, 0 = the
+// model's limit) becomes that fraction, at most FULL of the window: the request that writes the
+// summary has to fit. In this lowest layer, so the user's own settings.json wins.
+const FULL = 0.9;
+const compressAt = (tokens, window) => (tokens > 0 && window > 0 ? Math.max(0.01, Math.min(FULL, Math.round(tokens / window * 1000) / 1000)) : FULL);
+
 /**
  * The settings layer of one run, as the "system defaults" file described above mcpDefaults:
  * `o.mcpServers` (for a run that cannot be handed them over its protocol), `o.effort` (see
- * EFFORTS) and `o.memoryFromDirs` (extra instructions: memoryDir below). Nothing to say: no file.
+ * EFFORTS), `o.memoryFromDirs` (extra instructions: memoryDir below) and `o.compressAt` (see
+ * compressAt). Nothing to say: no file.
  * @returns {Object<string,string>} Environment variables to add ({} when nothing was written).
  */
 function runDefaults(o, tempFiles, env = process.env) {
@@ -101,7 +112,8 @@ function runDefaults(o, tempFiles, env = process.env) {
     servers[name] = { command: s.command, args: (Array.isArray(s.args) ? s.args : []).filter(a => typeof a === 'string'), env: e };
   }
   const effort = typeof o.effort === 'string' && EFFORTS.includes(o.effort) ? o.effort : null;
-  if (!Object.keys(servers).length && !effort && !o.memoryFromDirs) return {};
+  const compress = o.compressAt > 0 && o.compressAt <= 1 ? o.compressAt : null;
+  if (!Object.keys(servers).length && !effort && !o.memoryFromDirs && !compress) return {};
   let base = {};
   const existing = systemDefaultsPath(env);
   if (fs.existsSync(existing)) {
@@ -112,6 +124,7 @@ function runDefaults(o, tempFiles, env = process.env) {
   const merged = { ...base };
   if (Object.keys(servers).length) merged.mcpServers = { ...obj(base.mcpServers), ...servers };
   if (effort) merged.modelConfigs = { ...obj(base.modelConfigs), customOverrides: [...(Array.isArray(obj(base.modelConfigs).customOverrides) ? base.modelConfigs.customOverrides : []), ...thinkingOverrides(effort)] };
+  if (compress && obj(base.model).compressionThreshold == null) merged.model = { ...obj(base.model), compressionThreshold: compress };
   if (o.memoryFromDirs) merged.context = { ...obj(base.context), loadMemoryFromIncludeDirectories: true };
   const file = path.join(os.tmpdir(), `prompter-gemini-defaults-${crypto.randomUUID()}.json`);
   fs.writeFileSync(file, JSON.stringify(merged), { mode: 0o600, flag: 'wx' }); // wx: never through an existing file or link
@@ -228,4 +241,4 @@ function acpArgs(opts, extras, cfg, { legacyFlag = false } = {}) {
   return { args, model: model || null, permissionMode: o.permissionMode || null, sessionId: o.sessionId || null, effort: o.effort || null };
 }
 
-module.exports = { acpArgs, settingArgs, turnArgs, mcpDefaults, runDefaults, memoryDir, systemPromptEnv, removeTempFiles, systemDefaultsPath, MODEL_RE, APPROVAL, PERMISSION_MODES, EFFORTS };
+module.exports = { acpArgs, settingArgs, turnArgs, mcpDefaults, runDefaults, compressAt, memoryDir, systemPromptEnv, removeTempFiles, systemDefaultsPath, MODEL_RE, APPROVAL, PERMISSION_MODES, EFFORTS };

@@ -92,6 +92,15 @@ function mcpArgs(mcpServers, secrets) {
   return args;
 }
 
+// The size the user lets a conversation reach before it is compacted (Prompter's "Compact at",
+// extras.compactAtTokens): config.toml's model_auto_compact_token_limit. Left unset, the CLI
+// compacts at 90% of the model's context window, and it caps a larger limit there too
+// (codex-rs protocol/src/openai_models.rs, ModelInfo::auto_compact_token_limit: read from the
+// source, not tried against a CLI). So nothing is passed for "the model's limit". A limit among
+// the run's own config overrides stays.
+const compactArgs = (extras, flags) => (extras && extras.compactAtTokens > 0 && !flags.root.some(a => /^model_auto_compact_token_limit\s*=/.test(a))
+  ? ['-c', override('model_auto_compact_token_limit', Math.round(extras.compactAtTokens))] : []);
+
 /**
  * Options shared by `codex exec` and the interactive `codex`: model, effort, Fast mode,
  * instructions, extra flags, MCP. `flags`: what ./flags.js made of the request's extra flags.
@@ -115,7 +124,7 @@ function commonArgs(opts, extras, config, secrets, flags) {
   const ins = instructionsOf(opts, model, extras);
   if (ins.developer) args.push('-c', override('developer_instructions', ins.developer));
   if (ins.base) { if (!extras || typeof extras.baseFile !== 'function') bad('instructions'); args.push('-c', override('model_instructions_file', extras.baseFile(ins.base))); }
-  args.push(...mcpArgs(extras && extras.mcpServers, secrets));
+  args.push(...compactArgs(extras, flags), ...mcpArgs(extras && extras.mcpServers, secrets));
   return args;
 }
 
@@ -134,7 +143,7 @@ function bridgeArgs(opts, extras, config) {
   if (given(opts.effort) && (typeof opts.effort !== 'string' || !EFFORTS.includes(opts.effort))) bad('effort');
   const ins = instructionsOf(opts, model, extras), flags = applyFlags(opts.extraFlags);
   // Root flags and overrides before the subcommand (they are global), the app-server's own after it.
-  const args = [...flags.root, ...flags.overrides.flatMap(o => ['-c', o]), ...mcpArgs(extras && extras.mcpServers, secrets), 'app-server', ...flags.own];
+  const args = [...flags.root, ...flags.overrides.flatMap(o => ['-c', o]), ...compactArgs(extras, flags), ...mcpArgs(extras && extras.mcpServers, secrets), 'app-server', ...flags.own];
   const addDirs = mode === 'plan' ? [] : [...(extras && Array.isArray(extras.addDirs) ? extras.addDirs : []), ...flags.dirs].filter(d => typeof d === 'string' && path.isAbsolute(d));
   return {
     args, displayArgs: redact(args, secrets),

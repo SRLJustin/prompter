@@ -315,7 +315,7 @@ module.exports = {
       liveModeLine: bridgeModeLine,
 
       // ---- interactive terminal
-      async buildTerminal({ kind, sessionId, opts, mcpServers } = {}) {
+      async buildTerminal({ kind, sessionId, opts, mcpServers, compactAtTokens } = {}) {
         let args, displayArgs = null, env = {};
         const tempFiles = [];
         if (kind && !AGENT_KINDS.has(kind)) {
@@ -327,7 +327,7 @@ module.exports = {
           // Fast mode in the terminal: the same service tier a chat turn asks for, as a config override.
           const fastTier = o.fast === true && hasFastTier(o.model || config().defaultModel || '', (saved() || {}).list || null) ? FAST_TIER : null;
           let built;
-          try { built = terminalArgs({ ...o, sessionId }, { mcpServers, capturedPrompt: prompts.capturedText, baseFile: baseFileWriter(tempFiles), fastTier }, config()); }
+          try { built = terminalArgs({ ...o, sessionId }, { mcpServers, capturedPrompt: prompts.capturedText, baseFile: baseFileWriter(tempFiles), fastTier, compactAtTokens }, config()); }
           catch (e) { removeTempFiles(tempFiles); throw e; }
           args = built.args; displayArgs = shortArgs(built.displayArgs);
         }

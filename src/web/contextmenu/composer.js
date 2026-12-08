@@ -198,9 +198,9 @@
       ];
     },
   });
-  const PREF_DEFAULTS = { autoTrust: ['autoTrust', true], unpinHours: ['unpinAfterHours', 24], cacheWarn: ['cacheWarn', 'both'], confirmTokens: ['confirmAboveTokens', 50000] };
+  const PREF_DEFAULTS = { autoTrust: ['autoTrust', true], unpinHours: ['unpinAfterHours', 24], cacheWarn: ['cacheWarn', 'both'], confirmTokens: ['confirmAboveTokens', 50000], compactAt: ['compactAtTokens', 0], ctxWarn: ['contextWarnTokens', 400000] };
   CM.register('prefreset', {
-    priority: 70, match: t => { const el = t.closest('#setModal #autoTrust, #setModal #unpinHours, #setModal #cacheWarn, #setModal #confirmTokens'); return el || (t.closest('#setModal label') && t.closest('#setModal label').querySelector('#autoTrust')); }, label: 'Preference',
+    priority: 70, match: t => { const el = t.closest('#setModal #autoTrust, #setModal #unpinHours, #setModal #cacheWarn, #setModal #confirmTokens, #setModal #compactAt, #setModal #ctxWarn'); return el || (t.closest('#setModal label') && t.closest('#setModal label').querySelector('#autoTrust')); }, label: 'Preference',
     build: ctx => {
       const [k, v] = PREF_DEFAULTS[ctx.el.id] || [];
       return k ? [{ id: 'reset', label: 'Reset to default', icon: 'refresh', run: async () => { S.prefs = await postJSON('/api/prefs', { [k]: v }); renderSettings(); updateCache(); toast('Reset'); } }] : [];

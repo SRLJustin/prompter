@@ -287,6 +287,8 @@ body.busy #sendBtn { background: var(--surface); color: var(--text); border: 1px
 body.busy #sendBtn:hover:not(:disabled) { background: var(--hover); }
 #cacheBar { font-size: 12px; line-height: 1.45; color: var(--muted); }
 #cacheBar:empty { display: none; }
+#ctxBar { font-size: 12px; line-height: 1.45; color: var(--warn); margin: 0 0 4px 2px; }
+#ctxBar:empty { display: none; }
 #cacheBar.warm { margin: 0 0 4px 2px; display: flex; align-items: center; gap: 6px; }
 #cacheBar.warm .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
 #cacheBar.warm.soon .dot { background: var(--warn); }

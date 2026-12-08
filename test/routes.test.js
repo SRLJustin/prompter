@@ -72,6 +72,11 @@ test('prefs validate theme, cache warning and token threshold', async () => {
   assert.strictEqual((await call('POST', '/api/prefs', { mode: 'dim' })).status, 400);
   assert.strictEqual((await call('POST', '/api/prefs', { cacheWarn: 'loud' })).status, 400);
   assert.strictEqual((await call('POST', '/api/prefs', { confirmAboveTokens: -5 })).status, 400);
+  // Compact at: 0 (the model's limit) or a size; the large-chat warning: 0 (never) or a size.
+  assert.deepStrictEqual([(await call('POST', '/api/prefs', { compactAtTokens: 500 })).status, (await call('POST', '/api/prefs', { contextWarnTokens: -1 })).status], [400, 400]);
+  const sizes = (await call('POST', '/api/prefs', { compactAtTokens: 600000, contextWarnTokens: 250000 })).json;
+  assert.deepStrictEqual([sizes.compactAtTokens, sizes.contextWarnTokens], [600000, 250000]);
+  assert.strictEqual((await call('POST', '/api/prefs', { compactAtTokens: 0 })).json.compactAtTokens, 0);
   const r = await call('POST', '/api/prefs', { theme: 'claude', mode: 'light', cacheWarn: 'pct', confirmAboveTokens: 0 });
   assert.strictEqual(r.status, 200);
   assert.deepStrictEqual([r.json.theme, r.json.mode, r.json.cacheWarn, r.json.confirmAboveTokens], ['claude', 'light', 'pct', 0]);

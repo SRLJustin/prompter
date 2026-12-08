@@ -3943,6 +3943,8 @@ function renderSettings() {
         <label>Mode</label><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><div class="seg" id="modeSeg" style="width:240px">${[['system', 'System'], ['dark', 'Dark'], ['light', 'Light']].map(([v, t]) => `<button data-modepick="${v}">${t}</button>`).join('')}</div><span class="note" id="modeNote"></span></div>
         <label>Cache warning shows</label><div><select class="fi" id="cacheWarn" style="max-width:340px">${[['both', '% of plan ($)'], ['pct', '% of plan'], ['usd', '$ only'], ['off', 'Off']].map(([v, t]) => `<option value="${v}" ${warnMode() === v ? 'selected' : ''}>${t}</option>`).join('')}</select><br><span class="note">For chats with a known cache lifetime.</span></div>
         <label>Compact before expiry</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="autoCompact" ${S.prefs?.autoCompact !== false ? 'checked' : ''} style="margin-top:3px"><span>Compact idle chats just before their cache expires, so resuming costs less<br><span class="note">Chats with 40k+ tokens and a known cache lifetime.</span></span></label>
+        <label>Compact at</label><div style="display:flex;gap:8px;align-items:center"><input class="fi" id="compactAt" type="number" min="0" step="50000" style="width:130px" placeholder="Model's limit" value="${S.prefs?.compactAtTokens > 0 ? esc(S.prefs.compactAtTokens) : ''}"><span class="note">tokens (empty = the model's limit)</span></div>
+        <label>Warn when a chat is over</label><div style="display:flex;gap:8px;align-items:center"><input class="fi" id="ctxWarn" type="number" min="0" step="50000" style="width:130px" value="${esc(ctxWarnAt())}"><span class="note">tokens (0 = never)</span></div>
         <label>Conversation cost shows</label><select class="fi" id="costShow" style="max-width:340px">${[['both', '% of plan limit ($)'], ['pct', '% only'], ['usd', '$ only'], ['off', 'Hidden']].map(([v, t]) => `<option value="${v}" ${costMode() === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
         <label>Thought process</label><select class="fi" id="thinkingOpen" style="max-width:340px"><option value="open" ${CFG.thinkingOpen !== false ? 'selected' : ''}>Expanded by default</option><option value="closed" ${CFG.thinkingOpen === false ? 'selected' : ''}>Collapsed by default</option></select>
         <label>Thinking text</label><div><select class="fi" id="thinkingSummaries" style="max-width:340px"><option value="on" ${CFG.thinkingSummaries !== false ? 'selected' : ''}>Show</option><option value="off" ${CFG.thinkingSummaries === false ? 'selected' : ''}>Hide</option></select>${capNote('thinkingSummaries')}</div>
@@ -4038,8 +4040,9 @@ $('#setModal').addEventListener('change', async e => {
   if (e.target.id === 'thinkingOpen') { setThinkingDefault(e.target.value === 'open'); return; }
   if (e.target.id === 'thinkingSummaries' || e.target.id === 'subagentText' || e.target.id === 'promptSuggestions') { CFG[e.target.id] = e.target.value === 'on'; saveCfg(); toast('Applies from the next reply'); return; }
   if (e.target.id === 'autoCompact') { try { S.prefs = await postJSON('/api/prefs', { autoCompact: e.target.checked }); toast(S.prefs.autoCompact ? 'Auto-compact on' : 'Auto-compact off'); } catch (err) { toast(err.message); } return; }
-  if (e.target.id === 'cacheWarn' || e.target.id === 'confirmTokens' || e.target.id === 'costShow') {
-    const body = e.target.id === 'cacheWarn' ? { cacheWarn: e.target.value } : e.target.id === 'costShow' ? { costShow: e.target.value } : { confirmAboveTokens: Number(e.target.value) };
+  if (['cacheWarn', 'confirmTokens', 'costShow', 'compactAt', 'ctxWarn'].includes(e.target.id)) {
+    const body = e.target.id === 'cacheWarn' ? { cacheWarn: e.target.value } : e.target.id === 'costShow' ? { costShow: e.target.value }
+      : e.target.id === 'compactAt' ? { compactAtTokens: Number(e.target.value) || 0 } : e.target.id === 'ctxWarn' ? { contextWarnTokens: Number(e.target.value) || 0 } : { confirmAboveTokens: Number(e.target.value) };
     try { S.prefs = await postJSON('/api/prefs', body); toast('Saved'); updateCache(); renderCost(); } catch (err) { toast(err.message); }
     return;
   }
@@ -4263,7 +4266,8 @@ function cacheState() {
 }
 // "Dismiss for this session" hides the bar until the reason changes (e.g. idle -> model switch).
 const cacheReason = c => !c.cold ? 'warm' : c.switching ? 'switch:' + c.switching.to : c.instrChange && c.age < c.ttl ? 'instr' : 'idle';
-function updateCache() {
+function updateCache() { renderCacheBar(); renderCtxBar(); }
+function renderCacheBar() {
   const bar = $('#cacheBar'), c = cacheState();
   if (!c || document.body.classList.contains('busy') || warnMode() === 'off' || (CFG.cacheDismissed || {})[S.current] === cacheReason(c)) { bar.className = ''; bar.innerHTML = ''; return; }
   if (!c.cold) {
@@ -4312,6 +4316,27 @@ function limitShare(usd, modelId) {
   const p = S.plan;
   if (!p || p.billing !== 'subscription' || !p.limits?.length || !(usd > 0)) return null;
   return PLogic.planShare(p.limits, { [modelId || '']: usd });
+}
+// ---------- large-context warning ----------
+// Every step of a reply (a request to the model: one per round of tool calls) reads the whole
+// conversation again, at the cache-read price while the cache is warm. So a chat costs more per
+// turn the larger it is, cached or not. Above prefs.contextWarnTokens the chat box says what a
+// step costs at this size. Not next to the cold-cache warning, which already gives the price of
+// the next reply.
+const ctxWarnAt = () => S.prefs?.contextWarnTokens ?? 400000;
+function stepCost(tokens, modelId) {
+  let pr = findModel(modelId)?.pricing;
+  if (!pr) return null;
+  if (pr.longPrompt && tokens > pr.longPrompt.abovePromptTokens) pr = { ...pr, ...pr.longPrompt };
+  const per = pr.promptCacheReadTokens ?? pr.inputTokens;
+  return per > 0 ? tokens * per / 1e6 : null;
+}
+function renderCtxBar() {
+  const bar = $('#ctxBar'), m = S.meta, at = ctxWarnAt(), tokens = (S.current && m?.contextTokens) || 0;
+  if (!at || tokens < at || document.body.classList.contains('busy') || $('#cacheBar').classList.contains('cold')) { bar.innerHTML = ''; return; }
+  const usd = stepCost(tokens, m.model), cmd = PROV().capabilities?.compact ? '/compact' : PROV().terminalCommands?.compact || '';
+  bar.innerHTML = `${GL.warn} ${fmtK(tokens)} tokens: costs more per turn${usd ? ` (${GL.approx}${money(usd)} per step${S.plan?.billing === 'api' ? '' : ' at API prices'})` : ''}, consider ${cmd ? `<code>${esc(cmd)}</code>` : 'compacting'}.`;
+  bar.title = 'Every step of a reply (each round of tool calls) reads the whole conversation again.';
 }
 function confirmSend() {
   const c = cacheState(), thr = confirmThreshold();

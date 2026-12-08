@@ -24,10 +24,10 @@ const { createBridgeParser } = require('../../agent/bridge');
 const { exportMarkdown } = require('../exportMarkdown');
 const paths = require('./paths');
 const { createSessions, ID_RE } = require('./sessions');
-const { acpArgs, settingArgs, turnArgs, runDefaults, memoryDir, systemPromptEnv, removeTempFiles, PERMISSION_MODES, EFFORTS } = require('./args');
+const { acpArgs, settingArgs, turnArgs, runDefaults, compressAt, memoryDir, systemPromptEnv, removeTempFiles, PERMISSION_MODES, EFFORTS } = require('./args');
 const { flagList } = require('./flags');
 const settingsFile = require('./settings');
-const { contextUsage } = require('./sessions');
+const { contextUsage, contextWindowOf } = require('./sessions');
 const { priceTable } = require('./costs');
 const { checkEnv } = require('../runOptions');
 const instructionSets = require('../../instructions');
@@ -64,6 +64,8 @@ module.exports = {
   /** @returns {import('../index').Provider} */
   create(ctx) {
     const config = () => { try { const c = ctx.config && ctx.config(); return c && typeof c === 'object' ? c : {}; } catch { return {}; } };
+    // Prompter's "Compact at" for a run on `model`, as the CLI's compression threshold (args.js compressAt).
+    const compressFor = (model, extras) => compressAt(extras && extras.compactAtTokens, contextWindowOf(typeof model === 'string' && model ? model : config().defaultModel));
     const cli = createCli({
       name: 'gemini', label: 'Gemini CLI', envVar: 'GEMINI_BIN', installHint: 'Install it in Settings > Providers.',
       configured: () => { const b = config().bin; return typeof b === 'string' ? b : ''; },
@@ -319,7 +321,7 @@ module.exports = {
             instr = instructionEnv(opts, cwd, tempFiles, { preview });
             if (instr.includeDir) a.args.push('--include-directories', instr.includeDir);
             // MCP servers go to the session over ACP; the run's settings layer holds the rest.
-            layer = runDefaults({ effort: a.effort, memoryFromDirs: !!instr.includeDir }, tempFiles);
+            layer = runDefaults({ effort: a.effort, memoryFromDirs: !!instr.includeDir, compressAt: compressFor(a.model, extras) }, tempFiles);
             command = cli.commandFor(a.args);
           } catch (e) { removeTempFiles(tempFiles); throw e; }
           if (!preview) sessions.rememberFolder(cwd);
@@ -339,7 +341,7 @@ module.exports = {
         try {
           instr = instructionEnv(opts, cwd, built.tempFiles, { preview });
           if (instr.includeDir) built.args.push('--include-directories', instr.includeDir);
-          layer = runDefaults({ mcpServers: extras && extras.mcpServers, effort: opts && opts.effort, memoryFromDirs: !!instr.includeDir }, built.tempFiles);
+          layer = runDefaults({ mcpServers: extras && extras.mcpServers, effort: opts && opts.effort, memoryFromDirs: !!instr.includeDir, compressAt: compressFor(opts && opts.model, extras) }, built.tempFiles);
           command = cli.commandFor(built.args);
         } catch (e) { removeTempFiles(built.tempFiles); throw e; }
         if (!preview) sessions.rememberFolder(cwd);
@@ -363,7 +365,7 @@ module.exports = {
       liveModeLine: bridgeModeLine,
 
       // ---- interactive terminal
-      async buildTerminal({ kind, sessionId, cwd, opts, mcpServers } = {}) {
+      async buildTerminal({ kind, sessionId, cwd, opts, mcpServers, compactAtTokens } = {}) {
         // 'claude' and 'agent' are what the UI still calls "the agent itself" (docs/PROVIDERS.md).
         // "login" is the CLI itself: started without a session it shows its sign-in dialog when no
         // method is chosen, and takes /auth otherwise. There is no command to sign out with.
@@ -380,7 +382,7 @@ module.exports = {
           const instr = instructionEnv({ ...o, sessionId }, cwd || os.homedir(), tempFiles);
           if (instr.includeDir) args.push('--include-directories', instr.includeDir);
           // The terminal has no protocol to hand MCP servers over: they go in the run's settings layer, with the effort.
-          extraEnv = { ...runDefaults({ mcpServers, effort: o.effort, memoryFromDirs: !!instr.includeDir }, tempFiles), ...instr.env };
+          extraEnv = { ...runDefaults({ mcpServers, effort: o.effort, memoryFromDirs: !!instr.includeDir, ...(login ? {} : { compressAt: compressFor(o.model, { compactAtTokens }) }) }, tempFiles), ...instr.env };
           command = cli.commandFor(args);
         } catch (e) { removeTempFiles(tempFiles); throw e; }
         if (cwd) sessions.rememberFolder(cwd);

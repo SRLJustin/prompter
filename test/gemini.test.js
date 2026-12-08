@@ -298,6 +298,7 @@ test('buildTurn builds validated arguments and keeps the prompt off the command 
   await assert.rejects(makeProvider({ defaultModel: '-x' }).provider.buildTurn({ text: 'hi' }, {}));
 });
 
+const onlyCompress = t => { const f = t.env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH, v = JSON.parse(fs.readFileSync(f, 'utf8')); if (t.cleanup) t.cleanup(); return v; }; // a run with nothing chosen: only the compression threshold
 test('MCP servers reach the CLI through a private system-defaults file', async () => {
   const { provider } = makeProvider();
   const token = 'secret-token-123';
@@ -305,7 +306,7 @@ test('MCP servers reach the CLI through a private system-defaults file', async (
   const spec = await provider.buildTurn({ text: 'hi' }, { mcpServers });
   const file = spec.env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH;
   assert.ok(file && path.dirname(file) === os.tmpdir());
-  assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { mcpServers: { prompter: { command: '/opt/prompter', args: ['--mcp'], env: { PROMPTER_MCP_TOKEN: token } } } });
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { mcpServers: { prompter: { command: '/opt/prompter', args: ['--mcp'], env: { PROMPTER_MCP_TOKEN: token } } }, model: { compressionThreshold: 0.9 } });
   if (process.platform !== 'win32') assert.strictEqual(fs.statSync(file).mode & 0o777, 0o600);
   assert.ok(![...spec.command.args, ...spec.displayArgs].some(a => a.includes(token) || a.includes('mcp')));
   spec.cleanup();
@@ -325,7 +326,7 @@ test('MCP servers reach the CLI through a private system-defaults file', async (
   fs.writeFileSync(sysDefaults, '{ // comments\n "general": {} }');
   assert.strictEqual((await provider.buildTurn({ text: 'hi' }, { mcpServers })).env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH, undefined);
   fs.rmSync(sysDefaults);
-  assert.strictEqual((await provider.buildTurn({ text: 'hi' }, {})).env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH, undefined);
+  assert.deepStrictEqual(onlyCompress(await provider.buildTurn({ text: 'hi' }, {})), { model: { compressionThreshold: 0.9 } });
 });
 
 test('terminal, catalog, models and identity', async () => {
@@ -673,12 +674,12 @@ test('reasoning effort: a thinking level for the run, in its settings layer', as
   // One override per model family, matched by the alias every chat model of that family extends.
   assert.deepStrictEqual(layer(turn), { modelConfigs: { customOverrides: [
     { match: { model: 'chat-base-3' }, modelConfig: { generateContentConfig: { thinkingConfig: { thinkingLevel: 'LOW' } } } },
-    { match: { model: 'chat-base-2.5' }, modelConfig: { generateContentConfig: { thinkingConfig: { thinkingBudget: 2048 } } } }] } });
+    { match: { model: 'chat-base-2.5' }, modelConfig: { generateContentConfig: { thinkingConfig: { thinkingBudget: 2048 } } } }] }, model: { compressionThreshold: 0.9 } });
   assert.ok(!specOf(turn).command.args.join(' ').includes('low')); // not a flag: the CLI has none
   const file = turn.env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH;
   turn.cleanup();
   assert.ok(!fs.existsSync(file));
-  assert.strictEqual((await acp().provider.buildTurn({ text: 'hi' }, {})).env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH, undefined); // nothing chosen: the CLI's own
+  assert.deepStrictEqual(onlyCompress(await acp().provider.buildTurn({ text: 'hi' }, {})), { model: { compressionThreshold: 0.9 } }); // no effort chosen: the CLI's own
   // The terminal and a headless turn get it next to the MCP servers; a machine's own defaults are kept.
   const sysDefaults = path.join(HOME, 'system', 'system-defaults.json');
   fs.mkdirSync(path.dirname(sysDefaults), { recursive: true });
@@ -701,7 +702,7 @@ test('instructions: a set replaces the CLI\'s prompt, extra instructions alone a
   const args = specOf(extra).command.args, dir = args[args.indexOf('--include-directories') + 1];
   assert.ok(path.dirname(dir) === fs.realpathSync(os.tmpdir()) || path.dirname(dir) === os.tmpdir(), dir);
   assert.strictEqual(fs.readFileSync(path.join(dir, 'GEMINI.md'), 'utf8'), 'Answer in French.');
-  assert.deepStrictEqual(JSON.parse(fs.readFileSync(extra.env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH, 'utf8')), { context: { loadMemoryFromIncludeDirectories: true } });
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(extra.env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH, 'utf8')), { model: { compressionThreshold: 0.9 }, context: { loadMemoryFromIncludeDirectories: true } });
   extra.cleanup();
   assert.ok(!fs.existsSync(dir) && !fs.existsSync(extra.env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH));
   // The CLI keeps none of it with the session, so the choice is remembered for the session's next runs.
@@ -720,7 +721,7 @@ test('instructions: a set replaces the CLI\'s prompt, extra instructions alone a
   // Custom text (or a set) is the system prompt, with the extra instructions at its end.
   const custom = await provider.buildTurn({ text: 'hi', instructions: { mode: 'custom', text: 'You are terse.' }, appendSystemPrompt: 'Answer in French.' }, {});
   assert.strictEqual(fs.readFileSync(custom.env.GEMINI_SYSTEM_MD, 'utf8'), 'You are terse.\n\nAnswer in French.');
-  assert.ok(!specOf(custom).command.args.includes('--include-directories') && custom.env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH === undefined);
+  assert.ok(!specOf(custom).command.args.includes('--include-directories') && !('context' in JSON.parse(fs.readFileSync(custom.env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH, 'utf8'))));
   custom.cleanup();
   // The CLI's own prompt again: nothing is set and nothing stays remembered.
   const own = await provider.buildTurn({ text: 'hi', sessionId: sid, instructions: { mode: 'fresh' } }, {});
@@ -800,4 +801,15 @@ test('context by category: the CLI\'s count for the last reply, split by an esti
   // 960 characters of messages, 320 of the call (its name and arguments as JSON), 1600 of results, at 3.2 a token; the rest is what the file does not hold.
   assert.deepStrictEqual([by.messages, by.skills, by.mcp_tools, by.system_prompt, by.free], [300, 100, 500, 10000 - 900, 1048576 - 10000]);
   assert.strictEqual(c.categories.find(x => x.id === 'system_prompt').name, 'System prompt, tools and memory');
+});
+
+test('compact at: the CLI compresses at the size set in Prompter, else near the model\'s limit instead of at half of it', () => {
+  const { compressAt, runDefaults } = require('../src/server/providers/gemini/args');
+  assert.deepStrictEqual([compressAt(0, 1048576), compressAt(400000, 1048576), compressAt(5e6, 1048576), compressAt(100000, 256000)], [0.9, 0.381, 0.9, 0.391]);
+  // The system-defaults layer is the lowest: a threshold an administrator put there stays.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-gemini-compress-')), sys = path.join(dir, 'system-defaults.json'), temp = [];
+  try {
+    fs.writeFileSync(sys, JSON.stringify({ model: { compressionThreshold: 0.3, name: 'x' } }));
+    assert.deepStrictEqual(runDefaults({ compressAt: 0.9 }, temp, { GEMINI_CLI_SYSTEM_DEFAULTS_PATH: sys }).GEMINI_CLI_SYSTEM_DEFAULTS_PATH !== undefined && JSON.parse(fs.readFileSync(temp[0], 'utf8')).model, { compressionThreshold: 0.3, name: 'x' });
+  } finally { for (const f of temp) fs.rmSync(f, { force: true }); fs.rmSync(dir, { recursive: true, force: true }); }
 });

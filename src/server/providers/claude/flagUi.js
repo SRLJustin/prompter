@@ -17,7 +17,7 @@ const FLAG_UI = {
   '--mcp-config': { sec: 'config', type: 'list', label: 'MCP server configs', ph: 'path or JSON' },
   '--strict-mcp-config': { sec: 'config', type: 'bool', label: 'Only use the MCP configs above' },
   '--agents': { sec: 'config', type: 'json', label: 'Custom agents (JSON)' },
-  '--autocompact': { sec: 'context', type: 'text', label: 'Auto-compact window', ph: 'the whole window; auto, or 100000 and up' },
+  '--autocompact': { sec: 'context', type: 'text', label: 'Auto-compact window', ph: 'as in Settings; auto, or 100000 and up' },
   '--json-schema': { sec: 'output', type: 'json', label: 'Structured output JSON schema' },
   '--name': { sec: 'output', type: 'text', label: 'Session display name' },
   '--betas': { sec: 'output', type: 'list', label: 'Beta headers (API key users)', ph: 'beta-name' },

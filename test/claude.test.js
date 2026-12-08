@@ -180,6 +180,9 @@ test('a run gets the whole context window, unless the user chose an auto-compact
   const full = async (o, cwd = os.tmpdir()) => (await settingArgs({ cwd, ...o })).args.includes('--autocompact=1000000');
   assert.strictEqual(await full({ model: 'claude-fable-5-2' }), known);
   if (!known) return;
+  // The size set in Prompter (Compact at); the CLI takes 100k and up.
+  const sized = async n => (await settingArgs({ cwd: os.tmpdir() }, { compactAtTokens: n })).args.filter(a => a.startsWith('--autocompact'));
+  assert.deepStrictEqual([await sized(600000), await sized(20000)], [['--autocompact=600000'], ['--autocompact=100000']]);
   assert.deepStrictEqual((await settingArgs({ cwd: os.tmpdir(), extraFlags: [{ flag: '--autocompact', value: 'auto' }] })).args.filter(a => a.startsWith('--autocompact')), ['--autocompact=auto']);
   assert.strictEqual(await full({ env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '300000' } }), false);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-acw-'));

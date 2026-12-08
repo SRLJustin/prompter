@@ -1133,3 +1133,12 @@ test('messaging a running sub-agent: straight to its thread, or through the sess
   assert.match(next.input[0].text, /^Message from me for the agent "checker" \(thread id th-kid1, path \/root\/checker, name checker\):\n\nAlso check the lint\.\n\nPass this on to that agent now with your tool for messaging an agent \(send_message, followup_task or send_input\)/);
   assert.ok(v2.events.some(e => e.type === 'user' && e.pushed && e.message.content[0].text === wrapped));
 });
+
+test('compact at: the size set in Prompter is the CLI\'s auto-compact limit, unless the run sets its own', async () => {
+  const { turnArgs, bridgeArgs } = require('../src/server/providers/codex/args');
+  const limit = args => args.filter(a => /^model_auto_compact_token_limit=/.test(a));
+  assert.deepStrictEqual(limit(turnArgs({ text: 'x' }, { compactAtTokens: 200000 }, {}).args), ['model_auto_compact_token_limit=200000']);
+  assert.deepStrictEqual(limit(bridgeArgs({ text: 'x' }, { compactAtTokens: 200000 }, {}).args), ['model_auto_compact_token_limit=200000']);
+  assert.deepStrictEqual(limit(turnArgs({ text: 'x' }, {}, {}).args), []); // the model's limit: the CLI's own 90% of the window
+  assert.deepStrictEqual(limit(turnArgs({ text: 'x', extraFlags: [{ flag: '--config', value: 'model_auto_compact_token_limit=150000' }] }, { compactAtTokens: 200000 }, {}).args), ['model_auto_compact_token_limit=150000']);
+});
