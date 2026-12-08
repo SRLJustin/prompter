@@ -4,6 +4,8 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.28]
+
 ### Removed
 
 - **Code completion from the on-device model.** It names sessions and suggests replies; it no longer offers text at the caret in Code view.
@@ -14,7 +16,7 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 - **The update and on-device model cards match the sidebar** in every theme: the same surface, border and corners as the session groups, one filled main action.
 - **Prompt, Terminal view, Code and Git are one switch at the top right.** A click shows that view alone; Ctrl+click adds a view beside the others (chat, editor and Git side by side) or takes it away. The message box's Git and Terminal buttons moved there: the Git button has a dot while the session has changes or commits, and its right-click menu lists the session's repositories and commits.
 - **The sidebar's top row.** An eye button, right of New session, switches the whole window between Prompts, Git and Code, whatever session is open; in Git and Code the sidebar holds the repositories or the files. Search is a button that opens a field over the row until a result is picked or it is closed. Stats and Settings moved there from the bottom. The buttons of the sidebar and of the top right are one size, evenly spaced.
-- **Code and Git are views of each session.** Two buttons at the top right open them, next to the pane toggles, in the same place in every view; the session list stays in the sidebar. The terminal, browser and right sidebar work in the Git view too. Each session remembers its view and repository. The session's repositories (its own, nested ones, the ones it committed in) lead the Git view's list as a group named after the session, and sit above the Code view's file tree, with branch and changed files. Switching views keeps the repository. The message box's Git button lists the same repositories with Changes, History, Actions and Code. In Git, a double click on a changed file opens it in the editor.
+- **Code and Git are views of each session.** The session list stays in the sidebar, and each session remembers its views and repository. The terminal, browser and right sidebar work in the Git view too. The session's repositories (its own, nested ones, the ones it committed in) lead the Git view's list as a group named after the session, and sit above the Code view's file tree, with branch and changed files. Switching views keeps the repository. In Git, a double click on a changed file opens it in the editor.
 
 ## [0.1.27]
 
@@ -565,7 +567,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.27...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.28...HEAD
+[0.1.28]: https://github.com/roe69/prompter/compare/v0.1.27...v0.1.28
 [0.1.27]: https://github.com/roe69/prompter/compare/v0.1.26...v0.1.27
 [0.1.26]: https://github.com/roe69/prompter/compare/v0.1.25...v0.1.26
 [0.1.25]: https://github.com/roe69/prompter/compare/v0.1.24...v0.1.25
