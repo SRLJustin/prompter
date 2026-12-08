@@ -73,6 +73,8 @@ function createRouter(ctx) {
   const mcpStatus = ctx.mcpStatus || (() => ({ state: 'off', error: null, socket: null, bridge: null, command: null }));
   const scratchRoot = path.join(dataDir, 'scratch');
   // With the commit checks on, an agent CLI that signs commits by itself is told not to (see providers/claude/args.js).
+  // The size the user lets a conversation reach before it is compacted (prefs.compactAtTokens).
+  const compactAt = () => { const n = Number(store.state.prefs.compactAtTokens) || 0; return n > 0 ? { compactAtTokens: n } : {}; };
   const noAiCredit = () => { try { return ctx.commitGuard && ctx.commitGuard.settings().level !== 'off' ? { noAiCredit: true } : {}; } catch { return {}; } };
   const P = () => providers.default();
   const installer = ctx.installer || createInstaller();
@@ -164,7 +166,7 @@ function createRouter(ctx) {
     // A provider whose CLI can hand its permission prompts to a tool gets the built-in server's
     // approve tool: the turn asks in the chat instead of denying what would have prompted.
     const asks = !!(g.bind && provider.capabilities && provider.capabilities.permissionPrompts);
-    const extras = { ...g.extras, ...(asks ? { permissionPromptTool: g.approveTool } : {}), ...(addDirs.length ? { addDirs } : {}), ...(noShell ? { noShell: true } : {}), ...noAiCredit() };
+    const extras = { ...g.extras, ...(asks ? { permissionPromptTool: g.approveTool } : {}), ...(addDirs.length ? { addDirs } : {}), ...(noShell ? { noShell: true } : {}), ...noAiCredit(), ...compactAt() };
     let spec; try { spec = await provider.buildTurn(body, extras); } catch (e) { g.revoke(); throw fail(400, e.message); }
     // firstText: a new session is named from its first message at once (runs.js earlyTitle); not a command.
     const firstText = !body.sessionId && typeof body.text === 'string' && !/^\s*\//.test(body.text) ? body.text : null;
@@ -485,6 +487,20 @@ function createRouter(ctx) {
     if (ids.length > 2000) for (const id of ids.sort((a, b) => (m[a].at || 0) - (m[b].at || 0)).slice(0, ids.length - 2000)) delete m[id];
     store.save();
   }
+  // Chats that were filed under another chat by mistake come back: a subchat is made by the agent
+  // that started it, so one whose session is older than that start was a chat of its own that a
+  // command merely resumed (shellAgents.js recorded those until it told them apart).
+  function repairSubchats() {
+    const m = subchatMap(); let n = 0;
+    for (const id of Object.keys(m)) {
+      const rec = m[id], pr = rec && enabledList().find(x => x.id === rec.provider);
+      if (!pr || !rec.at || typeof pr.findSession !== 'function') continue;
+      let born = null; try { const h = pr.findSession(id); born = typeof h === 'string' ? fs.statSync(h).birthtimeMs || null : null; } catch {}
+      if (born != null && born < rec.at - 60000) { delete m[id]; n++; }
+    }
+    if (n) store.save();
+    return n;
+  }
   /** The parent session of a subchat, or null: recorded, or its first turn is running right now. */
   function parentOfSession(id, runId) {
     const d = runId && delegatedRuns.get(runId);
@@ -501,6 +517,7 @@ function createRouter(ctx) {
     file: dataDir ? path.join(dataDir, 'shell-agents.json') : null,
   });
   if (dataDir) { shellAgents.start(); setTimeout(() => { shellAgents.tick().catch(() => {}); }, 300).unref(); }
+  if (dataDir) setTimeout(() => { try { repairSubchats(); } catch {} }, 1500).unref();
   const agents = {
     enabled: () => store.state.prefs.agentDelegation !== false,
     async list() {
@@ -891,6 +908,16 @@ function createRouter(ctx) {
         if (!(Number.isFinite(n) && n >= 0 && n <= 1e8)) return json(res, 400, { error: 'token threshold must be 0 or more' });
         store.state.prefs.confirmAboveTokens = Math.round(n);
       }
+      if (b.compactAtTokens != null) {
+        const n = Number(b.compactAtTokens);
+        if (!(n === 0 || (Number.isFinite(n) && n >= 10000 && n <= 1e8))) return json(res, 400, { error: 'compact at 10000 tokens or more (0 = the model\'s limit)' });
+        store.state.prefs.compactAtTokens = Math.round(n);
+      }
+      if (b.contextWarnTokens != null) {
+        const n = Number(b.contextWarnTokens);
+        if (!(Number.isFinite(n) && n >= 0 && n <= 1e8)) return json(res, 400, { error: 'token threshold must be 0 or more' });
+        store.state.prefs.contextWarnTokens = Math.round(n);
+      }
       if (b.editorCommand != null) {
         const v = String(b.editorCommand).trim();
         if (v.length > 500 || /[\r\n\0]/.test(v)) return json(res, 400, { error: 'editor command must be one line' });
@@ -1245,7 +1272,7 @@ function createRouter(ctx) {
       // Only the agent itself gets the built-in tools, not sign-in / sign-out terminals.
       const g = isAgent ? mcpGrant(provider, isDir(body.cwd) ? body.cwd : null, body.sessionId) : { extras: {}, revoke() {} };
       let spec;
-      try { spec = await provider.buildTerminal({ kind: isAgent ? null : body.kind, sessionId: body.sessionId, cwd: body.cwd, opts, ...g.extras, ...(isAgent ? noAiCredit() : {}) }); }
+      try { spec = await provider.buildTerminal({ kind: isAgent ? null : body.kind, sessionId: body.sessionId, cwd: body.cwd, opts, ...g.extras, ...(isAgent ? { ...noAiCredit(), ...compactAt() } : {}) }); }
       catch (e) { g.revoke(); return json(res, 400, { error: e.message }); }
       withRevoke(spec, g.revoke);
       const cwd = isDir(body.cwd) ? body.cwd : os.homedir();

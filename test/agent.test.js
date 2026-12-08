@@ -421,8 +421,18 @@ test('compaction: /compact replaces the conversation by the model\'s summary; a 
     assert.match(seen[0].at(-1).content, /about to be replaced by a summary/);
     assert.deepStrictEqual(seen[1].map(m => m.role), ['system', 'user', 'user']);
     assert.match(seen[1][1].content, /SUMMARY 1/); assert.strictEqual(seen[1][2].content, 'fourth question');
-    assert.strictEqual(r.events.find(e => e.type === 'divider').text, 'Conversation compacted (the context was full)');
+    assert.strictEqual(r.events.find(e => e.type === 'divider').text, 'Conversation compacted automatically');
     assert.strictEqual(r.events.find(e => e.type === 'result').result, 'reply 2');
+
+    // A size the user set comes first: 600 of 1000 tokens is under the 80%, but over 500.
+    promptTokens = 600;
+    await turn('fifth question', { sessionId, contextWindow: 1000 });
+    seen.length = 0;
+    await turn('sixth question', { sessionId, contextWindow: 1000 });
+    assert.strictEqual(seen.length, 1);
+    seen.length = 0;
+    await turn('seventh question', { sessionId, contextWindow: 1000, compactAtTokens: 500 });
+    assert.strictEqual(seen.length, 2); assert.match(seen[0].at(-1).content, /about to be replaced by a summary/);
   } finally { srv.close(); }
 });
 

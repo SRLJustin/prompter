@@ -55,6 +55,16 @@ test('shell agents: an agent CLI started from a turn\'s shell becomes a subchat 
   await sa.tick();
   assert.strictEqual(sa.running('new1'), null); // its process ended
   assert.strictEqual(sa.running('0a53853a-b9e2-4ddb-8950-e32fe2a40729'), 30);
+
+  // A chat that was there long before the command resumed it (a test copy of the app opening the
+  // user's chats) is at work, but it is not made a subchat: it stays in the list as its own chat.
+  const mine = '1b53853a-b9e2-4ddb-8950-e32fe2a40729';
+  sessions.push({ id: mine, cwd: '/w', mtime: T0 - 5e6 }); born[mine] = T0 - 5e6;
+  procs = [proc(40, 1, `claude --resume ${mine} --output-format stream-json`, T0 + 90000)];
+  env = { 40: 'run-a' };
+  await sa.tick();
+  assert.strictEqual(sa.running(mine), 40);
+  assert.strictEqual(noted.length, 2);
 });
 
 test('shell agents: without the environment, a process below a running turn with a shell in between', async () => {

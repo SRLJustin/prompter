@@ -179,11 +179,15 @@ function createShellAgents({ turns, providers, note, file = null, listProcs = li
         if (t.sessionId) continue;
         const p = provs.find(x => x.id === t.provider); if (!p) continue;
         let id = null;
-        if (t.named) { try { if (p.findSession(t.named)) id = t.named; } catch {} }
+        // A session the command names that was there before the process began is a chat of its
+        // own being continued (a test copy of Prompter the turn started resumes the user's chats):
+        // it counts as at work, but it is nobody's subchat and stays where it is in the list.
+        let own = false;
+        if (t.named) { try { const h = p.findSession(t.named); if (h) { id = t.named; const born = birthOf(h); own = born != null && born < t.startedAt - BIRTH_SLACK_MS; } } catch {} }
         else id = sessionFor(t, p);
         if (!id || id === t.parent) continue;
         t.sessionId = id;
-        try { note(id, t.parent, { provider: t.provider, prompt: t.prompt, at: t.startedAt }); } catch {}
+        if (!own) try { note(id, t.parent, { provider: t.provider, prompt: t.prompt, at: t.startedAt }); } catch {}
       }
     } finally { ticking = false; persist(); }
   }

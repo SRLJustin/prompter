@@ -107,7 +107,7 @@ function displayMessage(r) {
   return { type: 'assistant', message: { role: 'assistant', id: r.uuid, content, ...(r.model ? { model: r.model } : {}), ...(r.usage ? { usage: r.usage } : {}) }, ts, uuid: r.uuid };
 }
 /** A compaction as the chat shows it: a divider, then the summary (folded). */
-const compactMessages = r => [{ type: 'divider', text: `Conversation compacted${r.auto ? ' (the context was full)' : ''}`, uuid: r.uuid }, { type: 'compact', text: r.summary, uuid: r.uuid }];
+const compactMessages = r => [{ type: 'divider', text: `Conversation compacted${r.auto ? ' automatically' : ''}`, uuid: r.uuid }, { type: 'compact', text: r.summary, uuid: r.uuid }];
 /** A sub-agent's message as the chat shows it, inside the Agent step `parent`. */
 const subMessage = r => ({ type: 'sub', parent: r.parent, message: displayMessage(r).message });
 const isSub = r => r.t === 'sub' && !!r.m && typeof r.parent === 'string';

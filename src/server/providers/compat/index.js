@@ -616,7 +616,7 @@ function createCompat(def, ctx) {
         // The built-in server's approve tool: what the mode refuses is asked in the chat (agent/turn.js).
         approveTool: extras.mcpServers && typeof extras.permissionPromptTool === 'string' && /^mcp__[\w-]+__[\w-]+$/.test(extras.permissionPromptTool) ? extras.permissionPromptTool : null,
         addDirs: Array.isArray(extras.addDirs) ? extras.addDirs.filter(d => typeof d === 'string' && path.isAbsolute(d)) : [],
-        contextWindow: (live && live.contextWindow) || null, pricing, echoReasoning: !!def.echoReasoning, extraHeaders: extraHeaders(),
+        contextWindow: (live && live.contextWindow) || null, ...(extras.compactAtTokens > 0 ? { compactAtTokens: Math.round(extras.compactAtTokens) } : {}), pricing, echoReasoning: !!def.echoReasoning, extraHeaders: extraHeaders(),
         fallbacks: fallbacks.map(id => ({ model: id, pricing: priceFor(id, Date.now()), contextWindow: windowOf(id) })),
         ...(maxBudgetUsd ? { maxBudgetUsd } : {}), ...(maxSteps ? { maxSteps } : {}), ...(requestFields ? { requestFields } : {}), ...(tier ? { tier } : {}),
         // Variables for the commands the agent runs (checked by ../runOptions.js), never for the turn's own process.

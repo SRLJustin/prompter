@@ -191,13 +191,13 @@ module.exports = {
       liveRetractLine,
 
       // ---- interactive terminal
-      async buildTerminal({ kind, sessionId, opts, mcpServers, noAiCredit }) {
+      async buildTerminal({ kind, sessionId, opts, mcpServers, noAiCredit, compactAtTokens }) {
         let args, extraEnv = {}, displayArgs = null, tempFiles = [];
         if (kind && kind !== 'claude') {
           if (!Object.hasOwn(AUTH_COMMANDS, kind)) throw new Error('unknown terminal kind'); // not inherited keys like 'constructor'
           args = AUTH_COMMANDS[kind];
         } else {
-          const built = await settingArgs({ ...opts, sessionId }, { mcpServers, noAiCredit });
+          const built = await settingArgs({ ...opts, sessionId }, { mcpServers, noAiCredit, compactAtTokens });
           args = built.args; extraEnv = built.env; displayArgs = shortArgs(args); tempFiles = built.tempFiles;
         }
         let command;

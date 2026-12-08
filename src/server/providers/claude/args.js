@@ -104,7 +104,8 @@ function mcpConfigArgs(servers, tempFiles) {
 // (a 200k model still compacts at 200k), so every run gets the largest one, unless the user chose
 // a window: the Auto-compact window option (also "auto", the CLI's choice), the
 // CLAUDE_CODE_AUTO_COMPACT_WINDOW variable, or autoCompactWindow in a Claude Code settings file.
-const FULL_WINDOW = 1000000;
+// extras.compactAtTokens: the size the user set in Prompter instead (the CLI takes 100k and up).
+const FULL_WINDOW = 1000000, MIN_WINDOW = 100000;
 const settingsHaveWindow = file => { try { return Object.keys(JSON.parse(fs.readFileSync(file, 'utf8'))).some(k => /^autoCompactWindow/.test(k)); } catch { return false; } };
 function ownAutoCompactWindow(o, args, env) {
   if (args.some(a => a === '--autocompact' || a.startsWith('--autocompact=')) || env.CLAUDE_CODE_AUTO_COMPACT_WINDOW || process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW) return true;
@@ -201,7 +202,7 @@ async function settingArgs(o, extras = {}) {
       env[k] = String(v);
     }
   }
-  if (!ownAutoCompactWindow(o, args, env)) { try { if ((await getFlags()).some(f => f.flag === '--autocompact')) args.push(`--autocompact=${FULL_WINDOW}`); } catch {} }
+  if (!ownAutoCompactWindow(o, args, env)) { try { if ((await getFlags()).some(f => f.flag === '--autocompact')) args.push(`--autocompact=${extras.compactAtTokens > 0 ? Math.max(MIN_WINDOW, Math.round(extras.compactAtTokens)) : FULL_WINDOW}`); } catch {} }
   // Server-chosen folders only (pasted attachments, src/server/attachments.js), never the UI's.
   for (const d of Array.isArray(extras.addDirs) ? extras.addDirs : []) if (typeof d === 'string' && path.isAbsolute(d)) args.push('--add-dir', d);
   args.push(...mcpConfigArgs(extras.mcpServers, tempFiles)); // last: nothing after it can throw

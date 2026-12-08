@@ -587,8 +587,12 @@ async function runTurn(spec, { apiKey, emit, signal, lines = null }) {
   // The conversation has nearly filled the context: compact it, at the start of a reply and
   // between the steps of a long one. Not compacted (the request failed): old tool output is
   // dropped instead (fitContext), and it is not tried again before the next reply measures anew.
+  // Where that is: the size the user set (spec.compactAtTokens), but never past COMPACT_AT of the
+  // model's window, since the summary request and its answer have to fit as well.
+  const compactSize = () => { const full = spec.contextWindow > 0 ? spec.contextWindow * COMPACT_AT : 0, own = spec.compactAtTokens > 0 ? spec.compactAtTokens : 0; return own && full ? Math.min(own, full) : own || full; };
   async function compactIfFull() {
-    if (!(spec.contextWindow > 0) || lastUsed < spec.contextWindow * COMPACT_AT || messages.length < 2) return;
+    const at = compactSize();
+    if (!at || lastUsed < at || messages.length < 2) return;
     try { await compact({ auto: true }); }
     catch (e) { if (e.name === 'AbortError' || signal.aborted) throw e; lastUsed = 0; }
   }
