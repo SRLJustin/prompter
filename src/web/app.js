@@ -4611,6 +4611,8 @@ const span = ms => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60
 const clockTime = ms => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 function renderWakes() {
   const row = $('#wakeRow'); if (!row) return;
+  // What a session waits for is shown in that session only: never on the new session page.
+  if (!S.current && S.wakes.length) S.wakes = [];
   row.classList.toggle('on', S.wakes.length > 0);
   const now = Date.now();
   row.innerHTML = S.wakes.map(w => {
@@ -5031,7 +5033,9 @@ function stop() { if (extLive()) return stopExternal(); if (S.runId) { S.stopInt
 function autosize() { const t = $('#input'); if (!t.clientWidth) return; t.style.height = 'auto'; t.style.height = Math.min(Math.ceil(t.scrollHeight), innerHeight * 0.4) + 'px'; }
 // The box's width decides where its text wraps: when it changes (a pane opens, the window or a
 // sidebar is resized, the box comes back from a view that hid it), the height is worked out again.
-{ let w = 0; new ResizeObserver(() => { const n = $('#input').clientWidth; if (n !== w) { w = n; autosize(); } }).observe($('#input')); }
+// (In the next frame: changing the box's height inside the observer's own callback makes the
+// browser report a "ResizeObserver loop".)
+{ let w = 0; new ResizeObserver(() => { const n = $('#input').clientWidth; if (n !== w) { w = n; requestAnimationFrame(autosize); } }).observe($('#input')); }
 $('#input').addEventListener('input', () => { noteCleared(); syncAttachments(); autosize(); validateSend(); updateSlash(true); updateAt(); saveDraftSoon(); });
 $('#input').addEventListener('click', () => updateAt());
 $('#input').addEventListener('blur', () => setTimeout(() => { if (!$('#atMenu').matches(':hover')) closeAt(); }, 150));

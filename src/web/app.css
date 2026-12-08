@@ -1005,6 +1005,8 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { box-shadow: 
 /* What the session waits to be woken for (wake-ups the agent set). */
 #wakeRow { display: none; flex-direction: column; gap: 4px; margin: 0 0 8px; }
 #wakeRow.on { display: flex; }
+/* The new session page has no session: nothing of another session's (what it waits for, its agents, its queue) shows there. */
+body.home #wakeRow, body.home #agentRow, body.home #queueRow { display: none !important; }
 /* Agents running in the session: what each is doing, its tool uses, tokens and time. */
 #agentRow { display: none; flex-direction: column; gap: 4px; margin: 0 0 8px; max-height: min(480px, 55vh); overflow-y: auto; }
 #agentRow.on { display: flex; }

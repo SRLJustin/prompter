@@ -11,6 +11,11 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 - **Suggested replies sooner and in every chat.** The on-device model's suggestion (Tab in the empty message box) shows the moment a reply is complete, without waiting for the provider's own, which replaces it when it comes. Opening an idle chat suggests one too.
 - **Better names and suggestions from the on-device model.** Names are made from the message's own words: pasted blocks are left out and a long path counts as the thing it names, the examples the model learns from are the kind of message a coding agent gets, and vague words ("issue") are dropped. A name that is a list, repeats a word, answers the message or is made up is not used: the model is asked again, and when nothing usable comes the provider's own model names the session as before. Suggestions lifted from the reply or asking for what was just done are dropped.
 
+### Fixed
+
+- **Nothing of another session on the new session page.** What a session waits for, its agents and its queued messages show in that session only; the new session page never shows them.
+- **Message box: no "ResizeObserver loop" errors.** The box's height follows a change of its width in the next frame.
+
 ## [0.1.24]
 
 ### Changed
