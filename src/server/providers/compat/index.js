@@ -18,7 +18,7 @@ const { listModels: fetchModels, streamChat, getJson, replyUsd } = require('../.
 const { MAX_STEPS, folderRules, removeFolderRule } = require('../../agent/turn');
 const { cleanTitle, TITLE_PROMPT } = require('../title');
 const { exportMarkdown } = require('../exportMarkdown');
-const { cleanEnv, bridgeInputLine, bridgeModeLine } = require('../cli');
+const { cleanEnv, bridgeInputLine, bridgeModeLine, bridgeRetractLine } = require('../cli');
 const { checkBaseUrl } = require('../config');
 const instructionSets = require('../../instructions');
 
@@ -642,12 +642,12 @@ function createCompat(def, ctx) {
         // process (and so not to the commands it runs).
         env: cleanEnv({}, name => name === keyEnv()),
         cwd: spec.cwd, input: first,
-        liveInput: { first, line: bridgeInputLine, mode: bridgeModeLine, suggest: spec.suggest },
+        liveInput: { first, line: bridgeInputLine, mode: bridgeModeLine, retract: bridgeRetractLine, suggest: spec.suggest },
         displayArgs: ['POST', `${spec.baseUrl}/chat/completions`, `model=${model}`, `mode=${mode}`, ...(spec.effort ? [`effort=${spec.effort}`] : []), ...(tier ? [`service_tier=${tier}`] : [])],
       };
     },
     // For a turn picked up after a restart of Prompter (runs.js recover).
-    liveInputLine: bridgeInputLine, liveModeLine: bridgeModeLine,
+    liveInputLine: bridgeInputLine, liveModeLine: bridgeModeLine, liveRetractLine: bridgeRetractLine,
     // The turn process already writes UI events, one JSON object per line.
     createTurnParser() {
       return line => {

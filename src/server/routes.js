@@ -278,6 +278,14 @@ function createRouter(ctx) {
     return false;
   }
   function notePushed(runId, body) { const l = pushedByRun.get(runId) || []; l.push(body); pushedByRun.set(runId, l); }
+  /** A message sent into a running turn, taken back before the agent took it up: its queue view, or null when it was already taken up. */
+  async function retractPushed(sid, text) {
+    const cur = runs.forSession(sid);
+    if (!cur || typeof runs.retract !== 'function' || !(await runs.retract(cur, text))) return null;
+    const l = pushedByRun.get(cur) || [], i = l.findIndex(b => b.text === text);
+    const body = i >= 0 ? l.splice(i, 1)[0] : { text };
+    return { id: null, text: body.text, at: Date.now() };
+  }
   function requeueUnsent(ev) {
     const bodies = pushedByRun.get(ev.runId) || [];
     pushedByRun.delete(ev.runId);
@@ -296,6 +304,11 @@ function createRouter(ctx) {
   };
   const queue = createQueue({ startTurn: body => startTurn(turnProvider(body), currentMode(body)), file: dataDir ? path.join(dataDir, 'queue.json') : null });
   if (typeof runs.onIdle === 'function') runs.onIdle(ev => { sendWhileWaiting(ev.sessionId); });
+  // The turn let go of it only after retractPushed gave up waiting: back to the front of the queue.
+  if (typeof runs.onLateRetract === 'function') runs.onLateRetract(ev => {
+    const l = pushedByRun.get(ev.runId) || [], i = l.findIndex(b => b.text === ev.text);
+    if (i >= 0) queue.front(ev.sessionId, queue.add(ev.sessionId, l.splice(i, 1)[0]).id);
+  });
   // A reply that has ended waits a moment for the CLI's suggested next message, unless a message
   // is already queued for the session: that one goes out at once.
   if (typeof runs.onSuggestWait === 'function') runs.onSuggestWait(ev => !queue.list(ev.sessionId).length);
@@ -1089,6 +1102,12 @@ function createRouter(ctx) {
           return json(res, 200, { items: queue.list(sid) });
         }
         if (seg[4] === 'remove') { const item = queue.take(sid, Number(b.id)); return json(res, 200, { items: queue.list(sid), item: item ? queue.view(item) : null }); }
+        // Take back a message that is on its way into the running reply ({ text }): out of the turn
+        // when the agent has not taken it up yet (item), else item is null.
+        if (seg[4] === 'retract') {
+          if (typeof b.text !== 'string' || !b.text) return json(res, 400, { error: 'text required' });
+          return json(res, 200, { items: queue.list(sid), item: await retractPushed(sid, b.text) });
+        }
         if (seg[4] === 'now') {
           // mode 'now' (Send now: interrupts what the agent is writing), 'faster' (Send faster: at
           // its next step) or 'stop' (Stop and send). A reply that takes messages while it runs

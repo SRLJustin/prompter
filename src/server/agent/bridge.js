@@ -79,7 +79,9 @@ async function runBridge(spec, { emit, lines, signal }) {
     (async () => {
       for await (const line of lines) {
         let m; try { m = JSON.parse(line); } catch { continue; }
-        if (m && m.type === 'user' && typeof m.text === 'string') session.push(m.text, m.priority === 'now');
+        if (m && m.type === 'user' && typeof m.text === 'string') session.push(m.text, m.priority === 'now', m.id);
+        // Taken back before the agent took it up: only a message that still waits here can be.
+        else if (m && m.type === 'retract' && typeof m.id === 'string') emit({ type: 'retracted', id: m.id, ok: !!(session.retract && session.retract(m.id)) });
         else if (m && m.type === 'mode' && typeof m.mode === 'string') session.setMode && session.setMode(m.mode);
       }
       session.inputEnded();

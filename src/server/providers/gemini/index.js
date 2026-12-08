@@ -19,7 +19,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { createCli, cleanEnv, shortArgs, versionAtLeast, bridgeTurn, bridgeInputLine, bridgeModeLine } = require('../cli');
+const { createCli, cleanEnv, shortArgs, versionAtLeast, bridgeTurn, bridgeInputLine, bridgeModeLine, bridgeRetractLine } = require('../cli');
 const { createBridgeParser } = require('../../agent/bridge');
 const { exportMarkdown } = require('../exportMarkdown');
 const paths = require('./paths');
@@ -359,6 +359,7 @@ module.exports = {
         };
       },
       liveInputLine: bridgeInputLine,
+      liveRetractLine: bridgeRetractLine,
       liveModeLine: bridgeModeLine,
 
       // ---- interactive terminal

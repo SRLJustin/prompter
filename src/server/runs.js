@@ -63,7 +63,7 @@ function killPid(pid, signal) {
 /**
  * @param {{ store: object, activeBySession: Map<string,string>, dataDir?: string, providerFor?: (id: string) => object, namer?: () => (((prompt: string) => Promise<string|null>) | null) }} deps
  */
-function createRuns({ store, activeBySession, dataDir = null, providerFor = null, gitEnv = null, autoAllowMs = 0, bgGraceMs = 15000, eofExitMs = 5000, suggestWaitMs = 4000, taskOutputFile = null, taskPollMs = 700, namer = null }) {
+function createRuns({ store, activeBySession, dataDir = null, providerFor = null, gitEnv = null, autoAllowMs = 0, bgGraceMs = 15000, eofExitMs = 5000, suggestWaitMs = 4000, retractMs = 8000, taskOutputFile = null, taskPollMs = 700, namer = null }) {
   // Agents commit under Prompter's commit checks (src/server/commitGuard): git finds its hooks through the environment.
   const withGit = env => (gitEnv ? gitEnv(env) : env);
   const runs = new Map();
@@ -86,7 +86,7 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
   // `next` so a UI watching the session can follow it (src/server/queue.js).
   let endHook = null;
   // Called when a reply has ended and its turn only waits for background work: ({ runId, sessionId }).
-  let idleHook = null;
+  let idleHook = null, lateHook = null;
   // Called when a reply ends (each 'result', also in a live turn that goes on): ({ runId, sessionId,
   // cwd, events, outBg }) with the events of that reply only (routes.js: runWatch).
   let replyHook = null;
@@ -171,6 +171,8 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
       for (const ev of r.events) {
         // A running command's output: to the windows, not kept with the run's events (./taskOutput.js).
         if (ev.type === 'tooloutput') { tails.onOutput(run, ev); continue; }
+        // The turn's answer to taking a sent-in message back (retract).
+        if (ev.type === 'retracted') { if (!run.replaying) onRetracted(run, ev); continue; }
         // Whether the turn has nothing left to do as far as its output says (see endIfIdle).
         if (ev.type === 'result') run.outIdle = true;
         else if (ev.type === 'init' || ev.type === 'assistant' || ev.type === 'delta' || (ev.type === 'user' && ev.pushed)) run.outIdle = false;
@@ -202,6 +204,7 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
   // result with nothing running, and after a task's end only when no reply follows (bgGraceMs).
   function trackLive(run, ev) {
     const L = run.live; if (!L || L.closed) return;
+    if (ev.type !== 'bgtasks') L.act = (L.act || 0) + 1;
     if (ev.type === 'bgtasks') L.bg = ev.count;
     else if (ev.type === 'init') { L.idle = false; L.suggestDone = false; clearTimeout(L.timer); }
     else if (ev.type === 'result') { L.idle = true; L.suggestDone = L.suggestDone || !!ev.isError; } // no suggestion after a failed reply
@@ -209,6 +212,7 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
     else if (ev.type === 'user' && ev.pushed) {
       const c = ev.message && ev.message.content, text = typeof c === 'string' ? c : Array.isArray(c) ? c.map(b => (b && b.type === 'text' ? b.text : '')).join('') : '';
       const i = L.pending.indexOf(text); if (i >= 0) L.pending.splice(i, 1);
+      const j = L.sent.findIndex(s => s.text === text); if (j >= 0) { const s = L.sent.splice(j, 1)[0]; if (s.done) s.done(false); }
       L.idle = false; L.suggestDone = false; clearTimeout(L.timer);
     } else if (ev.type === 'assistant' || ev.type === 'delta') {
       L.idle = false;
@@ -318,11 +322,44 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
   function push(runId, text, now) {
     if (!canPush(runId)) return false;
     const run = runs.get(runId), L = run.live;
-    try { L.stdin.write(L.line(text, now ? 'now' : undefined)); } catch { closeLive(run); return false; }
+    const id = crypto.randomUUID();
+    try { L.stdin.write(L.line(text, now ? 'now' : undefined, id)); } catch { closeLive(run); return false; }
+    // `idle`, `act`: what the turn was at, to go back to when the message is taken back untouched.
+    L.sent.push({ id, text: String(text), idle: L.idle, act: L.act || 0, done: null });
     L.pending.push(String(text)); L.idle = false;
     // Until the CLI takes it up (a user event with `pushed`) the message is on its way.
     broadcast(run, { type: 'pushing', text: String(text), now: !!now });
     return true;
+  }
+  /**
+   * Take back a message sent into a running turn, while the agent has not taken it up. Resolves
+   * true when it is out of the turn and will not be read; false when it was taken up meanwhile,
+   * the turn cannot take messages back, or it gave no answer in time (retractMs). A message
+   * the turn lets go of after that goes to lateHook, so it is not lost.
+   */
+  function retract(runId, text) {
+    const run = runs.get(runId), L = run && !run.done && run.live;
+    if (!L || L.closed || !L.retractLine) return Promise.resolve(false);
+    const s = L.sent.slice().reverse().find(x => x.text === String(text) && !x.done);
+    if (!s) return Promise.resolve(false);
+    return new Promise(resolve => {
+      const t = setTimeout(() => s.done && s.done(false), retractMs); if (t.unref) t.unref();
+      s.done = ok => { clearTimeout(t); s.done = null; s.late = !ok; resolve(ok); };
+      try { L.stdin.write(L.retractLine(s.id)); } catch { s.done(false); s.late = false; }
+    });
+  }
+  function onRetracted(run, ev) {
+    const L = run.live, i = L ? L.sent.findIndex(s => s.id === ev.id) : -1;
+    if (i < 0) return;
+    const s = L.sent[i];
+    if (!ev.ok) { if (s.done) s.done(false); s.late = false; return; }
+    L.sent.splice(i, 1);
+    const p = L.pending.indexOf(s.text); if (p >= 0) L.pending.splice(p, 1);
+    broadcast(run, { type: 'unpushed', text: s.text });
+    if (s.done) s.done(true);
+    else if (s.late && lateHook && run.sessionId) { try { lateHook({ runId: run.id, sessionId: run.sessionId, text: s.text }); } catch {} }
+    // Nothing happened in the turn since: it is where it was (a reply that had ended may close).
+    if ((L.act || 0) === s.act && s.idle) { L.idle = true; settleLive(run); }
   }
   // The CLI reports each model's real context window and output limit with every result; the
   // model picker shows them (store.state.modelLimits, by model id).
@@ -437,6 +474,7 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
     // Messages sent into the turn that it never took up (it ended, or was stopped, first): the
     // caller puts them back in the queue, so they are not lost.
     const unsent = run.live ? run.live.pending.splice(0) : [];
+    if (run.live) for (const s of run.live.sent.splice(0)) if (s.done) s.done(false);
     if (endHook && run.sessionId) { try { next = await endHook({ runId: run.id, sessionId: run.sessionId, cwd: run.cwd, code, stopped: !!run.stopped, unsent }); } catch {} }
     broadcast(run, { type: 'end', code, sessionId: run.sessionId, ...(run.interrupted ? { interrupted: true } : {}), ...(next ? { next } : {}) });
     run.done = true; run.code = code;
@@ -528,7 +566,7 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
     run.proc = child; run.cleanup = cleanup; run.onSession = spec.onSession || null; run.resumedSession = !!sessionId || noPin; run.firstText = sessionId ? null : firstText;
     child.on('error', err => broadcast(run, { type: 'error', text: String(err) }));
     if (spec.liveInput && (wfd != null || child.stdin)) {
-      run.live = { stdin: null, holder, line: spec.liveInput.line, modeLine: spec.liveInput.mode || null, pending: [], bg: 0, idle: false, closed: false, suggest: !!spec.liveInput.suggest && !!sessionId }; // the CLI suggests nothing before a chat's second reply
+      run.live = { stdin: null, holder, line: spec.liveInput.line, modeLine: spec.liveInput.mode || null, retractLine: spec.liveInput.retract || null, sent: [], pending: [], bg: 0, idle: false, closed: false, suggest: !!spec.liveInput.suggest && !!sessionId }; // the CLI suggests nothing before a chat's second reply
       if (wfd != null) run.live.stdin = liveStream(run, wfd);
       else { run.live.stdin = child.stdin; child.stdin.on('error', () => { run.live.closed = true; }); }
       // The turn's first line: its message, or (liveInput.first) something else that starts it, such as a bridge turn's spec (agent/bridge.js).
@@ -571,7 +609,7 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
       run.resumedSession = true; // never re-pin
       // Its input pipe is still there when its keeper is: messages can be sent into it again.
       if (run.samePid && provider.liveInputLine && keeperAlive(meta.holder, run.id)) {
-        try { run.live = { stdin: null, holder: meta.holder, line: provider.liveInputLine, modeLine: provider.liveModeLine || null, pending: [], bg: 0, idle: false, closed: false }; run.live.stdin = liveStream(run, fs.openSync(files(run.id).fifo, 'r+')); }
+        try { run.live = { stdin: null, holder: meta.holder, line: provider.liveInputLine, modeLine: provider.liveModeLine || null, retractLine: provider.liveRetractLine || null, sent: [], pending: [], bg: 0, idle: false, closed: false }; run.live.stdin = liveStream(run, fs.openSync(files(run.id).fifo, 'r+')); }
         catch { run.live = null; }
       }
       tail(run, null);
@@ -633,7 +671,7 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
 
   /** The session a run belongs to, once known. */
   const sessionOf = runId => { const r = runs.get(runId); return (r && r.sessionId) || null; };
-  return { sessionOf, start, attach, stop, stopAll, canPush, push, unsent, waiting, endSuggestWait, onIdle: fn => { idleHook = fn; }, onReply: fn => { replyHook = fn; }, onSuggestWait: fn => { suggestHook = fn; },
+  return { sessionOf, start, attach, stop, stopAll, canPush, push, retract, onLateRetract: fn => { lateHook = fn; }, unsent, waiting, endSuggestWait, onIdle: fn => { idleHook = fn; }, onReply: fn => { replyHook = fn; }, onSuggestWait: fn => { suggestHook = fn; },
     /** The turns running now: [{ runId, pid, sessionId }]. */
     active: () => [...runs.values()].filter(r => !r.done && r.pid).map(r => ({ runId: r.id, pid: r.pid, sessionId: r.sessionId || null })), detachAll, recover, forSession, resumeAfterStop, wait, ask, answer, hold, setMode, asking, onEnd: fn => { endHook = fn; },
     /** What a provider's CLI last listed as its chat-turn commands: { names, commands }. */

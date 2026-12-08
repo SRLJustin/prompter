@@ -102,7 +102,9 @@ function versionAtLeast(line, min) {
 
 // Live input of a bridge turn (src/server/agent/bridge.js): a message sent into the running turn,
 // and a change of the permission mode, as lines on its stdin.
-const bridgeInputLine = (text, priority) => JSON.stringify({ type: 'user', text: String(text), ...(priority ? { priority } : {}) }) + '\n';
+const bridgeInputLine = (text, priority, id) => JSON.stringify({ type: 'user', text: String(text), ...(priority ? { priority } : {}), ...(id ? { id } : {}) }) + '\n';
+// Take back a message sent in (by the id it went with) before the agent takes it up; the turn answers { type: 'retracted', id, ok }.
+const bridgeRetractLine = id => JSON.stringify({ type: 'retract', id: String(id) }) + '\n';
 const bridgeModeLine = mode => JSON.stringify({ type: 'mode', mode: String(mode) }) + '\n';
 
 /**
@@ -117,10 +119,10 @@ function bridgeTurn(agentCommand, turn, { env, displayArgs, cleanup, onSession }
   return {
     command: { file: cmd.command, args: cmd.args.slice() },
     env: env || cleanEnv(), cwd: turn.cwd, input: first,
-    liveInput: { first, line: bridgeInputLine, mode: bridgeModeLine },
+    liveInput: { first, line: bridgeInputLine, mode: bridgeModeLine, retract: bridgeRetractLine },
     displayArgs: displayArgs || null,
     ...(cleanup ? { cleanup } : {}), ...(onSession ? { onSession } : {}),
   };
 }
 
-module.exports = { createCli, cleanEnv, shortArgs, versionAtLeast, bridgeTurn, bridgeInputLine, bridgeModeLine };
+module.exports = { createCli, cleanEnv, shortArgs, versionAtLeast, bridgeTurn, bridgeInputLine, bridgeModeLine, bridgeRetractLine };

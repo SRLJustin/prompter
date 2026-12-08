@@ -252,3 +252,47 @@ test('onReply: called once per reply, with only that reply\'s events', async () 
   assert.strictEqual(replies[0].sessionId, 'sid');
   assert.strictEqual(replies[0].outBg, 0);
 });
+
+test('live input: a message on its way can be taken back until the turn takes it up', async () => {
+  const store = { state: { pins: [] }, setListFlag() {}, save() {} };
+  // A stand-in CLI busy with a long step: messages wait in its queue; "take a" takes message a
+  // up, and a retract line is answered with whether the message still waited.
+  const script = `const q=[];let b='';process.stdin.on('data',d=>{b+=d;let i;while((i=b.indexOf('\\n'))>=0){const m=JSON.parse(b.slice(0,i));b=b.slice(i+1);
+    if(m.retract){const k=q.findIndex(x=>x.id===m.retract);if(k>=0)q.splice(k,1);console.log(JSON.stringify({type:'retracted',id:m.retract,ok:k>=0}));}
+    else if(/^take /.test(m.text)){const k=q.findIndex(x=>x.text===m.text.slice(5));if(k>=0)console.log(JSON.stringify({type:'user',pushed:true,message:{role:'user',content:q.splice(k,1)[0].text}}));}
+    else q.push(m);}});setTimeout(()=>{},60000)`;
+  const provider = { id: 'p', createTurnParser: () => line => ({ events: [JSON.parse(line)] }) };
+  const fs = require('fs'), os = require('os'), path = require('path');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-retract-'));
+  const runs = createRuns({ store, activeBySession: new Map(), dataDir, providerFor: () => provider, retractMs: 2000 });
+  const ended = new Promise(resolve => runs.onEnd(ev => { resolve(ev); return null; }));
+  const liveInput = { line: (text, _p, id) => JSON.stringify({ text, id }) + '\n', retract: id => JSON.stringify({ retract: id }) + '\n' };
+  const id = runs.start(provider, { sessionId: 'busy2', cwd: process.cwd() }, { command: { file: process.execPath, args: ['-e', script] }, cwd: process.cwd(), env: process.env, input: 'first', liveInput });
+  await new Promise(r => setTimeout(r, 200));
+  assert.strictEqual(runs.push(id, 'a', true), true);
+  assert.strictEqual(runs.push(id, 'b', false), true);
+  assert.strictEqual(await runs.retract(id, 'never sent'), false);
+  assert.strictEqual(await runs.retract(id, 'b'), true);
+  assert.strictEqual(runs.unsent(id, 'b'), false, 'taken back: not on its way any more');
+  assert.strictEqual(await runs.retract(id, 'b'), false, 'only once');
+  // The agent took 'a' up: too late to take it back.
+  runs.push(id, 'take a', false);
+  await new Promise(r => setTimeout(r, 300));
+  assert.strictEqual(await runs.retract(id, 'a'), false);
+  runs.stop(id);
+  const ev = await ended;
+  assert.deepStrictEqual(ev.unsent, ['take a'], 'a message taken back does not return to the queue');
+});
+
+test('live input: a turn that cannot take messages back says no', async () => {
+  const store = { state: { pins: [] }, setListFlag() {}, save() {} };
+  const provider = { id: 'p', createTurnParser: () => line => ({ events: [{ type: 'line', text: line }] }) };
+  const fs = require('fs'), os = require('os'), path = require('path');
+  const runs = createRuns({ store, activeBySession: new Map(), dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-retract-')), providerFor: () => provider });
+  const id = runs.start(provider, { sessionId: 'busy3', cwd: process.cwd() }, { command: { file: process.execPath, args: ['-e', "process.stdin.on('data',()=>{});setTimeout(()=>{},60000)"] }, cwd: process.cwd(), env: process.env, input: 'first', liveInput: { line: t => t + '\n' } });
+  await new Promise(r => setTimeout(r, 200));
+  runs.push(id, 'x', true);
+  assert.strictEqual(await runs.retract(id, 'x'), false);
+  assert.strictEqual(runs.unsent(id, 'x'), true);
+  runs.stop(id);
+});

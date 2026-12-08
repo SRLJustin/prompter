@@ -6,6 +6,7 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ### Fixed
 
+- **A message marked "Sending now" can be taken back.** A message on its way into a running reply ("Sending now", "Sending at the next step") had only Stop and send. Until the agent reads it, it now has Edit and Cancel like any queued message, and Up in an empty box takes it back to edit. For all providers.
 - **Session names: fewer messages left unnamed.** A name with the word "message" in it, or with a word of the message in another form ("editing" for "edit"), was thrown away, and the session kept its first message as its name until the reply ended.
 
 ## [0.1.25]

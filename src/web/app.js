@@ -2730,9 +2730,9 @@ const SEND_TIPS = {
 // A queued message's row: what it says and Send now, Send faster, take back, remove. The same in the queue
 // above the message box and in an agent's row (queueAct handles both).
 function queueItemHtml(q, body, extra = '') {
-  // On its way into the running reply (S.pushing): the agent takes it up by itself; the only
-  // thing to do with it is to stop the reply for it.
-  if (q.pushing) return `<div class="qitem pushing"><div class="qbubble">${body}${extra}</div><div class="qacts"><span class="qn" title="A tool call in progress ends first">${q.pushing === 'now' ? 'Sending now' : 'Sending at the next step'}</span><button class="qb qnow" data-qa="stop" title="${esc(SEND_TIPS.stop)}">Stop and send</button></div></div>`;
+  // On its way into the running reply (S.pushing): the agent takes it up by itself. Until it
+  // does, the message can still be taken back to edit or removed (unpush), or the reply stopped for it.
+  if (q.pushing) return `<div class="qitem pushing" data-p="${esc(q.id)}"><div class="qbubble">${body}${extra}</div><div class="qacts"><span class="qn" title="A tool call in progress ends first">${q.pushing === 'now' ? 'Sending now' : 'Sending at the next step'}</span><button class="qb qnow" data-qa="stop" title="${esc(SEND_TIPS.stop)}">Stop and send</button><button class="qb" data-qa="edit" title="Take back to edit">${icon('edit')}</button><button class="qb" data-qa="del" title="Cancel sending">${icon('x')}</button></div></div>`;
   const acts = q.early ? '' : `<button class="qb qnow" data-qa="now" title="${esc(SEND_TIPS.now)}">Send now</button><button class="qb qnow" data-qa="faster" title="${esc(SEND_TIPS.faster)}">Send faster</button><button class="qb" data-qa="edit" title="Take back to edit">${icon('edit')}</button><button class="qb" data-qa="del" title="Remove from queue">${icon('x')}</button>`;
   return `<div class="qitem" data-q="${q.id}"><div class="qbubble" title="Queued: sends when the agent's reply ends, also while its background agents still run">${body}${extra}</div><div class="qacts"><span class="qn">Queued</span>${acts}</div></div>`;
 }
@@ -4362,6 +4362,10 @@ function attachRun(runId, fromHistory) {
         const qi = S.queueItems.findIndex(q => q.text === ev.text);
         if (qi >= 0) S.queueItems.splice(qi, 1);
         renderQueue(); loadQueue(); return; }
+      case 'unpushed': { // taken back before the agent took it up (unpush)
+        const i = S.pushing.findIndex(p => p.text === ev.text);
+        if (i >= 0) { S.pushing.splice(i, 1); if (!S.replaying) renderQueue(); }
+        return; }
       case 'sub': addSubagentMessage(ev); return;
       case 'divider': case 'compact': if (!S.replaying) addMessage(ev); return;
       case 'note': if (!S.replaying) addNote(ev); return;
@@ -4656,7 +4660,7 @@ function renderQueue() {
   const row = $('#queueRow');
   const base = `Message ${PROV().assistantName}...  ( / for commands )`;
   const sug = suggestion();
-  $('#input').placeholder = sug ? `${sug}   ${GL.dot}  Tab to use` : S.queueItems.length ? `${GL.up} edit the queued message  ${GL.dot}  ` + base : `${GL.up} prompt history  ${GL.dot}  ` + base;
+  $('#input').placeholder = sug ? `${sug}   ${GL.dot}  Tab to use` : S.queueItems.length || S.pushing.length ? `${GL.up} edit the queued message  ${GL.dot}  ` + base : `${GL.up} prompt history  ${GL.dot}  ` + base;
   $('#input').classList.toggle('suggesting', !!sug);
   const mine = [...S.pushing.map((p, i) => ({ id: 'p' + i, text: p.text, pushing: p.now ? 'now' : 'faster' })), ...S.queueItems.map(q => ({ id: q.id, text: q.text })), ...S.earlyQueue.map((b, i) => ({ id: 'e' + i, text: b.text, early: true }))];
   // A message for an agent shows in that agent's row while the agent has one; here it says who it is for.
@@ -4674,6 +4678,12 @@ $('#queueRow').addEventListener('click', e => queueAct(e));
 async function queueAct(e) {
   const b = e.target.closest('[data-qa]'); if (!b || !S.current) return;
   if (b.dataset.qa === 'stop') { sendQueued(null, 'stop'); return; } // a message on its way has no queue id
+  const prow = b.closest('.qitem.pushing');
+  if (prow) {
+    const p = S.pushing[Number(String(prow.dataset.p).slice(1))];
+    if (p) unpush(p.text, b.dataset.qa, b.dataset.qa === 'edit' ? b.closest('.arun')?.querySelector('.amsg input') : null);
+    return;
+  }
   const id = Number(b.closest('[data-q]').dataset.q), sid = S.current;
   try {
     // Taken back from an agent's row: what you wrote goes back into that row's field.
@@ -4755,11 +4765,33 @@ async function unqueue(id) {
     if (S.current !== sid) return;
     S.queueItems = r.items; renderQueue();
     if (!r.item) { toast('That message was already sent'); return; }
-    const inp = $('#input'), had = inp.value.trim() ? inp.value : '';
-    const keep = ATT.list.slice();
-    loadComposer(r.item.text);
-    if (had) { inp.value = had + '\n\n' + inp.value; ATT.list = [...keep, ...ATT.list]; renderAttachments(); autosize(); validateSend(); }
-    saveDraft(); inp.focus();
+    takeBack(r.item.text);
+  } catch (err) { toast(err.message); }
+}
+// Into the box, after what is already typed there.
+function takeBack(text) {
+  const inp = $('#input'), had = inp.value.trim() ? inp.value : '';
+  const keep = ATT.list.slice();
+  loadComposer(text);
+  if (had) { inp.value = had + '\n\n' + inp.value; ATT.list = [...keep, ...ATT.list]; renderAttachments(); autosize(); validateSend(); }
+  saveDraft(); inp.focus();
+}
+// The same for a message on its way into the running reply (Sending now / at the next step), as
+// long as the agent has not taken it up: 'edit' takes it back into the box (or an agent row's
+// field), 'del' cancels it.
+async function unpush(text, how, field = null) {
+  const sid = S.current; if (!sid) return;
+  try {
+    const r = await postJSON(`/api/queue/${sid}/retract`, { text });
+    if (S.current !== sid) return;
+    S.queueItems = r.items;
+    if (!r.item) { renderQueue(); toast('That message was already sent'); return; }
+    // Its row goes with the turn's 'unpushed' event; without a stream, here.
+    if (!S.es) { const i = S.pushing.findIndex(p => p.text === text); if (i >= 0) S.pushing.splice(i, 1); }
+    renderQueue();
+    if (field) { field.value = agentMsg(text)?.text || ''; field.focus(); }
+    else if (how === 'edit') takeBack(text);
+    else dropped(null, text);
   } catch (err) { toast(err.message); }
 }
 // A message removed from the queue was never sent, so nothing else holds its text: Up finds it
@@ -4832,6 +4864,9 @@ function queueKey(e) {
     // for an agent stays in that agent's row.
     const q = browsing ? null : items.filter(x => !agentMsg(x.text)).pop();
     if (q) { e.preventDefault(); unqueue(q.id); return true; }
+    // None queued, but one is on its way into the reply: taken back the same way, if not yet read.
+    const p = browsing ? null : S.pushing.filter(x => !agentMsg(x.text)).pop();
+    if (p) { e.preventDefault(); unpush(p.text, 'edit'); return true; }
     const list = browsing ? S.hist.list : historyList();
     const i = browsing ? S.hist.i - 1 : list.length - 1;
     if (i < 0) { e.preventDefault(); return true; }

@@ -12,6 +12,8 @@
 // server can track them without knowing the CLI's format.
 
 const { fromRateLimitEvent, snapshot } = require('./limits');
+// The request id of a control request that takes a sent-in message back, before the message's uuid.
+const RETRACT_REQ = 'prompter-retract-';
 
 const hunksOf = h => (Array.isArray(h) ? h.filter(x => x && Array.isArray(x.lines)).map(x => ({ oldStart: x.oldStart, newStart: x.newStart, lines: x.lines })) : []);
 // ---- compaction: the CLI replaces the conversation so far by a summary and carries on in the
@@ -84,6 +86,12 @@ function createTurnParser() {
     const out = { events: [] };
     let ev; try { ev = JSON.parse(line); } catch { return out; }
     if (ev.session_id) out.sessionId = ev.session_id;
+    // The answer to taking back a message sent into the turn (index.js liveRetractLine).
+    if (ev.type === 'control_response') {
+      const r = ev.response || {}, rid = String(r.request_id || '');
+      if (rid.startsWith(RETRACT_REQ)) out.events.push({ type: 'retracted', id: rid.slice(RETRACT_REQ.length), ok: r.subtype === 'success' && !!(r.response && r.response.cancelled === true) });
+      return out;
+    }
     if (ev.type === 'system' && ev.subtype === 'init') {
       if (Array.isArray(ev.slash_commands)) out.commands = ev.slash_commands;
       out.events.push({ type: 'init', sessionId: ev.session_id, model: ev.model, cwd: ev.cwd, permissionMode: ev.permissionMode, fastMode: ev.fast_mode_state, fastDisabled: ev.fast_mode_disabled_reason || null, outputStyle: ev.output_style });
@@ -152,4 +160,4 @@ function createTurnParser() {
   };
 }
 
-module.exports = { createTurnParser, toolDetail, compactDivider, compactSummary };
+module.exports = { createTurnParser, RETRACT_REQ, toolDetail, compactDivider, compactSummary };

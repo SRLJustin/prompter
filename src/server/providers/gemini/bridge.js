@@ -389,7 +389,7 @@ function createSession({ spec, rpc, emit, ask, signal }) {
         wake = null;
         continue;
       }
-      const next = queue.shift();
+      const next = queue.shift().text;
       emit({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: next }] }, pushed: true });
       code = await prompt(next);
     }
@@ -408,8 +408,10 @@ function createSession({ spec, rpc, emit, ask, signal }) {
   return {
     run, onNotification, onRequest, setMode,
     id: () => sessionId,
-    push(text, now) {
-      queue.push(text);
+    /** Take back a message that still waits for its prompt. */
+    retract(id) { const i = queue.findIndex(q => q.id === id); if (i >= 0) queue.splice(i, 1); return i >= 0; },
+    push(text, now, id) {
+      queue.push({ text, id });
       // "Send now": the running prompt is cancelled and the message goes in at once (a new prompt
       // of the session would abort it anyway).
       if (now && prompting && !cancelNow) { cancelNow = true; cancel(); setTimeout(() => { cancelNow = false; }, 1000); }

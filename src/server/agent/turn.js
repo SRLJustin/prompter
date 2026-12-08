@@ -212,6 +212,8 @@ function createInbox(lines, signal) {
   let ended = !lines;
   const api = {
     onNow: null, onMode: null,
+    /** onRetract(id, ok): a message was asked back; ok when it still waited here (or with a sub-agent: unroute) and is gone. */
+    onRetract: null, unroute: null,
     /** route(text): true when the message was handed on elsewhere (to a running sub-agent) and is not the turn's to take up. */
     route: null,
     get pending() { return queue.length; }, get ended() { return ended; },
@@ -235,8 +237,13 @@ function createInbox(lines, signal) {
     try {
       for await (const line of lines) {
         let m; try { m = JSON.parse(line); } catch { continue; }
-        if (m && m.type === 'user' && typeof m.text === 'string' && m.text.trim()) { if (api.route && api.route(m.text)) continue; queue.push({ text: m.text, pushed: true }); if (m.priority === 'now' && api.onNow) api.onNow(); wake(); }
+        if (m && m.type === 'user' && typeof m.text === 'string' && m.text.trim()) { if (api.route && api.route(m.text, m.id)) continue; queue.push({ text: m.text, pushed: true, id: m.id }); if (m.priority === 'now' && api.onNow) api.onNow(); wake(); }
         else if (m && m.type === 'mode' && typeof m.mode === 'string' && api.onMode) api.onMode(m.mode);
+        else if (m && m.type === 'retract' && typeof m.id === 'string') {
+          const i = queue.findIndex(q => q.pushed && q.id === m.id);
+          if (i >= 0) queue.splice(i, 1);
+          if (api.onRetract) api.onRetract(m.id, i >= 0 || !!(api.unroute && api.unroute(m.id)));
+        }
       }
     } catch {}
     ended = true; wake();
@@ -810,7 +817,9 @@ async function runTurn(spec, { apiKey, emit, signal, lines = null }) {
   function setMode(m) { if (!MODES.includes(m) || m === mode) return; mode = tools.setMode(m); system.content = systemPrompt(spec, mode, sys, !!approve); }
   inbox.onMode = setMode;
   // A message for a sub-agent that is running goes to it, not to the session's agent.
-  inbox.route = text => { const m = AGENT_MSG_RE.exec(String(text).trim()), a = m && agents.get(m[2]); if (!a) return false; a.queue.push({ sent: text, text: m[3] }); return true; };
+  inbox.route = (text, id) => { const m = AGENT_MSG_RE.exec(String(text).trim()), a = m && agents.get(m[2]); if (!a) return false; a.queue.push({ sent: text, text: m[3], id }); return true; };
+  inbox.unroute = id => { for (const a of agents.values()) { const i = a.queue.findIndex(q => q.id === id); if (i >= 0) { a.queue.splice(i, 1); return true; } } return false; };
+  inbox.onRetract = (id, ok) => emit({ type: 'retracted', id, ok });
   try {
     let items = [{ text: spec.text }], code;
     for (;;) {

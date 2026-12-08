@@ -14,7 +14,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { createCli, cleanEnv, shortArgs, versionAtLeast, bridgeTurn, bridgeInputLine, bridgeModeLine } = require('../cli');
+const { createCli, cleanEnv, shortArgs, versionAtLeast, bridgeTurn, bridgeInputLine, bridgeModeLine, bridgeRetractLine } = require('../cli');
 const { createBridgeParser } = require('../../agent/bridge');
 const { exportMarkdown } = require('../exportMarkdown');
 const sessions = require('./sessions');
@@ -311,6 +311,7 @@ module.exports = {
       // Bridge turns write Prompter's events; `codex exec --json` turns (an older CLI) its own.
       createTurnParser: () => createBridgeParser(createTurnParser),
       liveInputLine: bridgeInputLine,
+      liveRetractLine: bridgeRetractLine,
       liveModeLine: bridgeModeLine,
 
       // ---- interactive terminal

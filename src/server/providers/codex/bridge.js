@@ -725,7 +725,7 @@ function createSession({ spec, rpc, emit, ask, signal }) {
   return {
     run, onNotification, onRequest,
     id: () => threadId,
-    async push(text, now) {
+    async push(text, now, id) {
       // For one sub-agent, while the session's own turn runs: straight to its thread when that
       // is possible (toAgent). Between turns it takes the queue's way, which ends with a result.
       if (turnDone && await toAgent(text)) { emit({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] }, pushed: true }); return; }
@@ -738,10 +738,12 @@ function createSession({ spec, rpc, emit, ask, signal }) {
           return;
         } catch {}
       }
-      queue.push({ text });
+      queue.push({ text, id });
       if (now && turnDone) interrupt();
       if (wake) wake();
     },
+    /** Take back a message that still waits for its turn. */
+    retract(id) { const i = queue.findIndex(q => q.id === id); if (i >= 0) queue.splice(i, 1); return i >= 0; },
     setMode(m) { if (MODES[m]) mode = m; }, // applies from the next turn on (turn/start's overrides), and to approvals now
     inputEnded() { inputDone = true; if (wake) wake(); },
   };

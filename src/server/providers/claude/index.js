@@ -18,13 +18,16 @@ const { getFlags } = require('./flags');
 // A permission mode change for a running turn (runs.setMode), as a control request on its input.
 let modeReq = 0;
 const liveModeLine = mode => JSON.stringify({ type: 'control_request', request_id: `prompter-mode-${++modeReq}`, request: { subtype: 'set_permission_mode', mode: String(mode) } }) + '\n';
-const liveInputLine = (text, priority) => JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: String(text) }] }, ...(priority ? { priority } : {}) }) + '\n';
+const liveInputLine = (text, priority, id) => JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: String(text) }] }, ...(priority ? { priority } : {}), ...(id ? { uuid: id } : {}) }) + '\n';
+// Take back a message sent in (by the uuid it went with) while it still waits in the CLI's queue.
+// The CLI answers { cancelled }: false once the agent has taken the message up (stream.js: 'retracted').
+const liveRetractLine = id => JSON.stringify({ type: 'control_request', request_id: `${RETRACT_REQ}${id}`, request: { subtype: 'cancel_async_message', message_uuid: String(id) } }) + '\n';
 async function liveInputSupported() {
   try { const f = await getFlags(); return ['--input-format', '--replay-user-messages'].every(x => f.some(y => y.flag === x)); } catch { return false; }
 }
 const { authStatus, AUTH_COMMANDS } = require('./auth');
 const { settingArgs, turnArgs, removeTempFiles, MODEL_RE } = require('./args');
-const { createTurnParser } = require('./stream');
+const { createTurnParser, RETRACT_REQ } = require('./stream');
 const { claudeTaskFile } = require('./taskFile');
 const { createModels } = require('./models');
 const { createPlan } = require('./plan');
@@ -178,13 +181,14 @@ module.exports = {
         try { command = bin.commandFor(built.args); } catch (e) { removeTempFiles(built.tempFiles); throw e; }
         // The CLI stops background agents, workflows and commands ten minutes after a reply once its
         // input has ended (a turn without live input, or one whose pipe was closed). A chat's turn waits for them.
-        return { command, env: cleanEnv({ CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: '0', ...built.env }), cwd: opts.cwd || os.homedir(), input: opts.text, ...(live ? { liveInput: { line: liveInputLine, mode: liveModeLine, suggest: !!built.suggest } } : {}), displayArgs: shortArgs(built.args), cleanup: () => removeTempFiles(built.tempFiles) };
+        return { command, env: cleanEnv({ CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: '0', ...built.env }), cwd: opts.cwd || os.homedir(), input: opts.text, ...(live ? { liveInput: { line: liveInputLine, mode: liveModeLine, retract: liveRetractLine, suggest: !!built.suggest } } : {}), displayArgs: shortArgs(built.args), cleanup: () => removeTempFiles(built.tempFiles) };
       },
       createTurnParser,
       // A running shell command's output so far (runs.js shows it in its step while it runs).
       taskOutputFile: (sessionId, taskId) => claudeTaskFile(sessionId, taskId),
       liveInputLine,
       liveModeLine,
+      liveRetractLine,
 
       // ---- interactive terminal
       async buildTerminal({ kind, sessionId, opts, mcpServers, noAiCredit }) {
