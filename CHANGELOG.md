@@ -4,6 +4,8 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.27]
+
 ### Fixed
 
 - **A workflow run an agent waits for shows its chip, however it waits.** The run's chip (live state, jobs on hover, a click opens it on GitHub) showed only for a background command or a wake-up that named the run. It is now on the status line for any tool call about a run, and stays there for the rest of the turn while the run goes on, so a wait done as one check after another (`sleep 60; gh run view <id>`) keeps it between the checks. Recognised: `gh run watch`, `view`, `rerun`, `download` and `list`, `gh workflow view`, `gh pr checks`, `gh pr view --json statusCheckRollup`, a run's page, the REST API through `gh api`, curl or a script (a run, a job, a commit's check runs, a workflow's or branch's runs), an id kept in a variable or taken from a list, `gh.exe`, a GitHub MCP server's run and job tools, Monitor and terminal commands, and a timed wake-up whose reason has the run's link. A run found two ways shows once. For all providers.
@@ -551,7 +553,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.26...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.27...HEAD
+[0.1.27]: https://github.com/roe69/prompter/compare/v0.1.26...v0.1.27
 [0.1.26]: https://github.com/roe69/prompter/compare/v0.1.25...v0.1.26
 [0.1.25]: https://github.com/roe69/prompter/compare/v0.1.24...v0.1.25
 [0.1.24]: https://github.com/roe69/prompter/compare/v0.1.23...v0.1.24
