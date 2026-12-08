@@ -4,9 +4,13 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Removed
+
+- **Code completion from the on-device model.** It names sessions and suggests replies; it no longer offers text at the caret in Code view.
+
 ### Changed
 
-- **Choose the on-device model.** The card and Settings list seven models: three sizes of Qwen2.5-Coder, and for names and replies only Gemma 3 (1B, 4B), Llama 3.2 3B and Phi-4 mini (the larger ones on Apple silicon). Each row says what it takes: memory (GPU or RAM), download and size unpacked. Choosing another downloads it and deletes the one before.
+- **Choose the on-device model.** The card and Settings list seven models: three sizes of Qwen2.5-Coder, Gemma 3 (1B, 4B), Llama 3.2 3B and Phi-4 mini (the larger ones on Apple silicon). Each row says what it takes: memory (GPU or RAM) and disk size. Gemma and Llama come under their makers' own terms: a link is under the list, and you are asked to agree before one is downloaded. Choosing another model downloads it and deletes the one before.
 - **The update and on-device model cards match the sidebar** in every theme: the same surface, border and corners as the session groups, one filled main action.
 - **Prompt, Terminal view, Code and Git are one switch at the top right.** A click shows that view alone; Ctrl+click adds a view beside the others (chat, editor and Git side by side) or takes it away. The message box's Git and Terminal buttons moved there: the Git button has a dot while the session has changes or commits, and its right-click menu lists the session's repositories and commits.
 - **The sidebar's top row.** An eye button, right of New session, switches the whole window between Prompts, Git and Code, whatever session is open; in Git and Code the sidebar holds the repositories or the files. Search is a button that opens a field over the row until a result is picked or it is closed. Stats and Settings moved there from the bottom. The buttons of the sidebar and of the top right are one size, evenly spaced.

@@ -1568,6 +1568,7 @@ body.gview.sidesearch #side > #gitSide, body.gview.sidesearch #side > #codeSide 
 .odpick .i { flex: none; width: 13px; height: 13px; color: var(--muted); }
 .odspecs { display: flex; flex-direction: column; gap: 1px; flex: 1 0 100%; color: var(--text2); font-size: 11.5px; line-height: 1.45; font-variant-numeric: tabular-nums; }
 .odspecs b { font-weight: 600; color: var(--text); }
+.odspecs .linkbtn { align-self: flex-start; font-size: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .sidecard .ub .odpick { flex: 1 0 100%; }
 #odSection .odset { display: flex; flex-direction: column; gap: 5px; }
 #odSection .odpick { max-width: 340px; height: 32px; font-size: 13px; }

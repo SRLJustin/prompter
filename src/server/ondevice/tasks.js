@@ -143,29 +143,4 @@ function suggestionFrom(text, last) {
   return t;
 }
 
-// ---- code between a prefix and a suffix (Code view)
-// Sized for the 2048-token context: about 1100 tokens before the caret and 300 after.
-const PREFIX_MAX = 4000, SUFFIX_MAX = 1000;
-function infillRequest({ prefix, suffix }) {
-  const p = String(prefix || ''), s = String(suffix || '');
-  return { input_prefix: p.slice(-PREFIX_MAX), input_suffix: s.slice(0, SUFFIX_MAX), n_predict: 48, temperature: 0.1, t_max_predict_ms: 1500, cache_prompt: true };
-}
-/** The text to offer at the caret, or null. */
-function completionFrom(text, { suffix } = {}) {
-  let t = String(text == null ? '' : text).replace(/\r/g, '');
-  const fence = t.indexOf('```'); if (fence >= 0) t = t.slice(0, fence); // an instruct model closes a code block it never opened
-  // One statement or block at a time: stop at the first blank line.
-  const gap = t.search(/\n[ \t]*\n/); if (gap >= 0) t = t.slice(0, gap);
-  t = t.replace(/[ \t]+$/gm, '').replace(/\n+$/, '');
-  // Not what already follows the caret.
-  const next = String(suffix || '').replace(/\r/g, '');
-  if (t && next.trimStart().startsWith(t.trim())) return null;
-  // Drop closing lines the suffix already has ("}" then "}" again).
-  const lines = t.split('\n');
-  const firstRaw = next.split('\n').find(l => l.trim());
-  if (lines.length > 1 && firstRaw && lines[lines.length - 1].trimEnd() === firstRaw.trimEnd()) lines.pop();
-  t = lines.join('\n');
-  return t.trim() ? t : null;
-}
-
-module.exports = { ATTEMPTS: 3, TITLE_ATTEMPTS: TITLE_TRIES.length, titleRequest, titleFrom, titleScore, bestTitle, titleInput, nameable, suggestRequest, suggestionFrom, infillRequest, completionFrom };
+module.exports = { ATTEMPTS: 3, TITLE_ATTEMPTS: TITLE_TRIES.length, titleRequest, titleFrom, titleScore, bestTitle, titleInput, nameable, suggestRequest, suggestionFrom };

@@ -340,27 +340,25 @@ on: the card in the sidebar on first start, or **Settings, On-device model**.
 - **Suggested replies.** After a reply whose provider suggested no next
   message, it suggests one. **Tab** in the empty message box takes it.
   **Settings, Suggested reply** turns all suggestions off.
-- **Code completion.** In Code view, grey text appears at the caret a moment
-  after you stop typing at the end of a line. **Tab** accepts it.
 
 **Which model.** The card and Settings have a list of the models to choose
 from. Each row, and the lines under the list, say what the model takes: the
-memory while in use (GPU memory on Apple silicon, RAM elsewhere), the
-download, and the size on disk once unpacked. Roughly:
+memory while in use (GPU on Apple silicon, RAM elsewhere) and the size on
+disk. Roughly:
 
-| Model | Download | Memory in use | |
+| Model | Memory | Disk | |
 | --- | --- | --- | --- |
-| Qwen2.5-Coder 0.5B | 400 MB | about 0.5 GB | Fastest; the default |
-| Qwen2.5-Coder 1.5B | 1 GB | about 1.3 GB | Better answers |
-| Qwen2.5-Coder 7B | 4.7 GB | about 5.5 GB | Best answers, slower; Apple silicon only |
-| Gemma 3 1B | 800 MB | about 1.1 GB | General; no code completion |
-| Llama 3.2 3B | 2 GB | about 2.6 GB | General; no code completion; Apple silicon only |
-| Gemma 3 4B | 2.5 GB | about 3.2 GB | General; no code completion; Apple silicon only |
-| Phi-4 mini | 2.5 GB | about 3.2 GB | General; no code completion; Apple silicon only |
+| Qwen2.5-Coder 0.5B | 0.5 GB | 430 MB | Fastest; the default |
+| Qwen2.5-Coder 1.5B | 1.3 GB | 1 GB | Better answers |
+| Qwen2.5-Coder 7B | 5.5 GB | 4.7 GB | Best answers, slower; Apple silicon only |
+| Gemma 3 1B | 1.1 GB | 840 MB | General |
+| Llama 3.2 3B | 2.6 GB | 2.1 GB | General; Apple silicon only |
+| Gemma 3 4B | 3.2 GB | 2.5 GB | General; Apple silicon only |
+| Phi-4 mini | 3.2 GB | 2.5 GB | General; Apple silicon only |
 
-The general models (Google, Meta, Microsoft; each under its maker's licence)
-name chats and suggest replies. They are not trained to fill in code, so code
-completion is off with them.
+Gemma and Llama come under their makers' own terms (Google's Gemma Terms of
+Use, Meta's Llama 3.2 Community License). A link to them is under the list,
+and Prompter asks you to agree before it downloads one of them.
 
 Choosing another one downloads it and deletes the one before.
 

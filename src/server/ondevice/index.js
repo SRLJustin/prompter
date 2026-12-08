@@ -3,12 +3,11 @@
 // around a chat, the same for every provider and without a request to anyone:
 //   names    a short name for a new session (runs.js hands it to each provider's autoTitle);
 //   replies  the suggested next message, where the provider's own model gave none;
-//   code     completion at the caret in Code view.
 // It is off until the user turns it on (the offer on first start, or Settings). Turning it on
 // downloads the runtime and the model (./catalog.js) into <dataDir>/ondevice; turning it off
 // stops it (and drops a download that had not finished), and Remove deletes the files. Nothing of a chat leaves the computer through it.
 //
-// prefs.onDevice = { enabled, names, replies, code, asked, model }   (model: an id of the catalog; none: its first)
+// prefs.onDevice = { enabled, names, replies, asked, model, agreed }   (model: an id of the catalog; none: its first)
 
 const fs = require('fs');
 const path = require('path');
@@ -17,7 +16,7 @@ const { download, extract } = require('./fetch');
 const { createServer } = require('./server');
 const tasks = require('./tasks');
 
-const USES = ['names', 'replies', 'code'];
+const USES = ['names', 'replies'];
 
 // The archive holds llama.cpp's whole toolbox. Only the server and the libraries are kept: about
 // a quarter of the runtime's size is tools Prompter never starts.
@@ -67,9 +66,12 @@ function createOnDevice(o) {
   }
   function modelReady() { try { return fs.statSync(modelFile).size === model.size; } catch { return false; } }
   const installed = () => !!(bin() && modelReady());
+  // A model under its maker's own terms is downloaded only once the user agreed to them (`agreed`: the ids).
+  const agreed = m => (Array.isArray(conf().agreed) ? conf().agreed : []).includes(m.id);
+  const needTerms = m => { if (m.terms && !agreed(m)) throw new Error(`Agree to the ${m.terms.name} first.`); };
   const uses = () => { const c = conf(); return Object.fromEntries(USES.map(k => [k, c[k] !== false])); };
   /** Whether a job can be given to the model right now. */
-  const ready = use => !!(conf().enabled && !job && installed() && (!use || uses()[use]) && !(use === 'code' && model.code === false));
+  const ready = use => !!(conf().enabled && !job && installed() && (!use || uses()[use]));
 
   async function install(signal) {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -127,11 +129,11 @@ function createOnDevice(o) {
       installed: inst, step: job ? job.step : null, done: job ? job.done : 0, total: job ? job.total : 0, error: c.enabled ? error : null,
       loaded: server.loaded(),
       downloadBytes: runtime ? runtime.size + model.size : 0,
-      model: { id: model.id, name: model.name, license: model.license, source: model.source, code: model.code !== false },
+      model: { id: model.id, name: model.name, license: model.license, source: model.source },
       // What can be chosen, with what each one takes: the download and, roughly, the memory while loaded.
       // (Download: with the runtime, while that is not here yet. Unpacked: what stays on disk.)
       gpu: !!(runtime && runtime.gpu),
-      models: models.map(m => ({ id: m.id, name: m.name, note: m.note || '', downloadBytes: m.size + (runtime && !bin() ? runtime.size : 0), unpackedBytes: m.size + (runtime ? runtime.unpacked || runtime.size * 2 : 0), memoryBytes: m.memory || m.size, code: m.code !== false, selected: m === model })),
+      models: models.map(m => ({ id: m.id, name: m.name, note: m.note || '', downloadBytes: m.size + (runtime && !bin() ? runtime.size : 0), unpackedBytes: m.size + (runtime ? runtime.unpacked || runtime.size * 2 : 0), memoryBytes: m.memory || m.size, license: m.license, terms: m.terms || null, agreed: !m.terms || agreed(m), selected: m === model })),
  runtime: { name: 'llama.cpp', license: RUNTIME.license, source: RUNTIME.source },
     };
   }
@@ -140,10 +142,13 @@ function createOnDevice(o) {
     const c = conf();
     if (b.asked != null) c.asked = !!b.asked;
     for (const k of USES) if (b[k] != null) c[k] = !!b[k];
+    if (b.agree) { const m = models.find(x => x.id === (b.model != null ? b.model : model.id)); if (m && m.terms && !agreed(m)) c.agreed = [...(Array.isArray(c.agreed) ? c.agreed : []), m.id]; }
     // Another model: the one in use is stopped; when the feature is on, the new one is downloaded
     // (the old file goes once that worked: see install()).
     if (b.model != null && b.model !== model.id) {
-      if (!models.some(m => m.id === b.model)) throw new Error('That model is not one of the choices.');
+      const to = models.find(m => m.id === b.model);
+      if (!to) throw new Error('That model is not one of the choices.');
+      if (b.enabled != null ? b.enabled : c.enabled) needTerms(to);
       const j = job; if (j) j.abort();
       server.stop(); error = null;
       c.model = b.model; choose();
@@ -151,6 +156,7 @@ function createOnDevice(o) {
     }
     if (b.enabled != null) {
       if (b.enabled && !runtime) throw new Error('There is no on-device model for this kind of computer.');
+      if (b.enabled) needTerms(model);
       c.enabled = !!b.enabled; c.asked = true;
       if (c.enabled) startInstall();
       else {
@@ -205,26 +211,13 @@ function createOnDevice(o) {
     }
     return null;
   }
-  // Code completion: only the newest request matters. A new one cancels the one before it,
-  // whether that still waits its turn or is being generated, so the model never works on text
-  // the user has already typed past.
-  let coding = null;
-  async function complete(q) {
-    if (!q || !ready('code')) return null;
-    if (coding) coding.abort();
-    const ctl = coding = new AbortController();
-    const r = await ask('code', '/infill', tasks.infillRequest(q), 4000, ctl.signal);
-    if (coding === ctl) coding = null;
-    return ctl.signal.aborted ? null : tasks.completionFrom(r && r.content, q);
-  }
-
   // Turned on before, but the download never finished (Prompter was closed): carry on.
   if (conf().enabled && runtime && !installed()) startInstall();
 
   /** Load the model ahead of a job that is coming (a turn has started): the job then finds it loaded. */
   function warm() { if (ready() && !server.loaded()) server.request('/health', null, { timeoutMs: 20000, method: 'GET' }).catch(() => {}); }
 
-  return { status, set, remove, ready, title, suggest, complete, warm, close() { if (job) job.abort(); server.close(); }, _job: () => job };
+  return { status, set, remove, ready, title, suggest, warm, close() { if (job) job.abort(); server.close(); }, _job: () => job };
 }
 
 module.exports = { createOnDevice, USES };

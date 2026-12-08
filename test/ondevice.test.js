@@ -24,7 +24,8 @@ const sha = b => crypto.createHash('sha256').update(b).digest('hex');
 test('the catalog: https addresses, a size and a SHA-256 for every download, within the size limit', () => {
   assert.strictEqual(MODELS[0], MODEL); // the smallest is the one used until another is chosen
   assert.strictEqual(new Set(MODELS.map(m => m.id)).size, MODELS.length);
-  assert.ok(MODEL.code !== false && MODELS.some(m => m.code === false)); // the default completes code; the general ones do not
+  assert.ok(!MODEL.terms); // the default needs no agreement
+  for (const m of MODELS.filter(x => x.terms)) { assert.ok(m.terms.name); assert.match(m.terms.url, /^https:\/\//); }
   for (const m of MODELS) { assert.ok(m.memory >= m.size); assert.ok(m.name && m.file.endsWith('.gguf')); }
   const all = [...MODELS, ...Object.keys(RUNTIME.assets).map(k => runtimeFor(...k.split('-')))];
   for (const a of all) { assert.match(a.url, /^https:\/\/(github\.com|huggingface\.co)\//); assert.match(a.sha256, /^[0-9a-f]{64}$/); assert.ok(a.size > 1e6); }
@@ -89,16 +90,6 @@ test('a suggested message is one short line in the user\'s voice', () => {
   // The end of a long reply is what the model sees: that is where the open question is.
   const req = tasks.suggestRequest({ user: 'u', assistant: 'start ' + 'x'.repeat(3000) + ' Which one do you want?' });
   assert.ok(req.messages.at(-1).content.endsWith('Which one do you want?') && !req.messages.at(-1).content.includes('start '));
-});
-
-test('a completion stops at a blank line, drops a stray code fence and what the file already has', () => {
-  assert.strictEqual(tasks.completionFrom('return a + b;\n}\n```\nmore'), 'return a + b;\n}');
-  assert.strictEqual(tasks.completionFrom('x = 1\n\ny = 2'), 'x = 1');
-  assert.strictEqual(tasks.completionFrom('if (x) {\n    return 1;\n  }\n}', { suffix: '\n}\n\nmodule.exports' }), 'if (x) {\n    return 1;\n  }');
-  assert.strictEqual(tasks.completionFrom('return 1;', { suffix: '  return 1;\n}' }), null);
-  assert.strictEqual(tasks.completionFrom('  \n'), null);
-  const req = tasks.infillRequest({ prefix: 'p'.repeat(20000), suffix: 's'.repeat(20000) });
-  assert.ok(req.input_prefix.length <= 4000 && req.input_suffix.length <= 1000);
 });
 
 test('the last exchange of a chat: the final reply and the message it answered', () => {
@@ -187,7 +178,6 @@ test('off until turned on; turning it on installs it, and each job can be switch
   assert.ok(saves > 0);
   assert.strictEqual(await od.title('fix the flaky login test'), 'Flaky login test');
   assert.strictEqual(await od.suggest({ user: 'fix it', assistant: 'Fixed. I did not run the tests.' }), 'run the tests');
-  assert.strictEqual(await od.complete({ prefix: 'function f() {\n  ', suffix: '\n}' }), 'return 1;');
   assert.strictEqual(await od.suggest({ user: 'x', assistant: '' }), null);
   od.set({ names: false });
   assert.strictEqual(await od.title('another'), null);
@@ -204,7 +194,7 @@ test('off until turned on; turning it on installs it, and each job can be switch
 test('another model can be chosen: it is downloaded in place of the one before, and says what it takes', async () => {
   const dataDir = tmp('pick'), prefs = {}, c = fakeCatalog(dataDir), server = fakeServer();
   const big = Buffer.from('a-bigger-model');
-  const models = [c.catalog.model, { ...MODEL, id: 'big', name: 'Big', note: 'Better', code: false, file: 'big.gguf', url: 'https://x/big', size: big.length, sha256: sha(big), memory: 99 }, { ...MODEL, id: 'huge', name: 'Huge', file: 'huge.gguf', gpuOnly: true }];
+  const models = [c.catalog.model, { ...MODEL, id: 'big', name: 'Big', note: 'Better', terms: { name: 'Big Terms', url: 'https://x/terms' }, file: 'big.gguf', url: 'https://x/big', size: big.length, sha256: sha(big), memory: 99 }, { ...MODEL, id: 'huge', name: 'Huge', file: 'huge.gguf', gpuOnly: true }];
   const net = { ...c.fetch, download: o => (o.url.endsWith('/big') ? download({ ...o, request: fakeRequest(big) }) : c.fetch.download(o)) };
   const od = createOnDevice({ dataDir, prefs: () => prefs, save() {}, server, catalog: { runtime: c.catalog.runtime, models }, fetch: net });
   // The one that needs a graphics processor is not offered on a runtime without one.
@@ -215,10 +205,12 @@ test('another model can be chosen: it is downloaded in place of the one before, 
   assert.strictEqual(od.set({ model: 'big' }).model.id, 'big');
   assert.strictEqual(od._job(), null);
   assert.strictEqual(od.status().downloadBytes, c.catalog.runtime.size + big.length);
-  od.set({ enabled: true }); await od._job().promise;
-  assert.deepStrictEqual([od.status().state, fs.readdirSync(path.join(dataDir, 'ondevice')).sort()], ['ready', ['big.gguf', 'runtime-t1']]);
-  // A general model: names and replies, no code completion.
-  assert.deepStrictEqual([od.ready('names'), od.ready('code'), od.status().model.code, await od.complete({ prefix: 'function f() {\n  ', suffix: '\n}' })], [true, false, false, null]);
+  // It has terms of its own: nothing is downloaded until the user agreed to them.
+  assert.deepStrictEqual([od.status().models[1].terms.name, od.status().models[1].agreed, od.status().models[0].agreed], ['Big Terms', false, true]);
+  assert.throws(() => od.set({ enabled: true }), /Agree to the Big Terms first/);
+  assert.deepStrictEqual([od.status().enabled, od._job()], [false, null]);
+  od.set({ enabled: true, agree: true }); await od._job().promise;
+  assert.deepStrictEqual([od.status().state, od.status().models[1].agreed, fs.readdirSync(path.join(dataDir, 'ondevice')).sort()], ['ready', true, ['big.gguf', 'runtime-t1']]);
   // Back to the first while it is on: that one is downloaded, and the other file goes.
   od.set({ model: MODEL.id });
   assert.strictEqual(od.status().state, 'installing');
@@ -226,6 +218,12 @@ test('another model can be chosen: it is downloaded in place of the one before, 
   assert.deepStrictEqual([od.status().state, od.status().model.id, fs.readdirSync(path.join(dataDir, 'ondevice')).sort()], ['ready', MODEL.id, ['m.gguf', 'runtime-t1']]);
   assert.throws(() => od.set({ model: 'huge' }), /not one of the choices/);
   assert.throws(() => od.set({ model: 'nope' }), /not one of the choices/);
+  // While it is on, a model with terms is not switched to without the agreement.
+  { const d2 = tmp('pick2'), p2 = {}, o2 = createOnDevice({ dataDir: d2, prefs: () => p2, save() {}, server: fakeServer(), catalog: { runtime: c.catalog.runtime, models }, fetch: net });
+    o2.set({ enabled: true }); await o2._job().promise;
+    assert.throws(() => o2.set({ model: 'big' }), /Agree to the Big Terms first/);
+    assert.strictEqual(o2.status().model.id, MODEL.id);
+    assert.strictEqual(o2.set({ model: 'big', agree: true }).model.id, 'big'); await o2._job().promise; }
   // The choice is kept for the next start.
   od.set({ model: 'big' }); await od._job().promise;
   const next = createOnDevice({ dataDir, prefs: () => prefs, save() {}, server: fakeServer(), catalog: { runtime: c.catalog.runtime, models }, fetch: net });
@@ -370,19 +368,4 @@ test('light on disk: only the server and its libraries are kept, and a download 
   await j; await new Promise(r => setTimeout(r, 20));
   assert.deepStrictEqual(fs.readdirSync(path.join(dir2, 'ondevice')), ['runtime-t1']); // the half file is gone, nothing is running
   assert.deepStrictEqual([od2.status().state, od2.status().error], ['off', null]);
-});
-
-test('code completion: a newer request cancels the one before it', async () => {
-  const dataDir = tmp('code'), prefs = {}, c = fakeCatalog(dataDir);
-  const seen = [];
-  const server = { loaded: () => true, stop() {}, close() {}, request: (p, body, o = {}) => new Promise((resolve, reject) => {
-    if (p !== '/infill') return resolve({ choices: [{ message: { content: 'x' } }] });
-    seen.push(body.input_prefix);
-    const t = setTimeout(() => resolve({ content: 'done(' + body.input_prefix + ');' }), 60);
-    if (o.signal) o.signal.addEventListener('abort', () => { clearTimeout(t); reject(new Error('aborted')); });
-  }) };
-  const od = createOnDevice({ dataDir, prefs: () => prefs, save() {}, server, catalog: c.catalog, fetch: c.fetch });
-  od.set({ enabled: true }); await od._job().promise;
-  const [a, b, d] = await Promise.all([od.complete({ prefix: 'a', suffix: '' }), od.complete({ prefix: 'ab', suffix: '' }), od.complete({ prefix: 'abc', suffix: '' })]);
-  assert.deepStrictEqual([a, b, d], [null, null, 'done(abc);']);
 });

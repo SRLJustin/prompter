@@ -650,15 +650,9 @@ function createRouter(ctx) {
       if (req.method === 'GET') return json(res, 200, onDevice.status());
       if (req.method === 'POST') {
         const b = await readBody(req);
-        try { return json(res, 200, b.remove ? await onDevice.remove() : onDevice.set({ enabled: b.enabled, asked: b.asked, names: b.names, replies: b.replies, code: b.code, model: b.model })); }
+        try { return json(res, 200, b.remove ? await onDevice.remove() : onDevice.set({ enabled: b.enabled, asked: b.asked, names: b.names, replies: b.replies, model: b.model, agree: b.agree === true })); }
         catch (e) { return json(res, 400, { error: e.message }); }
       }
-    }
-    // Code view: what to offer at the caret, from the on-device model. { text } or { text: null }.
-    if (req.method === 'POST' && p === '/api/ondevice/complete') {
-      const b = await readBody(req);
-      if (typeof b.prefix !== 'string' || typeof b.suffix !== 'string' || b.prefix.length + b.suffix.length > 400000) return json(res, 400, { error: 'prefix and suffix must be text' });
-      return json(res, 200, { text: onDevice ? await onDevice.complete({ prefix: b.prefix, suffix: b.suffix }) : null });
     }
     // Command-line tools Prompter can install (./install.js): what is there, and how each missing
     // one would be installed here. Installing is POST /api/term with kind "install".

@@ -7,8 +7,7 @@
 //    platform. The CPU builds are used on Windows and Linux: a model this small answers fast
 //    enough without a graphics card, and they need no driver. The macOS build uses Metal.
 //  - The model is Qwen2.5-Coder 0.5B Instruct (Apache 2.0), 4-bit. Picked by measurement among
-//    the models under 400 MB: it names chats and guesses a next message best, and it is trained
-//    to fill in code between a prefix and a suffix. About 115 MB of memory while loaded on
+//    the models under 400 MB: it names chats and guesses a next message best. About 115 MB of memory while loaded on
 //    Metal; on a CPU build the weights are in memory instead (about 350 MB).
 //
 // The user can pick a larger model of the same family instead (MODELS below).
@@ -34,8 +33,8 @@ const RUNTIME = {
 };
 
 // The models the user can choose from, smallest first; the first is the one used until another
-// is chosen (Settings, or the offer on first start). The Qwen2.5-Coder ones (Apache 2.0) do all
-// three jobs; the general ones after them do names and replies. All are 4-bit, at a fixed revision of the repository, so the file behind an address cannot change.
+// is chosen (Settings, or the offer on first start). The Qwen2.5-Coder ones are Apache 2.0;
+// the general ones after them are other makers'. All are 4-bit, at a fixed revision of the repository, so the file behind an address cannot change.
 // `memory` is roughly what the model takes while it is loaded (weights and a 2048-token
 // context): what the window tells the user before they choose. `gpuOnly`: offered only where
 // the runtime uses the graphics processor; on a CPU it answers too slowly for these jobs.
@@ -80,13 +79,14 @@ const MODELS = [
     context: 2048,
     gpuOnly: true,
   },
-  // General models of other makers. `code: false`: they are not trained to fill in code between
-  // a prefix and a suffix, so code completion is not offered with them; names and replies are.
+  // General models of other makers. `terms`: the maker's own terms, where the model is not under
+  // an open-source licence: the user has to agree to them before it is downloaded.
   {
     id: 'gemma-3-1b-it-q4_k_m',
     name: 'Gemma 3 1B',
     note: 'General, small',
     license: 'Gemma Terms of Use',
+    terms: { name: 'Gemma Terms of Use', url: 'https://ai.google.dev/gemma/terms' },
     source: 'https://huggingface.co/google/gemma-3-1b-it',
     url: 'https://huggingface.co/bartowski/google_gemma-3-1b-it-GGUF/resolve/116f76234503685a98f572982177b11d44ec8ff1/google_gemma-3-1b-it-Q4_K_M.gguf',
     file: 'google_gemma-3-1b-it-q4_k_m.gguf',
@@ -94,13 +94,13 @@ const MODELS = [
     sha256: '12bf0fff8815d5f73a3c9b586bd8fee8e7b248c935de70dec367679873d0f29d',
     memory: 1.1e9,
     context: 2048,
-    code: false,
   },
   {
     id: 'llama-3.2-3b-instruct-q4_k_m',
     name: 'Llama 3.2 3B',
     note: 'General',
     license: 'Llama 3.2 Community License',
+    terms: { name: 'Llama 3.2 Community License', url: 'https://www.llama.com/llama3_2/license/' },
     source: 'https://huggingface.co/meta-llama/Llama-3.2-3B-Instruct',
     url: 'https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/5ab33fa94d1d04e903623ae72c95d1696f09f9e8/Llama-3.2-3B-Instruct-Q4_K_M.gguf',
     file: 'llama-3.2-3b-instruct-q4_k_m.gguf',
@@ -108,7 +108,6 @@ const MODELS = [
     sha256: '6c1a2b41161032677be168d354123594c0e6e67d2b9227c84f296ad037c728ff',
     memory: 2.6e9,
     context: 2048,
-    code: false,
     gpuOnly: true,
   },
   {
@@ -116,6 +115,7 @@ const MODELS = [
     name: 'Gemma 3 4B',
     note: 'General, better answers',
     license: 'Gemma Terms of Use',
+    terms: { name: 'Gemma Terms of Use', url: 'https://ai.google.dev/gemma/terms' },
     source: 'https://huggingface.co/google/gemma-3-4b-it',
     url: 'https://huggingface.co/bartowski/google_gemma-3-4b-it-GGUF/resolve/71506238f970075ca85125cd749c28b1b0eee84e/google_gemma-3-4b-it-Q4_K_M.gguf',
     file: 'google_gemma-3-4b-it-q4_k_m.gguf',
@@ -123,7 +123,6 @@ const MODELS = [
     sha256: '4996030242583a40aa151ff93f49ed787ac8c25e4120c3ae4588b2e2a7d1ae94',
     memory: 3.2e9,
     context: 2048,
-    code: false,
     gpuOnly: true,
   },
   {
@@ -138,7 +137,6 @@ const MODELS = [
     sha256: '01999f17c39cc3074afae5e9c539bc82d45f2dd7faa3917c66cbef76fce8c0c2',
     memory: 3.2e9,
     context: 2048,
-    code: false,
     gpuOnly: true,
   },
 ];
