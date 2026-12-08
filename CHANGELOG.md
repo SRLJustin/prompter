@@ -4,6 +4,10 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed
+
+- **Workflow runs a run starts get chips too.** When the run an agent waits for (a deploy, say) starts other workflows, each of those shows beside it with its own state.
+
 ## [0.1.29]
 
 ### Fixed

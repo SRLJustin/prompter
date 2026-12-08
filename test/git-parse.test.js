@@ -183,3 +183,22 @@ test('repository groups: favourites first, then owners alphabetically, Other las
   assert.deepStrictEqual(g.map(x => [x.name, x.repos.map(r => r.name)]), [['Favourites', ['zeta']], ['acme', ['alpha']], ['Bob', ['mine']], ['Other', ['local']]]);
   assert.deepStrictEqual(P.groupRepos(repos, [], 'BOB').map(x => x.name), ['Bob']);
 });
+
+test('startedRuns: the runs a run set off, and theirs, but not a push or the same workflow again', () => {
+  const parent = P.normalizeRun({ databaseId: 1, workflowName: 'Deploy', status: 'completed', conclusion: 'success', createdAt: '2026-01-01T00:00:00Z', startedAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:05:00Z' });
+  const api = (id, name, event, created, o = {}) => ({ id, name, event, status: 'completed', conclusion: 'success', created_at: created, run_started_at: created, updated_at: o.end || created, html_url: 'u' + id, actor: { type: o.bot ? 'Bot' : 'User' } });
+  const got = P.startedRuns(parent, [
+    api(1, 'Deploy', 'workflow_dispatch', '2026-01-01T00:00:00Z'),
+    api(2, 'Smoke test', 'workflow_dispatch', '2026-01-01T00:02:00Z'),
+    api(3, 'Notify', 'workflow_run', '2026-01-01T00:05:20Z', { end: '2026-01-01T00:20:00Z' }),
+    api(4, 'After notify', 'workflow_run', '2026-01-01T00:20:30Z'),
+    api(5, 'CI', 'push', '2026-01-01T00:03:00Z'),
+    api(6, 'Tagged', 'push', '2026-01-01T00:04:00Z', { bot: true }),
+    api(7, 'Deploy', 'workflow_dispatch', '2026-01-01T00:04:30Z'),
+    api(8, 'Late', 'workflow_run', '2026-01-01T01:00:00Z'),
+    api(9, 'Before', 'workflow_dispatch', '2025-12-31T23:59:00Z'),
+  ], Date.parse('2026-01-01T02:00:00Z'));
+  assert.deepEqual(got.map(r => r.id), [2, 6, 3, 4]);
+  assert.equal(got[0].workflow, 'Smoke test');
+  assert.equal(got[0].url, 'u2');
+});

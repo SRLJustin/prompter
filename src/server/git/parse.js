@@ -239,7 +239,32 @@ function normalizeRun(r) {
     status: RUN_STATUS.has(r.status) ? r.status : String(r.status || ''), conclusion: r.conclusion || null,
     state: runState(r.status, r.conclusion), createdAt: Date.parse(r.createdAt || '') || null,
     duration: start ? (end || Date.now()) - start : null, attempt: r.attempt ?? null,
+    startedAt: start, endedAt: end,
   };
+}
+// Events a workflow run sets off itself: a run of one of these made while another run goes on
+// (or just after it) counts as started by it. Anything else (a push, a tag) only when a bot did it.
+const RUN_CAUSED = new Set(['workflow_run', 'workflow_dispatch', 'repository_dispatch', 'release', 'deployment', 'deployment_status', 'registry_package', 'page_build', 'dynamic']);
+/**
+ * The runs a run started, and the ones those started: from the repository's runs as the REST API
+ * lists them (`actions/runs`), those made while a run of the chain went on or within two minutes
+ * of its end (a `workflow_run` on completion). Returns them normalized, oldest first, at most 12.
+ */
+function startedRuns(parent, apiRuns, now = Date.now()) {
+  const all = (apiRuns || []).map(r => ({
+    run: normalizeRun({ databaseId: r.id, number: r.run_number, displayTitle: r.display_title, workflowName: r.name, headBranch: r.head_branch, headSha: r.head_sha, event: r.event, status: r.status, conclusion: r.conclusion, createdAt: r.created_at, startedAt: r.run_started_at, updatedAt: r.updated_at, url: r.html_url, attempt: r.run_attempt }),
+    bot: (r.triggering_actor || r.actor || {}).type === 'Bot',
+  })).filter(c => c.run.createdAt && String(c.run.id) !== String(parent.id) && (RUN_CAUSED.has(c.run.event) || c.bot))
+    .sort((a, b) => a.run.createdAt - b.run.createdAt);
+  const chain = [parent], out = [];
+  for (const { run } of all) {
+    if (out.length >= 12) break;
+    // The same workflow again is somebody starting it anew, not the run starting itself.
+    if (run.workflow && run.workflow === parent.workflow) continue;
+    const by = chain.find(p => p.startedAt && run.createdAt >= p.startedAt - 5000 && run.createdAt <= (p.endedAt || now) + 120000);
+    if (by) { chain.push(run); out.push(run); }
+  }
+  return out;
 }
 /** One word for the run's icon: success, failure, cancelled, skipped, running, queued, neutral. */
 function runState(status, conclusion) {
@@ -303,5 +328,5 @@ function groupRepos(repos, favourites = [], query = '') {
 module.exports = {
   FS, RS, LOG_FORMAT, BRANCH_FORMAT,
   parseStatusV2, parseLog, parseNameStatus, parseDiff, buildPartialPatch, parseBranches, parseRemoteUrl,
-  parseGhAuthStatus, normalizeRun, normalizeJobs, normalizePrs, runState, groupRepos,
+  parseGhAuthStatus, normalizeRun, startedRuns, normalizeJobs, normalizePrs, runState, groupRepos,
 };

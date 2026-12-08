@@ -764,7 +764,22 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
       id = pick.databaseId; guessed = true;
     }
     const r = JSON.parse((await gh(repo, ['run', 'view', runId(id), '--json', RUN_FIELDS + ',jobs', ...R], { timeout: 30000 })).stdout);
-    return { run: P.normalizeRun(r), jobs: P.normalizeJobs(r.jobs), guessed };
+    const run = P.normalizeRun(r);
+    return { run, jobs: P.normalizeJobs(r.jobs), guessed, started: await startedBy(repo, slug, run) };
+  }
+  /**
+   * The runs this run started (a `workflow_run` trigger, a dispatch from a step, a release it
+   * published), each a chip beside its own. Looked for among the repository's runs made from its
+   * start until half an hour after its end; [] when that cannot be asked.
+   */
+  async function startedBy(repo, slug, run) {
+    if (!run.startedAt) return [];
+    const iso = t => new Date(t).toISOString().replace(/\.\d+Z$/, 'Z');
+    const to = Math.min(Date.now() + 60000, (run.endedAt || Date.now()) + 30 * 60000);
+    try {
+      const out = (await gh(repo, ['api', '-X', 'GET', `repos/${slug || '{owner}/{repo}'}/actions/runs`, '-f', `created=${iso(run.startedAt - 5000)}..${iso(to)}`, '-F', 'per_page=100', '--jq', '.workflow_runs'], { timeout: 30000, maxBuffer: 16 * 1024 * 1024 })).stdout;
+      return P.startedRuns(run, JSON.parse(out || '[]'));
+    } catch { return []; }
   }
   /**
    * The workflow runs a command in a session's folder waits for as a set (a loop over

@@ -2588,7 +2588,9 @@ const chipHtml = (key, r) => (r && r.url ? `<button type="button" class="runchip
 // Whether what an entry shows can still change: a run going on, a set with none yet, or "the
 // newest run" that has ended (the run the command waits for may not have started yet: looked for
 // again for three minutes).
-const runGoing = e => (!e.d ? (e.fail || 0) < 3 : e.set ? !e.d.runs.length || e.d.runs.some(runActive) : runActive(e.d.run) || (e.d.guessed && Date.now() - e.first < 180000));
+// A run that has ended is asked about for three more minutes: what it starts when it ends (a
+// `workflow_run` trigger) shows up a little later.
+const runGoing = e => (!e.d ? (e.fail || 0) < 3 : e.set ? !e.d.runs.length || e.d.runs.some(runActive) : runActive(e.d.run) || (e.d.started || []).some(runActive) || Date.now() - (e.d.run.endedAt || 0) < 180000 || (e.d.guessed && Date.now() - e.first < 180000));
 function runEntry(ref) {
   if (!ref || !S.cwd) return null;
   const set = ref.commit || ref.branch || ref.workflow || ref.pr != null ? { commit: ref.commit, branch: ref.branch, workflow: ref.workflow, pr: ref.pr } : null;
@@ -2601,7 +2603,16 @@ function runEntry(ref) {
 function runChip(ref) {
   const e = runEntry(ref); if (!e) return '';
   if (e.set) return (e.d?.runs || []).map(r => chipHtml(setRunKey(e, r), r)).join('');
-  return chipHtml(e.key, e.d?.run);
+  // The run, then the runs it started (a deploy that sets off other workflows): a chip each.
+  return chipHtml(e.key, e.d?.run) + (e.d?.started || []).map(r => chipHtml(setRunKey(e, r), r)).join('');
+}
+// The runs that came with an entry (a set's, or the ones a run started) are kept as entries too.
+function keepRuns(e, runs, by) {
+  for (const r of runs || []) {
+    const k = setRunKey(e, r), c = S.ghRuns.get(k);
+    if (c) { c.d = { ...c.d, run: r, jobs: c.d?.jobs || [], guessed: false }; if (by) c.by = by; }
+    else S.ghRuns.set(k, { cwd: e.cwd, slug: runSlug(r.url) || e.slug, id: String(r.id), job: null, set: null, lazy: true, by: by || null, d: { run: r, jobs: [], guessed: false }, at: 0, busy: false });
+  }
 }
 // One run of a set, kept like a run asked for by itself: its jobs are read when the pointer is on it.
 const setRunKey = (e, r) => `${e.cwd}|${runSlug(r.url) || e.slug || ''}|${r.id}|`;
@@ -2611,14 +2622,11 @@ async function loadRunChip(key, e) {
     const q = Object.entries(e.set ? { cwd: e.cwd, slug: e.slug, ...e.set } : { cwd: e.cwd, id: e.id, slug: e.slug, job: e.id ? null : e.job }).filter(([k, v]) => v || (k === 'pr' && v === '')).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
     if (e.set) {
       e.d = await getJSON('/api/git/session-runs?' + q);
-      for (const r of e.d.runs) {
-        const k = setRunKey(e, r), c = S.ghRuns.get(k);
-        if (c) c.d = { run: r, jobs: c.d?.jobs || [], guessed: false };
-        else S.ghRuns.set(k, { cwd: e.cwd, slug: runSlug(r.url) || e.slug, id: String(r.id), job: null, set: null, lazy: true, d: { run: r, jobs: [], guessed: false }, at: 0, busy: false });
-      }
+      keepRuns(e, e.d.runs);
     } else {
       e.d = await getJSON('/api/git/session-run?' + q);
       if (!e.d.guessed || runActive(e.d.run)) e.id = e.d.run.id || e.id; // a run found by "the newest" stays the one shown once it is going
+      keepRuns(e, e.d.started, e.d.run.workflow || e.d.run.title);
     }
     e.fail = 0;
   } catch { e.fail = (e.fail || 0) + 1; /* no gh, not signed in, no such run: no chip, and after three tries no more asking */ }
@@ -2629,12 +2637,12 @@ async function loadRunChip(key, e) {
 }
 const runPop = document.createElement('div'); runPop.id = 'runPop'; document.body.appendChild(runPop);
 function fillRunPop(key) {
-  const d = S.ghRuns.get(key)?.d; if (!d) return false;
+  const by = S.ghRuns.get(key)?.by, d = S.ghRuns.get(key)?.d; if (!d) return false;
   const r = d.run, ms = v => PWait.duration(v / 1000);
   runPop.innerHTML = `<b>${runIcon(r.state)}<span>${esc(r.title || r.workflow)}</span></b>
     <small>${esc([r.workflow + (r.number ? ` #${r.number}` : ''), r.branch, r.event, r.conclusion || r.status.replace(/_/g, ' '), r.duration != null ? ms(r.duration) : ''].filter(Boolean).join(` ${GL.dot} `))}</small>
     ${d.jobs.map(j => { const step = j.state === 'running' && j.steps.find(x => x.state === 'running'); return `<div class="rj">${runIcon(j.state)}<span>${esc(j.name)}${step ? `<i>${esc(step.name)}</i>` : ''}</span><em>${j.duration != null ? ms(j.duration) : ''}</em></div>`; }).join('')}
-    <small>${d.guessed ? `The newest run in this repository ${GL.dot} ` : ''}Click to open on GitHub</small>`;
+    <small>${d.guessed ? `The newest run in this repository ${GL.dot} ` : ''}${by ? `Started by ${esc(by)} ${GL.dot} ` : ''}Click to open on GitHub</small>`;
   return true;
 }
 document.addEventListener('mouseover', e => {
