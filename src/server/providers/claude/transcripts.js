@@ -4,7 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const { PROJECTS_DIR } = require('./paths');
-const { toolDetail, compactDivider, compactSummary } = require('./stream');
+const { toolDetail, compactDivider, compactSummary, refusalNote } = require('./stream');
 
 const ID_RE = /^[0-9a-f-]{36}$/;
 
@@ -185,6 +185,8 @@ function loadTranscript(file, recs) {
       if (text.trim() && !isNoise(text)) out.push({ type: 'user', message: { role: 'user', content: text }, ts: r.timestamp, uuid: r.attachment.source_uuid || r.uuid || null, parentUuid: r.parentUuid || null, pushed: true });
     } else if (r.type === 'system' && r.subtype === 'compact_boundary') {
       out.push({ ...compactDivider(r.compactMetadata), uuid: r.uuid || null });
+    } else if (r.type === 'system' && r.subtype === 'model_refusal_fallback') {
+      out.push(refusalNote(r));
     }
   }
   return out;

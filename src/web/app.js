@@ -198,7 +198,7 @@ const S = {
   sessions: [], current: null, cwd: null, meta: null, view: 'chat',
   runId: null, es: null, replaying: false, live: null, toolEls: new Map(), perms: new Map(), streamTools: [], seen: new Set(), commits: [],
   catalog: null, models: null, prompts: null, flags: null, printCmds: [], liveCmds: [], limits: null, auth: null, ctx: null,
-  lastArgs: null, runModel: null, startedAt: 0, timer: null, coldArmed: 0, showAllGroups: new Set(), subOlder: new Set(), renaming: null,
+  lastArgs: null, runModel: null, fallback: null, startedAt: 0, timer: null, coldArmed: 0, showAllGroups: new Set(), subOlder: new Set(), renaming: null,
   term: null, xterm: null, fit: null, slash: { items: [], sel: 0 },
 };
 
@@ -1822,6 +1822,7 @@ async function pollExternal() {
   const atEnd = th.scrollHeight - th.scrollTop - th.clientHeight < 80;
   let added = 0;
   S.cost = data.cost || S.cost; S.costMap = data.cost?.perReply || S.costMap;
+  fallbackOf(msgs);
   msgs.forEach((m, i) => { if (x.keys.has(keys[i])) return; x.keys.add(keys[i]); addMessage(m); added++; });
   x.live = !!data.external;
   if (!x.live) { flushTurnCost(); closeAssistant(); $$('#thread .pending').forEach(p => p.remove()); S.meta = data.meta; if (data.provider) S.meta.provider = data.provider; renderCost(); updateCache(); loadSessions(); }
@@ -2268,6 +2269,7 @@ function addMessage(rec) {
     }
   }
   if (rec.type === 'sub') { addSubagentMessage(rec); return; }
+  if (rec.type === 'note') { addNote(rec); return; }
   if (rec.type === 'divider') { closeAssistant(); thread().insertAdjacentHTML('beforeend', `<div class="divider">${esc(rec.text)}</div>`); return; }
   // What the agent carries on from after a compaction: the CLI's summary, not a message of the user's.
   if (rec.type === 'compact') {
@@ -2335,10 +2337,31 @@ function addMessage(rec) {
 // the reply, with what it printed) or a request being retried (the status line says so).
 function addNote(ev) {
   if (ev.kind === 'retry') { setWork(`Retrying${ev.attempt ? ` (${ev.attempt}${ev.max ? '/' + ev.max : ''})` : ''}`); return; }
-  const n = document.createElement('div'); n.className = 'sysnote inreply';
-  n.innerHTML = `<span class="dot ${ev.bad ? 'bad' : ''}"></span><span class="st">${esc(ev.title || '')}</span><span class="sm" title="${esc(ev.text || '')}">${esc(String(ev.text || '').replace(/\s+/g, ' ').slice(0, 200))}</span>`;
-  const w = $('#working'); lastAssistant().appendChild(n); if (w) thread().appendChild(w);
+  if (ev.uuid && seen('n:' + ev.uuid)) return;
+  const title = ev.kind === 'refusal' && ev.to ? `Switched ${ev.from ? `from ${exactModel(ev.from)} ` : ''}to ${exactModel(ev.to)}: safeguards stopped the reply` : ev.title || '';
+  const n = document.createElement('div'); n.className = 'sysnote inreply' + (ev.kind === 'refusal' ? ' full' : '');
+  n.innerHTML = `<span class="dot ${ev.bad ? 'bad' : ''}"></span><span class="st">${esc(title)}</span><span class="sm" title="${esc(ev.text || '')}">${esc(String(ev.text || '').replace(/\s+/g, ' ').slice(0, 200))}</span>`;
+  lastAssistant().appendChild(n);
+  if (S.renderTarget || !S.runId || S.replaying) return; // history: nothing is at work below it
+  const w = $('#working'); if (w) thread().appendChild(w);
   scrollDown();
+}
+// The model a chat was moved to when its own model's safeguards stopped a reply (a 'refusal' note
+// with the two models): S.fallback, until a reply comes from another model again. The picker
+// shows it while its pick is still the model that was left.
+const sameModel = (a, b) => { const x = String(a || '').replace(/\[1m\]$/, ''), y = String(b || '').replace(/\[1m\]$/, ''); return !!x && !!y && (x === y || x.startsWith(y) || y.startsWith(x) || (!!findModel(x) && findModel(x) === findModel(y))); };
+function trackFallback(ev) {
+  if (ev.type === 'note') { if (ev.kind === 'refusal' && ev.to) S.fallback = { from: ev.from || '', to: ev.to }; return; }
+  const m = ev.type === 'assistant' && ev.message?.model;
+  if (S.fallback && m && m !== '<synthetic>' && !sameModel(m, S.fallback.to)) S.fallback = null;
+}
+function fallbackOf(msgs) { S.fallback = null; for (const m of msgs || []) trackFallback(m); }
+// The fallback in force for what the picker shows: the pick is the model the chat was moved off.
+function shownFallback() {
+  const f = S.current && S.fallback;
+  if (!f || CFG.customModel.trim()) return null;
+  const pick = pickedModelId();
+  return (f.from ? sameModel(pick, f.from) : !sameModel(pick, f.to)) ? f : null;
 }
 let rafPending = false;
 // Output tokens of the running reply, shown next to the timer. Exact where the provider reports
@@ -2826,7 +2849,7 @@ async function openSession(id) {
   if (!SPLIT && window.Split && Split.intercept(id)) return;
   saveDraft(); stashRunOpts();
   closeStream();
-  S.pendingProv = null; S.current = id; S.suggest = null; browserScope(id); restoreDraft(); loadRunOpts(); syncProvider(); S.toolEls.clear(); S.feeds.clear(); S.wf.clear(); S.commits = []; S.seen.clear(); S.live = null; S.ctx = null; S.coldArmed = 0;
+  S.pendingProv = null; S.current = id; S.suggest = null; browserScope(id); restoreDraft(); loadRunOpts(); syncProvider(); S.toolEls.clear(); S.feeds.clear(); S.wf.clear(); S.commits = []; S.seen.clear(); S.live = null; S.ctx = null; S.coldArmed = 0; S.fallback = null;
   S.cost = null; S.costMap = null; renderCost(); // never show the previous session's figure while this one loads
   S.wakes = []; renderWakes(); // nor what the previous session waits for (loadQueue loads this one's)
   document.body.classList.remove('home');
@@ -2846,6 +2869,7 @@ async function openSession(id) {
   // off-screen in short idle-time chunks and put above them (you start at the bottom anyway).
   bootMark('sessionData');
   const msgs = data.messages, K = recentStart(msgs);
+  fallbackOf(msgs);
   S.ext = { id, keys: new Set(extKeys(msgs)), live: !!data.external };
   for (let i = K; i < msgs.length; i++) addMessage(msgs[i]);
   bootMark('sessionDrawn');
@@ -2945,7 +2969,7 @@ function renderOlder(id, older) {
 function newSession(cwd) {
   saveDraft(); stashRunOpts();
   closeStream();
-  S.current = null; browserScope(''); S.pendingProv = null; restoreDraft(); loadRunOpts(); S.cwd = null; S.meta = null; if (!syncProvider()) sanitizeRunOpts(); startOnDefaultModel(); S.cost = null; S.costMap = null; S.toolEls.clear(); S.feeds.clear(); S.wf.clear(); S.commits = []; S.seen.clear(); S.live = null; S.ctx = null;
+  S.current = null; browserScope(''); S.pendingProv = null; restoreDraft(); loadRunOpts(); S.cwd = null; S.meta = null; S.fallback = null; if (!syncProvider()) sanitizeRunOpts(); startOnDefaultModel(); S.cost = null; S.costMap = null; S.toolEls.clear(); S.feeds.clear(); S.wf.clear(); S.commits = []; S.seen.clear(); S.live = null; S.ctx = null;
   if (cwd) { CFG.newCwd = cwd; saveCfg(); }
   window.dispatchEvent(new Event('prompter-session'));
   document.body.classList.add('home');
@@ -3451,6 +3475,8 @@ RENDER.modelMenu = (fromPoll) => {
   }
   const eff = effectiveModel();
   if (eff.fellBack) html += `<div class="mrow note warn">${esc(prettyModel(eff.pref))} isn't available right now${findModel(eff.pref)?.status?.error ? ` (${esc(findModel(eff.pref).status.error)})` : ''}. Replies use ${esc(prettyModel(eff.use))} instead.</div>`;
+  const fb = shownFallback();
+  if (fb) html += `<div class="mrow note warn">Safeguards stopped a ${esc(prettyModel(selModel()))} reply. This chat runs on ${esc(exactModel(fb.to))} now.</div>`;
   html += permSectionHtml(sel);
   html += `</div><div class="msep"></div>`;
   html += `<button class="mi" data-adv="1">${icon('sliders')}<span class="mt"><b>Advanced options...</b><small>${esc([CFG.customModel.trim() ? 'model ' + CFG.customModel.trim() : '', advSummary()].filter(Boolean).join(` ${GL.dot} `) || advSections())}</small></span></button>`;
@@ -3534,15 +3560,15 @@ function advSummary() {
   return p.join(` ${GL.dot} `);
 }
 function syncPills() {
-  const eff = effectiveModel();
+  const eff = effectiveModel(), fb = shownFallback();
   syncInstr();
   const pv = PROV(), pcap = pv.capabilities || {};
-  const parts = [...(APP && APP.providers.length > 1 && pv.id !== APP.defaultProvider ? [pv.assistantName] : []), prettyModel(selModel()) + (CFG.fast === 'on' ? ' fast' : ''), ...(pcap.effort ? [CFG.effort || 'auto'] : []), ...(instrOptions().length && instrShown() ? [S.instrName] : []), permLabel()];
+  const parts = [...(APP && APP.providers.length > 1 && pv.id !== APP.defaultProvider ? [pv.assistantName] : []), (fb ? exactModel(fb.to) : prettyModel(selModel())) + (CFG.fast === 'on' ? ' fast' : ''), ...(pcap.effort ? [CFG.effort || 'auto'] : []), ...(instrOptions().length && instrShown() ? [S.instrName] : []), permLabel()];
   const adv = advSummary();
   $('#modelLabel').innerHTML = esc(parts.join(' - ')) + (adv ? ` <small>+${adv.split(` ${GL.dot} `).length}</small>` : '');
   const instrChanged = !!S.current && curInstr() !== '__recorded';
-  $('#modelBtn').title = (eff.fellBack ? `${prettyModel(eff.pref)} isn't available; using ${prettyModel(eff.use)}. ` : '') + `Model, effort and instructions${instrChanged ? ' (instructions changed for this session: used from the next reply)' : ''}` + (adv ? '. Advanced: ' + adv : '');
-  $('#modelBtn').classList.toggle('warn', eff.fellBack || instrChanged);
+  $('#modelBtn').title = (fb ? `Safeguards stopped a ${prettyModel(selModel())} reply; this chat runs on ${exactModel(fb.to)} now. ` : '') + (eff.fellBack ? `${prettyModel(eff.pref)} isn't available; using ${prettyModel(eff.use)}. ` : '') + `Model, effort and instructions${instrChanged ? ' (instructions changed for this session: used from the next reply)' : ''}` + (adv ? '. Advanced: ' + adv : '');
+  $('#modelBtn').classList.toggle('warn', eff.fellBack || instrChanged || !!fb);
   $('#permLabel').textContent = permLabel();
   $('#modelBtn').classList.toggle('danger', (curPerm() || S.catalog?.permissionMode) === 'bypassPermissions');
   syncInstr(); syncFolder(); validateSend();
@@ -4421,7 +4447,11 @@ function attachRun(runId, fromHistory) {
         return; }
       case 'sub': addSubagentMessage(ev); return;
       case 'divider': case 'compact': if (!S.replaying) addMessage(ev); return;
-      case 'note': if (!S.replaying) addNote(ev); return;
+      case 'note': {
+        const had = S.fallback; trackFallback(ev);
+        if (S.fallback !== had) { syncPills(); if (menuOpen('modelMenu')) RENDER.modelMenu(true); if (!S.replaying) toast(`Safeguards stopped the reply: this chat runs on ${exactModel(S.fallback.to)} now`); }
+        if (!S.replaying) addNote(ev);
+        return; }
       // A run's provider's figures: live for the open chat's provider, the others through /api/usage.
       case 'ratelimit': if (!ev.provider || ev.provider === provId()) { S.limits = ev.info; renderLimits(); } else loadUsage(); return;
       case 'permission': { const w = $('#working'); addPermission(ev, runId); if (w && !S.replaying) thread().appendChild(w); return; }
@@ -4433,6 +4463,7 @@ function attachRun(runId, fromHistory) {
           const i = S.pushing.findIndex(p => p.text === text);
           if (i >= 0) { S.pushing.splice(i, 1); if (!S.replaying) renderQueue(); }
         }
+        if (S.fallback) { trackFallback(ev); if (!S.fallback) syncPills(); }
         trackBackground(ev); endWaiting(ev); const w = $('#working'); noteStreamTools(ev); addMessage(ev);
         // A replay is hundreds of these at once: the status line and the scroll position are set
         // once, when it is through ('replayed'), not after each (a layout every time).

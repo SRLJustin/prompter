@@ -4,6 +4,10 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed
+
+- **A chat moved to another model shows it.** When a model's safeguards stop a reply and the chat carries on with another model, the model button names that model (highlighted) at once, the model menu says why, and the note in the chat stays there when the chat is opened again.
+
 ### Changed
 
 - **The top right is three groups of buttons:** the views (Prompt, Code, Git), the form of the Prompt view (Chat, Terminal view) and the panes (terminal, browser). The right sidebar's button is gone; Ctrl+Alt+B still opens the session details.

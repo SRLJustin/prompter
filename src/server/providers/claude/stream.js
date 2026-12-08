@@ -80,6 +80,15 @@ function workflowProgress(list) {
   }
   return phases.length || agents.length ? { phases, agents } : null;
 }
+// The API's safeguards cut a reply short (a tool call may be left half written and fail as
+// unparsable) and the CLI answers the message again with another model, for the rest of the
+// session. `from` and `to` are the two models: the window shows which one the chat runs on now.
+// The stream names its fields in snake_case, the transcript in camelCase.
+function refusalNote(ev) {
+  const pick = (a, b) => [ev[a], ev[b]].find(v => typeof v === 'string' && v) || '';
+  const from = pick('original_model', 'originalModel'), to = pick('fallback_model', 'fallbackModel'), cat = pick('api_refusal_category', 'apiRefusalCategory');
+  return { type: 'note', kind: 'refusal', bad: true, title: `Reply stopped by the model's safeguards${cat ? ` (${cat})` : ''}${to ? `, retried with ${to}` : ''}`, text: String(ev.content || pick('api_refusal_explanation', 'apiRefusalExplanation')).trim().slice(0, 4000), ...(from ? { from } : {}), ...(to ? { to } : {}), ...(ev.uuid ? { uuid: ev.uuid } : {}) };
+}
 function createTurnParser() {
   let replays = 0; // user messages the CLI echoed (live input): the first is the turn's own prompt
   return function parseLine(line) {
@@ -146,10 +155,7 @@ function createTurnParser() {
     } else if (ev.type === 'system' && ev.subtype === 'api_retry') {
       out.events.push({ type: 'note', kind: 'retry', attempt: Number(ev.attempt) || 0, max: Number(ev.max_retries) || 0, text: typeof ev.error === 'string' ? ev.error : ev.error_status != null ? String(ev.error_status) : '' });
     } else if (ev.type === 'system' && ev.subtype === 'model_refusal_fallback') {
-      // The API's safeguards cut a reply short (a tool call may be left half written and fail as
-      // unparsable) and the CLI answers the message again with another model, for the rest of the session.
-      const cat = typeof ev.api_refusal_category === 'string' && ev.api_refusal_category ? ` (${ev.api_refusal_category})` : '';
-      out.events.push({ type: 'note', kind: 'refusal', bad: true, title: `Reply stopped by the model's safeguards${cat}${ev.fallback_model ? `, retried with ${ev.fallback_model}` : ''}`, text: String(ev.content || ev.api_refusal_explanation || '').trim().slice(0, 4000) });
+      out.events.push(refusalNote(ev));
     } else if (ev.type === 'prompt_suggestion' && typeof ev.suggestion === 'string' && ev.suggestion.trim()) {
       // What the user would most likely type next (--prompt-suggestions): Tab in the input takes it.
       out.events.push({ type: 'suggestion', text: ev.suggestion.trim().slice(0, 500) });
@@ -160,4 +166,4 @@ function createTurnParser() {
   };
 }
 
-module.exports = { createTurnParser, RETRACT_REQ, toolDetail, compactDivider, compactSummary };
+module.exports = { createTurnParser, RETRACT_REQ, toolDetail, compactDivider, compactSummary, refusalNote };
