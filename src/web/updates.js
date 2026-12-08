@@ -37,12 +37,13 @@
       // Every state has the same three rows, so the card keeps one height: a title with a figure on
       // the right, an activity bar (filling while it downloads, moving while it checks or prepares,
       // full when ready), then the actions or a line on what is happening. Nothing is cut short.
+      // "What's new" sits in the title row, so the actions fit on one line in the narrowest sidebar.
       const notes = '<button class="linkbtn" data-upd="notes">What\'s new</button>';
-      const card = (title, aside, bar, foot) => `<div class="ut"><b>${title}</b>${aside ? `<small>${aside}</small>` : ''}</div><div class="ubar ${bar.cls || ''}"><i style="width:${bar.w == null ? 0 : bar.w}%"></i></div><div class="ub">${foot}</div>`;
+      const card = (title, aside, bar, foot) => `<div class="ut"><b>${title}</b>${aside ? (aside === notes ? aside : `<small>${aside}</small>`) : ''}</div><div class="ubar ${bar.cls || ''}"><i style="width:${bar.w == null ? 0 : bar.w}%"></i></div><div class="ub">${foot}</div>`;
       const note = t => `<span class="uhint">${t}</span>`;
       if (s.phase === 'available' && a && !s.dismissed) {
         const self = !s.install || s.install.selfInstall;
-        html = card(`Update to ${v}${a.prerelease ? ' <em>pre</em>' : ''}`, `from ${esc(s.current)}`, { cls: 'idle', w: 0 }, `<button class="pill upd-go" data-upd="install">${self ? 'Update' : 'Download'}</button>${notes}<button class="linkbtn" data-upd="dismiss">Later</button>`);
+        html = card(`Update to ${v}${a.prerelease ? ' <em>pre</em>' : ''}`, notes, { cls: 'idle', w: 0 }, `<button class="pill upd-go" data-upd="install">${self ? 'Update' : 'Download'}</button><button class="linkbtn" data-upd="dismiss">Later</button>`);
       } else if (s.phase === 'downloading') {
         const p = s.progress && s.progress.total ? pct(s.progress) : null;
         html = card(`Downloading ${v}`, p == null ? '' : p + '%', p == null ? { cls: 'busy' } : { w: p }, note('Installs when you restart'));
@@ -51,7 +52,7 @@
       } else if (s.phase === 'installing') {
         html = card(`Preparing ${v}`, '', { cls: 'busy' }, note(s.auto ? 'Almost ready' : 'Prompter restarts when done'));
       } else if (s.phase === 'restart' && !s.dismissed) {
-        html = card(`Prompter ${esc(s.installed || v)}`, 'ready', { cls: 'done', w: 100 }, `<button class="pill upd-go" data-upd="restart">Restart</button>${notes}<button class="linkbtn" data-upd="dismiss">Later</button>`);
+        html = card(`Prompter ${esc(s.installed || v)}`, notes, { cls: 'done', w: 100 }, `<button class="pill upd-go" data-upd="restart">Restart</button><button class="linkbtn" data-upd="dismiss">Later</button>`);
       } else if (s.phase === 'ready') {
         html = card(`Prompter ${v}`, 'disk image open', { cls: 'done', w: 100 }, note('Quit, then drag it to Applications') + '<button class="linkbtn" data-upd="dismiss">OK</button>');
       } else if (s.phase === 'error') {
