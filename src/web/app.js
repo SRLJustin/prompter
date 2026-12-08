@@ -2268,7 +2268,7 @@ function addMessage(rec) {
     if (typeof content === 'string') { if (!isNoise(content)) { if (!addNotice(content)) { flushTurnCost(); closeAssistant(); thread().appendChild(userBubble(content, rec)); } } return; }
     let isText = false;
     for (const b of content || []) {
-      if (b.type === 'tool_result') { if (!seen('r:' + b.tool_use_id)) applyResult(b, rec); if (S.runId) { S.sleeps.delete(b.tool_use_id); setWork('Thinking'); } }
+      if (b.type === 'tool_result') { if (!seen('r:' + b.tool_use_id)) applyResult(b, rec); if (S.runId) { S.sleeps.delete(b.tool_use_id); S.fgRuns.delete(b.tool_use_id); setWork('Thinking'); } }
       else if (b.type === 'text' && !isNoise(b.text)) { if (addNotice(b.text)) continue; isText = true; flushTurnCost(); closeAssistant(); thread().appendChild(userBubble(b.text, rec)); }
     }
     // Tool results belong to the reply in progress: its last uuid is where "Fork from here" cuts.
@@ -2339,7 +2339,7 @@ function onDelta(ev) {
   // S.mainDone: the session's own agent ended its message with nothing more to do (its agents
   // may still run, and the turn's result only comes when the CLI reports it).
   if (ev.kind === 'stop') { S.mainDone = ev.reason === 'end_turn'; if (!S.replaying) renderWork(); return; }
-  if (ev.kind === 'start') { S.mainDone = false; S.sleeps.clear(); } // a new model message: every tool call before it is over
+  if (ev.kind === 'start') { S.mainDone = false; S.sleeps.clear(); S.fgRuns.clear(); } // a new model message: every tool call before it is over
   countTokens(ev);
   if (ev.kind === 'usage' || ev.kind === 'tick') { if (!S.replaying) renderWork(); return; }
   if (S.replaying) { S.work = ev.kind === 'text' ? 'Writing' : 'Thinking'; return; }
@@ -2377,7 +2377,7 @@ function drawLive() {
 // The status line under the reply while a turn runs, like the terminal's spinner line: what is
 // happening now (Thinking, Writing, Running <tool>) and for how long. It stays below the latest
 // output until the turn ends, so there is always a sign the agent is still working.
-function showWorking() { hideWorking(); S.work = S.work || 'Thinking'; const w = document.createElement('div'); w.className = 'working'; w.id = 'working'; w.innerHTML = `${icon('spark')}<span id="workText"></span>`; thread().appendChild(w); renderWork(); scrollDown(); }
+function showWorking() { hideWorking(); S.work = S.work || 'Thinking'; const w = document.createElement('div'); w.className = 'working'; w.id = 'working'; w.innerHTML = `${icon('spark')}<span id="workText"></span><span id="workRuns"></span>`; thread().appendChild(w); renderWork(); scrollDown(); }
 function workLabel(b) {
   const i = toolInfo(b.name, b.input), arg = String(i.arg || '').split('\n')[0];
   const ing = { Ran: 'Running', Read: 'Reading', Edited: 'Editing', Wrote: 'Writing', Searched: 'Searching', 'Found files': 'Finding files', Fetched: 'Fetching', 'Searched web': 'Searching the web', 'Updated todos': 'Updating todos', Agent: 'Running agent', Skill: 'Using skill' }[i.verb] || i.verb;
@@ -2399,9 +2399,13 @@ function spinnerVerb(runId) {
 function setWork(label) { if (S.work === label) return; S.work = label; if (!S.replaying) renderWork(); }
 // A command that sleeps first ("sleep 580; ssh ...") is the agent waiting, and the command says
 // for how long: the status line counts that down. S.sleeps: tool call id -> when its sleep is over.
-S.sleeps = new Map();
+// A command that watches a workflow run in the foreground ("gh run watch 123") gets the run's chip
+// on the status line while it runs. S.fgRuns: tool call id -> the run (PWait.ghRun).
+S.sleeps = new Map(); S.fgRuns = new Map();
 function noteSleep(b, rec) {
   const inp = b.input || {};
+  const run = typeof inp.command === 'string' && inp.run_in_background !== true ? PWait.ghRun(inp.command) : null;
+  if (run) S.fgRuns.set(b.id, run);
   const secs = typeof inp.command === 'string' && inp.run_in_background !== true ? PWait.sleepSeconds(inp.command) : 0;
   if (secs >= 3 && !S.sleeps.has(b.id)) S.sleeps.set(b.id, (rec.at || (rec.ts && Date.parse(rec.ts)) || Date.now()) + secs * 1000);
 }
@@ -2757,7 +2761,8 @@ function renderWork() {
   if (S.tasks.size) renderTasks();
   const t = $('#workText'); if (!t) return;
   $('#working').hidden = workIsAgents();
-  if (S.waiting && $('#working')?.classList.contains('waiting')) { t.textContent = waitingText(); t.title = [...S.bg.values()].map(x => x.label).join('\n'); const box = $('#workRuns'), h = [...new Set([...S.bg.values()].map(x => runChip(x.run)))].join(''); if (box && box._h !== h) { box._h = h; box.innerHTML = h; } return; }
+  if (S.waiting && $('#working')?.classList.contains('waiting')) { t.textContent = waitingText(); t.title = [...S.bg.values()].map(x => x.label).join('\n'); workRuns([...S.bg.values()].map(x => x.run)); return; }
+  workRuns([...S.fgRuns.values()]);
   const secs = S.startedAt ? Math.round((Date.now() - S.startedAt) / 1000) : 0;
   const left = sleepLeft();
   const w = left ? `Waiting (${PWait.duration(left)} left)` : !S.work || S.work === 'Thinking' ? (S.verb || 'Thinking') : S.work;
@@ -2766,6 +2771,7 @@ function renderWork() {
   t.textContent = `${w}...` + (secs ? `  ${PWait.duration(secs)}` : '') + tok;
   t.title = n ? 'Output tokens of this reply so far' + (TOK.exact ? '' : ' (estimated until the provider reports them)') : '';
 }
+function workRuns(refs) { const box = $('#workRuns'), h = [...new Set(refs.map(runChip))].join(''); if (box && box._h !== h) { box._h = h; box.innerHTML = h; } }
 function keepWorkingLast() { const w = $('#working'); if (w && w !== thread().lastElementChild) thread().appendChild(w); }
 function hideWorking() { $('#working')?.remove(); }
 
@@ -4330,7 +4336,7 @@ function syncRunMode(runId) {
 function attachRun(runId, fromHistory) {
   closeStream(); setSuggestion(null);
   S.runId = runId; S.replaying = !!fromHistory; S.live = null; S.perms = new Map(); S.streamTools = []; S.runMode = null;
-  S.bg = new Map(); S.bgCount = 0; S.sleeps = new Map(); S.waiting = null; S.afterResult = false; clearTimeout(S.waitTimer);
+  S.bg = new Map(); S.bgCount = 0; S.sleeps = new Map(); S.fgRuns = new Map(); S.waiting = null; S.afterResult = false; clearTimeout(S.waitTimer);
   setBusy(true); S.verb = spinnerVerb(runId); S.phased = false; S.lastAt = 0; S.mainDone = false; S.pushing = []; showWorking();
   const es = openStream('/api/run/' + runId); S.es = es;
   es.onmessage = e => {
@@ -4405,7 +4411,7 @@ function attachRun(runId, fromHistory) {
       case 'error': if (S.stopIntent) return; thread().insertAdjacentHTML('beforeend', errBoxHtml(ev.text)); scrollDown(); checkModelError(ev.text); return;
       case 'end':
         es.close(); S.es = null; S.runId = null; S.replaying = false; S.live = null;
-        S.stopIntent = null; S.waiting = null; S.afterResult = false; clearTimeout(S.waitTimer); S.bg = new Map(); S.sleeps = new Map(); S.tasks.clear(); renderTasks(); S.pushing = []; renderQueue();
+        S.stopIntent = null; S.waiting = null; S.afterResult = false; clearTimeout(S.waitTimer); S.bg = new Map(); S.sleeps = new Map(); S.fgRuns = new Map(); S.tasks.clear(); renderTasks(); S.pushing = []; renderQueue();
         $$('#thread .pending').forEach(p => p.remove()); $$('#thread .caret').forEach(c => c.classList.remove('caret'));
         setBusy(false); closeAssistant();
         if (ev.sessionId) { if (S.current !== ev.sessionId) browserScope(ev.sessionId, S.current || ''); S.current = ev.sessionId; }

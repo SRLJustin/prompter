@@ -4,6 +4,10 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed
+
+- **A workflow run watched in the foreground shows its chip.** A command that watches a run without going to the background (`gh run watch <id>`, `gh pr checks --watch`) showed only "Running ..." on the status line. It now has the run's chip there too: live state, jobs on hover, a click opens it on GitHub. For all providers.
+
 ## [0.1.26]
 
 ### Changed
