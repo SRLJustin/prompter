@@ -22,7 +22,7 @@ test('a compaction is a divider and a folded summary, not a message from the use
   ].map(r => JSON.stringify(r)).join('\n') + '\n');
   const out = loadTranscript(file);
   assert.deepStrictEqual(out.map(m => m.type), ['user', 'divider', 'compact', 'assistant']);
-  assert.match(out[1].text, /^Conversation compacted \(the context was full\) . 967k to 29k tokens$/);
+  assert.match(out[1].text, /^Conversation compacted automatically . 967k to 29k tokens$/);
   assert.strictEqual(out[2].uuid, 's1');
   assert.match(out[2].text, /^This session is being continued/); assert.match(out[2].text, /The user asked for X\.$/);
   assert.doesNotMatch(out[2].text, /system-reminder|internal/);

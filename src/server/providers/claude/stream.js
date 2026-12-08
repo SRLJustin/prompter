@@ -26,7 +26,9 @@ function compactDivider(meta) {
   const m = meta && typeof meta === 'object' ? meta : {};
   const pre = Number(m.preTokens != null ? m.preTokens : m.pre_tokens) || 0, post = Number(m.postTokens != null ? m.postTokens : m.post_tokens) || 0;
   const size = pre ? ` ${String.fromCharCode(183)} ${tokensK(pre)}${post ? ` to ${tokensK(post)}` : ''} tokens` : '';
-  return { type: 'divider', text: `Conversation compacted${m.trigger === 'auto' ? ' (the context was full)' : ''}${size}` };
+  // An automatic compaction is not a full context: the CLI compacts at its auto-compact window
+  // (--autocompact), which can be far below the model's (400k for the 1M models, by its default).
+  return { type: 'divider', text: `Conversation compacted${m.trigger === 'auto' ? ' automatically' : ''}${size}` };
 }
 const SUMMARY_START = 'This session is being continued from a previous conversation';
 /** The summary text of a user message that is a compaction summary, else null. */
