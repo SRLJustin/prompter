@@ -2509,7 +2509,7 @@ function endRunCall(id) { for (const t of S.turnRuns.values()) { if (id) t.calls
 function turnRunRefs() {
   const out = [];
   for (const [k, t] of S.turnRuns) {
-    const e = runEntry(t.ref);
+    const e = runEntry(t.ref, t.since);
     if (t.calls.size || (e && runGoing(e))) out.push(t.ref); else S.turnRuns.delete(k);
   }
   return out;
@@ -2517,7 +2517,10 @@ function turnRunRefs() {
 function noteSleep(b, rec) {
   const inp = b.input || {};
   const run = PWait.ghRunInput(inp);
-  if (run) { const k = JSON.stringify(run), t = S.turnRuns.get(k) || { ref: run, calls: new Set() }; t.calls.add(b.id); S.turnRuns.set(k, t); }
+  // since: about when this reply began (its first tool call). A run found as "the newest" has to be newer.
+  const at = rec.at || (rec.ts && Date.parse(rec.ts)) || Date.now();
+  if (!S.turnAt || at < S.turnAt) S.turnAt = at;
+  if (run) { const k = JSON.stringify(run), t = S.turnRuns.get(k) || { ref: run, calls: new Set(), since: S.turnAt - 60000 }; t.calls.add(b.id); S.turnRuns.set(k, t); }
   const secs = typeof inp.command === 'string' && inp.run_in_background !== true ? PWait.sleepSeconds(inp.command) : 0;
   if (secs >= 3 && !S.sleeps.has(b.id)) S.sleeps.set(b.id, (rec.at || (rec.ts && Date.parse(rec.ts)) || Date.now()) + secs * 1000);
 }
@@ -2591,17 +2594,27 @@ const chipHtml = (key, r) => (r && r.url ? `<button type="button" class="runchip
 // A run that has ended is asked about for three more minutes: what it starts when it ends (a
 // `workflow_run` trigger) shows up a little later.
 const runGoing = e => (!e.d ? (e.fail || 0) < 3 : e.set ? !e.d.runs.length || e.d.runs.some(runActive) : runActive(e.d.run) || (e.d.started || []).some(runActive) || Date.now() - (e.d.run.endedAt || 0) < 180000 || (e.d.guessed && Date.now() - e.first < 180000));
-function runEntry(ref) {
+// since: a run found as "the newest" (no id in the command) must have been made after it.
+function runEntry(ref, since) {
   if (!ref || !S.cwd) return null;
+  const cwd = ref.dir ? joinDir(S.cwd, ref.dir) : S.cwd;
   const set = ref.commit || ref.branch || ref.workflow || ref.pr != null ? { commit: ref.commit, branch: ref.branch, workflow: ref.workflow, pr: ref.pr } : null;
-  const key = `${S.cwd}|${ref.slug || ''}|${ref.id || ''}|${ref.job || ''}${set ? '|' + JSON.stringify(set) : ''}`;
+  const key = `${cwd}|${ref.slug || ''}|${ref.id || ''}|${ref.job || ''}${set ? '|' + JSON.stringify(set) : ''}`;
   let e = S.ghRuns.get(key);
-  if (!e) { if (S.ghRuns.size > 200) S.ghRuns.clear(); S.ghRuns.set(key, e = { key, cwd: S.cwd, slug: ref.slug, id: ref.id, job: ref.job || null, set, d: null, at: 0, first: Date.now(), busy: false }); }
+  if (!e) { if (S.ghRuns.size > 200) S.ghRuns.clear(); S.ghRuns.set(key, e = { key, cwd, slug: ref.slug, id: ref.id, job: ref.job || null, set, d: null, at: 0, first: Date.now(), since: since || Date.now() - 600000, busy: false }); }
   if (!e.busy && Date.now() - e.at > 15000 && runGoing(e) && !document.hidden) loadRunChip(key, e);
   return e;
 }
-function runChip(ref) {
-  const e = runEntry(ref); if (!e) return '';
+// "plugins" or "../x" from the chat's folder, or a path of its own.
+function joinDir(base, dir) {
+  if (/^([\\/]|[A-Za-z]:[\\/])/.test(dir)) return dir;
+  if (dir.startsWith('~')) return base;
+  const sep = base.includes('\\') && !base.includes('/') ? '\\' : '/', parts = base.split(/[\\/]/);
+  for (const p of dir.split(/[\\/]/)) { if (p === '..') { if (parts.length > 1) parts.pop(); } else if (p && p !== '.') parts.push(p); }
+  return parts.join(sep);
+}
+function runChip(ref, since) {
+  const e = runEntry(ref, since); if (!e) return '';
   if (e.set) return (e.d?.runs || []).map(r => chipHtml(setRunKey(e, r), r)).join('');
   // The run, then the runs it started (a deploy that sets off other workflows): a chip each.
   return chipHtml(e.key, e.d?.run) + (e.d?.started || []).map(r => chipHtml(setRunKey(e, r), r)).join('');
@@ -2619,7 +2632,7 @@ const setRunKey = (e, r) => `${e.cwd}|${runSlug(r.url) || e.slug || ''}|${r.id}|
 async function loadRunChip(key, e) {
   e.busy = true; e.at = Date.now();
   try {
-    const q = Object.entries(e.set ? { cwd: e.cwd, slug: e.slug, ...e.set } : { cwd: e.cwd, id: e.id, slug: e.slug, job: e.id ? null : e.job }).filter(([k, v]) => v || (k === 'pr' && v === '')).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
+    const q = Object.entries(e.set ? { cwd: e.cwd, slug: e.slug, ...e.set } : { cwd: e.cwd, id: e.id, slug: e.slug, job: e.id ? null : e.job, since: e.id || e.job ? null : Math.round(e.since) }).filter(([k, v]) => v || (k === 'pr' && v === '')).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
     if (e.set) {
       e.d = await getJSON('/api/git/session-runs?' + q);
       keepRuns(e, e.d.runs);
@@ -4499,7 +4512,7 @@ function setBusy(b) {
 // The browser pane shows the tabs of the chat that is open (not in a split view's inner panes,
 // which share the window's one pane).
 function browserScope(id, from) { if (!SPLIT && window.Panes && Panes.browser.scope) Panes.browser.scope(id, from); }
-function closeStream() { if (S.es) { S.es.close(); S.es = null; } S.runId = null; S.tasks.clear(); renderTasks(); S.pushing = []; }
+function closeStream() { if (S.es) { S.es.close(); S.es = null; } S.runId = null; S.turnRuns = new Map(); S.bg = new Map(); S.tasks.clear(); renderTasks(); S.pushing = []; }
 // The running turn takes the mode the chat shows (S.runMode: what its CLI last reported).
 function syncRunMode(runId) {
   const want = curPerm();
@@ -4510,7 +4523,7 @@ function syncRunMode(runId) {
 function attachRun(runId, fromHistory) {
   closeStream(); setSuggestion(null);
   S.runId = runId; S.replaying = !!fromHistory; S.live = null; S.perms = new Map(); S.streamTools = []; S.runMode = null;
-  S.bg = new Map(); S.bgCount = 0; S.sleeps = new Map(); S.turnRuns = new Map(); S.waiting = null; S.afterResult = false; clearTimeout(S.waitTimer);
+  S.bg = new Map(); S.bgCount = 0; S.sleeps = new Map(); S.turnRuns = new Map(); S.turnAt = 0; S.waiting = null; S.afterResult = false; clearTimeout(S.waitTimer);
   setBusy(true); S.verb = spinnerVerb(runId); S.phased = false; S.lastAt = 0; S.mainDone = false; S.pushing = []; showWorking();
   const es = openStream('/api/run/' + runId); S.es = es;
   es.onmessage = e => {
@@ -4810,7 +4823,7 @@ function renderWakes() {
   row.classList.toggle('on', S.wakes.length > 0);
   const now = Date.now();
   row.innerHTML = S.wakes.map(w => {
-    const chips = runChip(PWait.ghRun(w.kind === 'command' ? w.command : w.reason)), many = chips.split('data-ghrun=').length > 2;
+    const chips = runChip(PWait.ghRun(w.kind === 'command' ? w.command : w.reason), (w.startedAt || w.at || Date.now()) - 600000), many = chips.split('data-ghrun=').length > 2;
     const detail = w.kind === 'timer' ? `wakes at ${clockTime(w.due)} ${GL.dot} in ${span(w.due - now)}` : `running for ${span(now - w.startedAt)} ${GL.dot} checks in every ${span(w.checkInMs || 60000)} ${GL.dot} gives up at ${clockTime(w.timeoutAt)}`;
     return `<div class="witem${many ? ' multi' : ''}" data-w="${esc(w.id)}">${w.kind === 'timer' ? icon('clock', 'i wic') : spinHtml()}<span class="wt"><b>Waiting:</b> ${esc(w.reason)}</span><span class="wd" title="${esc(w.kind === 'command' ? w.command : '')}">${w.kind === 'command' ? `<code>${esc(w.command.split('\n')[0].slice(0, 60))}</code> ${GL.dot} ` : ''}${esc(detail)}</span>${many ? '' : chips}<button class="qb" data-wcancel="1" title="Cancel: the session is not woken for this">${icon('x')}</button>${many ? `<div class="wruns">${chips}</div>` : ''}</div>`;
   }).join('');

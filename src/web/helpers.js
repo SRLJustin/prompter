@@ -188,6 +188,8 @@ const PWait = (() => {
     if (!vars.size) return cmd;
     return cmd.replace(/\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))(?!\s*=[^=])/g, (all, a, b) => (vars.has(a || b) ? vars.get(a || b) : all));
   }
+  // Whether a command waits (a loop, a sleep, `gh run watch`) and does not merely look once.
+  const waits = cmd => /(^|[\s;&|(])(while|until|for|sleep|Start-Sleep)\b|\bgh(?:\.exe)?\s+run\s+watch\b/i.test(cmd);
   /** The runs asked from the REST API as a list: a commit's or branch's, a workflow's, a commit's checks. */
   function apiSet(cmd) {
     const SLUG = '([\\w.-]+\\/[\\w.-]+|\\{owner\\}\\/\\{repo\\}|:owner\\/:repo)';
@@ -199,6 +201,7 @@ const PWait = (() => {
     m = cmd.match(new RegExp(`\\brepos\\/${SLUG}\\/actions\\/runs(?![\\w/-])`));
     if (!m) return null;
     const sha = (cmd.match(/\bhead_sha=["']?([0-9a-f]{7,40})\b/i) || [])[1], branch = (cmd.match(/\bbranch=["']?([\w./-]+)/) || [])[1];
+    if (!sha && !branch && !waits(cmd)) return null; // a plain look at the list
     return { id: null, slug: slug(m[1]), ...(sha ? { commit: sha } : branch ? { branch } : {}) };
   }
   function ghRunSet(cmd) {
@@ -234,7 +237,10 @@ const PWait = (() => {
       if (commit && /^(HEAD|[0-9a-f]{7,40})$/i.test(commit)) set.commit = commit;
       if (branch) set.branch = branch;
       if (workflow) set.workflow = workflow;
-      // No filter the text gives: the newest run (the server looks for one still going).
+      // No filter the text gives: the newest run (the server looks for one still going, made
+      // since this reply began), when the command waits for it. A plain look at the list is not
+      // about any one run.
+      if (!set.commit && !set.branch && !set.workflow && !waits(cmd)) return null;
       return set;
     }
     const wf = cmd.match(/\bgh(?:\.exe)?\s+workflow\s+view\b([^\n]*)/);
@@ -261,6 +267,13 @@ const PWait = (() => {
    * null for a command that is not about a run.
    */
   function ghRun(command) {
+    const r = runOf(command);
+    // The folder the command went to first (`cd plugins && gh run watch`): the repository is that
+    // one's, unless the command names one.
+    const cd = r && !r.slug ? String(command || '').match(/^\s*cd\s+(?:"([^"$`]+)"|'([^']+)'|([^\s;&|"'$`]+))\s*(?:&&|;|\n)/) : null;
+    return cd ? { ...r, dir: cd[1] || cd[2] || cd[3] } : r;
+  }
+  function runOf(command) {
     const cmd = expand(String(command || ''));
     // A run's page, or the REST API (through `gh api`, curl or a script): `repos/<owner>/<repo>/
     // actions/runs/<id>` or `.../jobs/<id>` (a job: the server finds its run).

@@ -741,10 +741,11 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
   }
   /**
    * The workflow run a command in a session's folder waits for (the chat's status line): the one
-   * with this id, or without an id the newest one still going (else the newest). The folder is a
+   * with this id, or without an id the newest one still going (else the newest), among those made
+   * since `since` (ms) when that is given. The folder is a
    * repository of the Git view or inside one, unless `slug` (owner/name) names the repository.
    */
-  async function sessionRun(cwd, { id = null, slug = null, job = null } = {}) {
+  async function sessionRun(cwd, { id = null, slug = null, job = null, since = null } = {}) {
     if (slug != null && !/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(slug)) throw bad('bad repository');
     if (typeof cwd !== 'string' || !path.isAbsolute(cwd) || cwd.length > 4096) throw bad('cwd must be an absolute path');
     const at = real(cwd) || cwd;
@@ -758,7 +759,9 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
       if (/^\d+$/.test(out)) id = out;
     }
     if (id == null) {
-      const list = JSON.parse((await gh(repo, ['run', 'list', '-L', '10', '--json', 'databaseId,status', ...R], { timeout: 30000 })).stdout || '[]');
+      let list = JSON.parse((await gh(repo, ['run', 'list', '-L', '10', '--json', 'databaseId,status,createdAt', ...R], { timeout: 30000 })).stdout || '[]');
+      // Only a run made since the chat's reply began: an older one is somebody else's.
+      if (Number(since) > 0) list = list.filter(r => Date.parse(r.createdAt) >= Number(since));
       const pick = list.find(r => r.status !== 'completed') || list[0];
       if (!pick) throw bad('no workflow runs');
       id = pick.databaseId; guessed = true;
