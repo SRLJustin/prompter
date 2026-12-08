@@ -78,14 +78,27 @@ function createProtocol({ serverInfo, instructions, tools }) {
         });
       }
       case 'notifications/initialized':
-      case 'notifications/cancelled':
         return null;
+      // The client gave up on one of its calls (the CLI does when a message of the user's ends the
+      // step that was waiting): a call that waits for a person stops waiting, so its prompt closes.
+      case 'notifications/cancelled': {
+        const c = ctx && ctx.calls && params ? ctx.calls.get(params.requestId) : null;
+        if (c) c.abort('cancelled');
+        return null;
+      }
       case 'ping':
         return ok({});
       case 'tools/list':
         return ok({ tools: tools.filter(t => allowed(t, ctx)).map(t => ({ name: t.name, description: t.description, inputSchema: t.inputSchema, ...(t.annotations ? { annotations: t.annotations } : {}) })) });
       case 'tools/call': {
-        const r = await callTool(params, ctx);
+        // ctx.calls (the transport's, one per client): this call can be cancelled by its id.
+        const calls = ctx && ctx.calls, ac = calls ? new AbortController() : null;
+        if (ac) {
+          if (ctx.signal) { if (ctx.signal.aborted) ac.abort(ctx.signal.reason); else ctx.signal.addEventListener('abort', () => ac.abort(ctx.signal.reason), { once: true }); }
+          calls.set(id, ac);
+        }
+        let r;
+        try { r = await callTool(params, ac ? { ...ctx, signal: ac.signal } : ctx); } finally { if (ac && calls.get(id) === ac) calls.delete(id); }
         return r.error ? fail(r.error[0], r.error[1]) : ok(r.result);
       }
       default:

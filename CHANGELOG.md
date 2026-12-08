@@ -7,6 +7,7 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 ### Fixed
 
 - **Workflow runs a run starts get chips too.** When the run an agent waits for (a deploy, say) starts other workflows, each of those shows beside it with its own state.
+- **A question you send a message past closes.** When you sent a message while the agent's question was open, the agent stopped waiting but the card stayed, looking open: answering it went nowhere, and it came back that way when you reopened the chat. It now turns into "Question not answered" at once. The same goes for a permission prompt the agent stops waiting for.
 - **No workflow chips from other chats.** A command that names no run only gets a chip when it waits for one, and only for a run made since the reply began, in the folder the command went to. A plain `gh run list` gets none, and chips no longer carry over when you switch chats.
 
 ## [0.1.29]

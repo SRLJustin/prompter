@@ -77,6 +77,7 @@ async function listenMcpSocket({ socketPath, authorize, protocol, enabled = () =
     sockets.add(sock);
     // Aborted when the client is gone: a tool waiting for a person (a permission prompt) stops waiting.
     const gone = new AbortController();
+    const calls = new Map(); // request id -> AbortController of a call still running (notifications/cancelled)
     sock.on('close', () => { sockets.delete(sock); gone.abort(); });
     sock.on('error', () => {});
     sock.setEncoding('utf8');
@@ -115,7 +116,7 @@ async function listenMcpSocket({ socketPath, authorize, protocol, enabled = () =
         let msg;
         try { msg = JSON.parse(line); } catch { write(rpcError(null, ERR.PARSE, 'parse error: not valid JSON')); return; }
         if (!enabled()) { if (msg && msg.id != null) write(rpcError(msg.id, ERR.INVALID_REQUEST, "Prompter's built-in tools are turned off in Settings")); return; }
-        const ctx = { grant, signal: gone.signal };
+        const ctx = { grant, signal: gone.signal, calls };
         // A call that waits for a person is answered when it is ready; the client's other messages go on.
         if (protocol.isDetached && protocol.isDetached(msg)) { protocol.handleMessage(msg, ctx).then(r => { if (r) write(r); }, () => {}); return; }
         if (Array.isArray(msg)) {

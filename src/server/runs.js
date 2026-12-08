@@ -26,6 +26,7 @@ const DENIED = {
   end: 'Denied: the turn ended before the user answered the permission prompt.',
   quit: 'Denied: Prompter was closed before the user answered the permission prompt.',
   lost: 'Denied: the connection to Prompter was lost before the user answered the permission prompt.',
+  cancelled: 'The agent stopped waiting for an answer.',
 };
 
 // Every turn's process is told which turn it is (PROMPTER_RUN, not a secret): what it starts
@@ -415,8 +416,9 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
       broadcast(run, { type: 'permission', id, tool, input, rule, ...(kind ? { kind } : {}), ...(scope ? { scope } : {}), ...(auto && autoAllowMs > 0 ? { autoAt: Date.now() + autoAllowMs } : {}) });
       if (auto && !(autoAllowMs > 0)) { settle(run, id, { allow: true, auto: true }); return; }
       if (signal) {
-        if (signal.aborted) settle(run, id, { allow: false, message: DENIED.lost });
-        else signal.addEventListener('abort', () => settle(run, id, { allow: false, message: DENIED.lost }), { once: true });
+        const why = () => (signal.reason === 'cancelled' ? DENIED.cancelled : DENIED.lost);
+        if (signal.aborted) settle(run, id, { allow: false, message: why() });
+        else signal.addEventListener('abort', () => settle(run, id, { allow: false, message: why() }), { once: true });
       }
     });
   }

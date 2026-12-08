@@ -1890,7 +1890,7 @@ function addQuestion(ev, runId, questions) {
     const pv = opts.map(o => (typeof o.preview === 'string' ? o.preview : '')), lines = Math.min(14, Math.max(0, ...pv.map(t => (t ? t.split('\n').length : 0)))); // 0: no option has a preview, so no box
     return `<div class="qq" data-q="${i}" ${i ? 'hidden' : ''}>
       <div class="qt">${q.header ? `<em>${esc(q.header)}</em>` : ''}<span>${esc(q.question)}</span></div>
-      <div class="qbody ${lines ? 'haspv' : ''}"><div class="qopts" role=""${q.multiSelect ? 'group' : 'radiogroup'}">${opts.map((o, j) => `<button class="qopt" data-o="${j}" role="${q.multiSelect ? 'checkbox' : 'radio'}" aria-checked="false"><span class="qmark ${q.multiSelect ? 'multi' : ''}"></span><span class="ql"><b>${esc(o.label)}</b>${o.description ? `<small>${esc(o.description)}</small>` : ''}</span></button>`).join('')}</div>${lines ? `<pre class="qprev" style="min-height:calc(${lines} * 1.45em + 18px)"></pre>` : ''}</div>
+      <div class="qbody ${lines ? 'haspv' : ''}"><div class="qopts" role="${q.multiSelect ? 'group' : 'radiogroup'}">${opts.map((o, j) => `<button class="qopt" data-o="${j}" role="${q.multiSelect ? 'checkbox' : 'radio'}" aria-checked="false"><span class="qmark ${q.multiSelect ? 'multi' : ''}"></span><span class="ql"><b>${esc(o.label)}</b>${o.description ? `<small>${esc(o.description)}</small>` : ''}</span></button>`).join('')}</div>${lines ? `<pre class="qprev" style="min-height:calc(${lines} * 1.45em + 18px)"></pre>` : ''}</div>
       ${q.multiSelect ? '<div class="note">Pick any that apply.</div>' : ''}
       <input class="fi qother" maxlength="2000" placeholder="${opts.length ? 'Or type your own answer' : 'Type your answer'}" aria-label="Your own answer">
     </div>`;
