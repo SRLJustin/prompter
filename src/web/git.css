@@ -4,13 +4,14 @@
 
 /* ---------- mode switch and visibility ---------- */
 /* Code and Git are views of the session, switched at the top right: two buttons in front of the
-   pane toggles (also in the Git toolbar and the Code view's bar). The sidebar stays the session list. */
+   pane toggles. The bar (#paneToggles) is fixed to the window, left of the right sidebar when
+   that is open, so no button moves when the view changes; the Git toolbar and the Code view's
+   bar keep that corner free. The sidebar stays the session list. */
 .viewtogs { display: inline-flex; align-items: center; gap: 2px; flex: none; }
 .viewtogs .iconbtn.on { color: var(--accentText); background: var(--accentSoft); }
 #paneToggles .viewtogs { margin-right: 4px; padding-right: 5px; border-right: 1px solid var(--border); }
-.gtoolbar > .viewtogs { align-self: center; margin-left: 2px; }
-.cbar-act .viewtogs { display: none; margin-left: 4px; padding-left: 5px; border-left: 1px solid var(--border); }
-body.codemode:not(.codechat) .cbar-act .viewtogs { display: inline-flex; }
+body.gitmode .gtoolbar { padding-right: calc(var(--pane-toggles-w, 190px) + 16px); }
+body.codemode:not(.codechat) .cbar { padding-right: calc(var(--pane-toggles-w, 190px) + 16px); }
 /* The open session's repositories: above the Code view's tree (workspace.js) and as the first
    group of the Git view's list. */
 #wsBar { flex: none; max-height: 40%; overflow-y: auto; padding: 0 8px; }
@@ -89,6 +90,10 @@ body.gitmode #main { display: none !important; }
 .gtb-more .chev { width: 12px; height: 12px; transform: rotate(90deg); }
 .gtoolbar > .chip { align-self: center; margin-right: 6px; white-space: nowrap; flex: none; }
 @media (max-width: 1280px) { .gtoolbar > .chip .lbl { display: none; } }
+/* A narrow Git view (a wide right sidebar next to it): the toolbar drops what does not fit. */
+#gitMain { container-type: inline-size; container-name: gmain; }
+@container gmain (max-width: 900px) { .gtoolbar > .chip .lbl { display: none; } }
+@container gmain (max-width: 620px) { .gtoolbar > .chip { display: none; } }
 #gSideBtn { display: none; align-self: center; margin: 0 2px 0 8px; flex: none; }
 body.collapsed #gSideBtn { display: inline-grid; }
 @keyframes gspin { to { transform: rotate(360deg); } }
@@ -306,9 +311,6 @@ button.gid-arow:hover { background: var(--hover); }
 .gbr:hover .more, .gbr .more:focus-visible { opacity: 1; pointer-events: auto; }
 .gbr:hover .ago { display: inline; visibility: hidden; }
 
-/* Leave the top-right corner to the floating pane toggles (#paneToggles). */
-body.gitmode .gtoolbar { padding-right: 12px; } /* the pane toggles are hidden in Git view */
-
 .grepo .gown { color: var(--muted); font-weight: 400; }
 
 /* ---------- repository rows: [icon = favourite toggle] name branch .......... [ahead/behind]
@@ -366,7 +368,6 @@ body.gitmode .gtoolbar { padding-right: 12px; } /* the pane toggles are hidden i
 #sidefoot #limits { overflow: hidden; padding: 3px 4px; }
 #sidefoot .lmini { grid-template-columns: 1fr 28px; gap: 5px; }
 #sidefoot .lmini .ln { display: none; }
-body.gitmode .limwrap { display: none; }
 
 /* Repository rows: separated by a small gap, and the open repository is tinted rather than
    marked with a side bar, so a hovered row next to it never merges with it and the whole row
@@ -378,11 +379,7 @@ body.gitmode .limwrap { display: none; }
 #gitRepoList .grepo.active { background: color-mix(in srgb, var(--accent) 8%, var(--active)); color: var(--text); }
 #gitRepoList .grepo.active:hover { background: color-mix(in srgb, var(--accent) 12%, var(--active)); }
 
-/* Git view is its own screen: the prompting panes (terminal, browser, right sidebar) and their
-   toggles are hidden while it shows, and come back as they were in prompting mode. The browser's
-   native view is hidden too (panes.js syncBrowserView). */
-body.gitmode #dock, body.gitmode #dockResizer, body.gitmode #right,
-body.gitmode #dockToggle, body.gitmode #browserToggle, body.gitmode #rightToggle { display: none !important; }
+/* The panes (terminal, browser, right sidebar) work in the Git view as in the chat. */
 
 /* ---------- sessions and the Git view: the message box's Git button, commit lines in replies ---------- */
 #gitOpenBtn .gcn:empty { display: none; }

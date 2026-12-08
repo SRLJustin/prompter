@@ -685,7 +685,8 @@ body.home #composer .wrap { max-width: calc(900px + 2 * var(--gutter)); }
 .thinking.live .tlabel::after { content: '...'; }
 
 /* ---------- side panes: terminal (bottom) and browser (right, desktop app) ---------- */
-#paneToggles { position: absolute; top: 8px; right: 10px; z-index: 5; display: flex; gap: 2px; padding: 2px; border-radius: 10px; background: color-mix(in srgb, var(--bg) 82%, transparent); backdrop-filter: blur(8px); }
+body.rightopen #paneToggles, body.browseropen #paneToggles { right: calc(var(--rightW, 440px) + 10px); }
+#paneToggles { position: fixed; top: 8px; right: 10px; z-index: 5; display: flex; gap: 2px; padding: 2px; border-radius: 10px; background: color-mix(in srgb, var(--bg) 82%, transparent); backdrop-filter: blur(8px); }
 #paneToggles .iconbtn.on { color: var(--accentText); background: var(--accentSoft); }
 body:not(.desktop) #browserToggle { display: none; }
 body.termmode #termBar { padding-right: 106px; }

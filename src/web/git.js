@@ -127,12 +127,12 @@ const GIT = (() => {
     <div id="gitRepoList" role="listbox" aria-label="Repositories"></div>`;
 
   // Code and Git are views of the open session, switched on and off at the top right of its
-  // window: two buttons in front of the pane toggles. The Git toolbar and the Code view's bar
-  // carry the same two where the pane toggles are not shown. Which view a session shows is
-  // remembered for it (workspace.js).
+  // window: two buttons in front of the pane toggles. That bar is one element, fixed to the
+  // window, so the five buttons are in the same place in every view (the views' own bars leave
+  // the corner free for it). Which view a session shows is remembered for it (workspace.js).
   const viewTogs = () => `<span class="viewtogs" role="group" aria-label="View">${window.SPLIT ? '' : `<button class="iconbtn" data-view="code" title="Code (Ctrl+Shift+E)" aria-label="Code" aria-pressed="false">${icon('code')}</button>`}<button class="iconbtn" data-view="git" title="Git (Ctrl+Shift+G)" aria-label="Git" aria-pressed="false">${icon('branch')}</button></span>`;
   const syncTogs = () => $$('.viewtogs [data-view]').forEach(b => { const on = b.dataset.view === G.mode; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
-  if (!window.SPLIT) $('#paneToggles')?.insertAdjacentHTML('afterbegin', viewTogs());
+  if (!window.SPLIT && $('#paneToggles')) { $('#paneToggles').insertAdjacentHTML('afterbegin', viewTogs()); document.body.appendChild($('#paneToggles')); }
   document.addEventListener('click', e => { const b = e.target.closest('.viewtogs [data-view]'); if (b) switchMode(G.mode === b.dataset.view ? 'prompt' : b.dataset.view); });
 
   const main = document.createElement('section');
@@ -540,10 +540,9 @@ const GIT = (() => {
     closePop();
     queueMicrotask(ghBanner);
     if (!G.repo || !cur()) {
-      main.innerHTML = `<div class="gtoolbar"><span class="sp"></span>${viewTogs()}</div><div class="gnorepo"><div class="gnorepo-card">${icon('repo', 'i big')}<h2>No repository selected</h2>
+      main.innerHTML = `<div class="gnorepo"><div class="gnorepo-card">${icon('repo', 'i big')}<h2>No repository selected</h2>
         <p class="note">Pick one on the left, or bring one in.</p>
         <div class="gnorepo-acts"><button class="pill" data-gact="add">${icon('folder')}Add existing repository...</button><button class="pill" data-gact="scan">${icon('search')}Scan a folder for repositories...</button><button class="pill" data-gact="clone">${icon('down')}Clone a repository...</button></div></div></div>`;
-      syncTogs();
       main.querySelectorAll('[data-gact]').forEach(b => { b.onclick = () => (b.dataset.gact === 'add' ? addExisting() : b.dataset.gact === 'scan' ? scanForRepos() : cloneDialog()); });
       return;
     }
@@ -596,9 +595,7 @@ const GIT = (() => {
       <div class="gtb-grp gtb-split"><button class="gtb${G.busy ? ' busy' : ''}" id="gSyncBtn"${G.busy ? ' disabled' : ''}>${icon(sync.ic)}<span class="gtbt"><small>${esc(sync.title)}</small><b>${esc(sync.sub)}</b></span>${behind ? `<span class="gab">${icon('down')}${behind}</span>` : ''}${ahead ? `<span class="gab">${icon('up')}${ahead}</span>` : ''}</button>
 <button class="gtb-more" id="gSyncMore" title="Fetch, pull or push" aria-haspopup="menu"${G.busy ? ' disabled' : ''}>${icon('chev', 'i chev')}</button></div>
       <span class="sp"></span>
-      <button class="chip" id="gSession" title="Start a Prompter session in this repository">${icon('spark')}<span class="lbl">Start session here</span></button>
-      ${viewTogs()}`;
-    syncTogs();
+      <button class="chip" id="gSession" title="Start a Prompter session in this repository">${icon('spark')}<span class="lbl">Start session here</span></button>`;
     $('#gSideBtn').onclick = () => typeof setCollapsed === 'function' && setCollapsed(false);
     $('#gRepoBtn').onclick = e => menuAt(e.currentTarget, repoItems(r, { switcher: true }));
     $('#gBranchBtn').onclick = e => branchPopover(e.currentTarget);
@@ -1458,5 +1455,5 @@ const GIT = (() => {
   if (G.mode === 'git') setTimeout(() => setMode('git'), 0);
   else { loadRepos({ fast: true }); if (G.mode === 'code') setTimeout(() => setMode('code'), 0); }
 
-  return { setMode, switchMode, selectRepo, openRepoAt, openCommit, openSessionRepo, repoForCwd, abBadges, renderSide, viewTogs, syncTogs, state: G, refresh: refreshRepo };
+  return { setMode, switchMode, selectRepo, openRepoAt, openCommit, openSessionRepo, repoForCwd, abBadges, renderSide, state: G, refresh: refreshRepo };
 })();

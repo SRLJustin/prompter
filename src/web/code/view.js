@@ -72,7 +72,6 @@ const CodeView = (() => {
           <button class="iconbtn sm" id="codeTermBtn" title="Terminal">${icon('termBox')}</button>
           <button class="iconbtn sm" id="codeChatBtn" title="Chat" aria-pressed="false">${icon('chat')}</button>
           <button class="iconbtn sm" id="codeSetBtn" title="Editor settings">${icon('gear')}</button>
-          ${typeof GIT !== 'undefined' && GIT ? GIT.viewTogs() : ''}
         </div>
       </div>
       <div class="ccrumbs" id="codeCrumbs"></div>

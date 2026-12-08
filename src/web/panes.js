@@ -295,7 +295,7 @@
   function syncBrowserView() {
     if (!bridge) return;
     const r = browserHost.getBoundingClientRect();
-    const blocked = $$('.modal.on').length > 0 || document.body.classList.contains('gitmode');
+    const blocked = $$('.modal.on').length > 0;
     bridge.browser.setLayout({
       open: browserOpen(),
       visible: browserOpen() && !blocked && r.width > 0 && r.height > 0,
