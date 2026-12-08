@@ -24,6 +24,7 @@ const sha = b => crypto.createHash('sha256').update(b).digest('hex');
 test('the catalog: https addresses, a size and a SHA-256 for every download, within the size limit', () => {
   assert.strictEqual(MODELS[0], MODEL); // the smallest is the one used until another is chosen
   assert.strictEqual(new Set(MODELS.map(m => m.id)).size, MODELS.length);
+  assert.ok(MODEL.code !== false && MODELS.some(m => m.code === false)); // the default completes code; the general ones do not
   for (const m of MODELS) { assert.ok(m.memory >= m.size); assert.ok(m.name && m.file.endsWith('.gguf')); }
   const all = [...MODELS, ...Object.keys(RUNTIME.assets).map(k => runtimeFor(...k.split('-')))];
   for (const a of all) { assert.match(a.url, /^https:\/\/(github\.com|huggingface\.co)\//); assert.match(a.sha256, /^[0-9a-f]{64}$/); assert.ok(a.size > 1e6); }
@@ -203,7 +204,7 @@ test('off until turned on; turning it on installs it, and each job can be switch
 test('another model can be chosen: it is downloaded in place of the one before, and says what it takes', async () => {
   const dataDir = tmp('pick'), prefs = {}, c = fakeCatalog(dataDir), server = fakeServer();
   const big = Buffer.from('a-bigger-model');
-  const models = [c.catalog.model, { ...MODEL, id: 'big', name: 'Big', note: 'Better', file: 'big.gguf', url: 'https://x/big', size: big.length, sha256: sha(big), memory: 99 }, { ...MODEL, id: 'huge', name: 'Huge', file: 'huge.gguf', gpuOnly: true }];
+  const models = [c.catalog.model, { ...MODEL, id: 'big', name: 'Big', note: 'Better', code: false, file: 'big.gguf', url: 'https://x/big', size: big.length, sha256: sha(big), memory: 99 }, { ...MODEL, id: 'huge', name: 'Huge', file: 'huge.gguf', gpuOnly: true }];
   const net = { ...c.fetch, download: o => (o.url.endsWith('/big') ? download({ ...o, request: fakeRequest(big) }) : c.fetch.download(o)) };
   const od = createOnDevice({ dataDir, prefs: () => prefs, save() {}, server, catalog: { runtime: c.catalog.runtime, models }, fetch: net });
   // The one that needs a graphics processor is not offered on a runtime without one.
@@ -216,6 +217,8 @@ test('another model can be chosen: it is downloaded in place of the one before, 
   assert.strictEqual(od.status().downloadBytes, c.catalog.runtime.size + big.length);
   od.set({ enabled: true }); await od._job().promise;
   assert.deepStrictEqual([od.status().state, fs.readdirSync(path.join(dataDir, 'ondevice')).sort()], ['ready', ['big.gguf', 'runtime-t1']]);
+  // A general model: names and replies, no code completion.
+  assert.deepStrictEqual([od.ready('names'), od.ready('code'), od.status().model.code, await od.complete({ prefix: 'function f() {\n  ', suffix: '\n}' })], [true, false, false, null]);
   // Back to the first while it is on: that one is downloaded, and the other file goes.
   od.set({ model: MODEL.id });
   assert.strictEqual(od.status().state, 'installing');

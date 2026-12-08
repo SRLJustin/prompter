@@ -353,6 +353,14 @@ download, and the size on disk once unpacked. Roughly:
 | Qwen2.5-Coder 0.5B | 400 MB | about 0.5 GB | Fastest; the default |
 | Qwen2.5-Coder 1.5B | 1 GB | about 1.3 GB | Better answers |
 | Qwen2.5-Coder 7B | 4.7 GB | about 5.5 GB | Best answers, slower; Apple silicon only |
+| Gemma 3 1B | 800 MB | about 1.1 GB | General; no code completion |
+| Llama 3.2 3B | 2 GB | about 2.6 GB | General; no code completion; Apple silicon only |
+| Gemma 3 4B | 2.5 GB | about 3.2 GB | General; no code completion; Apple silicon only |
+| Phi-4 mini | 2.5 GB | about 3.2 GB | General; no code completion; Apple silicon only |
+
+The general models (Google, Meta, Microsoft; each under its maker's licence)
+name chats and suggest replies. They are not trained to fill in code, so code
+completion is off with them.
 
 Choosing another one downloads it and deletes the one before.
 

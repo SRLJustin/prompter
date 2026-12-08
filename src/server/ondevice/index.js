@@ -69,7 +69,7 @@ function createOnDevice(o) {
   const installed = () => !!(bin() && modelReady());
   const uses = () => { const c = conf(); return Object.fromEntries(USES.map(k => [k, c[k] !== false])); };
   /** Whether a job can be given to the model right now. */
-  const ready = use => !!(conf().enabled && !job && installed() && (!use || uses()[use]));
+  const ready = use => !!(conf().enabled && !job && installed() && (!use || uses()[use]) && !(use === 'code' && model.code === false));
 
   async function install(signal) {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -127,11 +127,11 @@ function createOnDevice(o) {
       installed: inst, step: job ? job.step : null, done: job ? job.done : 0, total: job ? job.total : 0, error: c.enabled ? error : null,
       loaded: server.loaded(),
       downloadBytes: runtime ? runtime.size + model.size : 0,
-      model: { id: model.id, name: model.name, license: model.license, source: model.source },
+      model: { id: model.id, name: model.name, license: model.license, source: model.source, code: model.code !== false },
       // What can be chosen, with what each one takes: the download and, roughly, the memory while loaded.
       // (Download: with the runtime, while that is not here yet. Unpacked: what stays on disk.)
       gpu: !!(runtime && runtime.gpu),
-      models: models.map(m => ({ id: m.id, name: m.name, note: m.note || '', downloadBytes: m.size + (runtime && !bin() ? runtime.size : 0), unpackedBytes: m.size + (runtime ? runtime.unpacked || runtime.size * 2 : 0), memoryBytes: m.memory || m.size, selected: m === model })),
+      models: models.map(m => ({ id: m.id, name: m.name, note: m.note || '', downloadBytes: m.size + (runtime && !bin() ? runtime.size : 0), unpackedBytes: m.size + (runtime ? runtime.unpacked || runtime.size * 2 : 0), memoryBytes: m.memory || m.size, code: m.code !== false, selected: m === model })),
  runtime: { name: 'llama.cpp', license: RUNTIME.license, source: RUNTIME.source },
     };
   }

@@ -13,16 +13,21 @@
   // Which model: a button with the chosen one's name that opens the list of the choices, and
   // under it what the chosen one takes. The same figures are on each row of the list.
   const chosen = s => (s.models || []).find(m => m.selected) || null;
-  const mem = (s, m) => `${mb(m.memoryBytes)} ${s.gpu ? 'GPU memory' : 'RAM'}`;
-  const specs = (s, m) => `<span class="odspecs"><span><b>${mb(m.memoryBytes)}</b> ${s.gpu ? 'GPU memory' : 'RAM'}</span><span><b>${mb(m.downloadBytes)}</b> download</span><span><b>${mb(m.unpackedBytes)}</b> unpacked</span></span>`;
+  const mem = (s, m) => `${mb(m.memoryBytes)} ${s.gpu ? 'GPU' : 'RAM'}`;
+  const specs = (s, m) => `<span class="odspecs"><span><b>${mb(m.memoryBytes)}</b> ${s.gpu ? 'GPU' : 'RAM'}</span><span><b>${mb(m.downloadBytes)}</b> download</span><span><b>${mb(m.unpackedBytes)}</b> unpacked</span>${m.code ? '' : '<span>No code completion</span>'}</span>`;
   const picker = s => { const m = chosen(s); return m && s.models.length > 1 ? `<button type="button" class="odpick" data-odpick aria-haspopup="menu" title="Choose the model"><span class="t">${esc(m.name)}</span><svg class="i" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>${specs(s, m)}` : m ? specs(s, m) : ''; };
   document.addEventListener('click', e => {
     const b = e.target.closest && e.target.closest('[data-odpick]'); if (!b || !st || typeof CM === 'undefined') return;
     const q = b.getBoundingClientRect();
-    CM.open({ target: b, x: q.left, y: q.bottom + 4, anchor: b, invoker: b, source: 'button', items: st.models.map(m => ({
+    const row = m => ({
       id: m.id, type: 'radio', checked: !!m.selected, label: m.name + (m.note ? ` - ${m.note}` : ''), sub: `${mem(st, m)}, ${mb(m.downloadBytes)} download, ${mb(m.unpackedBytes)} unpacked`,
       run: () => change({ model: m.id }).then(() => setTimeout(refresh, 600)),
-    })) });
+    });
+    const coders = st.models.filter(m => m.code), general = st.models.filter(m => !m.code);
+    CM.open({ target: b, x: q.left, y: q.bottom + 4, anchor: b, invoker: b, source: 'button', items: [
+      ...(general.length ? [{ type: 'header', label: 'Names, replies and code' }] : []), ...coders.map(row),
+      ...(general.length ? [CM.sep(), { type: 'header', label: 'Names and replies only' }, ...general.map(row)] : []),
+    ] });
   });
 
   // ---------- the sidebar card: the offer, then the download ----------
@@ -63,7 +68,7 @@
     return `<h4>On-device model</h4>
       <div class="sgrid" style="margin-bottom:10px"><label>Small model</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" data-odset="enabled" ${s.enabled ? 'checked' : ''} ${s.supported ? '' : 'disabled'} style="margin-top:3px;accent-color:var(--accent)"><span>Run a small model on this computer<br><span class="note">${esc(stateLine(s))}</span></span></label>
         ${(s.models || []).length > 1 ? `<label>Model</label><div class="odset">${picker(s)}${s.enabled ? '<span class="note">Choosing another downloads it and deletes this one.</span>' : ''}</div>` : ''}
-        <label>Use it for</label><div>${check('names', s.uses.names, 'Session names', !s.enabled)}${check('replies', s.uses.replies, 'Suggested replies', !s.enabled)}${check('code', s.uses.code, 'Code completion', !s.enabled)}<br><span class="note">Replies: where the provider suggests none. Code: in Code view, Tab to accept.</span></div></div>
+        <label>Use it for</label><div>${check('names', s.uses.names, 'Session names', !s.enabled)}${check('replies', s.uses.replies, 'Suggested replies', !s.enabled)}${check('code', s.uses.code && s.model.code, 'Code completion', !s.enabled || !s.model.code)}<br><span class="note">Replies: where the provider suggests none. Code: in Code view, Tab to accept.</span></div></div>
       <div class="acctrow"><div class="note">${esc(s.model.name)} (${esc(s.model.license)}) on ${esc(s.runtime.name)}. Nothing leaves this computer.</div>${s.installed || s.state === 'installing' ? '<button class="pill" data-odset="remove">Delete files</button>' : ''}</div>`;
   }
   const html = () => `<section id="odSection">${inner()}</section>`;

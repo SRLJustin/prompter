@@ -34,8 +34,8 @@ const RUNTIME = {
 };
 
 // The models the user can choose from, smallest first; the first is the one used until another
-// is chosen (Settings, or the offer on first start). All are Qwen2.5-Coder Instruct (Apache 2.0),
-// 4-bit, at a fixed revision of the repository, so the file behind an address cannot change.
+// is chosen (Settings, or the offer on first start). The Qwen2.5-Coder ones (Apache 2.0) do all
+// three jobs; the general ones after them do names and replies. All are 4-bit, at a fixed revision of the repository, so the file behind an address cannot change.
 // `memory` is roughly what the model takes while it is loaded (weights and a 2048-token
 // context): what the window tells the user before they choose. `gpuOnly`: offered only where
 // the runtime uses the graphics processor; on a CPU it answers too slowly for these jobs.
@@ -78,6 +78,67 @@ const MODELS = [
     sha256: '1664fccab734674a50763490a8c6931b70e3f2f8ec10031b54806d30e5f956b6',
     memory: 5.5e9,
     context: 2048,
+    gpuOnly: true,
+  },
+  // General models of other makers. `code: false`: they are not trained to fill in code between
+  // a prefix and a suffix, so code completion is not offered with them; names and replies are.
+  {
+    id: 'gemma-3-1b-it-q4_k_m',
+    name: 'Gemma 3 1B',
+    note: 'General, small',
+    license: 'Gemma Terms of Use',
+    source: 'https://huggingface.co/google/gemma-3-1b-it',
+    url: 'https://huggingface.co/bartowski/google_gemma-3-1b-it-GGUF/resolve/116f76234503685a98f572982177b11d44ec8ff1/google_gemma-3-1b-it-Q4_K_M.gguf',
+    file: 'google_gemma-3-1b-it-q4_k_m.gguf',
+    size: 806058496,
+    sha256: '12bf0fff8815d5f73a3c9b586bd8fee8e7b248c935de70dec367679873d0f29d',
+    memory: 1.1e9,
+    context: 2048,
+    code: false,
+  },
+  {
+    id: 'llama-3.2-3b-instruct-q4_k_m',
+    name: 'Llama 3.2 3B',
+    note: 'General',
+    license: 'Llama 3.2 Community License',
+    source: 'https://huggingface.co/meta-llama/Llama-3.2-3B-Instruct',
+    url: 'https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/5ab33fa94d1d04e903623ae72c95d1696f09f9e8/Llama-3.2-3B-Instruct-Q4_K_M.gguf',
+    file: 'llama-3.2-3b-instruct-q4_k_m.gguf',
+    size: 2019377696,
+    sha256: '6c1a2b41161032677be168d354123594c0e6e67d2b9227c84f296ad037c728ff',
+    memory: 2.6e9,
+    context: 2048,
+    code: false,
+    gpuOnly: true,
+  },
+  {
+    id: 'gemma-3-4b-it-q4_k_m',
+    name: 'Gemma 3 4B',
+    note: 'General, better answers',
+    license: 'Gemma Terms of Use',
+    source: 'https://huggingface.co/google/gemma-3-4b-it',
+    url: 'https://huggingface.co/bartowski/google_gemma-3-4b-it-GGUF/resolve/71506238f970075ca85125cd749c28b1b0eee84e/google_gemma-3-4b-it-Q4_K_M.gguf',
+    file: 'google_gemma-3-4b-it-q4_k_m.gguf',
+    size: 2489758112,
+    sha256: '4996030242583a40aa151ff93f49ed787ac8c25e4120c3ae4588b2e2a7d1ae94',
+    memory: 3.2e9,
+    context: 2048,
+    code: false,
+    gpuOnly: true,
+  },
+  {
+    id: 'phi-4-mini-instruct-q4_k_m',
+    name: 'Phi-4 mini',
+    note: 'General, better answers',
+    license: 'MIT',
+    source: 'https://huggingface.co/microsoft/Phi-4-mini-instruct',
+    url: 'https://huggingface.co/bartowski/microsoft_Phi-4-mini-instruct-GGUF/resolve/7ff82c2aaa4dde30121698a973765f39be5288c0/microsoft_Phi-4-mini-instruct-Q4_K_M.gguf',
+    file: 'microsoft_phi-4-mini-instruct-q4_k_m.gguf',
+    size: 2491874688,
+    sha256: '01999f17c39cc3074afae5e9c539bc82d45f2dd7faa3917c66cbef76fce8c0c2',
+    memory: 3.2e9,
+    context: 2048,
+    code: false,
     gpuOnly: true,
   },
 ];
