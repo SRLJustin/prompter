@@ -12,6 +12,7 @@
 // CLI would read those words as a prompt and send it, so it is not run.)
 
 const { MODEL_RE } = require('./args');
+const { pricing } = require('./costs');
 const { contextWindowOf } = require('./sessions');
 
 const SEED = [
@@ -53,7 +54,7 @@ function listModels(cfg, reported) {
   const c = cfg && typeof cfg === 'object' ? cfg : {};
   const rows = new Map();
   const seed = new Map(SEED.map(s => [s.id, s]));
-  const row = s => ({ aliases: [], family: familyOf(s.id), version: versionOf(s.id), blurb: '', contextWindow: contextWindowOf(s.id), ...s });
+  const row = s => { const price = pricing(s.id); return { aliases: [], family: familyOf(s.id), version: versionOf(s.id), blurb: '', contextWindow: contextWindowOf(s.id), ...(price ? { pricing: price } : {}), ...s }; };
   // The account's own list replaces the seed (the aliases stay: the CLI resolves them itself).
   const own = Array.isArray(reported) ? reported.filter(m => m && isValidModel(m.id)) : [];
   if (own.length) {

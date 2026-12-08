@@ -813,3 +813,11 @@ test('compact at: the CLI compresses at the size set in Prompter, else near the 
     assert.deepStrictEqual(runDefaults({ compressAt: 0.9 }, temp, { GEMINI_CLI_SYSTEM_DEFAULTS_PATH: sys }).GEMINI_CLI_SYSTEM_DEFAULTS_PATH !== undefined && JSON.parse(fs.readFileSync(temp[0], 'utf8')).model, { compressionThreshold: 0.3, name: 'x' });
   } finally { for (const f of temp) fs.rmSync(f, { force: true }); fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('a model\'s prices for the UI carry the long-request prices, which the large-chat warning uses', () => {
+  const { pricing } = require('../src/server/providers/gemini/costs');
+  const { listModels } = require('../src/server/providers/gemini/models');
+  assert.deepStrictEqual(pricing('gemini-3.1-pro-preview'), { inputTokens: 2, outputTokens: 12, promptCacheReadTokens: 0.2, longPrompt: { abovePromptTokens: 200000, inputTokens: 4, outputTokens: 18, promptCacheReadTokens: 0.4 } });
+  assert.strictEqual(pricing('no-such-model'), null);
+  assert.ok(listModels({}).models.some(m => m.pricing && m.pricing.promptCacheReadTokens > 0));
+});

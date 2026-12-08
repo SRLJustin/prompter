@@ -89,6 +89,19 @@ function sessionCost(messages, subs = []) {
   return { total: into.total, main: into.main, subagents: into.subagents, subagentFiles: subs.length, byModel: into.byModel, byDay: into.byDay, unpriced: [...into.unpriced], perReply: into.perReply };
 }
 
+/**
+ * Today's prices of `model` as a model's `pricing` in the UI: per million tokens, with the prices
+ * of a long request as `longPrompt` (the shape Claude Code's price list has them). Null: unknown.
+ */
+function pricing(model) {
+  const id = String(model || '').replace(/^models\//, ''), raw = Object.hasOwn(PRICES, id) ? PRICES[id] : Object.hasOwn(SAME, id) ? PRICES[SAME[id]] : null;
+  const p = priceFor(model);
+  if (!p || !raw) return null;
+  const shape = x => ({ inputTokens: x.in, outputTokens: x.out, promptCacheReadTokens: x.cache });
+  const above = raw.long && raw.long.above, long = above ? priceFor(model, { promptTokens: above + 1 }) : null;
+  return { ...shape(p), ...(long ? { longPrompt: { abovePromptTokens: above, ...shape(long) } } : {}) };
+}
+
 /** Today's price list by model id, for estimates in the lifetime stats (Provider.priceTable). */
 function priceTable() {
   const out = {};
@@ -96,4 +109,4 @@ function priceTable() {
   return out;
 }
 
-module.exports = { PRICES, priceFor, replyCost, sessionCost, priceTable };
+module.exports = { PRICES, priceFor, pricing, replyCost, sessionCost, priceTable };

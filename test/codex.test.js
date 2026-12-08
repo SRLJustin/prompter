@@ -1142,3 +1142,9 @@ test('compact at: the size set in Prompter is the CLI\'s auto-compact limit, unl
   assert.deepStrictEqual(limit(turnArgs({ text: 'x' }, {}, {}).args), []); // the model's limit: the CLI's own 90% of the window
   assert.deepStrictEqual(limit(turnArgs({ text: 'x', extraFlags: [{ flag: '--config', value: 'model_auto_compact_token_limit=150000' }] }, { compactAtTokens: 200000 }, {}).args), ['model_auto_compact_token_limit=150000']);
 });
+
+test('a model\'s prices for the UI carry the long-request prices, which the large-chat warning uses', () => {
+  const { pricing } = require('../src/server/providers/codex/prices');
+  const p = pricing('gpt-6.2-sol', false);
+  assert.deepStrictEqual(p.longPrompt, { abovePromptTokens: 272000, inputTokens: p.inputTokens * 2, promptCacheReadTokens: p.promptCacheReadTokens * 2, outputTokens: p.outputTokens * 1.5 });
+});

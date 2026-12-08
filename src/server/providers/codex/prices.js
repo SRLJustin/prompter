@@ -83,7 +83,9 @@ function costOf(model, u, fast) {
 function pricing(model, hasFast) {
   const p = priceFor(model);
   if (!p) return null;
-  return { ...p, ...(hasFast ? { fast: priceFor(model, { fast: true }) } : {}) };
+  // The prices of a long request, in the shape Claude Code's price list has them (longPrompt).
+  const long = priceFor(model, { inputTokens: LONG_ABOVE + 1 });
+  return { ...p, ...(long.inputTokens !== p.inputTokens ? { longPrompt: { abovePromptTokens: LONG_ABOVE, ...long } } : {}), ...(hasFast ? { fast: priceFor(model, { fast: true }) } : {}) };
 }
 
 /** The Standard price list by model id, for estimates in the lifetime stats (Provider.priceTable). */
