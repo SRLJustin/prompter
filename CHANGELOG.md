@@ -13,6 +13,7 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ### Fixed
 
+- **The message box no longer flickers between one and two lines.** With a line that just fits the box's width, a scrollbar appeared for a moment, took width from the text and wrapped it, and the box went back and forth between the two heights. It now only scrolls once it is at its tallest.
 - **Nothing of another session on the new session page.** What a session waits for, its agents and its queued messages show in that session only; the new session page never shows them.
 - **Message box: no "ResizeObserver loop" errors.** The box's height follows a change of its width in the next frame.
 

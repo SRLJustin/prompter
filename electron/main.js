@@ -29,6 +29,9 @@ const themes = require('../src/web/theme');
 const APP_ID = 'com.roe69.prompter';
 const ROOT = path.join(__dirname, '..');
 const SMOKE = process.argv.includes('--smoke') || process.env.PROMPTER_SMOKE === '1';
+// A throwaway copy started by scripts/dev-instance.js for testing: its window opens without
+// taking the focus from the Prompter (and the person) it runs next to.
+const DEV_INSTANCE = process.env.PROMPTER_DEV_INSTANCE === '1';
 // The smoke test must not depend on the macOS keychain. A CI runner's service user has no
 // unlocked login keychain, so Chromium's first write to it (the safe-storage key) makes macOS
 // try to show an unlock dialog and the main thread waits in SecItemAdd until the test times
@@ -478,7 +481,7 @@ function createWindow(state) {
   // the old page's streams. Nothing is closed when a navigation merely starts: one that is then
   // refused (will-navigate above, a dropped file) would leave the page running without them.
   wc.once('destroyed', () => closeStreams(wc));
-  win.once('ready-to-show', () => { const ic = windowIcon(); if (ic) win.setIcon(ic); win.show(); mark('shown'); });
+  win.once('ready-to-show', () => { const ic = windowIcon(); if (ic) win.setIcon(ic); if (DEV_INSTANCE) win.showInactive(); else win.show(); mark('shown'); });
   wc.once('did-finish-load', () => mark('pageLoaded'));
   // The page reports its own marks once it has settled (src/web/app.js: init).
   wc.on('console-message', d => { const m = /^\[startup\] (\{.*\})$/.exec(String(d.message || '')); if (m) { try { startup.page = JSON.parse(m[1]); } catch {} writeStartup(); } });

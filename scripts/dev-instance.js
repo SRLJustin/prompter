@@ -110,11 +110,19 @@ function teardown(dir) {
     const all = new Map(members(dir, rec, list).map(p => [p.pid, p]));
     // Electron first, the polite way: the app then closes its terminals and stops its runs itself.
     if (rec && same(list, rec.electron)) {
-      kill(list, [rec.electron], 'SIGTERM');
-      for (let i = 0; i < 20 && same(list, rec.electron); i++) {
-        sleep(200); list = procs();
-        for (const p of members(dir, rec, list)) all.set(p.pid, p);
+      // Asked to quit like its menu's Quit does (over DevTools), with the time its shutdown takes:
+      // an Electron ended by a signal stays listed by macOS as a running app, a dead icon in the Dock.
+      const wait = ms => {
+        for (const until = Date.now() + ms; Date.now() < until && same(list, rec.electron);) {
+          sleep(200); list = procs();
+          for (const p of members(dir, rec, list)) all.set(p.pid, p);
+        }
+      };
+      if (rec.port) {
+        const ask = `fetch('http://127.0.0.1:${Number(rec.port)}/json/version').then(r => r.json()).then(v => { const ws = new WebSocket(v.webSocketDebuggerUrl); ws.onopen = () => { ws.send(JSON.stringify({ id: 1, method: 'Browser.close' })); setTimeout(() => process.exit(0), 300); }; ws.onerror = () => process.exit(1); }).catch(() => process.exit(1));`;
+        if (spawnSync(process.execPath, ['-e', ask], { timeout: 3000, stdio: 'ignore' }).status === 0) wait(8000);
       }
+      if (same(list, rec.electron)) { kill(list, [rec.electron], 'SIGTERM'); wait(5000); }
     }
     for (let round = 0; round < 5; round++) {
       list = procs();
@@ -154,7 +162,7 @@ function pidAlive(ref) { try { process.kill(ref.pid, 0); return true; } catch { 
 function supervise(dir) {
   const rec = readRec(dir);
   if (!rec) process.exit(1);
-  const env = { ...process.env, PROMPTER_DATA_DIR: dir, TMPDIR: path.join(dir, 'tmp') + path.sep, TMP: path.join(dir, 'tmp'), TEMP: path.join(dir, 'tmp') };
+  const env = { ...process.env, PROMPTER_DEV_INSTANCE: '1', PROMPTER_DATA_DIR: dir, TMPDIR: path.join(dir, 'tmp') + path.sep, TMP: path.join(dir, 'tmp'), TEMP: path.join(dir, 'tmp') };
   delete env.ELECTRON_RUN_AS_NODE; delete env.PROMPTER_SMOKE;
   // The Electron binary itself, not node_modules/.bin/electron: that wrapper is one more process
   // between us and the app, and killing it leaves the app running.
@@ -250,7 +258,7 @@ function stop(dir) {
   const rec = readRec(dir);
   if (!WIN && rec && same(procs(), rec.supervisor)) {
     try { process.kill(rec.supervisor.pid, 'SIGTERM'); } catch {}
-    for (let i = 0; i < 60 && fs.existsSync(dir); i++) sleep(200);
+    for (let i = 0; i < 100 && fs.existsSync(dir); i++) sleep(200);
   }
   return fs.existsSync(dir) ? teardown(dir) : true;
 }

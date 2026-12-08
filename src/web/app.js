@@ -5030,7 +5030,16 @@ $('#stopBtn').onclick = stop;
 const extLive = () => !!(S.current && !S.runId && S.ext && S.ext.id === S.current && S.ext.live);
 function stopExternal() { postJSON(`/api/session/${S.current}/stop`).then(() => toast('Stopping the agent...'), e => toast(e.message)); }
 function stop() { if (extLive()) return stopExternal(); if (S.runId) { S.stopIntent = S.stopIntent || 'stop'; postJSON('/api/stop/' + S.runId).catch(() => {}); toast(S.queueItems.length ? 'Stopping... queued messages wait until you send one' : 'Stopping...'); } }
-function autosize() { const t = $('#input'); if (!t.clientWidth) return; t.style.height = 'auto'; t.style.height = Math.min(Math.ceil(t.scrollHeight), innerHeight * 0.4) + 'px'; }
+// The box only scrolls once it is at its tallest. A scrollbar showing before that takes width
+// from the text, which then wraps onto one more line: with a line that just fits, the box went
+// back and forth between the two heights, frame after frame.
+function autosize() {
+  const t = $('#input'); if (!t.clientWidth) return;
+  t.style.overflowY = 'hidden'; t.style.height = 'auto';
+  const h = Math.ceil(t.scrollHeight), max = Math.floor(innerHeight * 0.4);
+  t.style.height = Math.min(h, max) + 'px';
+  t.style.overflowY = h > max ? 'auto' : 'hidden';
+}
 // The box's width decides where its text wraps: when it changes (a pane opens, the window or a
 // sidebar is resized, the box comes back from a view that hid it), the height is worked out again.
 // (In the next frame: changing the box's height inside the observer's own callback makes the
