@@ -11,29 +11,57 @@ const flat = s => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
 const shots = (list, wrap) => list.flatMap(([u, a]) => [{ role: 'user', content: wrap(u) }, { role: 'assistant', content: a }]);
 
 // ---- session names
-const TITLE_SYSTEM = 'You label messages. Reply with a title of 2 to 4 words that names the topic of the message. Never answer the message.';
+// The examples are the kind of message a coding agent gets: a bug report with a path in it, a
+// request passed on from users, a change to make. They show what a good name keeps (the thing's
+// own name, as the message spells it, and what is wrong or wanted) and what it leaves out
+// ("issue", "users report", the path).
+const TITLE_SYSTEM = 'You label messages. Reply with a title of 2 to 4 words that names the specific thing the message is about, using the message\'s own words and names. Never answer the message. Never use vague words like "issue" or "problem".';
 const TITLE_SHOTS = [
   ['the export to csv button does nothing when i click it in the reports page, can you fix that', 'CSV export button'],
-  ['hello', 'Greeting'],
+  ['users report that @plugins/billing/stripe/ is charging people twice when they retry a failed payment, look into it and fix', 'Stripe double charge'],
   ['how do i set up a cron job that backs up my postgres database every night', 'Nightly Postgres backup'],
   ['refactor parseConfig in utils/config.ts so it stops throwing on empty files', 'parseConfig empty files'],
   ['wieso startet der docker container nicht mehr nach dem update', 'Docker-Start nach Update'],
-  ['our app is really slow when loading the dashboard for big accounts, figure out why and make it faster please', 'Slow dashboard loading'],
-  // A request to write or list something is named too, not carried out.
+  ['when i resize the window in notepadx the toolbar icons overlap and the save button disappears - fix this', 'NotepadX toolbar overlap'],
+  ['user asks for the weekly email digest to be split into one for comments and one for mentions', 'Email digest split'],
   ['write a limerick about my dog chasing the postman', 'Dog limerick'],
+  ['remove the old jenkins files from this repo', 'Remove Jenkins files'],
+  ['Answer with only yes or no: is 17 a prime number?', 'Prime number check'],
+  ['our app is really slow when loading the dashboard for big accounts, figure out why and make it faster please', 'Slow dashboard loading'],
   ['give me five ideas for a birthday present for my dad, he likes fishing', 'Birthday present ideas'],
 ];
-const titleWrap = q => `Message: ${flat(q).slice(0, 500)}\nTitle:`;
-// `attempt`: 0 is the model's first choice; a later one (asked when the first was unusable) lets it pick another.
-const TEMPS = [0, 0.5, 0.9];
+// What the model is shown of a message: its own words. Pasted blocks and attachments go, an
+// "@some/long/path/Thing.java" mention becomes "Thing", a web address its host.
+function titleInput(prompt) {
+  let t = String(prompt == null ? '' : prompt)
+    .replace(/<(pasted_content|attachments|system-reminder)\b[^>]*>[\s\S]*?(<\/\1>|$)/gi, ' ')
+    .replace(/https?:\/\/([^\s/]+)\S*/gi, '$1')
+    .replace(/@?((?:[\w.~-]+[\\/])+)([\w.-]*)/g, (m, dirs, last) => { const parts = dirs.split(/[\\/]/).filter(Boolean); return (last || parts[parts.length - 1] || '').replace(/\.\w{1,5}$/, ''); })
+    .replace(/:[a-z_]+:/g, ' ');
+  return flat(t).slice(0, 400);
+}
+// Two ways of putting the message to the model. A model this small sometimes answers a message
+// instead of naming it ("... tell me if it is a false positive" -> "Yes"), and which wording
+// keeps it from that differs from message to message: when the first gives nothing usable, the
+// other is tried.
+const TITLE_WRAPS = [q => `Message: """${q}"""\nTitle of the message:`, q => `Message: ${q}\nTitle:`];
+// `attempt`: 0 is the model's first choice; then another pick; then the other wording, shown
+// only how the message begins (what it is about comes first, the question it ends on is what
+// the model answers).
+const TITLE_TRIES = [[0, 0, 0], [0, 0.5, 0], [1, 0, 12], [1, 0.5, 12]];
 function titleRequest(prompt, attempt = 0) {
-  return { messages: [{ role: 'system', content: TITLE_SYSTEM }, ...shots(TITLE_SHOTS, titleWrap), { role: 'user', content: titleWrap(prompt) }], max_tokens: 12, temperature: TEMPS[attempt] || 0, seed: attempt, stop: ['\n'] };
+  const [w, temperature, head] = TITLE_TRIES[attempt] || TITLE_TRIES[0], wrap = TITLE_WRAPS[w];
+  const input = titleInput(prompt), shown = head ? input.split(' ').slice(0, head).join(' ') : input;
+  return { messages: [{ role: 'system', content: TITLE_SYSTEM }, ...shots(TITLE_SHOTS, wrap), { role: 'user', content: wrap(shown) }], max_tokens: 12, temperature, seed: attempt, stop: ['\n'] };
 }
 // A message too short to have a topic ("fix it", "continue") is not named from itself: the model
 // would make one up from its examples.
-const nameable = prompt => flat(prompt).split(' ').filter(w => /[\p{L}\p{N}]{2}/u.test(w)).length >= 3;
-const DANGLING = /^(a|an|the|and|or|of|on|in|at|to|for|with|by|from|is|are|my|your|this|that|over|under|after|before|when|not|into)$/i;
+const nameable = prompt => titleInput(prompt).split(' ').filter(w => /[\p{L}\p{N}]{2}/u.test(w)).length >= 3;
+const DANGLING = /^(a|an|the|and|or|of|on|in|at|to|for|with|by|from|is|are|my|your|this|that|over|under|after|before|when|not|into|still|just|also|while|but|so)$/i;
+// Words that say nothing about the subject.
+const VAGUE = /^(issues?|problems?|things?|stuff|help|question|request|task|message|title|users?|reports?|various|general|some)$/i;
 const wordsOf = s => flat(s).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(w => w.length > 2);
+const TITLE_MAX = 28; // what the sidebar shows of a name at its default width, about
 /** A usable name from the model's answer, or null. `prompt`: the message it names, when known. */
 function titleFrom(text, prompt) {
   // "Grey cat names: Purr, Whiskers": the label is what stands before the colon.
@@ -42,14 +70,45 @@ function titleFrom(text, prompt) {
   // A list, or a word said twice: the model lost the thread ("Grey Cat, fluffy, fluffy").
   const tw = wordsOf(t);
   if (/[,;]/.test(t) || new Set(tw).size !== tw.length) return null;
-  // A name is about the message: one that shares no word with it is an answer or made up.
-  if (prompt != null) { const pw = wordsOf(prompt); if (tw.length && !tw.some(w => pw.some(p => p.slice(0, 4) === w.slice(0, 4)))) return null; }
   if (/^(yes|no|ok(ay)?|sure|done|thanks?)$/i.test(t)) return null;
   let words = t.split(' ');
   if (words.length > 7) return null;
-  // Cut to five words, and not in the middle of a phrase ("... slow on").
-  if (words.length > 5) { words = words.slice(0, 5); while (words.length > 2 && DANGLING.test(words[words.length - 1])) words.pop(); }
-  return words.join(' ');
+  // Words that say nothing ("BoostPotion boost issue") are left out.
+  const kept = words.filter(w => !VAGUE.test(w.replace(/[^\p{L}]/gu, '')));
+  if (kept.length < 2 && words.length !== kept.length) return null;
+  words = kept;
+  // Cut to five words and to the sidebar's width, and not in the middle of a phrase ("... slow on").
+  if (words.length > 5) words = words.slice(0, 5);
+  while (words.length > 2 && words.join(' ').length > TITLE_MAX) words.pop();
+  while (words.length > 2 && DANGLING.test(words[words.length - 1])) words.pop();
+  const out = words.join(' ');
+  if (prompt != null && titleScore(out, prompt) < 0) return null;
+  return out;
+}
+/**
+ * How well a name fits its message: below 0 it is not about the message (an answer to it, or
+ * made up from the examples), and the higher the more of the message's own words it carries.
+ * A word counts as the message's when they start alike ("reinstalling" for "reinstall").
+ */
+function titleScore(title, prompt) {
+  const pw = wordsOf(titleInput(prompt)), tw = wordsOf(title);
+  if (!tw.length) return -1;
+  const has = w => pw.some(p => p === w || (w.length >= 4 && p.length >= 4 && p.slice(0, 5) === w.slice(0, 5)) || (w.length >= 6 && p.includes(w)) || (p.length >= 6 && w.includes(p)));
+  const own = tw.filter(has), other = tw.length - own.length;
+  // More made-up words than words of the message, or two of them: not its name.
+  if (!own.length || other >= 2 || other >= own.length) return -1;
+  let score = own.length * 2 - other;
+  score -= tw.filter(w => VAGUE.test(w)).length * 3;
+  // The message's distinctive words (a name, an identifier: long or with a digit) are worth keeping.
+  score += own.filter(w => w.length >= 8 || /\d/.test(w)).length;
+  if (title.length > TITLE_MAX) score -= 1;
+  if (tw.length < 2) score -= 1;
+  return score;
+}
+/** The first of the model's answers that is a usable name for the message, or null. */
+function bestTitle(names, prompt) {
+  for (const n of names) if (n && titleScore(n, prompt) >= 0) return n;
+  return null;
 }
 
 // ---- the next message the user is likely to send
@@ -66,7 +125,7 @@ const SUGGEST_SHOTS = [
 const tail = (s, n) => { const t = flat(s); return t.length > n ? '...' + t.slice(-n) : t; };
 function suggestRequest({ user, assistant }, attempt = 0) {
   const conv = `USER: ${flat(user).slice(0, 300)}\nASSISTANT: ${tail(assistant, 700)}`;
-  return { messages: [{ role: 'system', content: SUGGEST_SYSTEM }, ...shots(SUGGEST_SHOTS, x => x), { role: 'user', content: conv }], max_tokens: 16, temperature: TEMPS[attempt] || 0, seed: attempt, stop: ['\n'] };
+  return { messages: [{ role: 'system', content: SUGGEST_SYSTEM }, ...shots(SUGGEST_SHOTS, x => x), { role: 'user', content: conv }], max_tokens: 16, temperature: [0, 0.5, 0.9][attempt] || 0, seed: attempt, stop: ['\n'] };
 }
 /** A usable suggestion, or null: one short line in the user's voice, not a statement of the agent's. */
 function suggestionFrom(text, last) {
@@ -109,4 +168,4 @@ function completionFrom(text, { suffix } = {}) {
   return t.trim() ? t : null;
 }
 
-module.exports = { ATTEMPTS: TEMPS.length, titleRequest, titleFrom, nameable, suggestRequest, suggestionFrom, infillRequest, completionFrom };
+module.exports = { ATTEMPTS: 3, TITLE_ATTEMPTS: TITLE_TRIES.length, titleRequest, titleFrom, titleScore, bestTitle, titleInput, nameable, suggestRequest, suggestionFrom, infillRequest, completionFrom };

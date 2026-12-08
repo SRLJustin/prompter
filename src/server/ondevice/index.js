@@ -166,14 +166,16 @@ function createOnDevice(o) {
   /** A short name for a session from its first message. */
   async function title(prompt) {
     if (!prompt || !tasks.nameable(prompt)) return null;
-    // A second and third try when the first answer was unusable: each takes a few hundredths of a second.
-    for (let i = 0; i < tasks.ATTEMPTS; i++) {
+    // The model's first choice, and when that is not a usable name, others (a few hundredths of a second each).
+    const names = [];
+    for (let i = 0; i < tasks.TITLE_ATTEMPTS; i++) {
       const r = await ask('names', '/v1/chat/completions', tasks.titleRequest(prompt, i), 8000);
-      if (!r) return null; // off, or the model failed: asking again will not help
+      if (!r) break; // off, or the model failed: asking again will not help
       const t = tasks.titleFrom(chatText(r), prompt);
-      if (t) return t;
+      if (t && !names.includes(t)) names.push(t);
+      if (names.length) break; // its first usable answer is nearly always its best
     }
-    return null;
+    return tasks.bestTitle(names, prompt);
   }
   /** The next message the user is likely to send, from the last exchange. */
   async function suggest(last) {

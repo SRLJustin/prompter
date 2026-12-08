@@ -42,6 +42,20 @@ test('a name is a short label; an answer to the message is not a name', () => {
   assert.strictEqual(tasks.titleFrom('Grey cat names: Purr, Whiskers, P'), 'Grey cat names');
   assert.strictEqual(tasks.titleFrom('Snowdrops fall,', 'write a haiku about autumn'), null);
   assert.strictEqual(tasks.titleFrom('Autumn haiku', 'write a haiku about autumn'), 'Autumn haiku');
+  // Made up from the examples, not from the message: more words of its own than of the message's.
+  assert.strictEqual(tasks.titleFrom('Robotic billing analytics', 'user reports this issue with the roelite billing/paypal'), null);
+  // Words that say nothing are left out, and a name is no wider than the sidebar shows.
+  assert.strictEqual(tasks.titleFrom('BoostPotion boost issue', 'BoostPotion does not boost while a weapon is equipped'), 'BoostPotion boost');
+  assert.strictEqual(tasks.titleFrom('Payment issue', 'the payment page is broken'), null);
+  assert.ok(tasks.titleFrom('Latest roelite update broke install today', 'the latest roelite update broke my install today').length <= 28);
+  // The model is shown the message's own words: no pasted blocks, a path as the thing it names.
+  assert.strictEqual(tasks.titleInput('fix @plugins/osrs/autocombat/src/main/java/handlers/BoostPotionHandler.java <pasted_content id="a1">\nlots of log\n</pasted_content> see https://example.com/a/b?c=1'), 'fix BoostPotionHandler see example.com');
+  assert.strictEqual(tasks.titleInput('users report that @community-plugins/ocsalvage/ drops bottles'), 'users report that ocsalvage drops bottles');
+  // The first usable answer is the name; the later tries show only how the message begins.
+  assert.strictEqual(tasks.bestTitle(['Agent response', 'Agent screenshot examples'], 'after selecting an option i cant see any response from the agent, i just screenshot an example'), 'Agent response');
+  const long = 'investigate this native guard alert and tell me if its a false positive, and fix the managers if required because users are complaining';
+  assert.ok(tasks.titleRequest(long, 0).messages.at(-1).content.includes('complaining'));
+  assert.ok(!tasks.titleRequest(long, 2).messages.at(-1).content.includes('complaining'));
   // A message too short to have a topic is not named from itself.
   assert.strictEqual(tasks.nameable('fix it'), false);
   assert.strictEqual(tasks.nameable('merge the pr on prompter'), true);
