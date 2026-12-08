@@ -8,12 +8,22 @@
   if (window.SPLIT) { window.OnDeviceUI = { html: () => '', afterRender() {}, afterReply() {}, attachEditor() {} }; return; } // a split view's second chat: the main window's does it
   let st = null, timer = null;
   const mb = n => (n >= 1e9 ? `${(n / 1e9).toFixed(1).replace(/\.0$/, '')} GB` : `${Math.round(n / 1e6)} MB`);
-  // Which model: a list of the choices, and under it what the chosen one takes.
-  const needs = m => `${m.note ? m.note + '. ' : ''}${mb(m.downloadBytes)} download, about ${mb(m.memoryBytes)} of memory in use`;
-  const chosen = s => (s.models || []).find(m => m.selected) || null;
-  const picker = (s, short) => ((s.models || []).length > 1 ? `<select class="fi odpick" data-odmodel aria-label="Model">${s.models.map(m => `<option value="${esc(m.id)}"${m.selected ? ' selected' : ''}>${esc(m.name)}${short ? '' : ', ' + mb(m.downloadBytes)}</option>`).join('')}</select>` : '');
   const pct = s => (s.total ? Math.min(100, Math.round(100 * s.done / s.total)) : 0);
   const ready = use => !!(st && st.state === 'ready' && (!use || st.uses[use]));
+  // Which model: a button with the chosen one's name that opens the list of the choices, and
+  // under it what the chosen one takes. The same figures are on each row of the list.
+  const chosen = s => (s.models || []).find(m => m.selected) || null;
+  const mem = (s, m) => `${mb(m.memoryBytes)} ${s.gpu ? 'GPU memory' : 'RAM'}`;
+  const specs = (s, m) => `<span class="odspecs"><span><b>${mb(m.memoryBytes)}</b> ${s.gpu ? 'GPU memory' : 'RAM'}</span><span><b>${mb(m.downloadBytes)}</b> download</span><span><b>${mb(m.unpackedBytes)}</b> unpacked</span></span>`;
+  const picker = s => { const m = chosen(s); return m && s.models.length > 1 ? `<button type="button" class="odpick" data-odpick aria-haspopup="menu" title="Choose the model"><span class="t">${esc(m.name)}</span><svg class="i" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>${specs(s, m)}` : m ? specs(s, m) : ''; };
+  document.addEventListener('click', e => {
+    const b = e.target.closest && e.target.closest('[data-odpick]'); if (!b || !st || typeof CM === 'undefined') return;
+    const q = b.getBoundingClientRect();
+    CM.open({ target: b, x: q.left, y: q.bottom + 4, anchor: b, invoker: b, source: 'button', items: st.models.map(m => ({
+      id: m.id, type: 'radio', checked: !!m.selected, label: m.name + (m.note ? ` - ${m.note}` : ''), sub: `${mem(st, m)}, ${mb(m.downloadBytes)} download, ${mb(m.unpackedBytes)} unpacked`,
+      run: () => change({ model: m.id }).then(() => setTimeout(refresh, 600)),
+    })) });
+  });
 
   // ---------- the sidebar card: the offer, then the download ----------
   const card = document.createElement('div');
@@ -27,7 +37,7 @@
     if (s && s.supported) {
       if (s.state === 'installing') html = box(s.step === 'start' ? 'Starting the model' : 'Downloading the model', s.step === 'start' ? '' : pct(s) + '%', s.step === 'start' ? 100 : pct(s), '<span class="uhint">Runs on this computer</span><button class="linkbtn" data-od="off">Cancel</button>');
       else if (s.state === 'error') html = box('On-device model failed', '', null, `<span class="uhint">${esc(s.error || '')}</span><button class="pill" data-od="on">Retry</button><button class="linkbtn" data-od="off">Dismiss</button>`);
-      else if (!s.enabled && !s.asked) html = box('On-device model', '', null, `<span class="uhint">Names chats, suggests replies and completes code. Free, private.</span>${picker(s, true)}<span class="uhint">${chosen(s) ? esc(needs(chosen(s))) : mb(s.downloadBytes)}</span><button class="pill od-go" data-od="on">Turn on</button><button class="linkbtn" data-od="later">Not now</button>`);
+      else if (!s.enabled && !s.asked) html = box('On-device model', '', null, `<span class="uhint">Names chats, suggests replies, completes code.</span>${picker(s)}<button class="pill od-go" data-od="on">Turn on</button><button class="linkbtn" data-od="later">Not now</button>`);
     }
     card.innerHTML = html; card.classList.toggle('on', !!html);
   }
@@ -52,14 +62,13 @@
     if (!s) return '<h4>On-device model</h4><div class="note">Loading...</div>';
     return `<h4>On-device model</h4>
       <div class="sgrid" style="margin-bottom:10px"><label>Small model</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" data-odset="enabled" ${s.enabled ? 'checked' : ''} ${s.supported ? '' : 'disabled'} style="margin-top:3px;accent-color:var(--accent)"><span>Run a small model on this computer<br><span class="note">${esc(stateLine(s))}</span></span></label>
-        ${(s.models || []).length > 1 ? `<label>Model</label><div>${picker(s)}<span class="note">${chosen(s) ? esc(needs(chosen(s))) + '.' : ''}${s.enabled ? ' Choosing another downloads it and deletes this one.' : ''}</span></div>` : ''}
+        ${(s.models || []).length > 1 ? `<label>Model</label><div class="odset">${picker(s)}${s.enabled ? '<span class="note">Choosing another downloads it and deletes this one.</span>' : ''}</div>` : ''}
         <label>Use it for</label><div>${check('names', s.uses.names, 'Session names', !s.enabled)}${check('replies', s.uses.replies, 'Suggested replies', !s.enabled)}${check('code', s.uses.code, 'Code completion', !s.enabled)}<br><span class="note">Replies: where the provider suggests none. Code: in Code view, Tab to accept.</span></div></div>
       <div class="acctrow"><div class="note">${esc(s.model.name)} (${esc(s.model.license)}) on ${esc(s.runtime.name)}. Nothing leaves this computer.</div>${s.installed || s.state === 'installing' ? '<button class="pill" data-odset="remove">Delete files</button>' : ''}</div>`;
   }
   const html = () => `<section id="odSection">${inner()}</section>`;
   function renderSection() { const el = $('#odSection'); if (el) el.innerHTML = inner(); }
   document.addEventListener('change', e => {
-    if (e.target && e.target.matches && e.target.matches('[data-odmodel]')) { change({ model: e.target.value }).then(() => setTimeout(refresh, 600)); return; }
     const k = e.target && e.target.dataset && e.target.dataset.odset;
     if (k && k !== 'remove' && e.target.closest('#odSection')) change({ [k]: e.target.checked });
   });

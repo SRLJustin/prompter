@@ -208,7 +208,8 @@ test('another model can be chosen: it is downloaded in place of the one before, 
   const od = createOnDevice({ dataDir, prefs: () => prefs, save() {}, server, catalog: { runtime: c.catalog.runtime, models }, fetch: net });
   // The one that needs a graphics processor is not offered on a runtime without one.
   assert.deepStrictEqual(od.status().models.map(m => [m.id, m.selected]), [[MODEL.id, true], ['big', false]]);
-  assert.deepStrictEqual([od.status().models[1].downloadBytes, od.status().models[1].memoryBytes, od.status().models[1].note], [big.length, 99, 'Better']);
+  // What it takes: the download (with the runtime, not here yet), what stays on disk, and the memory (on the processor here: no graphics build).
+  { const m = od.status().models[1], rt = c.catalog.runtime; assert.deepStrictEqual([m.downloadBytes, m.unpackedBytes, m.memoryBytes, m.note, od.status().gpu], [big.length + rt.size, big.length + rt.size * 2, 99, 'Better', false]); }
   // Chosen while it is off: nothing is downloaded yet.
   assert.strictEqual(od.set({ model: 'big' }).model.id, 'big');
   assert.strictEqual(od._job(), null);

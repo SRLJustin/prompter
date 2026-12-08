@@ -21,9 +21,10 @@ const RUNTIME = {
   license: 'MIT',
   source: 'https://github.com/ggml-org/llama.cpp',
   base: 'https://github.com/ggml-org/llama.cpp/releases/download/b12977/',
-  // <platform>-<arch> of this process -> the archive.
+  // <platform>-<arch> of this process -> the archive. `unpacked`: what is kept of it on disk (the
+  // server and its libraries), measured; where it was not, twice the archive is a fair guess.
   assets: {
-    'darwin-arm64': { file: 'llama-b12977-bin-macos-arm64.tar.gz', size: 17066377, sha256: '3eca6041c3a4e1a42c56136c34b88c55f5dc52028b8947f3e688548de1d7b1c9', gpu: true },
+    'darwin-arm64': { file: 'llama-b12977-bin-macos-arm64.tar.gz', size: 17066377, sha256: '3eca6041c3a4e1a42c56136c34b88c55f5dc52028b8947f3e688548de1d7b1c9', gpu: true, unpacked: 34e6 },
     'darwin-x64': { file: 'llama-b12977-bin-macos-x64.tar.gz', size: 12780508, sha256: '3c8fd1a9910907f13bb47481499222bad2ad47d23772347cb1c16663ace83a0f' },
     'linux-x64': { file: 'llama-b12977-bin-ubuntu-x64.tar.gz', size: 23770604, sha256: '59087e9af2e630a53bc41949c297b69a34d8c2b5aa6b60e1aa1fe11804d0a76b' },
     'linux-arm64': { file: 'llama-b12977-bin-ubuntu-arm64.tar.gz', size: 19314037, sha256: '529eec8ca95e3efda5bfe0adc5d9b14ea034dfeb43d6916028f75e74aa071b8d' },
@@ -85,7 +86,7 @@ const MODEL = MODELS[0];
 /** The runtime archive for a platform, or null where there is none. */
 function runtimeFor(platform = process.platform, arch = process.arch) {
   const a = RUNTIME.assets[`${platform}-${arch}`];
-  return a ? { ...a, url: RUNTIME.base + a.file, id: RUNTIME.id } : null;
+  return a ? { unpacked: a.size * 2, ...a, url: RUNTIME.base + a.file, id: RUNTIME.id } : null;
 }
 
 module.exports = { RUNTIME, MODEL, MODELS, runtimeFor };

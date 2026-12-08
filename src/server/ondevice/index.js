@@ -129,7 +129,9 @@ function createOnDevice(o) {
       downloadBytes: runtime ? runtime.size + model.size : 0,
       model: { id: model.id, name: model.name, license: model.license, source: model.source },
       // What can be chosen, with what each one takes: the download and, roughly, the memory while loaded.
-      models: models.map(m => ({ id: m.id, name: m.name, note: m.note || '', downloadBytes: m.size, memoryBytes: m.memory || m.size, selected: m === model })),
+      // (Download: with the runtime, while that is not here yet. Unpacked: what stays on disk.)
+      gpu: !!(runtime && runtime.gpu),
+      models: models.map(m => ({ id: m.id, name: m.name, note: m.note || '', downloadBytes: m.size + (runtime && !bin() ? runtime.size : 0), unpackedBytes: m.size + (runtime ? runtime.unpacked || runtime.size * 2 : 0), memoryBytes: m.memory || m.size, selected: m === model })),
  runtime: { name: 'llama.cpp', license: RUNTIME.license, source: RUNTIME.source },
     };
   }

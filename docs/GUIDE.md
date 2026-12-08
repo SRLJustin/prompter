@@ -343,8 +343,10 @@ on: the card in the sidebar on first start, or **Settings, On-device model**.
 - **Code completion.** In Code view, grey text appears at the caret a moment
   after you stop typing at the end of a line. **Tab** accepts it.
 
-**Which model.** The card and Settings list the models to choose from, each
-with its download and roughly the memory it takes while in use:
+**Which model.** The card and Settings have a list of the models to choose
+from. Each row, and the lines under the list, say what the model takes: the
+memory while in use (GPU memory on Apple silicon, RAM elsewhere), the
+download, and the size on disk once unpacked. Roughly:
 
 | Model | Download | Memory in use | |
 | --- | --- | --- | --- |
