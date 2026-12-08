@@ -1,13 +1,15 @@
-// The workspace: what Prompting, Code and Git share, so that going from one to the other stays
-// on the same thing. That thing is the open session's repositories: the one its folder is in,
-// the ones nested under the folder, and the ones it committed in (/api/git/session-repos).
+// The workspace: what ties a session to its Code and Git views.
 //
-// - In the Git view they are the first group of the repository list, named after the session
-//   (drawn by git.js). In the Code view the same group sits above the file tree, in place of
-//   the project's name: a click makes that repository the project. Repositories the session has
-//   nothing to do in yet are behind "Show n more".
-// - In the Prompting view the same list is behind the Git button of the message box (git.js).
-// - Changing the mode keeps the repository: see gitTarget() here and switchMode() in git.js.
+// - Code and Git are views of the open session, switched on and off at the top right (git.js).
+//   Which one a session shows, and on which repository, is remembered per session here and comes
+//   back when the session is opened again.
+// - A session's repositories are the one its folder is in, the ones nested under the folder and
+//   the ones it committed in (/api/git/session-repos). In the Git view they are the first group
+//   of the repository list, named after the session (drawn by git.js); in the Code view the same
+//   group sits above the file tree, in place of the project's name: a click makes that
+//   repository the project. Repositories the session has nothing to do in yet are behind
+//   "Show n more". In the chat the same list is behind the Git button of the message box.
+// - Changing the view keeps the repository: see gitTarget() here and switchMode() in git.js.
 //
 // Uses app.js ($, esc, icon, store, S, CFG, tilde, copyText, postJSON, newSession), GIT, CodeView
 // and CM. Not in a split view's frame.
@@ -100,10 +102,39 @@ const WS = (() => {
     return repos().filter((r, i) => !i || r.committed || r.changes || r.ahead || norm(r.path) === act || norm(r.path) === f);
   }
 
+  // ================================================================ each session's own view
+  // sid -> { m: 'prompt'|'code'|'git', repo (Git), root (Code), at }. A session never seen here
+  // shows the chat alone; one started from the new-session screen keeps the view that was open.
+  const views = store.get('prompter.ws.views', {});
+  let viewKey = S.current || '';
+  function saveView() {
+    const key = S.current || '';
+    if (!key || key !== viewKey) return;
+    const c = code(), was = views[key] || {};
+    const v = { m: G.mode, repo: G.mode === 'git' && G.repo ? G.repo : was.repo || null, root: G.mode === 'code' && c && c.state.root ? c.state.root : was.root || null };
+    if (v.m === 'prompt' && !views[key]) return;
+    if (was.m === v.m && was.repo === v.repo && was.root === v.root) return;
+    views[key] = { ...v, at: Date.now() };
+    const keys = Object.keys(views);
+    if (keys.length > 300) for (const k of keys.sort((a, b) => (views[a].at || 0) - (views[b].at || 0)).slice(0, keys.length - 300)) delete views[k];
+    store.set('prompter.ws.views', views);
+  }
+  window.addEventListener('prompter-session', () => {
+    const key = S.current || '', from = viewKey;
+    if (key === from) return;
+    viewKey = key;
+    const v = key ? views[key] : null;
+    if (key && !from && !v) return saveView();
+    if (v && v.m === 'git') { if (v.repo) GIT.openRepoAt(v.repo); else GIT.openSessionRepo(); }
+    else if (v && v.m === 'code' && code()) code().enter({ project: v.root || null });
+    else if (G.mode !== 'prompt') GIT.setMode('prompt');
+    clearTimeout(loadT); load();
+  });
+
   // ================================================================ the list above the Code view's tree
   const bar = document.createElement('div');
   bar.id = 'wsBar'; bar.hidden = true;
-  document.querySelector('#side > .modeseg').after(bar);
+  document.querySelector('#codeSide')?.prepend(bar);
   let drawn = '', gitDrawn = '';
   const title = () => (S.current && S.meta && S.meta.title) || (S.current ? 'This session' : 'This folder');
   function render() {
@@ -115,6 +146,7 @@ const WS = (() => {
       const sig = title() + JSON.stringify(rs.map(r => [r.path, r.branch, r.changes, r.ahead, r.behind]));
       if (sig !== gitDrawn) { gitDrawn = sig; GIT.renderSide(); }
     } else gitDrawn = '';
+    saveView();
     const show = rs.length > 0 && mode === 'code';
     bar.hidden = !show;
     if (!show) { bar.innerHTML = drawn = ''; return; }

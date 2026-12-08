@@ -7,7 +7,7 @@
 #codeSide, #codeMain { display: none; }
 body.codemode #codeSide { display: flex; }
 body.codemode #codeMain { display: flex; }
-body.codemode #list, body.codemode #side .sidetop, body.codemode #expandBtn, body.codemode #gitOpenBtn { display: none !important; }
+body.codemode #gitOpenBtn, body.codemode #expandBtn { display: none !important; }
 body.codemode #splitPane, body.codemode .splitdrop { display: none !important; }
 /* The chat is a column on the right of the editor; its width is the chat's own (--codeChatW). */
 body.codemode #center { flex: none; width: var(--codeChatW, 460px); position: relative; border-left: 1px solid var(--border); }
@@ -19,7 +19,8 @@ body.codemode #hero h1 { font-size: 20px; }
 body.codemode #codeChatSizer { display: block; }
 
 /* ---------- sidebar: the project ---------- */
-#codeSide { flex: 1; min-height: 0; flex-direction: column; }
+#codeSide { flex: none; width: 232px; min-height: 0; flex-direction: column; background: var(--side); border-right: 1px solid var(--border); }
+@media (max-width: 1100px) { #codeSide { width: 190px; } }
 .cside-top { display: flex; align-items: center; gap: 2px; padding: 8px 6px 6px 8px; }
 .cside-top .iconbtn.sm { width: 24px; height: 24px; }
 /* The project is one of the session's repositories, named in the list above: only the tools stay. */

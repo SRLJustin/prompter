@@ -2819,6 +2819,7 @@ async function openSession(id) {
   try { data = await getJSON('/api/session/' + id); } catch { if (S.current === id) thread().innerHTML = '<div class="errbox">Session not found.</div>'; return false; }
   if (S.current !== id) return;
   S.cwd = data.meta.cwd; S.meta = data.meta; if (data.provider) S.meta.provider = data.provider;
+  window.dispatchEvent(new Event('prompter-session')); // the session's own view (Code, Git) comes back: workspace.js
   if (!syncProvider()) sanitizeRunOpts();
   renderSetup(); // clears the new-session "choose a folder" highlight
   S.cost = data.cost || null; S.costMap = data.cost?.perReply || null; S.costSeen = new Set(); S.turnCost = null;
@@ -2928,6 +2929,7 @@ function newSession(cwd) {
   closeStream();
   S.current = null; browserScope(''); S.pendingProv = null; restoreDraft(); loadRunOpts(); S.cwd = null; S.meta = null; if (!syncProvider()) sanitizeRunOpts(); startOnDefaultModel(); S.cost = null; S.costMap = null; S.toolEls.clear(); S.feeds.clear(); S.wf.clear(); S.commits = []; S.seen.clear(); S.live = null; S.ctx = null;
   if (cwd) { CFG.newCwd = cwd; saveCfg(); }
+  window.dispatchEvent(new Event('prompter-session'));
   document.body.classList.add('home');
   document.title = 'Prompter';
   thread().innerHTML = '';
@@ -4379,7 +4381,7 @@ function attachRun(runId, fromHistory) {
         // than the chat shows: it takes the chat's, so a chat on Bypass does not ask.
         if (!S.replaying) syncRunMode(runId);
         if (!S.current && ev.sessionId && S.pendingRows.has(runId)) S.pendingRows.get(runId).id = ev.sessionId;
-        if (!S.current && ev.sessionId) { browserScope(ev.sessionId, 'run:' + runId); browserScope(ev.sessionId, ''); S.pendingProv = provId(); S.current = ev.sessionId; S.cwd = ev.cwd; CFG.lastSession = ev.sessionId; stashRunOpts(); saveCfg(); splitNotify(); loadSessions(); syncPills(); flushEarlyQueue(); }
+        if (!S.current && ev.sessionId) { browserScope(ev.sessionId, 'run:' + runId); browserScope(ev.sessionId, ''); S.pendingProv = provId(); S.current = ev.sessionId; S.cwd = ev.cwd; CFG.lastSession = ev.sessionId; stashRunOpts(); saveCfg(); splitNotify(); loadSessions(); syncPills(); flushEarlyQueue(); window.dispatchEvent(new Event('prompter-session')); }
         return;
       case 'delta': endWaiting(); if (S.suggest) setSuggestion(null); onDelta(ev); return;
       case 'suggestion': if (S.current) setSuggestion(ev.text); return;

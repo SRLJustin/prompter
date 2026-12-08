@@ -358,9 +358,9 @@ provider's own for that job.
 
 ## Code view
 
-Ctrl+Shift+E (Cmd on macOS), or **Code** in the switch on top of the sidebar,
-opens the Code view: the session's folder in an editor. The sidebar becomes the
-project tree, the open files are tabs, the chat stays in a column on the right
+Ctrl+Shift+E (Cmd on macOS), or the `<>` button at the top right, opens the
+Code view: the session's folder in an editor. The project tree is a column
+next to the session list, the open files are tabs, the chat stays in a column on the right
 (Cmd+Alt+C hides it) and the terminal pane sits under the editor. Click the
 project name to open another folder or repository. The folder button above the
 tree adds more folders next to it; search covers all of them. Right-click an
@@ -423,26 +423,30 @@ Not there: a debugger, a test runner and replace across files.
 
 ## Git view
 
-Press Ctrl+Shift+G, or use the Prompt / Code / Git switch on top of the
-sidebar, to switch between prompting and Git. In a session whose folder is a
-repository, both open that repository, and the same switch or shortcut
-returns to the session.
+Press Ctrl+Shift+G, or the branch button at the top right, to open Git for
+the session. In a session whose folder is a repository it opens that
+repository; the same button or shortcut returns to the chat.
 
-### One session, three views
+### Code and Git per session
 
-Prompt, Code and Git stay on the same repository. A session's repositories
-are the one its folder is in, the ones nested under it and the ones it
-committed in:
+Code and Git are views of the open session: two buttons at the top right,
+in front of the pane toggles. Press one to open the view, again to go back to
+the chat. The session list stays in the sidebar, and each session remembers
+its own view and repository, so picking another session shows it as you left
+it.
+
+A session's repositories are the one its folder is in, the ones nested under
+it and the ones it committed in:
 
 - In the Git view they are the first group of the repository list, named
   after the session, with branch and changed files. In the Code view the same
   group sits above the file tree; a click makes that repository the project.
   Repositories the session has no work in are behind **Show n more**.
-- In the Prompt view the **Git** button in the message box lists them, each
-  with Changes, History, Actions and Code, then the session's commits.
+- In the chat the **Git** button in the message box lists them, each with
+  Changes, History, Actions and Code, then the session's commits.
 - Switching views keeps the repository: Code opens the one Git shows, Git
-  opens the one Code shows. In Git, **Code** in the toolbar or a double click
-  on a changed file opens it in the editor.
+  opens the one Code shows. In Git, a double click on a changed file opens it
+  in the editor.
 
 When a session commits, its reply shows a **Committed** line with a **View
 diff** link that opens the commit in History, also for repositories nested

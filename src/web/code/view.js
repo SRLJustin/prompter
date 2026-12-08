@@ -1,6 +1,6 @@
-// Code view: an editor for the project next to the session, a third top-level mode beside
-// Prompting and Git (sidebar footer switch, Ctrl/Cmd+Shift+E). The sidebar shows the project's
-// files, the main area the open files in tabs, and the chat stays in a column on the right, so
+// Code view: an editor for the project next to the session, a view of the open session like Git
+// (the buttons at the top right, Ctrl/Cmd+Shift+E). A column on the left shows the project's
+// files, the middle the open files in tabs, and the chat stays in a column on the right, so
 // what is read here can be pointed at in a prompt (prompt.js).
 //
 // The editor is Monaco (editor.js loads it on first use); this file is everything around it:
@@ -60,7 +60,6 @@ const CodeView = (() => {
       <button class="iconbtn sm" id="codeCollapse" title="Collapse all folders">${icon('collapse')}</button>
     </div>
     <div id="codeTree"></div>`;
-  $('#side').insertBefore(side, $('#list'));
 
   const main = document.createElement('section');
   main.id = 'codeMain'; main.setAttribute('aria-label', 'Code');
@@ -73,6 +72,7 @@ const CodeView = (() => {
           <button class="iconbtn sm" id="codeTermBtn" title="Terminal">${icon('termBox')}</button>
           <button class="iconbtn sm" id="codeChatBtn" title="Chat" aria-pressed="false">${icon('chat')}</button>
           <button class="iconbtn sm" id="codeSetBtn" title="Editor settings">${icon('gear')}</button>
+          ${typeof GIT !== 'undefined' && GIT ? GIT.viewTogs() : ''}
         </div>
       </div>
       <div class="ccrumbs" id="codeCrumbs"></div>
@@ -85,6 +85,8 @@ const CodeView = (() => {
       </div>
       <div class="cstatus" id="codeStatus" role="status"></div>
     </div>`;
+  // The project tree is a column of the view itself: the sidebar stays the session list.
+  main.prepend(side);
   document.body.insertBefore(main, $('#center'));
 
   const chatSizer = document.createElement('div');

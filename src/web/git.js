@@ -1,7 +1,7 @@
 // Git view: a GitHub Desktop-style client for the repositories next to Prompter's sessions.
-// Prompting, Code and Git are the top-level modes (the switch on top of the sidebar; Ctrl+Shift+G
-// for Git, Ctrl+Shift+E for the Code view, src/web/code/view.js; what the three share, the open
-// session's repositories, is src/web/workspace.js). In Git mode the
+// Code and Git are views of the open session (the two buttons at the top right; Ctrl+Shift+G for
+// Git, Ctrl+Shift+E for the Code view, src/web/code/view.js; which view a session shows and its
+// repositories are src/web/workspace.js). In Git mode a column next to the session list
 // sidebar lists repositories (favourites, then by owner) and the main area shows the chosen one:
 // toolbar (repository, branch, fetch/pull/push), Changes, History and Actions tabs.
 // Server side: src/server/git (every git/gh call happens there, never in the page).
@@ -23,7 +23,7 @@ const GIT = (() => {
     skip: '<circle cx="12" cy="12" r="9"/><path d="M8 12h8"/>', pr: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="19" r="2"/><path d="M6 7v10M18 17V9a3 3 0 00-3-3h-4M13 3.5L10.5 6 13 8.5"/>',
     user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0116 0"/>', merge: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="12" r="2"/><path d="M6 7v10M6 7c0 4 4 5 10 5"/>',
     undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 010 12h-3"/>',
-    code: '<path d="M8 6l-6 6 6 6M16 6l6 6-6 6"/>',
+    code: '<path d="M8 6l-6 6 6 6M16 6l6 6-6 6"/>', sidebar: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/>',
   });
 
   // What belongs to one repository. Switching repositories parks it in repoCache, so going back
@@ -123,23 +123,25 @@ const GIT = (() => {
   side.innerHTML = `<div class="gside-top">
       <div class="search"><svg class="i" viewBox="0 0 24 24">${IC.search}</svg><input id="gitSearch" data-ctx-field="search" placeholder="Filter repositories" autocomplete="off"><button class="sclear" type="button" title="Clear" aria-label="Clear search" tabindex="-1"><svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
       <button class="iconbtn" id="gitAddBtn" title="Add repository" aria-haspopup="menu">${icon('plus')}</button>
-      <button class="iconbtn" id="gitCollapseBtn" title="Hide sidebar (Ctrl+B)"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>
     </div>
     <div id="gitRepoList" role="listbox" aria-label="Repositories"></div>`;
-  $('#side').insertBefore(side, $('#list'));
-  $('#gitCollapseBtn').onclick = () => (typeof setCollapsed === 'function' ? setCollapsed(true) : $('#collapseBtn')?.click());
 
-  const seg = document.createElement('div');
-  seg.className = 'seg modeseg'; seg.id = 'modeSeg'; seg.setAttribute('role', 'group'); seg.setAttribute('aria-label', 'Mode');
-  
-  // The Code view (src/web/code/view.js) is a mode of its own; it does not exist in a split view's frame.
-  seg.innerHTML = `<button data-m="prompt" title="Prompt: the session" aria-label="Prompt">${icon('spark')}<span class="lbl">Prompt</span></button>${window.SPLIT ? '' : `<button data-m="code" title="Code: this session's files (Ctrl+Shift+E)" aria-label="Code"><svg class="i" viewBox="0 0 24 24"><path d="M8 6l-6 6 6 6M16 6l6 6-6 6"/></svg><span class="lbl">Code</span></button>`}<button data-m="git" title="Git: this session's repositories (Ctrl+Shift+G)" aria-label="Git">${icon('branch')}<span class="lbl">Git</span></button>`;
-  // Prompt / Code / Git sits on top of the sidebar, in the same place in every mode.
-  $('#side').prepend(seg);
+  // Code and Git are views of the open session, switched on and off at the top right of its
+  // window: two buttons in front of the pane toggles. The Git toolbar and the Code view's bar
+  // carry the same two where the pane toggles are not shown. Which view a session shows is
+  // remembered for it (workspace.js).
+  const viewTogs = () => `<span class="viewtogs" role="group" aria-label="View">${window.SPLIT ? '' : `<button class="iconbtn" data-view="code" title="Code (Ctrl+Shift+E)" aria-label="Code" aria-pressed="false">${icon('code')}</button>`}<button class="iconbtn" data-view="git" title="Git (Ctrl+Shift+G)" aria-label="Git" aria-pressed="false">${icon('branch')}</button></span>`;
+  const syncTogs = () => $$('.viewtogs [data-view]').forEach(b => { const on = b.dataset.view === G.mode; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+  if (!window.SPLIT) $('#paneToggles')?.insertAdjacentHTML('afterbegin', viewTogs());
+  document.addEventListener('click', e => { const b = e.target.closest('.viewtogs [data-view]'); if (b) switchMode(G.mode === b.dataset.view ? 'prompt' : b.dataset.view); });
 
   const main = document.createElement('section');
   main.id = 'gitMain'; main.setAttribute('aria-label', 'Git');
-  $('#center').insertBefore(main, $('#main'));
+  // The repository list is a column of the view itself: the sidebar stays the session list.
+  const wrap = document.createElement('div');
+  wrap.id = 'gitWrap';
+  wrap.append(side, main);
+  $('#center').insertBefore(wrap, $('#main'));
 
   const openBtn = document.createElement('button');
   openBtn.className = 'pill ghost'; openBtn.id = 'gitOpenBtn'; openBtn.hidden = true;
@@ -193,7 +195,7 @@ const GIT = (() => {
     document.body.classList.toggle('codemode', G.mode === 'code');
     // The Code view listens (it loads its editor on first use, and saves when it is left).
     if (was !== G.mode || G.mode === 'code') window.dispatchEvent(new CustomEvent('prompter-mode', { detail: G.mode }));
-    $$('#modeSeg button').forEach(b => b.classList.toggle('on', b.dataset.m === G.mode));
+    syncTogs();
     closePop();
     if (G.mode === 'git') {
       document.title = (cur() ? cur().name + ' ' + GL.dot + ' ' : '') + 'Git ' + GL.dot + ' Prompter';
@@ -215,7 +217,6 @@ const GIT = (() => {
     if (m === 'code' && G.mode === 'git' && G.repo && cur() && ws()) return ws().openCode(G.repo);
     setMode(m);
   }
-  seg.addEventListener('click', e => { const b = e.target.closest('button[data-m]'); if (b) switchMode(b.dataset.m); });
   document.addEventListener('keydown', e => {
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'g') {
       e.preventDefault();
@@ -539,9 +540,10 @@ const GIT = (() => {
     closePop();
     queueMicrotask(ghBanner);
     if (!G.repo || !cur()) {
-      main.innerHTML = `<div class="gnorepo"><div class="gnorepo-card">${icon('repo', 'i big')}<h2>No repository selected</h2>
+      main.innerHTML = `<div class="gtoolbar"><span class="sp"></span>${viewTogs()}</div><div class="gnorepo"><div class="gnorepo-card">${icon('repo', 'i big')}<h2>No repository selected</h2>
         <p class="note">Pick one on the left, or bring one in.</p>
         <div class="gnorepo-acts"><button class="pill" data-gact="add">${icon('folder')}Add existing repository...</button><button class="pill" data-gact="scan">${icon('search')}Scan a folder for repositories...</button><button class="pill" data-gact="clone">${icon('down')}Clone a repository...</button></div></div></div>`;
+      syncTogs();
       main.querySelectorAll('[data-gact]').forEach(b => { b.onclick = () => (b.dataset.gact === 'add' ? addExisting() : b.dataset.gact === 'scan' ? scanForRepos() : cloneDialog()); });
       return;
     }
@@ -588,14 +590,16 @@ const GIT = (() => {
     else if (ahead) sync = { act: 'push', ic: 'up', title: 'Push origin', sub: G.fetchedAt ? 'Last fetched ' + relTime(G.fetchedAt) : '' };
     else sync = { act: 'fetch', ic: 'sync', title: 'Fetch origin', sub: G.fetchedAt ? 'Last fetched ' + relTime(G.fetchedAt) : G.status ? 'Never fetched' : '...' };
     tb.innerHTML = `
+      <button class="iconbtn" id="gSideBtn" title="Show sidebar (Ctrl+B)">${icon('sidebar')}</button>
       <div class="gtb-grp gtb-repo${r.favourite ? ' isfav' : ''}"><button class="gicon gtb-fav" id="gFavBtn" title="${r.favourite ? 'Remove from favourites' : 'Add to favourites'}" aria-pressed="${!!r.favourite}">${icon('repo', 'i grepo-ic')}</button><button class="gtb" id="gRepoBtn" aria-haspopup="menu" title="${esc(tilde(r.path))}"><span class="gtbt"><small>Current repository</small><b>${esc(r.name)}</b></span>${icon('chev', 'i chev')}</button></div>
       <button class="gtb" id="gBranchBtn" aria-haspopup="dialog">${icon('branch')}<span class="gtbt"><small>Current branch</small><b>${esc(branch)}</b></span>${icon('chev', 'i chev')}</button>
       <div class="gtb-grp gtb-split"><button class="gtb${G.busy ? ' busy' : ''}" id="gSyncBtn"${G.busy ? ' disabled' : ''}>${icon(sync.ic)}<span class="gtbt"><small>${esc(sync.title)}</small><b>${esc(sync.sub)}</b></span>${behind ? `<span class="gab">${icon('down')}${behind}</span>` : ''}${ahead ? `<span class="gab">${icon('up')}${ahead}</span>` : ''}</button>
 <button class="gtb-more" id="gSyncMore" title="Fetch, pull or push" aria-haspopup="menu"${G.busy ? ' disabled' : ''}>${icon('chev', 'i chev')}</button></div>
       <span class="sp"></span>
-      ${ws() ? `<button class="chip" id="gCode" title="This repository in the Code view (Ctrl+Shift+E)">${icon('code')}<span class="lbl">Code</span></button>` : ''}
-      ${S.current ? `<button class="chip" id="gBack" title="Back to the session: ${esc(S.meta?.title || '')} (Ctrl+Shift+G)">${icon('back')}<span class="lbl">Back to session</span></button>` : ''}
-      <button class="chip" id="gSession" title="Start a Prompter session in this repository">${icon('spark')}<span class="lbl">Start session here</span></button>`;
+      <button class="chip" id="gSession" title="Start a Prompter session in this repository">${icon('spark')}<span class="lbl">Start session here</span></button>
+      ${viewTogs()}`;
+    syncTogs();
+    $('#gSideBtn').onclick = () => typeof setCollapsed === 'function' && setCollapsed(false);
     $('#gRepoBtn').onclick = e => menuAt(e.currentTarget, repoItems(r, { switcher: true }));
     $('#gBranchBtn').onclick = e => branchPopover(e.currentTarget);
     $('#gFavBtn').onclick = () => toggleFavourite(r.path);
@@ -606,8 +610,6 @@ const GIT = (() => {
       { id: 'push', label: hasUp ? `Push${ahead ? ` (${ahead})` : ''}` : 'Publish branch', icon: 'up', run: () => remoteOp('push') },
     ]);
     $('#gSession').onclick = () => startSession(r.path);
-    if ($('#gBack')) $('#gBack').onclick = () => setMode('prompt');
-    if ($('#gCode')) $('#gCode').onclick = () => openInCode(null);
     const cc = $('#gChangesCount'); if (cc) { if (G.status) cc.textContent = String(G.status.files.length || ''); else cc.innerHTML = '<span class="gspin sm" aria-hidden="true"></span>'; }
   }
   async function remoteOp(op) {
@@ -1311,8 +1313,8 @@ const GIT = (() => {
         { id: 'copy', label: 'Copy run URL', icon: 'copy', run: () => copyText(run.url, 'URL') },
       ]; },
     });
-    CM.register('git-modeseg', { priority: 50, match: t => t.closest('#modeSeg'), label: 'Mode', build: () => [
-      { id: 'prompt', type: 'radio', label: 'Prompting', checked: G.mode === 'prompt', run: () => setMode('prompt') },
+    CM.register('git-modeseg', { priority: 50, match: t => t.closest('.viewtogs'), label: 'View', build: () => [
+      { id: 'prompt', type: 'radio', label: 'Chat only', checked: G.mode === 'prompt', run: () => setMode('prompt') },
       { id: 'code', type: 'radio', label: 'Code', checked: G.mode === 'code', accel: 'Mod+Shift+E', visible: !window.SPLIT, run: () => switchMode('code') },
       { id: 'git', type: 'radio', label: 'Git', checked: G.mode === 'git', accel: 'Mod+Shift+G', run: () => switchMode('git') },
     ] });
@@ -1452,9 +1454,9 @@ const GIT = (() => {
   // Context-menu file rows need the files' own menu, not the session list's.
   document.body.classList.toggle('gitmode', G.mode === 'git');
   document.body.classList.toggle('codemode', G.mode === 'code');
-  $$('#modeSeg button').forEach(b => b.classList.toggle('on', b.dataset.m === G.mode));
+  syncTogs();
   if (G.mode === 'git') setTimeout(() => setMode('git'), 0);
   else { loadRepos({ fast: true }); if (G.mode === 'code') setTimeout(() => setMode('code'), 0); }
 
-  return { setMode, switchMode, selectRepo, openRepoAt, openCommit, openSessionRepo, repoForCwd, abBadges, renderSide, state: G, refresh: refreshRepo };
+  return { setMode, switchMode, selectRepo, openRepoAt, openCommit, openSessionRepo, repoForCwd, abBadges, renderSide, viewTogs, syncTogs, state: G, refresh: refreshRepo };
 })();
