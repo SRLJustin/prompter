@@ -99,6 +99,16 @@ test('ghRun: the workflow run a command watches', () => {
   assert.deepStrictEqual(H.ghRun('until [ "$(gh api repos/roe69/prompter/actions/jobs/146262878782 --jq .status)" = completed ]; do sleep 20; done'), { id: null, slug: 'roe69/prompter', job: '146262878782' });
   assert.deepStrictEqual(H.ghRun('curl -s https://github.com/roe/app/actions/runs/123456789/job/5'), { id: '123456789', slug: 'roe/app' });
   assert.strictEqual(H.ghRun('gh run list -L 5'), null);
+  // Several runs at once: a commit's, a branch's or a workflow's, a pull request's checks.
+  assert.deepStrictEqual(H.ghRun('sha=55960c0f5b2dc915db85cec301b5ee775c4b06b5; for i in $(seq 1 110); do out=$(gh run list -c $sha -L 20 --json status --jq \'.[]|[.status]|@tsv\'); n=$(echo "$out" | grep -c "^Build "); sleep 30; done'), { id: null, slug: null, commit: '55960c0f5b2dc915db85cec301b5ee775c4b06b5' });
+  assert.deepStrictEqual(H.ghRun('gh run list --commit=$(git rev-parse HEAD) -R roe/app'), { id: null, slug: 'roe/app', commit: 'HEAD' });
+  assert.deepStrictEqual(H.ghRun('gh run list -w "Build all" -b dev --json status'), { id: null, slug: null, branch: 'dev', workflow: 'Build all' });
+  assert.strictEqual(H.ghRun('gh run list -c $X'), null);
+  assert.strictEqual(H.ghRun('gh run list | grep -c x'), null);
+  assert.deepStrictEqual(H.ghRun('gh pr checks 12 --watch'), { id: null, slug: null, pr: '12' });
+  assert.deepStrictEqual(H.ghRun('gh pr checks --watch --interval 30'), { id: null, slug: null, pr: '' });
+  assert.deepStrictEqual(H.ghRun('gh pr checks https://github.com/roe/app/pull/7 --watch'), { id: null, slug: 'roe/app', pr: '7' });
+  assert.strictEqual(H.ghRun('gh pr checks "$PR"'), null);
   assert.strictEqual(H.ghRun('npm test'), null);
 });
 

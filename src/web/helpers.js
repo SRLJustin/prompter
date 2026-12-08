@@ -169,9 +169,61 @@ const PWait = (() => {
     return secs < 60 ? `${secs}s` : secs < 3600 ? `${Math.floor(secs / 60)}m ${secs % 60}s` : `${Math.floor(secs / 3600)}h ${Math.floor((secs % 3600) / 60)}m`;
   }
   /**
+   * The runs a command waits for as a set: `gh run list` narrowed to a commit, a branch or a
+   * workflow, or a pull request's checks (`gh pr checks`). { id: null, slug, commit | branch |
+   * workflow | pr }: commit is a hash or "HEAD", pr a number or branch ("" for the folder's own
+   * branch). null when the command names no such set.
+   */
+  function ghRunSet(cmd) {
+    const WORD = /"(?:[^"\\]|\\.)*"|'[^']*'|[;&|]|(?:\$\([^)]*\)|[^\s;&|])+/g;
+    // A flag's value as written: a variable set earlier in the command and `git rev-parse HEAD` are followed.
+    const val = (t, deep) => {
+      if (t == null) return null;
+      t = t.replace(/^(["'])([\s\S]*)\1$/, '$2');
+      if (/^\$\(\s*git\s+rev-parse\s+(?:--verify\s+)?HEAD\s*\)$/.test(t)) return 'HEAD';
+      const v = t.match(/^\$\{?(\w+)\}?$/);
+      if (v && !deep) return val((cmd.match(new RegExp(`(?:^|[\\s;&|(])${v[1]}=("[^"]*"|'[^']*'|\\$\\([^)]*\\)|[^\\s;&|]+)`)) || [])[1], true);
+      return /[$`]/.test(t) || !t ? null : t;
+    };
+    // The command's own words (up to the next separator): flags with their values, and the rest.
+    const parse = (rest, valued) => {
+      const flags = {}, args = [], toks = rest.match(WORD) || [];
+      for (let i = 0; i < toks.length && !/^[;&|]$/.test(toks[i]); i++) {
+        const t = toks[i];
+        if (!t.startsWith('-')) { args.push(t); continue; }
+        const eq = t.indexOf('=');
+        if (eq > 0) flags[t.slice(0, eq)] = t.slice(eq + 1);
+        else if (valued.includes(t)) flags[t] = toks[++i];
+        else flags[t] = '';
+      }
+      return { flags, args };
+    };
+    const repo = f => { const s = val(f['-R'] ?? f['--repo']) || (cmd.match(/\bGH_REPO=["']?([\w.-]+\/[\w.-]+)/) || [])[1] || null; return s && /^[\w.-]+\/[\w.-]+$/.test(s) ? s : null; };
+    const list = cmd.match(/\bgh\s+run\s+(?:list|ls)\b([^\n]*)/);
+    if (list) {
+      const { flags: f } = parse(list[1], ['-c', '--commit', '-b', '--branch', '-w', '--workflow', '-R', '--repo', '-L', '--limit', '-e', '--event', '-s', '--status', '-u', '--user', '--json', '-q', '--jq', '-t', '--template', '--created']);
+      const commit = val(f['-c'] ?? f['--commit']), branch = val(f['-b'] ?? f['--branch']), workflow = val(f['-w'] ?? f['--workflow']);
+      const set = { id: null, slug: repo(f) };
+      if (commit && /^(HEAD|[0-9a-f]{7,40})$/i.test(commit)) set.commit = commit;
+      if (branch) set.branch = branch;
+      if (workflow) set.workflow = workflow;
+      if (set.commit || set.branch || set.workflow) return set;
+    }
+    const pr = cmd.match(/\bgh\s+pr\s+checks\b([^\n]*)/);
+    if (pr) {
+      const { flags: f, args } = parse(pr[1], ['-R', '--repo', '-i', '--interval', '--json', '-q', '--jq', '-t', '--template']);
+      const a = args.length ? val(args[0]) : '';
+      if (a == null) return null;
+      const url = a.match(/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/);
+      return url ? { id: null, slug: url[1], pr: url[2] } : { id: null, slug: repo(f), pr: a };
+    }
+    return null;
+  }
+  /**
    * The GitHub Actions run a command watches or reads (`gh run watch`, `gh run view`, a run's URL):
    * { id, slug }, each null when the text does not say it (an id from a variable, the folder's own
-   * repository). null for a command that is not about a run.
+   * repository). A command that waits for several runs at once gives the set instead (ghRunSet).
+   * null for a command that is not about a run.
    */
   function ghRun(command) {
     const cmd = String(command || '');
@@ -182,7 +234,7 @@ const PWait = (() => {
     const api = cmd.match(/\bgh\s+api\s+["']?\/?repos\/([\w.-]+\/[\w.-]+)\/actions\/(runs|jobs)\/(\d+)/);
     if (api) return api[2] === 'runs' ? { id: api[3], slug: api[1] } : { id: null, slug: api[1], job: api[3] };
     const m = cmd.match(/\bgh\s+run\s+(?:watch|view)\b([^\n;&|]*)/);
-    if (!m) return null;
+    if (!m) return ghRunSet(cmd);
     const job = (m[1].match(/(?:--job|-j)[ =]+["']?(\d{5,20})/) || [])[1];
     const slug = (m[1].match(/(?:-R|--repo)[ =]+["']?([\w.-]+\/[\w.-]+)/) || cmd.match(/\bGH_REPO=["']?([\w.-]+\/[\w.-]+)/) || [])[1] || null;
     // Numbers that belong to a flag are not the run.

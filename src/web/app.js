@@ -2465,21 +2465,38 @@ S.ghRuns = new Map();
 const RUN_IC = { success: ['okcircle', 'gs-ok'], failure: ['xcircle', 'gs-err'], cancelled: ['skip', 'gs-dim'], skipped: ['skip', 'gs-dim'], running: ['sync', 'gs-run'], queued: ['clock', 'gs-warn'], neutral: ['dot', 'gs-dim'] };
 const runIcon = s => { const [ic, cls] = RUN_IC[s] || RUN_IC.neutral; return `<span class="gstate ${cls}">${icon(ic)}</span>`; };
 const runActive = r => r.state === 'running' || r.state === 'queued';
+const runSlug = url => (String(url || '').match(/github\.com\/([\w.-]+\/[\w.-]+)\/actions\//) || [])[1] || null;
+const chipHtml = (key, r) => (r && r.url ? `<button type="button" class="runchip" data-ghrun="${esc(key)}">${runIcon(r.state)}<span>${esc(r.workflow || r.title || 'Workflow run')}${r.number ? ` #${r.number}` : ''}</span>${icon('open')}</button>` : '');
+// A wait for several runs at once (PWait.ghRun: a commit's, a pull request's, a branch's or a
+// workflow's) gets a chip for each run.
 function runChip(ref) {
   if (!ref || !S.cwd) return '';
-  const key = `${S.cwd}|${ref.slug || ''}|${ref.id || ''}|${ref.job || ''}`;
+  const set = ref.commit || ref.branch || ref.workflow || ref.pr != null ? { commit: ref.commit, branch: ref.branch, workflow: ref.workflow, pr: ref.pr } : null;
+  const key = `${S.cwd}|${ref.slug || ''}|${ref.id || ''}|${ref.job || ''}${set ? '|' + JSON.stringify(set) : ''}`;
   let e = S.ghRuns.get(key);
-  if (!e) { if (S.ghRuns.size > 50) S.ghRuns.clear(); S.ghRuns.set(key, e = { cwd: S.cwd, slug: ref.slug, id: ref.id, job: ref.job || null, d: null, at: 0, busy: false }); }
-  if (!e.busy && Date.now() - e.at > 15000 && (!e.d || runActive(e.d.run)) && !document.hidden) loadRunChip(key, e);
-  const r = e.d?.run; if (!r || !r.url) return '';
-  return `<button type="button" class="runchip" data-ghrun="${esc(key)}">${runIcon(r.state)}<span>${esc(r.workflow || r.title || 'Workflow run')}${r.number ? ` #${r.number}` : ''}</span>${icon('open')}</button>`;
+  if (!e) { if (S.ghRuns.size > 200) S.ghRuns.clear(); S.ghRuns.set(key, e = { cwd: S.cwd, slug: ref.slug, id: ref.id, job: ref.job || null, set, d: null, at: 0, busy: false }); }
+  const active = !e.d || (e.set ? !e.d.runs.length || e.d.runs.some(runActive) : runActive(e.d.run));
+  if (!e.busy && Date.now() - e.at > 15000 && active && !document.hidden) loadRunChip(key, e);
+  if (e.set) return (e.d?.runs || []).map(r => chipHtml(setRunKey(e, r), r)).join('');
+  return chipHtml(key, e.d?.run);
 }
+// One run of a set, kept like a run asked for by itself: its jobs are read when the pointer is on it.
+const setRunKey = (e, r) => `${e.cwd}|${runSlug(r.url) || e.slug || ''}|${r.id}|`;
 async function loadRunChip(key, e) {
   e.busy = true; e.at = Date.now();
   try {
-    const q = Object.entries({ cwd: e.cwd, id: e.id, slug: e.slug, job: e.id ? null : e.job }).filter(([, v]) => v).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
-    e.d = await getJSON('/api/git/session-run?' + q);
-    e.id = e.d.run.id || e.id; // a run found by "the newest" stays the one shown
+    const q = Object.entries(e.set ? { cwd: e.cwd, slug: e.slug, ...e.set } : { cwd: e.cwd, id: e.id, slug: e.slug, job: e.id ? null : e.job }).filter(([k, v]) => v || (k === 'pr' && v === '')).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
+    if (e.set) {
+      e.d = await getJSON('/api/git/session-runs?' + q);
+      for (const r of e.d.runs) {
+        const k = setRunKey(e, r), c = S.ghRuns.get(k);
+        if (c) c.d = { run: r, jobs: c.d?.jobs || [], guessed: false };
+        else S.ghRuns.set(k, { cwd: e.cwd, slug: runSlug(r.url) || e.slug, id: String(r.id), job: null, set: null, lazy: true, d: { run: r, jobs: [], guessed: false }, at: 0, busy: false });
+      }
+    } else {
+      e.d = await getJSON('/api/git/session-run?' + q);
+      e.id = e.d.run.id || e.id; // a run found by "the newest" stays the one shown
+    }
   } catch { /* no gh, not signed in, no such run: no chip */ }
   e.busy = false;
   if (S.replaying) return;
@@ -2500,6 +2517,8 @@ document.addEventListener('mouseover', e => {
   const c = e.target.closest?.('[data-ghrun]');
   if (!c || !fillRunPop(c.dataset.ghrun)) { runPop.classList.remove('on'); return; }
   runPop.dataset.key = c.dataset.ghrun; runPop.classList.add('on');
+  const le = S.ghRuns.get(c.dataset.ghrun);
+  if (le.lazy && !le.busy && Date.now() - le.at > 15000 && (!le.at || runActive(le.d.run))) loadRunChip(c.dataset.ghrun, le);
   const r = c.getBoundingClientRect(), w = runPop.offsetWidth, h = runPop.offsetHeight, pad = 8;
   runPop.style.left = Math.round(Math.max(pad, Math.min(r.left, innerWidth - w - pad))) + 'px';
   runPop.style.top = Math.round(Math.max(pad, Math.min(r.top - h - 6 < pad ? r.bottom + 6 : r.top - h - 6, innerHeight - h - pad))) + 'px';
@@ -4595,8 +4614,9 @@ function renderWakes() {
   row.classList.toggle('on', S.wakes.length > 0);
   const now = Date.now();
   row.innerHTML = S.wakes.map(w => {
+    const chips = w.kind === 'command' ? runChip(PWait.ghRun(w.command)) : '', many = chips.split('data-ghrun=').length > 2;
     const detail = w.kind === 'timer' ? `wakes at ${clockTime(w.due)} ${GL.dot} in ${span(w.due - now)}` : `running for ${span(now - w.startedAt)} ${GL.dot} checks in every ${span(w.checkInMs || 60000)} ${GL.dot} gives up at ${clockTime(w.timeoutAt)}`;
-    return `<div class="witem" data-w="${esc(w.id)}">${w.kind === 'timer' ? icon('clock', 'i wic') : spinHtml()}<span class="wt"><b>Waiting:</b> ${esc(w.reason)}</span><span class="wd" title="${esc(w.kind === 'command' ? w.command : '')}">${w.kind === 'command' ? `<code>${esc(w.command.split('\n')[0].slice(0, 60))}</code> ${GL.dot} ` : ''}${esc(detail)}</span>${w.kind === 'command' ? runChip(PWait.ghRun(w.command)) : ''}<button class="qb" data-wcancel="1" title="Cancel: the session is not woken for this">${icon('x')}</button></div>`;
+    return `<div class="witem${many ? ' multi' : ''}" data-w="${esc(w.id)}">${w.kind === 'timer' ? icon('clock', 'i wic') : spinHtml()}<span class="wt"><b>Waiting:</b> ${esc(w.reason)}</span><span class="wd" title="${esc(w.kind === 'command' ? w.command : '')}">${w.kind === 'command' ? `<code>${esc(w.command.split('\n')[0].slice(0, 60))}</code> ${GL.dot} ` : ''}${esc(detail)}</span>${many ? '' : chips}<button class="qb" data-wcancel="1" title="Cancel: the session is not woken for this">${icon('x')}</button>${many ? `<div class="wruns">${chips}</div>` : ''}</div>`;
   }).join('');
 }
 async function loadWakes() {

@@ -27,6 +27,7 @@ function createGitRoutes({ git, json, readBody }) {
     runs: url => git.runs(q(url, 'repo'), { branch: q(url, 'branch') || null, limit: q(url, 'limit') }),
     run: url => git.runDetail(q(url, 'repo'), q(url, 'id')),
     'session-run': url => git.sessionRun(q(url, 'cwd'), { id: q(url, 'id') || null, slug: q(url, 'slug') || null, job: q(url, 'job') || null }),
+    'session-runs': url => git.sessionRuns(q(url, 'cwd'), { slug: q(url, 'slug') || null, commit: q(url, 'commit') || null, branch: q(url, 'branch') || null, workflow: q(url, 'workflow') || null, pr: url.searchParams.has('pr') ? q(url, 'pr') || '' : null }),
     'job-log': url => git.jobLog(q(url, 'repo'), q(url, 'job'), { failed: q(url, 'failed') === '1', tail: q(url, 'tail') }),
     prs: url => git.prs(q(url, 'repo')),
     'remote-owners': () => git.remoteOwners(),

@@ -1039,6 +1039,9 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { box-shadow: 
 .witem .wt { flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .witem .wt b { font-weight: 600; color: var(--text2); }
 .witem .wd { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.witem.multi { flex-wrap: wrap; row-gap: 6px; }
+.witem.multi .wd { flex-basis: 0; }
+.witem .wruns { display: flex; flex-wrap: wrap; gap: 4px 6px; flex-basis: 100%; padding: 0 6px 2px 22px; }
 .witem .wd code { font: 11.5px var(--mono); }
 .msg.user .bubble.wakeb { white-space: normal; padding: 8px 12px; }
 .wakeb summary { display: flex; align-items: center; gap: 7px; cursor: pointer; list-style: none; font-size: 13px; }

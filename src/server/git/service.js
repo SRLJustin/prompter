@@ -694,6 +694,51 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
     const r = JSON.parse((await gh(repo, ['run', 'view', runId(id), '--json', RUN_FIELDS + ',jobs', ...R], { timeout: 30000 })).stdout);
     return { run: P.normalizeRun(r), jobs: P.normalizeJobs(r.jobs), guessed };
   }
+  /**
+   * The workflow runs a command in a session's folder waits for as a set (a loop over
+   * `gh run list -c <sha>`, `gh pr checks --watch`): those of a commit, of a pull request's head
+   * (pr: its number or branch, "" for the folder's own branch), or the newest of a branch or
+   * workflow. The folder is found like sessionRun's, and for a commit a repository inside the
+   * folder that has it counts too (the command may have run in there).
+   */
+  const commitRepo = new Map(); // "<folder>|<commit>" -> the repository inside the folder that has it
+  async function sessionRuns(cwd, { slug = null, commit = null, branch = null, workflow = null, pr = null } = {}) {
+    if (slug != null && !/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(slug)) throw bad('bad repository');
+    if (typeof cwd !== 'string' || !path.isAbsolute(cwd) || cwd.length > 4096) throw bad('cwd must be an absolute path');
+    if (commit != null && !/^(HEAD|[0-9a-f]{7,40})$/i.test(commit)) throw bad('bad commit');
+    if (workflow != null && (!workflow || workflow.length > 250 || workflow.startsWith('-'))) throw bad('bad workflow');
+    if (pr != null && !/^(?!-)[\w./#-]{0,250}$/.test(pr)) throw bad('bad pull request');
+    if (commit == null && branch == null && workflow == null && pr == null) throw bad('nothing to look for');
+    const at = real(cwd) || cwd;
+    let repo = [...repos().keys()].filter(r => at === r || at.startsWith(r + path.sep)).sort((a, b) => b.length - a.length)[0] || null;
+    if (commit && !(slug && commit.length === 40)) {
+      const full = async r => { const o = await git(r, ['rev-parse', '-q', '--verify', `${commit}^{commit}`], { okCodes: [0, 1, 128], timeout: 10000 }).catch(() => null); return o && o.code === 0 ? o.stdout.trim() : null; };
+      const key = `${at}|${commit}`;
+      let sha = repo ? await full(repo) : null;
+      if (!sha && !slug && commit !== 'HEAD') {
+        const inside = [...repos().keys()].filter(r => r.startsWith(at + path.sep));
+        for (const r of commitRepo.has(key) ? [commitRepo.get(key)] : inside) {
+          if ((sha = await full(r))) { repo = r; if (commitRepo.size > 200) commitRepo.clear(); commitRepo.set(key, r); break; }
+        }
+      }
+      if (sha) commit = sha; else if (commit.length !== 40) throw bad('no such commit here');
+    }
+    if (!repo && !slug) throw bad('no GitHub repository for this folder');
+    const R = slug ? ['-R', slug] : [];
+    if (pr != null) {
+      commit = JSON.parse((await gh(repo, ['pr', 'view', ...(pr ? [pr] : []), '--json', 'headRefOid', ...R], { timeout: 30000 })).stdout).headRefOid;
+      if (!/^[0-9a-f]{40}$/.test(commit || '')) throw bad('no such pull request');
+      branch = null;
+    }
+    const args = ['run', 'list', '-L', '40', '--json', RUN_FIELDS, ...R];
+    if (commit) args.push('-c', commit);
+    if (branch) args.push('-b', await branchName(repo, branch));
+    if (workflow) args.push('-w', workflow);
+    let list = JSON.parse((await gh(repo, args, { timeout: 30000 })).stdout || '[]').map(P.normalizeRun);
+    // Without a commit the list goes back in time: the newest commit's runs, and any still going.
+    if (!commit && list.length) list = list.filter(r => r.sha === list[0].sha || r.status !== 'completed');
+    return { runs: list.slice(0, 20) };
+  }
   async function jobLog(repoPath, jobId, { failed = false, tail = 3000 } = {}) {
     const repo = known(repoPath);
     const big = { timeout: 60000, maxBuffer: 32 * 1024 * 1024 };
@@ -815,7 +860,7 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
     branches, checkout, createBranch, deleteBranch, merge,
     fetch: fetchRepo, pull, push, lastFetched,
     identity, setIdentity, accounts, switchAccount, emails, avatar,
-    runs, runDetail, sessionRun, jobLog, rerun, cancelRun, prs, checkoutPr, remoteOwners, remoteRepos, clone,
+    runs, runDetail, sessionRun, sessionRuns, jobLog, rerun, cancelRun, prs, checkoutPr, remoteOwners, remoteRepos, clone,
     _state: () => state,
   };
 }
