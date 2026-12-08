@@ -7,6 +7,7 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 ### Fixed
 
 - **A chat moved to another model shows it.** When a model's safeguards stop a reply and the chat carries on with another model, the model button names that model (highlighted) at once, the model menu says why, and the note in the chat stays there when the chat is opened again.
+- **Any model switch during a reply shows at once.** A reply that comes from another model than the one it started on puts a note in the chat and the new model on the model button, right then. The note and the model menu offer the choice for the next message: stay on the new model or go back.
 
 ### Changed
 

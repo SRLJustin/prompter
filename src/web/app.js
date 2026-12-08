@@ -198,7 +198,7 @@ const S = {
   sessions: [], current: null, cwd: null, meta: null, view: 'chat',
   runId: null, es: null, replaying: false, live: null, toolEls: new Map(), perms: new Map(), streamTools: [], seen: new Set(), commits: [],
   catalog: null, models: null, prompts: null, flags: null, printCmds: [], liveCmds: [], limits: null, auth: null, ctx: null,
-  lastArgs: null, runModel: null, fallback: null, startedAt: 0, timer: null, coldArmed: 0, showAllGroups: new Set(), subOlder: new Set(), renaming: null,
+  lastArgs: null, runModel: null, replyModel: null, fallback: null, fbCount: 0, startedAt: 0, timer: null, coldArmed: 0, showAllGroups: new Set(), subOlder: new Set(), renaming: null,
   term: null, xterm: null, fit: null, slash: { items: [], sel: 0 },
 };
 
@@ -2338,9 +2338,13 @@ function addMessage(rec) {
 function addNote(ev) {
   if (ev.kind === 'retry') { setWork(`Retrying${ev.attempt ? ` (${ev.attempt}${ev.max ? '/' + ev.max : ''})` : ''}`); return; }
   if (ev.uuid && seen('n:' + ev.uuid)) return;
-  const title = ev.kind === 'refusal' && ev.to ? `Switched ${ev.from ? `from ${exactModel(ev.from)} ` : ''}to ${exactModel(ev.to)}: safeguards stopped the reply` : ev.title || '';
-  const n = document.createElement('div'); n.className = 'sysnote inreply' + (ev.kind === 'refusal' ? ' full' : '');
-  n.innerHTML = `<span class="dot ${ev.bad ? 'bad' : ''}"></span><span class="st">${esc(title)}</span><span class="sm" title="${esc(ev.text || '')}">${esc(String(ev.text || '').replace(/\s+/g, ' ').slice(0, 200))}</span>`;
+  const swap = (ev.kind === 'refusal' || ev.kind === 'model') && ev.to;
+  const title = swap ? `Switched ${ev.from ? `from ${exactModel(ev.from)} ` : ''}to ${exactModel(ev.to)}${ev.kind === 'refusal' ? ': safeguards stopped the reply' : ''}` : ev.title || '';
+  const n = document.createElement('div'); n.className = 'sysnote inreply' + (swap ? ' full' : '');
+  // The note of the switch the chat is on now carries the choice of what the next message uses.
+  let pick = '';
+  if (swap && !S.renderTarget && S.fallback && sameModel(ev.to, S.fallback.to)) { $$('#thread .fbpick').forEach(x => x.closest('.sysnote.auto')?.remove() || x.remove()); pick = fallbackPickHtml(); if (ev.kind === 'model') n.classList.add('auto'); }
+  n.innerHTML = `<span class="dot ${ev.bad ? 'bad' : ''}"></span><span class="st">${esc(title)}</span>${pick}<span class="sm" title="${esc(ev.text || '')}">${esc(String(ev.text || '').replace(/\s+/g, ' ').slice(0, 200))}</span>`;
   lastAssistant().appendChild(n);
   if (S.renderTarget || !S.runId || S.replaying) return; // history: nothing is at work below it
   const w = $('#working'); if (w) thread().appendChild(w);
@@ -2351,11 +2355,66 @@ function addNote(ev) {
 // shows it while its pick is still the model that was left.
 const sameModel = (a, b) => { const x = String(a || '').replace(/\[1m\]$/, ''), y = String(b || '').replace(/\[1m\]$/, ''); return !!x && !!y && (x === y || x.startsWith(y) || y.startsWith(x) || (!!findModel(x) && findModel(x) === findModel(y))); };
 function trackFallback(ev) {
-  if (ev.type === 'note') { if (ev.kind === 'refusal' && ev.to) S.fallback = { from: ev.from || '', to: ev.to }; return; }
+  if (ev.type === 'note') {
+    if (ev.kind !== 'refusal' || !ev.to) return;
+    S.fbCount = (S.fbCount || 0) + 1;
+    // The switch may already be known from the first reply of the other model: same switch, now with its reason.
+    S.fallback = { from: ev.from || '', to: ev.to, ...(S.fallback && sameModel(S.fallback.to, ev.to) && S.fallback.next ? { next: S.fallback.next } : {}) };
+    return;
+  }
   const m = ev.type === 'assistant' && ev.message?.model;
   if (S.fallback && m && m !== '<synthetic>' && !sameModel(m, S.fallback.to)) S.fallback = null;
 }
-function fallbackOf(msgs) { S.fallback = null; for (const m of msgs || []) trackFallback(m); }
+// A chat's history: the switch still in force, unless the user already chose to go back from it.
+function fallbackOf(msgs) {
+  S.fallback = null; S.fbCount = 0;
+  for (const m of msgs || []) trackFallback(m);
+  if (S.fallback && CFG.fbBack && CFG.fbBack[S.current] === S.fbCount) S.fallback = null;
+}
+// A running reply's message: a reply that comes from another model than the one before it (or
+// than the one the reply started on) is a switch nobody picked: shown at once, with the choice.
+function trackReplyModel(ev) {
+  const m = ev.message?.model;
+  if (!m || m === '<synthetic>' || ev.pushed) return;
+  const was = S.replyModel || S.runModel, had = S.fallback; S.replyModel = m;
+  if (S.fallback && !sameModel(m, S.fallback.to)) S.fallback = null;
+  if (!S.replaying && was && !sameModel(m, was) && !(S.fallback && sameModel(m, S.fallback.to))) {
+    S.fallback = { from: was, to: m };
+    if (CFG.fbBack) { delete CFG.fbBack[S.current]; saveCfg(); }
+    addNote({ type: 'note', kind: 'model', bad: true, from: was, to: m });
+    toast(`This chat runs on ${exactModel(m)} now, not ${exactModel(was)}`);
+  }
+  if (S.fallback !== had) { if (!S.fallback) $$('#thread .fbpick').forEach(x => x.remove()); syncPills(); if (menuOpen('modelMenu')) RENDER.modelMenu(true); }
+}
+// The choice after a switch: what the next message uses. Both models have to be in the list.
+function fallbackPickHtml() {
+  const f = S.fallback;
+  if (!f || !f.from || !findModel(f.from) || !findModel(f.to) || findModel(f.from) === findModel(f.to)) return '';
+  const back = f.next === 'from';
+  return `<span class="fbpick">Next message:<button class="pill ${back ? '' : 'on'}" data-fbnext="to">${esc(exactModel(f.to))}</button><button class="pill ${back ? 'on' : ''}" data-fbnext="from">${esc(exactModel(f.from))}</button></span>`;
+}
+function setPickedModel(v) { const m = findModel(v); if (!m) return; CFG.model = m.id; CFG.customModel = ''; fitOptsToModel(); CFG.sentModel = pickedModelId(); saveCfg(); }
+function chooseAfterFallback(which) {
+  const f = S.fallback; if (!f || !S.current) return;
+  f.next = which;
+  CFG.fbBack = CFG.fbBack || {};
+  if (which === 'from') {
+    for (const k of Object.keys(CFG.fbBack).slice(0, -50)) delete CFG.fbBack[k];
+    CFG.fbBack[S.current] = S.fbCount || 0;
+    setPickedModel(f.from);
+  } else { delete CFG.fbBack[S.current]; if (!S.runId) setPickedModel(f.to); else saveCfg(); }
+  $$('[data-fbnext]').forEach(x => x.classList.toggle('on', x.dataset.fbnext === which));
+  toast(`Next message uses ${exactModel(which === 'from' ? f.from : f.to)}`);
+  if (!S.runId) settleFallback();
+  syncPills(); updateCache(); if (menuOpen('modelMenu')) RENDER.modelMenu(true);
+}
+// The reply has ended (or none runs): going back was chosen, so the switch is over for the picker.
+function settleFallback() {
+  if (S.fallback?.next !== 'from') return false;
+  S.fallback = null; $$('#thread .fbpick').forEach(x => x.remove());
+  return true;
+}
+document.addEventListener('click', e => { const b = e.target.closest?.('[data-fbnext]'); if (!b) return; e.preventDefault(); e.stopPropagation(); chooseAfterFallback(b.dataset.fbnext); }, true);
 // The fallback in force for what the picker shows: the pick is the model the chat was moved off.
 function shownFallback() {
   const f = S.current && S.fallback;
@@ -3338,6 +3397,7 @@ function fitOptsToModel() {
 // so the next message reuses the cache instead of switching back. A model you picked since the
 // message was sent stands.
 function adoptSessionModel() {
+  if (settleFallback() || (CFG.fbBack && CFG.fbBack[S.current] != null)) return; // the user chose to go back
   const used = S.meta?.model, sent = CFG.sentModel;
   if (!S.current || !used || !sent || used === sent || pickedModelId() !== sent) return;
   const m = findModel(used);
@@ -3476,7 +3536,7 @@ RENDER.modelMenu = (fromPoll) => {
   const eff = effectiveModel();
   if (eff.fellBack) html += `<div class="mrow note warn">${esc(prettyModel(eff.pref))} isn't available right now${findModel(eff.pref)?.status?.error ? ` (${esc(findModel(eff.pref).status.error)})` : ''}. Replies use ${esc(prettyModel(eff.use))} instead.</div>`;
   const fb = shownFallback();
-  if (fb) html += `<div class="mrow note warn">Safeguards stopped a ${esc(prettyModel(selModel()))} reply. This chat runs on ${esc(exactModel(fb.to))} now.</div>`;
+  if (fb) html += `<div class="mrow note warn">Safeguards stopped a ${esc(prettyModel(selModel()))} reply. This chat runs on ${esc(exactModel(fb.to))} now.</div>${fallbackPickHtml() ? `<div class="mrow">${fallbackPickHtml()}</div>` : ''}`;
   html += permSectionHtml(sel);
   html += `</div><div class="msep"></div>`;
   html += `<button class="mi" data-adv="1">${icon('sliders')}<span class="mt"><b>Advanced options...</b><small>${esc([CFG.customModel.trim() ? 'model ' + CFG.customModel.trim() : '', advSummary()].filter(Boolean).join(` ${GL.dot} `) || advSections())}</small></span></button>`;
@@ -4420,7 +4480,7 @@ function attachRun(runId, fromHistory) {
       // of it after a wait) really started, not from when this page opened it.
       case 'replayed': { bootMark('replayed'); syncRunMode(runId); S.replaying = false; const w = $('#working'); if (w && w !== thread().lastElementChild) thread().appendChild(w); } renderQueue(); if (!S.phased && ev.startedAt) S.startedAt = ev.startedAt; if (S.waiting) showWaiting(); else renderWork(); renderTasks(); scrollDown(); return;
       case 'init':
-        S.runModel = ev.model; if (ev.permissionMode) S.runMode = ev.permissionMode;
+        S.runModel = ev.model; S.replyModel = null; if (ev.permissionMode) S.runMode = ev.permissionMode;
         // A turn Prompter started by itself (a queued message, a wake-up) may run in another mode
         // than the chat shows: it takes the chat's, so a chat on Bypass does not ask.
         if (!S.replaying) syncRunMode(runId);
@@ -4449,7 +4509,12 @@ function attachRun(runId, fromHistory) {
       case 'divider': case 'compact': if (!S.replaying) addMessage(ev); return;
       case 'note': {
         const had = S.fallback; trackFallback(ev);
-        if (S.fallback !== had) { syncPills(); if (menuOpen('modelMenu')) RENDER.modelMenu(true); if (!S.replaying) toast(`Safeguards stopped the reply: this chat runs on ${exactModel(S.fallback.to)} now`); }
+        if (S.fallback !== had) {
+          const known = had && sameModel(had.to, S.fallback.to); // its first reply already showed the switch
+          if (!known && CFG.fbBack && S.current) { delete CFG.fbBack[S.current]; saveCfg(); }
+          syncPills(); if (menuOpen('modelMenu')) RENDER.modelMenu(true);
+          if (!S.replaying && !known) toast(`Safeguards stopped the reply: this chat runs on ${exactModel(S.fallback.to)} now`);
+        }
         if (!S.replaying) addNote(ev);
         return; }
       // A run's provider's figures: live for the open chat's provider, the others through /api/usage.
@@ -4463,7 +4528,7 @@ function attachRun(runId, fromHistory) {
           const i = S.pushing.findIndex(p => p.text === text);
           if (i >= 0) { S.pushing.splice(i, 1); if (!S.replaying) renderQueue(); }
         }
-        if (S.fallback) { trackFallback(ev); if (!S.fallback) syncPills(); }
+        if (ev.type === 'assistant') trackReplyModel(ev);
         trackBackground(ev); endWaiting(ev); const w = $('#working'); noteStreamTools(ev); addMessage(ev);
         // A replay is hundreds of these at once: the status line and the scroll position are set
         // once, when it is through ('replayed'), not after each (a layout every time).

@@ -791,6 +791,10 @@ body.collapsed #sideSizer { display: none; }
 #cacheBar .why { margin-top: 6px; font-weight: 400; }
 .ptab .ptrename { width: 120px; font: inherit; padding: 0 4px; border: 1px solid var(--accent); border-radius: 5px; background: var(--surface); color: var(--text); }
 .sysnote.full .sm { white-space: normal; }
+.fbpick { display: inline-flex; align-items: center; gap: 6px; flex: none; color: var(--muted); font: 12px var(--sans); }
+.fbpick .pill { padding: 2px 9px; font-size: 11.5px; }
+.fbpick .pill.on { color: var(--accentText); border-color: var(--accent); }
+.sysnote.full { flex-wrap: wrap; } .sysnote.full .sm { flex: 1 1 100%; padding-left: 15px; }
 .flag:not(.showhelp) .fd { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } /* "Show help text" expands it */
 body.hidethinking .thinking { opacity: .6; }
 body.hidethinking .thinking .prev { display: none; }
