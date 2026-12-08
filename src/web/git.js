@@ -247,9 +247,18 @@ const GIT = (() => {
     const hit = r => !q || [r.name, r.owner, fullName(r), r.path].some(x => String(x || '').toLowerCase().includes(q));
     const byName = (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
     const act = activeRepos(), out = [];
-    const live = G.repos.filter(r => act.has(r.path) && hit(r)).sort((a, b) => act.get(b.path).running - act.get(a.path).running || act.get(b.path).at - act.get(a.path).at);
+    // The open session's repositories lead the list as a group of their own (workspace.js), also
+    // the ones not added to the Git view yet; they are left out of the groups below.
+    const srs = ws() ? ws().repos() : [], mine = new Set(srs.map(r => r.path));
+    if (srs.length) {
+      const all = srs.filter(hit), front = ws().inFront().filter(hit);
+      const fold = !q && all.length - front.length >= 2;
+      if (all.length) out.push({ key: '__session', name: (S.current && S.meta?.title) || (S.current ? 'This session' : 'This folder'), repos: fold && !G.sessAll ? front : all, total: all.length, more: fold ? all.length - front.length : 0 });
+    }
+    const rest = G.repos.filter(r => !mine.has(r.path));
+    const live = rest.filter(r => act.has(r.path) && hit(r)).sort((a, b) => act.get(b.path).running - act.get(a.path).running || act.get(b.path).at - act.get(a.path).at);
     if (live.length) out.push({ key: '__active', name: 'Active', repos: live });
-    const list = G.repos.filter(r => !act.has(r.path) && hit(r));
+    const list = rest.filter(r => !act.has(r.path) && hit(r));
     const favs = list.filter(r => r.favourite).sort((a, b) => fullName(a).localeCompare(fullName(b), undefined, { sensitivity: 'base' }));
     if (favs.length) out.push({ key: '__fav', name: 'Favourites', repos: favs });
     const owners = new Map();
@@ -296,20 +305,20 @@ const GIT = (() => {
       return;
     }
     el.innerHTML = gs.map(g => `<div class="group${G.closed.has(g.key) && !G.query ? ' closed' : ''}" data-key="${esc(g.key)}">
-      <div class="ghead" data-gtoggle="${esc(g.key)}"${g.key === '__active' ? ' title="Repositories with an agent running, or a chat whose prompt cache is still warm"' : ''}>${icon('chev', 'i chev')}${g.key === '__active' ? icon('bolt', 'i') : ''}<span class="name">${g.key === '__fav' ? icon('star', 'i gstar') : ''}${esc(g.name)}</span><span class="count">${g.repos.length}</span></div>
-      <div class="gitems">${g.repos.map(r => { const fav = g.key === '__fav' || (g.key === '__active' && r.favourite); return `<div class="item grepo${r.path === G.repo ? ' active' : ''}${r.favourite ? ' isfav' : ''}" role="option" tabindex="-1" aria-selected="${r.path === G.repo}" data-path="${esc(r.path)}" title="${esc(tilde(r.path))}">
-        <button class="gicon" data-gfav title="${r.favourite ? 'Remove from favourites' : 'Add to favourites'}" aria-pressed="${!!r.favourite}">${icon('repo', 'i grepo-ic')}</button><span class="t"><span class="gname">${fav && r.owner ? `<span class="gown">${esc(r.owner)}/</span>${esc(r.remoteName || r.name)}` : esc(r.name)}</span>${r.branch ? `<span class="gbranch" title="Branch ${esc(r.branch)}">${esc(r.branch)}</span>` : ''}</span><span class="gend"><button class="more" data-gmore title="Repository actions" aria-haspopup="menu">${icon('more')}</button>${agents(r)}${abBadges(r)}</span></div>`; }).join('')}</div></div>`).join('');
+      <div class="ghead" data-gtoggle="${esc(g.key)}"${g.key === '__active' ? ' title="Repositories with an agent running, or a chat whose prompt cache is still warm"' : g.key === '__session' ? ` title="Repositories of ${S.current ? 'this session' : 'this folder'}"` : ''}>${icon('chev', 'i chev')}${g.key === '__active' ? icon('bolt', 'i') : g.key === '__session' ? icon('spark', 'i') : ''}<span class="name">${g.key === '__fav' ? icon('star', 'i gstar') : ''}${esc(g.name)}</span><span class="count">${g.total || g.repos.length}</span></div>
+      <div class="gitems">${g.repos.map(r => { const fav = g.key === '__fav' || (g.key === '__active' && r.favourite); return `<div class="item grepo${r.path === G.repo ? ' active' : ''}${r.favourite ? ' isfav' : ''}" role="option" tabindex="-1" aria-selected="${r.path === G.repo}" data-path="${esc(r.path)}"${g.key === '__session' ? ' data-sess' : ''} title="${esc(tilde(r.path))}">
+        <button class="gicon" data-gfav title="${r.favourite ? 'Remove from favourites' : 'Add to favourites'}" aria-pressed="${!!r.favourite}">${icon('repo', 'i grepo-ic')}</button><span class="t"><span class="gname">${fav && r.owner ? `<span class="gown">${esc(r.owner)}/</span>${esc(r.remoteName || r.name)}` : esc(g.key === '__session' ? ws().label(r) : r.name)}</span>${r.branch ? `<span class="gbranch" title="Branch ${esc(r.branch)}">${esc(r.branch)}</span>` : ''}</span><span class="gend"><button class="more" data-gmore title="Repository actions" aria-haspopup="menu">${icon('more')}</button>${agents(r)}${g.key === '__session' && r.changes ? `<span class="wsn" title="${r.changes} changed file${r.changes === 1 ? '' : 's'}">${r.changes}</span>` : ''}${abBadges(r)}</span></div>`; }).join('')}${g.more ? `<div class="showmore" data-gact="sessall" role="button">${G.sessAll ? 'Show fewer' : `Show ${g.more} more`}</div>` : ''}</div></div>`).join('');
   }
   $('#gitRepoList').addEventListener('click', e => {
     const t = e.target.closest('[data-gtoggle]');
     if (t) { const k = t.dataset.gtoggle; if (G.closed.has(k)) G.closed.delete(k); else G.closed.add(k); store.set('prompter.git.closed', [...G.closed]); renderSide(); return; }
     const a = e.target.closest('[data-gact]');
-    if (a) { if (a.dataset.gact === 'add') addExisting(); else if (a.dataset.gact === 'scan') scanForRepos(); else cloneDialog(); return; }
+    if (a) { if (a.dataset.gact === 'sessall') { G.sessAll = !G.sessAll; return renderSide(); } if (a.dataset.gact === 'add') addExisting(); else if (a.dataset.gact === 'scan') scanForRepos(); else cloneDialog(); return; }
     const it = e.target.closest('.grepo');
     if (!it) return;
     if (e.target.closest('[data-gmore]')) { e.stopPropagation(); return typeof CM !== 'undefined' && CM.openFor(it, e.target.closest('[data-gmore]')); }
     if (e.target.closest('[data-gfav]')) { e.stopPropagation(); return toggleFavourite(it.dataset.path); }
-    selectRepo(it.dataset.path);
+    if (it.dataset.sess != null) openRepoAt(it.dataset.path); else selectRepo(it.dataset.path);
   });
   $('#gitSearch').addEventListener('input', e => { G.query = e.target.value; renderSide(); });
   { let t = 0, over = null;
@@ -1243,6 +1252,7 @@ const GIT = (() => {
       }
     }
     items.push(
+      { id: 'code', label: 'Open in Code view', icon: 'code', visible: !!ws(), run: () => ws().openCode(r.path) },
       { id: 'term', label: 'Open in terminal', icon: 'terminal', visible: !!window.Panes, run: () => Panes.dock.newShell(r.path) },
       { id: 'editor', label: 'Open in editor', icon: 'edit', run: () => openPath(r.path, 'editor') },
       { id: 'folder', label: 'Show in folder', icon: 'folder', run: () => openPath(r.path) },
@@ -1291,7 +1301,7 @@ const GIT = (() => {
     ];
   }
   if (typeof CM !== 'undefined') {
-    CM.register('git-repo', { priority: 60, match: t => t.closest('#gitRepoList .grepo[data-path]'), label: el => 'Repository: ' + (G.repos.find(r => r.path === el.dataset.path)?.name || ''), build: ctx => { const r = G.repos.find(x => x.path === ctx.el.dataset.path); return r ? repoItems(r) : []; } });
+    CM.register('git-repo', { priority: 60, match: t => t.closest('#gitRepoList .grepo[data-path]'), label: el => 'Repository: ' + (G.repos.find(r => r.path === el.dataset.path)?.name || ''), build: ctx => { const p = ctx.el.dataset.path, r = G.repos.find(x => x.path === p), s = ws()?.repos().find(x => x.path === p); return r ? repoItems(r) : s ? ws().items(s) : []; } });
     CM.register('git-file', { priority: 60, match: t => t.closest('#gitMain #gLeft .gfile[data-path]'), label: el => 'File: ' + el.dataset.path, build: ctx => fileItems(ctx.el.dataset.path) });
     CM.register('git-commit', { priority: 60, match: t => t.closest('#gitMain .gcommit-item[data-sha]'), label: el => 'Commit ' + el.dataset.sha.slice(0, 7), build: ctx => commitItems(ctx.el.dataset.sha) });
     CM.register('git-run', {
@@ -1446,5 +1456,5 @@ const GIT = (() => {
   if (G.mode === 'git') setTimeout(() => setMode('git'), 0);
   else { loadRepos({ fast: true }); if (G.mode === 'code') setTimeout(() => setMode('code'), 0); }
 
-  return { setMode, switchMode, selectRepo, openRepoAt, openCommit, openSessionRepo, repoForCwd, abBadges, state: G, refresh: refreshRepo };
+  return { setMode, switchMode, selectRepo, openRepoAt, openCommit, openSessionRepo, repoForCwd, abBadges, renderSide, state: G, refresh: refreshRepo };
 })();

@@ -53,7 +53,7 @@ const CodeView = (() => {
   const side = document.createElement('div');
   side.id = 'codeSide';
   side.innerHTML = `<div class="cside-top">
-      <button class="cproj" id="codeProjBtn" title="Switch project" aria-haspopup="listbox"><svg class="i" viewBox="0 0 24 24">${IC.folder}</svg><span class="t"><b id="codeProjName">No project</b><small id="codeProjSub"></small></span><svg class="i chev" viewBox="0 0 24 24">${IC.chev}</svg></button>
+      <button class="cproj" id="codeProjBtn" title="Switch project" aria-haspopup="listbox"><svg class="i" viewBox="0 0 24 24">${IC.folder}</svg><span class="t"><b id="codeProjName">No project</b><small id="codeProjSub"></small></span><span class="cfiles">Files</span><svg class="i chev" viewBox="0 0 24 24">${IC.chev}</svg></button>
       <button class="iconbtn sm" id="codeAddFolder" title="Add another folder">${icon('folderPlus')}</button>
       <button class="iconbtn sm" id="codeNewFile" title="New file">${icon('filePlus')}</button>
       <button class="iconbtn sm" id="codeLocate" title="Select the open file in the tree">${icon('locate')}</button>

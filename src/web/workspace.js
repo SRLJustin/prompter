@@ -2,9 +2,9 @@
 // on the same thing. That thing is the open session's repositories: the one its folder is in,
 // the ones nested under the folder, and the ones it committed in (/api/git/session-repos).
 //
-// - In the Code and Git views they are listed on top of the sidebar ("This session"): a click
-//   shows that repository in the view that is open (Git: its changes, history and runs; Code: it
-//   as the project), the button on the row shows it in the other. Repositories the session has
+// - In the Git view they are the first group of the repository list, named after the session
+//   (drawn by git.js). In the Code view the same group sits above the file tree, in place of
+//   the project's name: a click makes that repository the project. Repositories the session has
 //   nothing to do in yet are behind "Show n more".
 // - In the Prompting view the same list is behind the Git button of the message box (git.js).
 // - Changing the mode keeps the repository: see gitTarget() here and switchMode() in git.js.
@@ -100,24 +100,31 @@ const WS = (() => {
     return repos().filter((r, i) => !i || r.committed || r.changes || r.ahead || norm(r.path) === act || norm(r.path) === f);
   }
 
-  // ================================================================ the list on top of the sidebar
+  // ================================================================ the list above the Code view's tree
   const bar = document.createElement('div');
   bar.id = 'wsBar'; bar.hidden = true;
   document.querySelector('#side > .modeseg').after(bar);
-  let drawn = '';
+  let drawn = '', gitDrawn = '';
+  const title = () => (S.current && S.meta && S.meta.title) || (S.current ? 'This session' : 'This folder');
   function render() {
-    const rs = repos(), mode = G.mode;
-    if (mode === 'git' && G.repo) remember(G.repo);
-    const show = rs.length > 0 && mode !== 'prompt';
+    const rs = repos(), mode = G.mode, c = code();
+    // The Code view's own project header is only needed for a folder that is not in the list.
+    document.body.classList.toggle('codews', mode === 'code' && !!c && !!c.state.root && has(c.state.root));
+    if (mode === 'git') {
+      if (G.repo) remember(G.repo);
+      const sig = title() + JSON.stringify(rs.map(r => [r.path, r.branch, r.changes, r.ahead, r.behind]));
+      if (sig !== gitDrawn) { gitDrawn = sig; GIT.renderSide(); }
+    } else gitDrawn = '';
+    const show = rs.length > 0 && mode === 'code';
     bar.hidden = !show;
     if (!show) { bar.innerHTML = drawn = ''; return; }
     const act = norm(activePath());
-    const other = mode === 'git' ? (code() ? { k: 'code', t: 'Open in Code', ic: 'code' } : null) : { k: 'git', t: 'Open in Git', ic: 'branch' };
+    const other = { k: 'git', t: 'Open in Git', ic: 'branch' };
     const front = inFront(act);
     const fold = rs.length - front.length >= 2, open = W.all.has(W.cwd);
     const list = fold && !open ? front : rs;
     const html = `<div class="group${W.closed ? ' closed' : ''}">
-      <div class="ghead" data-ws="toggle" title="${S.current ? 'Repositories of this session' : 'Repositories in this folder'}">${icon('chev', 'i chev')}<span class="name">${S.current ? 'This session' : 'This folder'}</span><span class="count">${rs.length}</span></div>
+      <div class="ghead" data-ws="toggle" title="${S.current ? 'Repositories of this session' : 'Repositories in this folder'}">${icon('chev', 'i chev')}${icon('spark', 'i')}<span class="name">${esc(title())}</span><span class="count">${rs.length}</span></div>
       <div class="gitems">${list.map(r => `<div class="item wsrepo${norm(r.path) === act ? ' active' : ''}" role="option" aria-selected="${norm(r.path) === act}" data-path="${esc(r.path)}" title="${esc(tilde(r.path))}">
         ${icon('repo', 'i wsic')}<span class="t"><span class="gname">${esc(label(r))}</span>${r.branch ? `<span class="gbranch">${esc(r.branch)}</span>` : ''}</span>
         <span class="gend">${r.changes ? `<span class="wsn" title="${r.changes} changed file${r.changes === 1 ? '' : 's'}">${r.changes}</span>` : ''}${GIT.abBadges(r)}</span>
@@ -150,5 +157,5 @@ const WS = (() => {
   if (typeof CM !== 'undefined') CM.register('ws-repo', { priority: 60, match: t => t.closest('#wsBar .wsrepo[data-path]'), label: 'Repository', build: ctx => { const r = repos().find(x => x.path === ctx.el.dataset.path); return r ? items(r) : []; } });
   window.addEventListener('prompter-mode', () => { render(); if (W.cwd) refresh(); });
 
-  return { repos, inFront, has, repoOf, label, openGit, openCode, gitTarget, refresh, sync: render, state: W };
+  return { repos, inFront, has, repoOf, label, items, openGit, openCode, gitTarget, refresh, sync: render, state: W };
 })();

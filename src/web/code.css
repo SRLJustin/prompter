@@ -22,6 +22,14 @@ body.codemode #codeChatSizer { display: block; }
 #codeSide { flex: 1; min-height: 0; flex-direction: column; }
 .cside-top { display: flex; align-items: center; gap: 2px; padding: 8px 6px 6px 8px; }
 .cside-top .iconbtn.sm { width: 24px; height: 24px; }
+/* The project is one of the session's repositories, named in the list above: only the tools stay. */
+body.codews .cside-top { padding-top: 4px; }
+body.codews .cproj { flex: none; padding: 5px; margin-right: auto; }
+body.codews .cproj .t { display: none; }
+.cproj .cfiles { display: none; font-size: 11.5px; font-weight: 500; color: var(--muted); }
+body.codews .cproj .cfiles { display: inline; }
+body.codews .cproj { gap: 6px; }
+body.codews .cproj > .i:first-child { width: 14px; height: 14px; color: var(--muted); }
 .ctree:focus-visible { box-shadow: none; }
 .cproj { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 5px 6px; border-radius: var(--pr-radius-sm); text-align: left; color: var(--text); }
 .cproj:hover { background: var(--hover); }

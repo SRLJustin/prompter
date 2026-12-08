@@ -434,10 +434,10 @@ Prompt, Code and Git stay on the same repository. A session's repositories
 are the one its folder is in, the ones nested under it and the ones it
 committed in:
 
-- In the Code and Git views they are listed on top of the sidebar under
-  **This session**, with branch and changed files. A click shows that
-  repository in the open view; the button on the row shows it in the other
-  one. Repositories the session has no work in are behind **Show n more**.
+- In the Git view they are the first group of the repository list, named
+  after the session, with branch and changed files. In the Code view the same
+  group sits above the file tree; a click makes that repository the project.
+  Repositories the session has no work in are behind **Show n more**.
 - In the Prompt view the **Git** button in the message box lists them, each
   with Changes, History, Actions and Code, then the session's commits.
 - Switching views keeps the repository: Code opens the one Git shows, Git
