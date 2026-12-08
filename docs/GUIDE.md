@@ -343,7 +343,18 @@ on: the card in the sidebar on first start, or **Settings, On-device model**.
 - **Code completion.** In Code view, grey text appears at the caret a moment
   after you stop typing at the end of a line. **Tab** accepts it.
 
-Turning it on downloads 415 MB once: the model (Qwen2.5-Coder 0.5B, Apache
+**Which model.** The card and Settings list the models to choose from, each
+with its download and roughly the memory it takes while in use:
+
+| Model | Download | Memory in use | |
+| --- | --- | --- | --- |
+| Qwen2.5-Coder 0.5B | 400 MB | about 0.5 GB | Fastest; the default |
+| Qwen2.5-Coder 1.5B | 1 GB | about 1.3 GB | Better answers |
+| Qwen2.5-Coder 7B | 4.7 GB | about 5.5 GB | Best answers, slower; Apple silicon only |
+
+Choosing another one downloads it and deletes the one before.
+
+With the default model, turning it on downloads 415 MB once: the model (Qwen2.5-Coder 0.5B, Apache
 2.0) and llama.cpp to run it (MIT), each checked against a fixed checksum. It
 uses about 115 MB of memory on a Mac with Apple silicon (about 350 MB where
 it runs on the processor), is loaded only when something is asked of it and

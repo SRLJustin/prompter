@@ -11,6 +11,8 @@
 //    to fill in code between a prefix and a suffix. About 115 MB of memory while loaded on
 //    Metal; on a CPU build the weights are in memory instead (about 350 MB).
 //
+// The user can pick a larger model of the same family instead (MODELS below).
+//
 // To move to a newer build or model: change the entries, with the new sizes and sums, and bump
 // `id` so the old files are replaced.
 
@@ -30,18 +32,55 @@ const RUNTIME = {
   },
 };
 
-const MODEL = {
-  id: 'qwen2.5-coder-0.5b-instruct-q4_k_m',
-  name: 'Qwen2.5-Coder 0.5B',
-  license: 'Apache 2.0',
-  source: 'https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct',
-  // A fixed revision of the repository, so the file behind the address cannot change.
-  url: 'https://huggingface.co/bartowski/Qwen2.5-Coder-0.5B-Instruct-GGUF/resolve/69a2c192eed24297fb09a34d8ba948b8624cc3e2/Qwen2.5-Coder-0.5B-Instruct-Q4_K_M.gguf',
-  file: 'qwen2.5-coder-0.5b-instruct-q4_k_m.gguf',
-  size: 397808288,
-  sha256: '0128e77564e43d40682f82d7ebe8a9abdf0c24c8f55fa85629f8cc156b1b6560',
-  context: 2048,
-};
+// The models the user can choose from, smallest first; the first is the one used until another
+// is chosen (Settings, or the offer on first start). All are Qwen2.5-Coder Instruct (Apache 2.0),
+// 4-bit, at a fixed revision of the repository, so the file behind an address cannot change.
+// `memory` is roughly what the model takes while it is loaded (weights and a 2048-token
+// context): what the window tells the user before they choose. `gpuOnly`: offered only where
+// the runtime uses the graphics processor; on a CPU it answers too slowly for these jobs.
+const MODELS = [
+  {
+    id: 'qwen2.5-coder-0.5b-instruct-q4_k_m',
+    name: 'Qwen2.5-Coder 0.5B',
+    note: 'Fastest',
+    license: 'Apache 2.0',
+    source: 'https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct',
+    url: 'https://huggingface.co/bartowski/Qwen2.5-Coder-0.5B-Instruct-GGUF/resolve/69a2c192eed24297fb09a34d8ba948b8624cc3e2/Qwen2.5-Coder-0.5B-Instruct-Q4_K_M.gguf',
+    file: 'qwen2.5-coder-0.5b-instruct-q4_k_m.gguf',
+    size: 397808288,
+    sha256: '0128e77564e43d40682f82d7ebe8a9abdf0c24c8f55fa85629f8cc156b1b6560',
+    memory: 0.5e9,
+    context: 2048,
+  },
+  {
+    id: 'qwen2.5-coder-1.5b-instruct-q4_k_m',
+    name: 'Qwen2.5-Coder 1.5B',
+    note: 'Better answers',
+    license: 'Apache 2.0',
+    source: 'https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct',
+    url: 'https://huggingface.co/bartowski/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/1af47f78b1f9b0c242fabe43f7a365d5a67f3207/Qwen2.5-Coder-1.5B-Instruct-Q4_K_M.gguf',
+    file: 'qwen2.5-coder-1.5b-instruct-q4_k_m.gguf',
+    size: 986048800,
+    sha256: 'f530705d447660a4336c329981af164b471b60b974b1d808d57e8ec9fe23b239',
+    memory: 1.3e9,
+    context: 2048,
+  },
+  {
+    id: 'qwen2.5-coder-7b-instruct-q4_k_m',
+    name: 'Qwen2.5-Coder 7B',
+    note: 'Best answers, slower',
+    license: 'Apache 2.0',
+    source: 'https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct',
+    url: 'https://huggingface.co/bartowski/Qwen2.5-Coder-7B-Instruct-GGUF/resolve/1f629da0c8bed16b9e50cee91c70693650e66c35/Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf',
+    file: 'qwen2.5-coder-7b-instruct-q4_k_m.gguf',
+    size: 4683074336,
+    sha256: '1664fccab734674a50763490a8c6931b70e3f2f8ec10031b54806d30e5f956b6',
+    memory: 5.5e9,
+    context: 2048,
+    gpuOnly: true,
+  },
+];
+const MODEL = MODELS[0];
 
 /** The runtime archive for a platform, or null where there is none. */
 function runtimeFor(platform = process.platform, arch = process.arch) {
@@ -49,4 +88,4 @@ function runtimeFor(platform = process.platform, arch = process.arch) {
   return a ? { ...a, url: RUNTIME.base + a.file, id: RUNTIME.id } : null;
 }
 
-module.exports = { RUNTIME, MODEL, runtimeFor };
+module.exports = { RUNTIME, MODEL, MODELS, runtimeFor };

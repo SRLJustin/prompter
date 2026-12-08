@@ -1544,3 +1544,23 @@ body.split #side, body.split #right, body.split #dock, body.split #dockResizer, 
 #side > #gitSide, #side > #codeSide { display: flex; flex: 1; width: auto; min-height: 0; border-right: 0; background: none; }
 body.gview:not(.sidesearch) #list { display: none; }
 body.gview.sidesearch #side > #gitSide, body.gview.sidesearch #side > #codeSide { display: none; }
+
+/* The cards above the sidebar's footer (the update, the on-device model): drawn as the groups of
+   the list above them are (same surface, border, corners and inset), from the theme's own
+   tokens, so they sit in every theme the way the list does. One main action, filled; the rest
+   are plain links. */
+.sidecard, #updBanner.inside { margin: 0 8px 8px; padding: 9px 10px 10px; row-gap: 7px; background: var(--hover); color: var(--text); border: 1px solid var(--border); border-radius: var(--pr-radius); box-shadow: none; font-size: 12px; line-height: 1.4; }
+.sidecard .ut b, #updBanner.inside .ut b { font-size: 12.5px; font-weight: 600; color: var(--text); }
+.sidecard .ut small, #updBanner.inside .ut small { color: var(--muted); }
+.sidecard .uhint, .sidecard .ub .uhint, #updBanner.inside .uhint { color: var(--text2); font-size: 11.5px; line-height: 1.4; }
+.sidecard .ubar, #updBanner.inside .ubar { height: 4px; border-radius: var(--pr-radius-pill); background: color-mix(in srgb, var(--text) 10%, transparent); }
+.sidecard .ubar i, #updBanner.inside .ubar i { border-radius: var(--pr-radius-pill); }
+.sidecard .ub, #updBanner.inside .ub { gap: 6px 12px; }
+.sidecard .ub .pill, #updBanner.inside .ub .pill { height: 26px; padding: 0 11px; font-size: 12px; border-radius: var(--pr-radius-sm); border-color: var(--border2); color: var(--text); background: transparent; }
+.sidecard .ub .pill:hover, #updBanner.inside .ub .pill:hover { background: var(--active); }
+.sidecard .ub .pill.od-go, #updBanner.inside .ub .pill.upd-go { background: var(--accent); border-color: transparent; color: var(--onAccent); font-weight: 600; }
+.sidecard .ub .pill.od-go:hover, #updBanner.inside .ub .pill.upd-go:hover { background: var(--accent); filter: brightness(1.1); }
+.sidecard .ub .linkbtn, #updBanner.inside .ub .linkbtn { font-size: 12px; color: var(--text2); }
+.sidecard .ub .linkbtn:hover, #updBanner.inside .ub .linkbtn:hover { color: var(--text); }
+.sidecard .odpick { flex: 1 0 100%; height: 28px; padding: 0 6px; font-size: 12px; color: var(--text); border-color: var(--border2); }
+#odSection .odpick { max-width: 340px; margin-bottom: 4px; display: block; }

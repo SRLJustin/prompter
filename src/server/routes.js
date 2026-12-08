@@ -650,7 +650,7 @@ function createRouter(ctx) {
       if (req.method === 'GET') return json(res, 200, onDevice.status());
       if (req.method === 'POST') {
         const b = await readBody(req);
-        try { return json(res, 200, b.remove ? await onDevice.remove() : onDevice.set({ enabled: b.enabled, asked: b.asked, names: b.names, replies: b.replies, code: b.code })); }
+        try { return json(res, 200, b.remove ? await onDevice.remove() : onDevice.set({ enabled: b.enabled, asked: b.asked, names: b.names, replies: b.replies, code: b.code, model: b.model })); }
         catch (e) { return json(res, 400, { error: e.message }); }
       }
     }

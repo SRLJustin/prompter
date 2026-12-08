@@ -8,11 +8,11 @@
 // downloads the runtime and the model (./catalog.js) into <dataDir>/ondevice; turning it off
 // stops it (and drops a download that had not finished), and Remove deletes the files. Nothing of a chat leaves the computer through it.
 //
-// prefs.onDevice = { enabled, names, replies, code, asked }
+// prefs.onDevice = { enabled, names, replies, code, asked, model }   (model: an id of the catalog; none: its first)
 
 const fs = require('fs');
 const path = require('path');
-const { RUNTIME, MODEL, runtimeFor } = require('./catalog');
+const { RUNTIME, MODELS, runtimeFor } = require('./catalog');
 const { download, extract } = require('./fetch');
 const { createServer } = require('./server');
 const tasks = require('./tasks');
@@ -40,15 +40,18 @@ function findBin(dir, depth = 2) {
 }
 
 /**
- * @param {{ dataDir:string, prefs:() => Object, save:() => void, platform?:string, arch?:string, catalog?:{runtime:Object|null, model:Object}, fetch?:{download:Function, extract:Function}, server?:Object }} o
+ * @param {{ dataDir:string, prefs:() => Object, save:() => void, platform?:string, arch?:string, catalog?:{runtime:Object|null, model?:Object, models?:Object[]}, fetch?:{download:Function, extract:Function}, server?:Object }} o
  */
 function createOnDevice(o) {
   const dir = path.join(o.dataDir, 'ondevice');
   const runtime = o.catalog ? o.catalog.runtime : runtimeFor(o.platform, o.arch);
-  const model = o.catalog ? o.catalog.model : MODEL;
+  // The models offered here, and the one in use: the user's choice, else the first (the smallest).
+  const models = (o.catalog ? o.catalog.models || [o.catalog.model] : MODELS).filter(m => !m.gpuOnly || (runtime && runtime.gpu));
+  let model, modelFile;
+  function choose() { model = models.find(m => m.id === conf().model) || models[0]; modelFile = path.join(dir, model.file); }
+  choose();
   const net = o.fetch || { download, extract };
   const runtimeDir = runtime ? path.join(dir, `runtime-${runtime.id}`) : null;
-  const modelFile = path.join(dir, model.file);
   // Where the server program is, looked up once (the folder is searched) and again after an install or a removal.
   let binAt;
   const bin = () => { if (binAt === undefined || (binAt && !fs.existsSync(binAt))) binAt = runtimeDir ? findBin(runtimeDir) : null; return binAt; };
@@ -124,7 +127,10 @@ function createOnDevice(o) {
       installed: inst, step: job ? job.step : null, done: job ? job.done : 0, total: job ? job.total : 0, error: c.enabled ? error : null,
       loaded: server.loaded(),
       downloadBytes: runtime ? runtime.size + model.size : 0,
-      model: { name: model.name, license: model.license, source: model.source }, runtime: { name: 'llama.cpp', license: RUNTIME.license, source: RUNTIME.source },
+      model: { id: model.id, name: model.name, license: model.license, source: model.source },
+      // What can be chosen, with what each one takes: the download and, roughly, the memory while loaded.
+      models: models.map(m => ({ id: m.id, name: m.name, note: m.note || '', downloadBytes: m.size, memoryBytes: m.memory || m.size, selected: m === model })),
+ runtime: { name: 'llama.cpp', license: RUNTIME.license, source: RUNTIME.source },
     };
   }
   /** Turn it on or off, choose what it is used for, or note that the offer was answered. */
@@ -132,6 +138,15 @@ function createOnDevice(o) {
     const c = conf();
     if (b.asked != null) c.asked = !!b.asked;
     for (const k of USES) if (b[k] != null) c[k] = !!b[k];
+    // Another model: the one in use is stopped; when the feature is on, the new one is downloaded
+    // (the old file goes once that worked: see install()).
+    if (b.model != null && b.model !== model.id) {
+      if (!models.some(m => m.id === b.model)) throw new Error('That model is not one of the choices.');
+      const j = job; if (j) j.abort();
+      server.stop(); error = null;
+      c.model = b.model; choose();
+      if (c.enabled && b.enabled == null) { if (j) j.promise.then(() => { if (conf().enabled) startInstall(); }); else startInstall(); }
+    }
     if (b.enabled != null) {
       if (b.enabled && !runtime) throw new Error('There is no on-device model for this kind of computer.');
       c.enabled = !!b.enabled; c.asked = true;

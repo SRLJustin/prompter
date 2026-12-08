@@ -15,14 +15,17 @@ const tasks = require('../src/server/ondevice/tasks');
 const { download } = require('../src/server/ondevice/fetch');
 const { createServer } = require('../src/server/ondevice/server');
 const { createOnDevice } = require('../src/server/ondevice');
-const { RUNTIME, MODEL, runtimeFor } = require('../src/server/ondevice/catalog');
+const { RUNTIME, MODEL, MODELS, runtimeFor } = require('../src/server/ondevice/catalog');
 const { lastExchange } = require('../src/server/routes');
 
 const tmp = n => fs.mkdtempSync(path.join(os.tmpdir(), `prompter-od-${n}-`));
 const sha = b => crypto.createHash('sha256').update(b).digest('hex');
 
 test('the catalog: https addresses, a size and a SHA-256 for every download, within the size limit', () => {
-  const all = [MODEL, ...Object.keys(RUNTIME.assets).map(k => runtimeFor(...k.split('-')))];
+  assert.strictEqual(MODELS[0], MODEL); // the smallest is the one used until another is chosen
+  assert.strictEqual(new Set(MODELS.map(m => m.id)).size, MODELS.length);
+  for (const m of MODELS) { assert.ok(m.memory >= m.size); assert.ok(m.name && m.file.endsWith('.gguf')); }
+  const all = [...MODELS, ...Object.keys(RUNTIME.assets).map(k => runtimeFor(...k.split('-')))];
   for (const a of all) { assert.match(a.url, /^https:\/\/(github\.com|huggingface\.co)\//); assert.match(a.sha256, /^[0-9a-f]{64}$/); assert.ok(a.size > 1e6); }
   assert.strictEqual(runtimeFor('sunos', 'x64'), null);
   // "Under 1 GB on disk": the model and the largest runtime archive together stay far below.
@@ -195,6 +198,34 @@ test('off until turned on; turning it on installs it, and each job can be switch
   // Delete files.
   const gone = await od.remove();
   assert.deepStrictEqual([gone.state, gone.installed, gone.enabled, fs.existsSync(path.join(dataDir, 'ondevice'))], ['off', false, false, false]);
+});
+
+test('another model can be chosen: it is downloaded in place of the one before, and says what it takes', async () => {
+  const dataDir = tmp('pick'), prefs = {}, c = fakeCatalog(dataDir), server = fakeServer();
+  const big = Buffer.from('a-bigger-model');
+  const models = [c.catalog.model, { ...MODEL, id: 'big', name: 'Big', note: 'Better', file: 'big.gguf', url: 'https://x/big', size: big.length, sha256: sha(big), memory: 99 }, { ...MODEL, id: 'huge', name: 'Huge', file: 'huge.gguf', gpuOnly: true }];
+  const net = { ...c.fetch, download: o => (o.url.endsWith('/big') ? download({ ...o, request: fakeRequest(big) }) : c.fetch.download(o)) };
+  const od = createOnDevice({ dataDir, prefs: () => prefs, save() {}, server, catalog: { runtime: c.catalog.runtime, models }, fetch: net });
+  // The one that needs a graphics processor is not offered on a runtime without one.
+  assert.deepStrictEqual(od.status().models.map(m => [m.id, m.selected]), [[MODEL.id, true], ['big', false]]);
+  assert.deepStrictEqual([od.status().models[1].downloadBytes, od.status().models[1].memoryBytes, od.status().models[1].note], [big.length, 99, 'Better']);
+  // Chosen while it is off: nothing is downloaded yet.
+  assert.strictEqual(od.set({ model: 'big' }).model.id, 'big');
+  assert.strictEqual(od._job(), null);
+  assert.strictEqual(od.status().downloadBytes, c.catalog.runtime.size + big.length);
+  od.set({ enabled: true }); await od._job().promise;
+  assert.deepStrictEqual([od.status().state, fs.readdirSync(path.join(dataDir, 'ondevice')).sort()], ['ready', ['big.gguf', 'runtime-t1']]);
+  // Back to the first while it is on: that one is downloaded, and the other file goes.
+  od.set({ model: MODEL.id });
+  assert.strictEqual(od.status().state, 'installing');
+  await od._job().promise;
+  assert.deepStrictEqual([od.status().state, od.status().model.id, fs.readdirSync(path.join(dataDir, 'ondevice')).sort()], ['ready', MODEL.id, ['m.gguf', 'runtime-t1']]);
+  assert.throws(() => od.set({ model: 'huge' }), /not one of the choices/);
+  assert.throws(() => od.set({ model: 'nope' }), /not one of the choices/);
+  // The choice is kept for the next start.
+  od.set({ model: 'big' }); await od._job().promise;
+  const next = createOnDevice({ dataDir, prefs: () => prefs, save() {}, server: fakeServer(), catalog: { runtime: c.catalog.runtime, models }, fetch: net });
+  assert.deepStrictEqual([next.status().model.id, next.status().state], ['big', 'ready']);
 });
 
 test('a failed download is reported and can be retried; an unfinished one is carried on at the next start', async () => {
