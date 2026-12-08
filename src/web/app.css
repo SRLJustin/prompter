@@ -1573,3 +1573,4 @@ body.gview.sidesearch #side > #gitSide, body.gview.sidesearch #side > #codeSide 
 #odSection .odset { display: flex; flex-direction: column; gap: 5px; }
 #odSection .odpick { max-width: 340px; height: 32px; font-size: 13px; }
 #odSection .odspecs { font-size: 12px; }
+#confirmBody .clink { padding: 0; font: inherit; color: var(--accentText); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }

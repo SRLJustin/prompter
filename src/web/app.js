@@ -65,7 +65,8 @@ function confirmDialog(c) {
   return new Promise(resolve => {
     const m = $('#confirmModal');
     $('#confirmTitle').textContent = c.title || 'Are you sure?';
-    $('#confirmBody').innerHTML = (c.body ? `<p>${esc(c.body).replace(/\n/g, '<br>')}</p>` : '') + (c.code ? `<pre class="ccode">${esc(c.code)}</pre>` : '');
+    $('#confirmBody').innerHTML = (c.body ? `<p>${esc(c.body).replace(/\n/g, '<br>')}</p>` : '') + (c.code ? `<pre class="ccode">${esc(c.code)}</pre>` : '')
+      + (c.link ? `<p><button type="button" class="clink" data-extlink="${esc(c.link.url)}" title="${esc(c.link.url)}">${esc(c.link.text || c.link.url)}</button></p>` : ''); // a page to read first: opens in the system browser
     const ok = $('#confirmOk'), cancel = $('#confirmCancel');
     ok.textContent = c.ok || 'OK'; cancel.textContent = c.cancel || 'Cancel';
     ok.classList.toggle('danger', !!c.danger);

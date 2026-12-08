@@ -21,13 +21,14 @@
   /** True when the model may be downloaded: it has no terms of its own, or the user agrees to them now. */
   async function agreeTo(m) {
     if (!m || !m.terms || m.agreed) return true;
-    return !!(await confirmDialog({ title: m.terms.name, body: `${m.name} comes under its maker's terms: ${m.terms.url}. Download it only if you agree to them.`, ok: 'I agree' }));
+    return !!(await confirmDialog({ title: m.terms.name, body: `${m.name} comes under its maker's terms. Download it only if you agree to them.`, link: { text: `Read the ${m.terms.name}`, url: m.terms.url }, ok: 'I agree' }));
   }
   /** Turn it on, with the chosen model's terms agreed to first. */
   async function turnOn() { const m = st && chosen(st); if (await agreeTo(m)) return change({ enabled: true, agree: !!(m && m.terms) }); renderSection(); }
   document.addEventListener('click', e => {
-    const t = e.target.closest && e.target.closest('[data-odterms]');
-    if (t) { e.preventDefault(); e.stopPropagation(); if (typeof CMA !== 'undefined') CMA.openUrl(t.dataset.odterms, { external: true }); else window.open(t.dataset.odterms, '_blank', 'noopener'); return; }
+    // The terms open in the system browser (the link under the list, and the one in the dialog).
+    const t = e.target.closest && e.target.closest('[data-odterms], [data-extlink]');
+    if (t) { const u = t.dataset.odterms || t.dataset.extlink; e.preventDefault(); e.stopPropagation(); if (typeof CMA !== 'undefined') CMA.openUrl(u, { external: true }); else window.open(u, '_blank', 'noopener'); return; }
     const b = e.target.closest && e.target.closest('[data-odpick]'); if (!b || !st || typeof CM === 'undefined') return;
     const q = b.getBoundingClientRect();
     CM.open({ target: b, x: q.left, y: q.bottom + 4, anchor: b, invoker: b, source: 'button', items: st.models.map(m => ({
