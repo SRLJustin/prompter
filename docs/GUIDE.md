@@ -77,7 +77,7 @@ an **Install** button there (see [Installing tools](#installing-tools)).
 - **Lifetime usage**: spend at API prices, tokens, replies, turns and working
   time since you started using Prompter, per day, model and provider, and the
   plan percent used over all windows. Open it with the Stats button next to
-  Settings, at the bottom of the sidebar. Kept as counters in `stats.json` in the data folder.
+  Settings, at the top of the sidebar. Kept as counters in `stats.json` in the data folder.
 - **Sessions sidebar**: every session of the providers you have on (each
   CLI's own session files, and the built-in agent's), grouped by folder, with pinned and archived groups, search, drag to reorder,
   rename, export and delete (to a trash folder you can restore from).
@@ -426,6 +426,18 @@ Not there: a debugger, a test runner and replace across files.
 Press Ctrl+Shift+G, or the branch button at the top right, to open Git for
 the session. In a session whose folder is a repository it opens that
 repository; the same button or shortcut returns to the chat.
+
+### The sidebar's top row
+
+On the left: the eye button and New session. On the right: search, Stats and
+Settings. Search opens a field over the whole row; it closes when you pick a
+result (Enter opens the first one), press Escape or its x.
+
+The eye button switches the whole window, whatever session is open:
+**Prompts** (the sessions), **Git** (every repository) or **Code**. In Git
+and Code the sidebar holds the repositories or the files in place of the
+sessions. Opening a session, or pressing one of its two view buttons, goes
+back to that session's own view.
 
 ### Code and Git per session
 

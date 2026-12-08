@@ -1009,6 +1009,23 @@ document.addEventListener('click', e => {
   const x = e.target.closest('.search .sclear'); if (!x) return;
   const inp = x.parentElement.querySelector('input'); inp.value = ''; inp.dispatchEvent(new Event('input', { bubbles: true })); inp.focus();
 });
+// The sidebar's search is a button until it is used: then the field takes the whole row, until a
+// result is picked or the search is left (Escape, its x, or leaving the empty field).
+function setSearching(on) {
+  const inp = $('#search');
+  if (on === $('.sidetop').classList.contains('searching')) { if (on) inp.focus(); return; }
+  $('.sidetop').classList.toggle('searching', on); document.body.classList.toggle('sidesearch', on);
+  if (on) { if (document.body.classList.contains('collapsed')) setCollapsed(false); inp.focus(); }
+  else { inp.blur(); if (inp.value) { inp.value = ''; inp.dispatchEvent(new Event('input', { bubbles: true })); } }
+}
+$('#searchBtn').onclick = () => setSearching(true);
+$('.sidetop .sclear').onclick = e => { e.stopPropagation(); setSearching(false); };
+$('#search').addEventListener('keydown', e => {
+  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setSearching(false); }
+  else if (e.key === 'Enter') { const first = $('#list .item[data-id]'); if (first) { e.preventDefault(); first.click(); } }
+});
+$('#search').addEventListener('blur', () => setTimeout(() => { if (!$('#search').value && document.activeElement !== $('#search')) setSearching(false); }, 120));
+$('#list').addEventListener('click', e => { if (e.target.closest('.item[data-id]') && !e.target.closest('.more') && !(e.ctrlKey || e.metaKey || e.shiftKey)) setSearching(false); });
 $('#expandBtn').onclick = () => setCollapsed(innerWidth <= 760 ? false : !document.body.classList.contains('collapsed'));
 if (CFG.collapsed && innerWidth > 760) document.body.classList.add('collapsed');
 sideBtnTitle();
@@ -4381,7 +4398,7 @@ function attachRun(runId, fromHistory) {
         // than the chat shows: it takes the chat's, so a chat on Bypass does not ask.
         if (!S.replaying) syncRunMode(runId);
         if (!S.current && ev.sessionId && S.pendingRows.has(runId)) S.pendingRows.get(runId).id = ev.sessionId;
-        if (!S.current && ev.sessionId) { browserScope(ev.sessionId, 'run:' + runId); browserScope(ev.sessionId, ''); S.pendingProv = provId(); S.current = ev.sessionId; S.cwd = ev.cwd; CFG.lastSession = ev.sessionId; stashRunOpts(); saveCfg(); splitNotify(); loadSessions(); syncPills(); flushEarlyQueue(); window.dispatchEvent(new Event('prompter-session')); }
+        if (!S.current && ev.sessionId) { browserScope(ev.sessionId, 'run:' + runId); browserScope(ev.sessionId, ''); S.pendingProv = provId(); S.current = ev.sessionId; S.cwd = ev.cwd; CFG.lastSession = ev.sessionId; stashRunOpts(); saveCfg(); splitNotify(); loadSessions(); syncPills(); flushEarlyQueue(); window.dispatchEvent(new CustomEvent('prompter-session', { detail: 'started' })); }
         return;
       case 'delta': endWaiting(); if (S.suggest) setSuggestion(null); onDelta(ev); return;
       case 'suggestion': if (S.current) setSuggestion(ev.text); return;

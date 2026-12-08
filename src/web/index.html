@@ -32,13 +32,16 @@
 <body class="home">
 <aside id="side">
   <div class="sidetop">
-    <button class="newbtn" id="newBtn" title="New session (Ctrl+K)"><span class="plus"><svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span><span class="nlbl">New Session</span></button>
-    <div class="search"><svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input id="search" data-ctx-field="search" placeholder="Search" autocomplete="off"><button class="sclear" type="button" title="Clear" aria-label="Clear search" tabindex="-1"><svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <button class="iconbtn" id="viewBtn" title="View: Prompts, Git or Code" aria-label="View" aria-haspopup="menu"><svg class="i" viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button>
+    <button class="newbtn" id="newBtn" title="New session (Ctrl+K)" aria-label="New session"><span class="plus"><svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span><span class="nlbl">New Session</span></button>
+    <span class="sp"></span>
+    <button class="iconbtn" id="searchBtn" title="Search sessions" aria-label="Search sessions"><svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg></button>
+    <div id="account"></div>
+    <div class="search"><svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input id="search" data-ctx-field="search" placeholder="Search sessions" autocomplete="off"><button class="sclear" type="button" title="Close search" aria-label="Clear search" tabindex="-1"><svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
   </div>
   <div id="list" role="listbox" aria-label="Sessions"></div>
   <div id="sidefoot">
     <div class="anchor limwrap"><button id="limits" type="button" title="Plan usage" aria-haspopup="dialog"></button><div class="menu up" id="limitsPop"></div></div>
-    <div id="account"></div>
   </div>
   <div class="sizer" id="sideSizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" tabindex="0" title="Drag to resize, double-click to reset"></div>
 </aside>

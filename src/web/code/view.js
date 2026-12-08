@@ -1109,7 +1109,8 @@ const CodeView = (() => {
     // The project follows the session, but a folder of the session opened here on purpose (one of
     // its repositories) stays open when the view is left and entered again.
     const sc = E.settings.followSession && sessionCwd();
-    const want = project || (sc && !(C.root && (L.isUnder(sc, C.root) || (typeof WS !== 'undefined' && WS && WS.has(C.root)))) ? sc : null) || C.root || sc;
+    const glob = typeof WS !== 'undefined' && WS && WS.state.global; // the window's own Code view keeps its project
+    const want = project || (sc && !(C.root && glob) && !(C.root && (L.isUnder(sc, C.root) || (typeof WS !== 'undefined' && WS && WS.has(C.root)))) ? sc : null) || C.root || sc;
     if (!E.monaco) { C.loadingEditor = true; show(); }
     try { await E.load(); ensureEditor(); } catch (e) { fail(e); } finally { C.loadingEditor = false; }
     if (!C.on) return;

@@ -9,7 +9,7 @@
    bar keep that corner free. The sidebar stays the session list. */
 .viewtogs { display: inline-flex; align-items: center; gap: 2px; flex: none; }
 .viewtogs .iconbtn.on { color: var(--accentText); background: var(--accentSoft); }
-#paneToggles .viewtogs { margin-right: 4px; padding-right: 5px; border-right: 1px solid var(--border); }
+#paneToggles .viewtogs { margin-right: 2px; padding-right: 4px; border-right: 1px solid var(--border); }
 body.gitmode .gtoolbar { padding-right: calc(var(--pane-toggles-w, 190px) + 16px); }
 body.codemode:not(.codechat) .cbar { padding-right: calc(var(--pane-toggles-w, 190px) + 16px); }
 /* The open session's repositories: above the Code view's tree (workspace.js) and as the first
@@ -46,10 +46,10 @@ body.gitmode #main { display: none !important; }
 /* ---------- sidebar: repositories ---------- */
 #gitSide { flex: none; width: 232px; min-height: 0; flex-direction: column; background: var(--side); border-right: 1px solid var(--border); }
 @media (max-width: 1100px) { #gitSide { width: 190px; } }
-.gside-top { display: flex; align-items: center; gap: 6px; padding: 10px 8px 0; }
+.gside-top { display: flex; align-items: center; gap: 4px; padding: 10px 8px 0; }
 .gside-top .search { flex: 1; min-width: 0; margin: 0; }
-.gside-top .search input { height: 32px; box-sizing: border-box; padding: 0 8px 0 30px; border-color: var(--border2); }
-.gside-top .iconbtn { flex: none; width: 32px; height: 32px; border-radius: var(--pr-radius-sm); }
+.gside-top .search input { height: 30px; box-sizing: border-box; padding: 0 8px 0 30px; border-color: var(--border2); }
+.gside-top .iconbtn { flex: none; width: 30px; height: 30px; border-radius: var(--pr-radius-sm); }
 #gitRepoList { overflow-y: auto; flex: 1; padding: 0 8px 12px; }
 .grepo .gstar, .ghead .gstar { width: 12px; height: 12px; color: var(--gold); fill: currentColor; }
 .ghead .gstar { margin-right: 4px; vertical-align: -1px; }

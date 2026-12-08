@@ -131,9 +131,9 @@ const GIT = (() => {
   // window, so the five buttons are in the same place in every view (the views' own bars leave
   // the corner free for it). Which view a session shows is remembered for it (workspace.js).
   const viewTogs = () => `<span class="viewtogs" role="group" aria-label="View">${window.SPLIT ? '' : `<button class="iconbtn" data-view="code" title="Code (Ctrl+Shift+E)" aria-label="Code" aria-pressed="false">${icon('code')}</button>`}<button class="iconbtn" data-view="git" title="Git (Ctrl+Shift+G)" aria-label="Git" aria-pressed="false">${icon('branch')}</button></span>`;
-  const syncTogs = () => $$('.viewtogs [data-view]').forEach(b => { const on = b.dataset.view === G.mode; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+  const syncTogs = () => $$('.viewtogs [data-view]').forEach(b => { const on = b.dataset.view === G.mode && !ws()?.state.global; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
   if (!window.SPLIT && $('#paneToggles')) { $('#paneToggles').insertAdjacentHTML('afterbegin', viewTogs()); document.body.appendChild($('#paneToggles')); }
-  document.addEventListener('click', e => { const b = e.target.closest('.viewtogs [data-view]'); if (b) switchMode(G.mode === b.dataset.view ? 'prompt' : b.dataset.view); });
+  document.addEventListener('click', e => { const b = e.target.closest('.viewtogs [data-view]'); if (b) toggleView(b.dataset.view); });
 
   const main = document.createElement('section');
   main.id = 'gitMain'; main.setAttribute('aria-label', 'Git');
@@ -207,6 +207,11 @@ const GIT = (() => {
   const ws = () => (typeof WS !== 'undefined' && WS) || null;
   // The three modes keep to one repository: Git opens the one the Code view shows (or the
   // session's), Code opens the one the Git view shows. Prompting is always the open session.
+  /** A session's toggle (button, shortcut): its view on or off. From the window's own view (the eye button) it is always "on", for the session. */
+  function toggleView(v) {
+    if (ws()?.state.global) { setMode('prompt'); return switchMode(v); }
+    return switchMode(G.mode === v ? 'prompt' : v);
+  }
   function switchMode(m) {
     if (m === G.mode) return;
     if (m === 'git') {
@@ -220,11 +225,11 @@ const GIT = (() => {
   document.addEventListener('keydown', e => {
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'g') {
       e.preventDefault();
-      switchMode(G.mode === 'git' ? 'prompt' : 'git');
+      toggleView('git');
     }
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'e' && !window.SPLIT) {
       e.preventDefault();
-      switchMode(G.mode === 'code' ? 'prompt' : 'code');
+      toggleView('code');
     }
     if (e.key === 'Escape' && pop.classList.contains('on')) { e.stopPropagation(); closePop(); }
   }, true);
@@ -251,12 +256,12 @@ const GIT = (() => {
     // The open session's repositories lead the list as a group of their own (workspace.js), also
     // the ones not added to the Git view yet; they are left out of the groups below.
     const srs = ws() ? ws().repos() : [], mine = new Set(srs.map(r => r.path));
-    if (srs.length) {
+    if (srs.length && !ws().state.global) {
       const all = srs.filter(hit), front = ws().inFront().filter(hit);
       const fold = !q && all.length - front.length >= 2;
       if (all.length) out.push({ key: '__session', name: (S.current && S.meta?.title) || (S.current ? 'This session' : 'This folder'), repos: fold && !G.sessAll ? front : all, total: all.length, more: fold ? all.length - front.length : 0 });
     }
-    const rest = G.repos.filter(r => !mine.has(r.path));
+    const rest = ws()?.state.global ? G.repos : G.repos.filter(r => !mine.has(r.path));
     const live = rest.filter(r => act.has(r.path) && hit(r)).sort((a, b) => act.get(b.path).running - act.get(a.path).running || act.get(b.path).at - act.get(a.path).at);
     if (live.length) out.push({ key: '__active', name: 'Active', repos: live });
     const list = rest.filter(r => !act.has(r.path) && hit(r));
@@ -1312,8 +1317,8 @@ const GIT = (() => {
     });
     CM.register('git-modeseg', { priority: 50, match: t => t.closest('.viewtogs'), label: 'View', build: () => [
       { id: 'prompt', type: 'radio', label: 'Chat only', checked: G.mode === 'prompt', run: () => setMode('prompt') },
-      { id: 'code', type: 'radio', label: 'Code', checked: G.mode === 'code', accel: 'Mod+Shift+E', visible: !window.SPLIT, run: () => switchMode('code') },
-      { id: 'git', type: 'radio', label: 'Git', checked: G.mode === 'git', accel: 'Mod+Shift+G', run: () => switchMode('git') },
+      { id: 'code', type: 'radio', label: 'Code', checked: G.mode === 'code' && !ws()?.state.global, accel: 'Mod+Shift+E', visible: !window.SPLIT, run: () => { if (ws()?.state.global) setMode('prompt'); switchMode('code'); } },
+      { id: 'git', type: 'radio', label: 'Git', checked: G.mode === 'git' && !ws()?.state.global, accel: 'Mod+Shift+G', run: () => { if (ws()?.state.global) setMode('prompt'); switchMode('git'); } },
     ] });
   }
 
@@ -1455,5 +1460,5 @@ const GIT = (() => {
   if (G.mode === 'git') setTimeout(() => setMode('git'), 0);
   else { loadRepos({ fast: true }); if (G.mode === 'code') setTimeout(() => setMode('code'), 0); }
 
-  return { setMode, switchMode, selectRepo, openRepoAt, openCommit, openSessionRepo, repoForCwd, abBadges, renderSide, state: G, refresh: refreshRepo };
+  return { setMode, switchMode, selectRepo, openRepoAt, openCommit, openSessionRepo, repoForCwd, abBadges, renderSide, syncViews: syncTogs, state: G, refresh: refreshRepo };
 })();

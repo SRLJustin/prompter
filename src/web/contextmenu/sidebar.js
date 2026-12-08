@@ -226,7 +226,7 @@
   const archivedOpen = () => CFG.closedGroups.includes('open:__archived');
   CM.register('sidebar', {
     priority: 5, ancestor: false,
-    match: t => t.closest('#side') && !t.closest('#sidefoot, .search, #newBtn') ? t.closest('#side') : null,
+    match: t => t.closest('#side') && !t.closest('#sidefoot, .sidetop') ? t.closest('#side') : null,
     label: 'Sidebar',
     build: () => [
       { id: 'new', label: 'New session', icon: 'plus', accel: 'Mod+K', run: () => newChat() },
