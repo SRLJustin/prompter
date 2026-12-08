@@ -436,16 +436,22 @@ result (Enter opens the first one), press Escape or its x.
 The eye button switches the whole window, whatever session is open:
 **Prompts** (the sessions), **Git** (every repository) or **Code**. In Git
 and Code the sidebar holds the repositories or the files in place of the
-sessions. Opening a session, or pressing one of its two view buttons, goes
+sessions. Opening a session, or pressing one of its view buttons, goes
 back to that session's own view.
 
-### Code and Git per session
+### The views of a session
 
-Code and Git are views of the open session: two buttons at the top right,
-in front of the pane toggles. Press one to open the view, again to go back to
-the chat. The session list stays in the sidebar, and each session remembers
-its own view and repository, so picking another session shows it as you left
-it.
+Four buttons at the top right, in front of the pane toggles, switch what the
+open session shows: **Prompt** (the chat), **Terminal view** (the same
+session in its own CLI), **Code** and **Git**. A click shows that view alone.
+Ctrl+click (or Cmd, or Shift) adds a view beside the ones on screen, or takes
+it away again, so the chat, the editor and Git can be side by side. The
+session list stays in the sidebar, and each session remembers its views and
+repository, so picking another session shows it as you left it.
+
+The Git button has a dot while the session has changed files or commits; its
+tip says how many, and a right click lists the session's repositories (each
+with Changes, History, Actions and Code) and its commits.
 
 A session's repositories are the one its folder is in, the ones nested under
 it and the ones it committed in:
@@ -454,8 +460,6 @@ it and the ones it committed in:
   after the session, with branch and changed files. In the Code view the same
   group sits above the file tree; a click makes that repository the project.
   Repositories the session has no work in are behind **Show n more**.
-- In the chat the **Git** button in the message box lists them, each with
-  Changes, History, Actions and Code, then the session's commits.
 - Switching views keeps the repository: Code opens the one Git shows, Git
   opens the one Code shows. In Git, a double click on a changed file opens it
   in the editor.

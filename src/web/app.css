@@ -1376,7 +1376,7 @@ body.home #wakeRow, body.home #agentRow, body.home #queueRow { display: none !im
 .lbal { display: inline-flex; gap: 5px; white-space: nowrap; }
 .lbal .ln { color: var(--muted); }
 .lbal .lp { font-variant-numeric: tabular-nums; font-weight: 500; color: var(--text2); }
-#termViewBtn[hidden] { display: none; }
+#termViewBtn[hidden], body:not(.split) #termViewBtn { display: none; } /* in the window it is a button of the bar at the top right (git.js) */
 #chatViewBtn .i { width: 13px; height: 13px; }
 /* Narrow sidebar: "New Session" shrinks to its + so the search box keeps room. */
 #side { container-type: inline-size; container-name: side; }

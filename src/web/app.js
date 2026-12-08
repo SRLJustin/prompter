@@ -5300,6 +5300,7 @@ $('#input').addEventListener('keydown', e => {
 function setView(v) {
   S.view = v;
   document.body.classList.toggle('termmode', v === 'term');
+  if (typeof GIT !== 'undefined' && GIT && GIT.syncViews) GIT.syncViews();
   if (v === 'term') requestAnimationFrame(() => { S.doFit && S.doFit(); S.xterm && S.xterm.focus(); });
 }
 // Chat or Terminal is each session's own choice (CFG.viewBy): a session left in its terminal

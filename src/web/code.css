@@ -7,11 +7,15 @@
 #codeSide, #codeMain { display: none; }
 body.codemode #codeSide { display: flex; }
 body.codemode #codeMain { display: flex; }
-body.codemode #gitOpenBtn, body.codemode #expandBtn { display: none !important; }
+body.codemode #expandBtn { display: none !important; }
 body.codemode #splitPane, body.codemode .splitdrop { display: none !important; }
 /* The chat is a column on the right of the editor; its width is the chat's own (--codeChatW). */
 body.codemode #center { flex: none; width: var(--codeChatW, 460px); position: relative; border-left: 1px solid var(--border); }
-body.codemode:not(.codechat) #center { display: none; }
+body.codemode:not(.codechat):not(.gitmode) #center { display: none; }
+/* Code and Git side by side: the Git view takes the room beside the editor (and the chat, when it is shown too, is its right column). */
+body.codemode.gitmode #center { flex: 1.3 1 0; width: auto; }
+body.codemode.gitmode:not(.gview) #gitSide { display: none; } /* the session's repositories are above the file tree */
+body.codemode.gitmode #codeChatSizer { display: none; }
 body.codemode .brow { flex-wrap: wrap; }
 body.codemode.home #main { padding-bottom: 4vh; }
 body.codemode #hero h1 { font-size: 20px; }

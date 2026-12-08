@@ -37,7 +37,7 @@ const GIT = (() => {
   const PER_REPO_KEYS = Object.keys(perRepo());
   const repoCache = new Map();
   const G = {
-    mode: window.SPLIT ? 'prompt' : store.get('prompter.mode', 'prompt'), repos: [], favs: [], roots: [], customRoots: false, loaded: false,
+    mode: window.SPLIT ? 'prompt' : store.get('prompter.mode', 'prompt'), also: new Set(window.SPLIT ? [] : store.get('prompter.also', [])), repos: [], favs: [], roots: [], customRoots: false, loaded: false,
     repo: store.get('prompter.git.repo', null), tab: store.get('prompter.git.tab', 'changes'), query: '',
     ...perRepo(), accounts: null, busy: null, closed: new Set(store.get('prompter.git.closed', [])),
   };
@@ -70,7 +70,7 @@ const GIT = (() => {
   // ready. One request per repository per 10 s, at most a few kept.
   const warm = new Map(); // path -> { at, status: Promise }
   function warmRepo(p) {
-    if (!p || p === G.repo || repoCache.has(p) || G.mode !== 'git') return;
+    if (!p || p === G.repo || repoCache.has(p) || !gitOn()) return;
     const w = warm.get(p);
     if (w && Date.now() - w.at < 10000) return;
     const status = api('status', { repo: p });
@@ -126,14 +126,33 @@ const GIT = (() => {
     </div>
     <div id="gitRepoList" role="listbox" aria-label="Repositories"></div>`;
 
-  // Code and Git are views of the open session, switched on and off at the top right of its
-  // window: two buttons in front of the pane toggles. That bar is one element, fixed to the
-  // window, so the five buttons are in the same place in every view (the views' own bars leave
-  // the corner free for it). Which view a session shows is remembered for it (workspace.js).
-  const viewTogs = () => `<span class="viewtogs" role="group" aria-label="View">${window.SPLIT ? '' : `<button class="iconbtn" data-view="code" title="Code (Ctrl+Shift+E)" aria-label="Code" aria-pressed="false">${icon('code')}</button>`}<button class="iconbtn" data-view="git" title="Git (Ctrl+Shift+G)" aria-label="Git" aria-pressed="false">${icon('branch')}</button></span>`;
-  const syncTogs = () => $$('.viewtogs [data-view]').forEach(b => { const on = b.dataset.view === G.mode && !ws()?.state.global; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+  // The views of the open session are switched at the top right of the window: Prompt (the chat),
+  // Terminal (the same session in its own CLI), Code and Git, in front of the pane toggles. A
+  // click shows that view alone; Ctrl+click (Cmd, Shift) adds it beside the ones on screen, or
+  // takes it away again. The bar is one element, fixed to the window, so its buttons are in the
+  // same place in every view (the views' own bars leave the corner free for it). What a session
+  // shows is remembered for it (workspace.js). The Git button carries a dot while the session has
+  // changes or commits; its menu (right-click) lists the session's repositories and commits.
+  const VIEWS = ['prompt', 'code', 'git'];
+  const vbtn = (v, label, key, svg) => `<button class="iconbtn" data-view="${v}" data-label="${label}${key ? ` (${key})` : ''}" aria-label="${label}" aria-pressed="false">${svg}</button>`;
+  const viewTogs = () => `<span class="viewtogs" role="group" aria-label="View">${vbtn('prompt', 'Prompt', '', '<svg class="i" viewBox="0 0 24 24"><path d="M21 12a8 8 0 01-11.6 7.1L4 20l1-4.6A8 8 0 1121 12z"/></svg>')}${vbtn('term', 'Terminal view', 'Ctrl+`', '<svg class="i" viewBox="0 0 24 24"><path d="M4 17l6-5-6-5M12 19h8"/></svg>')}${window.SPLIT ? '' : vbtn('code', 'Code', 'Ctrl+Shift+E', icon('code'))}${vbtn('git', 'Git', 'Ctrl+Shift+G', icon('branch') + '<i class="vdot" hidden></i>')}</span>`;
+  /** True while a view is on screen (alone or beside others). */
+  const has = v => G.mode === v || G.also.has(v);
+  const gitOn = () => has('git');
+  function syncTogs() {
+    const glob = !!ws()?.state.global, term = typeof S !== 'undefined' && S.view === 'term';
+    $$('.viewtogs [data-view]').forEach(b => {
+      const v = b.dataset.view;
+      const on = !glob && (v === 'prompt' ? has('prompt') && !term : v === 'term' ? has('prompt') && term : has(v));
+      b.classList.toggle('on', on); b.setAttribute('aria-pressed', on);
+      if (v === 'term') b.hidden = !!$('#termViewBtn')?.hidden;
+      if (v !== 'git') b.title = `${b.dataset.label}\nCtrl+click: beside the others`;
+    });
+  }
   if (!window.SPLIT && $('#paneToggles')) { $('#paneToggles').insertAdjacentHTML('afterbegin', viewTogs()); document.body.appendChild($('#paneToggles')); }
-  document.addEventListener('click', e => { const b = e.target.closest('.viewtogs [data-view]'); if (b) toggleView(b.dataset.view); });
+  document.addEventListener('click', e => { const b = e.target.closest('.viewtogs [data-view]'); if (b) clickView(b.dataset.view, e.ctrlKey || e.metaKey || e.shiftKey); });
+  // On macOS Ctrl+click arrives as a context-menu request, not a click: taken as the Ctrl+click it is.
+  document.addEventListener('contextmenu', e => { const b = e.ctrlKey && e.button === 0 && e.target.closest && e.target.closest('.viewtogs [data-view]'); if (b) { e.preventDefault(); e.stopPropagation(); clickView(b.dataset.view, true); } }, true);
 
   const main = document.createElement('section');
   main.id = 'gitMain'; main.setAttribute('aria-label', 'Git');
@@ -142,12 +161,6 @@ const GIT = (() => {
   wrap.id = 'gitWrap';
   wrap.append(side, main);
   $('#center').insertBefore(wrap, $('#main'));
-
-  const openBtn = document.createElement('button');
-  openBtn.className = 'pill ghost'; openBtn.id = 'gitOpenBtn'; openBtn.hidden = true;
-  openBtn.title = 'Open this session\'s repository in the Git view (Ctrl+Shift+G)'; openBtn.innerHTML = `${icon('branch')}<span class="lbl">Git</span><span class="gcn"></span>`;
-  // In the message box's bottom row, right of the session folder.
-  $('#folderBtn')?.closest('.anchor')?.after(openBtn);
 
   const pop = document.createElement('div');
   pop.className = 'menu gpop'; pop.id = 'gitPop';
@@ -185,41 +198,71 @@ const GIT = (() => {
   }
 
   // ================================================================ mode
-  function setMode(m) {
+  /** Show view `m`, with the views of `also` beside it (none: `m` alone). */
+  function setMode(m, also = []) {
     // The second chat of a split view has no Git view: the window's own opens instead.
     if (window.SPLIT) { if (m === 'git') parent.Split.git(G.repo); return; }
-    const was = G.mode;
-    G.mode = m === 'git' || m === 'code' ? m : 'prompt';
-    store.set('prompter.mode', G.mode);
-    document.body.classList.toggle('gitmode', G.mode === 'git');
-    document.body.classList.toggle('codemode', G.mode === 'code');
+    const sig = () => G.mode + '|' + [...G.also].sort().join(','), was = sig();
+    G.mode = VIEWS.includes(m) ? m : 'prompt';
+    G.also = new Set((also || []).filter(v => VIEWS.includes(v) && v !== G.mode));
+    // Beside another view the chat is the one "beside": the mode is the other view.
+    if (G.mode === 'prompt' && G.also.size) { G.mode = G.also.has('code') ? 'code' : 'git'; G.also.delete(G.mode); G.also.add('prompt'); }
+    store.set('prompter.mode', G.mode); store.set('prompter.also', [...G.also]);
+    document.body.classList.toggle('gitmode', gitOn());
+    document.body.classList.toggle('codemode', has('code'));
+    document.body.classList.toggle('viewchat', G.mode !== 'prompt' && has('prompt'));
     // The Code view listens (it loads its editor on first use, and saves when it is left).
-    if (was !== G.mode || G.mode === 'code') window.dispatchEvent(new CustomEvent('prompter-mode', { detail: G.mode }));
+    if (was !== sig() || has('code')) window.dispatchEvent(new CustomEvent('prompter-mode', { detail: G.mode }));
     syncTogs();
     closePop();
-    if (G.mode === 'git') {
-      document.title = (cur() ? cur().name + ' ' + GL.dot + ' ' : '') + 'Git ' + GL.dot + ' Prompter';
+    if (gitOn()) {
+      if (G.mode === 'git') document.title = (cur() ? cur().name + ' ' + GL.dot + ' ' : '') + 'Git ' + GL.dot + ' Prompter';
       if (!G.loaded) loadRepos(); else { renderSide(); render(); refreshRepo(); }
       loadAccounts();
     } else if (G.mode === 'prompt') document.title = S.meta?.title ? `${S.meta.title} ${GL.dot} Prompter` : 'Prompter';
-    syncOpenBtn(); syncWatch(); ws()?.sync();
+    syncGitBtn(); syncWatch(); ws()?.sync();
+    requestAnimationFrame(() => { S.doFit && S.doFit(); });
   }
   const ws = () => (typeof WS !== 'undefined' && WS) || null;
-  // The three modes keep to one repository: Git opens the one the Code view shows (or the
-  // session's), Code opens the one the Git view shows. Prompting is always the open session.
-  /** A session's toggle (button, shortcut): its view on or off. From the window's own view (the eye button) it is always "on", for the session. */
+  const alone = v => G.mode === v && !G.also.size;
+  /** A view beside the ones on screen (on), or taken away again (the last one stays). */
+  function setShown(v, on) {
+    if (!VIEWS.includes(v) || has(v) === !!on) return;
+    const set = new Set([G.mode, ...G.also]);
+    if (on) set.add(v); else { if (set.size === 1) return; set.delete(v); }
+    const first = on && v !== 'prompt' ? v : set.has(G.mode) ? G.mode : [...set][0];
+    // Git comes up on the repository in front (the Code view's, else the session's).
+    const p = on && v === 'git' ? ws()?.gitTarget() || (S.current && repoForCwd(S.cwd) ? S.cwd : null) : null;
+    setMode(first, [...set].filter(x => x !== first));
+    if (p) openRepoAt(p);
+  }
+  /** A button of the bar. `multi`: Ctrl+click. Prompt and Terminal are the two forms of the chat. */
+  function clickView(b, multi) {
+    const form = b === 'term' ? 'term' : b === 'prompt' ? 'chat' : null, v = form ? 'prompt' : b;
+    if (ws()?.state.global) setMode('prompt'); // from the window's own view (the eye button): back to the session
+    const toForm = () => { if (form && typeof switchView === 'function' && S.view !== form) switchView(form); };
+    if (multi) {
+      if (form && has('prompt') && S.view !== form) return toForm(); // the other form of the chat, not "off"
+      setShown(v, !has(v));
+    } else if (v === 'prompt') { if (!alone('prompt')) setMode('prompt'); }
+    else switchMode(v);
+    toForm(); syncTogs();
+  }
+  /** The shortcuts: the view alone, and back to the chat when it already is. */
   function toggleView(v) {
     if (ws()?.state.global) { setMode('prompt'); return switchMode(v); }
-    return switchMode(G.mode === v ? 'prompt' : v);
+    return alone(v) ? setMode('prompt') : switchMode(v);
   }
+  // A view alone, on the repository the other one shows: Git opens the one the Code view shows
+  // (or the session's), Code opens the one the Git view shows.
   function switchMode(m) {
-    if (m === G.mode) return;
-    if (m === 'git') {
+    if (alone(m)) return;
+    if (m === 'git' && !gitOn()) {
       const p = ws()?.gitTarget();
       if (p) return openRepoAt(p);
       if (S.current && repoForCwd(S.cwd)) return openSessionRepo();
     }
-    if (m === 'code' && G.mode === 'git' && G.repo && cur() && ws()) return ws().openCode(G.repo);
+    if (m === 'code' && gitOn() && !has('code') && G.repo && cur() && ws()) return ws().openCode(G.repo);
     setMode(m);
   }
   document.addEventListener('keydown', e => {
@@ -240,10 +283,10 @@ const GIT = (() => {
       const d = await api('repos', { refresh: refresh ? 1 : null, fast: fast ? 1 : null });
       if (fast && G.loaded) return;
       G.repos = d.repos; G.favs = d.favourites; G.roots = d.roots; G.customRoots = d.customRoots; G.loaded = !fast;
-    } catch (e) { if (G.mode === 'git') fail(e); return; }
+    } catch (e) { if (gitOn()) fail(e); return; }
     if (G.repo && !G.repos.some(r => r.path === G.repo)) G.repo = null;
-    syncOpenBtn();
-    if (G.mode !== 'git') return;
+    syncGitBtn();
+    if (!gitOn()) return;
     renderSide();
     if (!G.status && G.repo) selectRepo(G.repo); else renderToolbar();
     if (!G.repo) render();
@@ -289,7 +332,7 @@ const GIT = (() => {
   }
   const activeSig = () => [...activeRepos()].map(([p, a]) => `${p}:${a.running}:${a.count}`).sort().join('|');
   let sideSig = '';
-  setInterval(() => { if (G.mode === 'git' && G.loaded && !document.hidden && activeSig() !== sideSig) renderSide(); }, 1500);
+  setInterval(() => { if (gitOn() && G.loaded && !document.hidden && activeSig() !== sideSig) renderSide(); }, 1500);
   /** owner/repo for a GitHub (or other host) remote, else the folder name. */
   const fullName = r => (r.owner ? `${r.owner}/${r.remoteName || r.name}` : r.name);
   async function toggleFavourite(p) {
@@ -427,7 +470,7 @@ const GIT = (() => {
     const switching = G.repo !== p;
     if (switching) { closePop(); swapRepo(G.repo, p); }
     G.repo = p; store.set('prompter.git.repo', p);
-    if (G.mode !== 'git') setMode('git');
+    if (!gitOn()) setMode('git');
     document.title = (cur() ? cur().name + ' ' + GL.dot + ' ' : '') + 'Git ' + GL.dot + ' Prompter';
     // Drawn at once: from the cache when this repository was open before, else with spinners
     // that fill in as each part arrives.
@@ -470,7 +513,7 @@ const GIT = (() => {
    */
   async function refreshRepo({ quiet = false, cached = false, diff = true, warm = null } = {}) {
     const repo = G.repo;
-    if (!repo || G.mode !== 'git') return;
+    if (!repo || !gitOn()) return;
     if (quiet && statusInflight === repo) return;
     statusInflight = repo;
     const t0 = performance.now();
@@ -526,7 +569,7 @@ const GIT = (() => {
   function ghBanner() {
     main.querySelector('.signinbar')?.remove();
     const A = G.accounts;
-    if (G.mode !== 'git' || !A || (A.gh && (A.accounts || []).length)) return;
+    if (!gitOn() || !A || (A.gh && (A.accounts || []).length)) return;
     const bar = document.createElement('div');
     bar.className = 'signinbar gsignin';
     // How this computer would install gh (src/server/install.js), asked once it turns out to be missing.
@@ -539,7 +582,7 @@ const GIT = (() => {
     if (b) b.onclick = () => (A.gh ? addAccount('github.com') : installTool('gh', null, { then: () => { G.ghInstall = undefined; loadAccounts(true); } }));
     main.prepend(bar);
   }
-  { let last = 0; addEventListener('focus', () => { if (G.mode === 'git' && G.accounts && !(G.accounts.accounts || []).length && Date.now() - last > 5000) { last = Date.now(); loadAccounts(true); } }); }
+  { let last = 0; addEventListener('focus', () => { if (gitOn() && G.accounts && !(G.accounts.accounts || []).length && Date.now() - last > 5000) { last = Date.now(); loadAccounts(true); } }); }
 
   function render() {
     closePop();
@@ -1315,11 +1358,18 @@ const GIT = (() => {
         { id: 'copy', label: 'Copy run URL', icon: 'copy', run: () => copyText(run.url, 'URL') },
       ]; },
     });
-    CM.register('git-modeseg', { priority: 50, match: t => t.closest('.viewtogs'), label: 'View', build: () => [
-      { id: 'prompt', type: 'radio', label: 'Chat only', checked: G.mode === 'prompt', run: () => setMode('prompt') },
-      { id: 'code', type: 'radio', label: 'Code', checked: G.mode === 'code' && !ws()?.state.global, accel: 'Mod+Shift+E', visible: !window.SPLIT, run: () => { if (ws()?.state.global) setMode('prompt'); switchMode('code'); } },
-      { id: 'git', type: 'radio', label: 'Git', checked: G.mode === 'git' && !ws()?.state.global, accel: 'Mod+Shift+G', run: () => { if (ws()?.state.global) setMode('prompt'); switchMode('git'); } },
-    ] });
+CM.register('git-modeseg', { priority: 50, match: t => t.closest('.viewtogs'), label: 'View', build: ctx => {
+      const glob = !!ws()?.state.global, term = S.view === 'term', extra = ctx.target?.closest?.('[data-view="git"]') ? sessionItems() : [];
+      return [
+        { id: 'prompt', type: 'radio', label: 'Prompt', checked: !glob && alone('prompt') && !term, run: () => clickView('prompt') },
+        { id: 'term', type: 'radio', label: 'Terminal view', checked: !glob && alone('prompt') && term, accel: 'Mod+`', visible: !$('#termViewBtn')?.hidden, run: () => clickView('term') },
+        { id: 'code', type: 'radio', label: 'Code', checked: !glob && alone('code'), accel: 'Mod+Shift+E', visible: !window.SPLIT, run: () => clickView('code') },
+        { id: 'git', type: 'radio', label: 'Git', checked: !glob && alone('git'), accel: 'Mod+Shift+G', run: () => clickView('git') },
+        CM.sep(),
+        ...VIEWS.filter(v => v !== 'code' || !window.SPLIT).map(v => ({ id: 'also:' + v, type: 'checkbox', label: `Show ${v === 'prompt' ? 'Prompt' : v === 'code' ? 'Code' : 'Git'} beside`, checked: !glob && has(v), disabled: glob || alone(v), run: () => setShown(v, !has(v)) })),
+        ...(extra.length ? [CM.sep(), ...extra] : []),
+      ];
+    } });
   }
 
   // ================================================================ chat integration
@@ -1332,15 +1382,17 @@ const GIT = (() => {
   }
   const sessionCommits = () => (S.current && S.commits) || [];
   const sessionRepos = () => ws()?.repos() || [];
-  const wantOpenBtn = () => G.mode !== 'git' && (sessionRepos().length > 0 || (!!S.current && (!!repoForCwd(S.cwd) || sessionCommits().length > 0)));
   let lastSig = '';
   const openSig = () => sessionCommits().length + '|' + sessionRepos().map(r => r.path + ':' + (r.changes || 0)).join(',');
-  function syncOpenBtn() {
-    openBtn.hidden = !wantOpenBtn();
+  /** The bar's Git button: a dot while the session has changes or commits, and what they are in its tip. */
+  function syncGitBtn() {
     lastSig = openSig();
     const n = sessionCommits().length, rs = sessionRepos(), ch = rs.reduce((a, r) => a + (r.changes || 0), 0);
-    openBtn.querySelector('.gcn').textContent = [rs.length > 1 ? `${rs.length} repos` : '', ch ? `${ch} changed` : '', n ? `${n} commit${n === 1 ? '' : 's'}` : ''].filter(Boolean).slice(0, 2).join(', ');
-    openBtn.title = 'This session in the Git and Code views';
+    const what = [rs.length > 1 ? `${rs.length} repos` : '', ch ? `${ch} changed` : '', n ? `${n} commit${n === 1 ? '' : 's'}` : ''].filter(Boolean).join(', ');
+    $$('.viewtogs [data-view="git"]').forEach(b => {
+      const dot = b.querySelector('.vdot'); if (dot) dot.hidden = !(ch || n);
+      b.title = `${b.dataset.label}${what ? '\n' + what : ''}\nCtrl+click: beside the others`;
+    });
   }
   /** The Git view on the open session's repository (tab: 'changes' | 'history'; default: as it was). */
   async function openSessionRepo(tab) {
@@ -1372,9 +1424,9 @@ const GIT = (() => {
     if (G.tab !== 'history') setTab('history');
     selectCommit(hit.sha);
   }
-  // The message box's Git button: the session's repositories (Changes, History, Actions, Code for
-  // each) and the commits the session made.
-  openBtn.onclick = () => {
+  // The menu of the bar's Git button: the session's repositories (Changes, History, Actions, Code
+  // for each) and the commits the session made.
+  function sessionItems() {
     const cs = sessionCommits(), rs = sessionRepos();
     const views = (p, r) => [
       { id: 'changes', label: 'Changes', sub: r && r.changes ? String(r.changes) : undefined, icon: 'branch', accel: rs.length > 1 ? undefined : 'Mod+Shift+G', run: () => openRepoAt(p, 'changes') },
@@ -1392,10 +1444,10 @@ const GIT = (() => {
     } else items = views(rs[0] ? rs[0].path : S.cwd, rs[0]);
     if (cs.length) items.push(CM.sep(), { type: 'header', label: 'Committed by this session', sub: `${cs.length}` },
       ...cs.slice(-30).reverse().map(c => ({ id: 'c:' + c.sha, label: (c.summary || '(no message)').slice(0, 70), sub: c.sha.slice(0, 7), icon: 'commit', run: () => openCommit(c.sha, c.dirs) })));
-    menuAt(openBtn, items);
-  };
+    return rs.length || cs.length || (S.current && repoForCwd(S.cwd)) ? items : [];
+  }
   setInterval(() => {
-    if (S.cwd !== lastCwd || openBtn.hidden !== !wantOpenBtn() || lastSig !== openSig()) { lastCwd = S.cwd; syncOpenBtn(); }
+    if (S.cwd !== lastCwd || lastSig !== openSig()) { lastCwd = S.cwd; syncGitBtn(); }
   }, 800);
 
   // ================================================================ refresh
@@ -1405,7 +1457,7 @@ const GIT = (() => {
   // watched in the Prompting view, for other repositories, or while the window is hidden.
   let watch = null, watchFor = null, watchOk = false;
   function syncWatch() {
-    const want = G.mode === 'git' && G.repo && !document.hidden ? G.repo : null;
+    const want = gitOn() && G.repo && !document.hidden ? G.repo : null;
     if (want === watchFor) return;
     if (watch) { watch.close(); watch = null; }
     watchFor = want; watchOk = false;
@@ -1430,7 +1482,7 @@ const GIT = (() => {
     if (wait > 0) { ev.timer = setTimeout(applyWatch, wait); return; }
     const kinds = ev.kinds, paths = [...ev.paths], all = ev.all;
     ev.kinds = new Set(); ev.paths = new Set(); ev.all = false;
-    if (G.mode !== 'git' || !G.repo) return;
+    if (!gitOn() || !G.repo) return;
     const sel = G.sel;
     const touchesSel = all || kinds.has('index') || kinds.has('refs') || (!!sel && paths.some(p => p === sel || sel.startsWith(p + '/')));
     await refreshRepo({ quiet: true, diff: touchesSel });
@@ -1440,25 +1492,22 @@ const GIT = (() => {
       if (G.tab === 'actions') G.runs.stale = true;
     }
   }
-  document.addEventListener('visibilitychange', () => { syncWatch(); if (!document.hidden && G.mode === 'git' && G.repo) refreshRepo({ quiet: true }); });
-  window.addEventListener('focus', () => { if (G.mode === 'git' && G.repo && !watchOk) refreshRepo({ quiet: true }); });
+  document.addEventListener('visibilitychange', () => { syncWatch(); if (!document.hidden && gitOn() && G.repo) refreshRepo({ quiet: true }); });
+  window.addEventListener('focus', () => { if (gitOn() && G.repo && !watchOk) refreshRepo({ quiet: true }); });
   // Polling is only the fallback: every 60 s while the watch works, else every 6 s (less often
   // when status is slow: a 1 s status is polled every 10 s).
   (function poll() {
     setTimeout(async () => {
-      if (G.mode === 'git' && G.repo && !document.hidden && !G.busy) await refreshRepo({ quiet: true }).catch(() => {});
+      if (gitOn() && G.repo && !document.hidden && !G.busy) await refreshRepo({ quiet: true }).catch(() => {});
       poll();
     }, watchOk ? 60000 : Math.min(60000, Math.max(6000, statusMs * 10)));
   })();
-  setInterval(() => { if (G.mode === 'git' && !document.hidden) loadRepos(); }, 90000);
-  setInterval(() => { if (G.mode === 'git' && G.tab === 'actions' && !document.hidden && G.runs.list?.some(r => r.state === 'running' || r.state === 'queued')) loadRuns(); }, 15000);
+  setInterval(() => { if (gitOn() && !document.hidden) loadRepos(); }, 90000);
+  setInterval(() => { if (gitOn() && G.tab === 'actions' && !document.hidden && G.runs.list?.some(r => r.state === 'running' || r.state === 'queued')) loadRuns(); }, 15000);
 
   // Context-menu file rows need the files' own menu, not the session list's.
-  document.body.classList.toggle('gitmode', G.mode === 'git');
-  document.body.classList.toggle('codemode', G.mode === 'code');
-  syncTogs();
-  if (G.mode === 'git') setTimeout(() => setMode('git'), 0);
-  else { loadRepos({ fast: true }); if (G.mode === 'code') setTimeout(() => setMode('code'), 0); }
+  // The view the window was closed in comes back.
+  { const m = G.mode, also = [...G.also]; G.mode = 'prompt'; G.also = new Set(); syncTogs(); if (m === 'prompt') loadRepos({ fast: true }); else { loadRepos({ fast: true }); setTimeout(() => setMode(m, also), 0); } }
 
-  return { setMode, switchMode, selectRepo, openRepoAt, openCommit, openSessionRepo, repoForCwd, abBadges, renderSide, syncViews: syncTogs, state: G, refresh: refreshRepo };
+  return { setMode, switchMode, setShown, has, sessionItems, selectRepo, openRepoAt, openCommit, openSessionRepo, repoForCwd, abBadges, renderSide, syncViews: syncTogs, state: G, refresh: refreshRepo };
 })();

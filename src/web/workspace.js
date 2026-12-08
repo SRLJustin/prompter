@@ -1,7 +1,7 @@
 // The workspace: what ties a session to its Code and Git views.
 //
-// - Code and Git are views of the open session, switched on and off at the top right (git.js).
-//   Which one a session shows, and on which repository, is remembered per session here and comes
+// - Prompt, Code and Git are views of the open session, switched at the top right (git.js): one
+//   alone, or several side by side. What a session shows, and on which repository, is remembered per session here and comes
 //   back when the session is opened again.
 // - A session's repositories are the one its folder is in, the ones nested under the folder and
 //   the ones it committed in (/api/git/session-repos). In the Git view they are the first group
@@ -57,7 +57,7 @@ const WS = (() => {
   let sig = null, statusSig = null, at = 0;
   setInterval(() => {
     const s = `${S.current || ''}|${ctxCwd() || ''}|${commitDirs().join(',')}`;
-    const st = G.mode === 'git' && G.status ? G.status.sig : statusSig;
+    const st = GIT.has('git') && G.status ? G.status.sig : statusSig;
     const due = !document.hidden && document.hasFocus() && G.mode !== 'prompt' && Date.now() - at > 30000;
     if (s === sig && st === statusSig && !due) return;
     const now = s !== sig;
@@ -80,7 +80,7 @@ const WS = (() => {
   /** Where the Git view goes when it is switched to: the repository in front in the Code view, else the session's. */
   function gitTarget() {
     const c = code();
-    if (G.mode === 'code' && c && c.state.root) {
+    if (GIT.has('code') && c && c.state.root) {
       const r = repoOf(c.state.active || c.state.root);
       return r ? r.path : (c.state.git && c.state.git.top) || null;
     }
@@ -115,18 +115,20 @@ const WS = (() => {
     const key = S.current || '';
     if (!key || key !== viewKey || W.global) return;
     const c = code(), was = views[key] || {};
-    const v = { m: G.mode, repo: G.mode === 'git' && G.repo ? G.repo : was.repo || null, root: G.mode === 'code' && c && c.state.root ? c.state.root : was.root || null };
+    const v = { m: G.mode, also: [...G.also].sort(), repo: GIT.has('git') && G.repo ? G.repo : was.repo || null, root: GIT.has('code') && c && c.state.root ? c.state.root : was.root || null };
     if (v.m === 'prompt' && !views[key]) return;
-    if (was.m === v.m && was.repo === v.repo && was.root === v.root) return;
+    if (was.m === v.m && String(was.also || '') === String(v.also) && was.repo === v.repo && was.root === v.root) return;
     views[key] = { ...v, at: Date.now() };
     const keys = Object.keys(views);
     if (keys.length > 300) for (const k of keys.sort((a, b) => (views[a].at || 0) - (views[b].at || 0)).slice(0, keys.length - 300)) delete views[k];
     store.set('prompter.ws.views', views);
   }
   function showView(v) {
-    if (v && v.m === 'git') { if (v.repo) GIT.openRepoAt(v.repo); else GIT.openSessionRepo(); }
-    else if (v && v.m === 'code' && code()) code().enter({ project: v.root || null });
-    else if (G.mode !== 'prompt') GIT.setMode('prompt');
+    const set = new Set(v ? [v.m, ...(v.also || [])] : []);
+    const git = () => { if (v.repo) GIT.openRepoAt(v.repo); else GIT.openSessionRepo(); };
+    if (set.has('code') && code()) { code().enter({ project: v.root || null, also: [...set].filter(x => x !== 'code') }); if (set.has('git')) git(); }
+    else if (set.has('git')) { GIT.setMode('git', set.has('prompt') ? ['prompt'] : []); git(); }
+    else if (G.mode !== 'prompt' || G.also.size) GIT.setMode('prompt');
   }
   window.addEventListener('prompter-session', e => {
     const key = S.current || '', from = viewKey, glob = W.global;
@@ -166,7 +168,7 @@ const WS = (() => {
     } else {
       W.global = true;
       if (m === 'git') GIT.setMode('git');
-      else if (code()) code().enter({ project: code().state.root || null });
+      else if (code()) code().enter({ project: code().state.root || null, also: [] });
       else W.global = false;
     }
     place(); gitDrawn = ''; render();
@@ -188,16 +190,16 @@ const WS = (() => {
   let drawn = '', gitDrawn = '';
   const title = () => (S.current && S.meta && S.meta.title) || (S.current ? 'This session' : 'This folder');
   function render() {
-    const rs = repos(), mode = G.mode, c = code();
+    const rs = repos(), c = code(), codeOn = GIT.has('code');
     // The Code view's own project header is only needed for a folder that is not in the list.
-    document.body.classList.toggle('codews', !W.global && mode === 'code' && !!c && !!c.state.root && has(c.state.root));
-    if (mode === 'git') {
+    document.body.classList.toggle('codews', !W.global && codeOn && !!c && !!c.state.root && has(c.state.root));
+    if (GIT.has('git')) {
       if (G.repo && !W.global) remember(G.repo);
       const sig = W.global + title() + JSON.stringify(rs.map(r => [r.path, r.branch, r.changes, r.ahead, r.behind]));
       if (sig !== gitDrawn) { gitDrawn = sig; GIT.renderSide(); }
     } else gitDrawn = '';
     saveView();
-    const show = rs.length > 0 && mode === 'code' && !W.global;
+    const show = rs.length > 0 && codeOn && !W.global;
     bar.hidden = !show;
     if (!show) { bar.innerHTML = drawn = ''; return; }
     const act = norm(activePath());
@@ -232,7 +234,7 @@ const WS = (() => {
     if (b && b.dataset.ws === 'toggle') { W.closed = !W.closed; store.set('prompter.ws.closed', W.closed); return render(); }
     if (b && b.dataset.ws === 'all') { if (!W.all.delete(W.cwd)) W.all.add(W.cwd); return render(); }
     if (!row) return;
-    const p = row.dataset.path, k = b ? b.dataset.ws : G.mode;
+    const p = row.dataset.path, k = b ? b.dataset.ws : 'code';
     if (k === 'more') { const r = repos().find(x => x.path === p); if (r && typeof CM !== 'undefined') { const q = b.getBoundingClientRect(); CM.open({ target: row, items: items(r), x: q.left, y: q.bottom + 4, anchor: b, invoker: b, source: 'button' }); } return; }
     if (k === 'code') openCode(p); else openGit(p);
   });

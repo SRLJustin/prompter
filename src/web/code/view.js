@@ -1058,7 +1058,7 @@ const CodeView = (() => {
   $('#codeSetBtn').onclick = () => api.openSettings && api.openSettings();
   $('#codeSideBtn').onclick = () => setCollapsed(!document.body.classList.contains('collapsed'));
   $('#codeTermBtn').onclick = () => act.terminal();
-  $('#codeChatBtn').onclick = () => setChat(!C.chat);
+  $('#codeChatBtn').onclick = () => chatTo(!C.chat);
 
   // ================================================================ the chat column
   const CHAT = { def: 460, min: 320 };
@@ -1068,6 +1068,9 @@ const CodeView = (() => {
     return w;
   }
   let chatW = chatWidth(store.get('prompter.code.chatW', CHAT.def));
+  // Whether the chat is beside the code is the window's choice of views (the bar at the top right, git.js).
+  const G0 = () => (typeof GIT !== 'undefined' && GIT) || null;
+  function chatTo(on, o) { if (G0() && C.on) { G0().setShown('prompt', on); if (on && o && o.focus) $('#input').focus(); } else setChat(on, o); }
   function setChat(on, { focus = false } = {}) {
     C.chat = !!on; store.set('prompter.code.chat', C.chat);
     document.body.classList.toggle('codechat', C.chat);
@@ -1100,11 +1103,11 @@ const CodeView = (() => {
     requestAnimationFrame(() => S.doFit && S.doFit());
   }
   let selfEnter = false;
-  async function enter({ project = null } = {}) {
+  async function enter({ project = null, also = null } = {}) {
     // (Changing the mode announces it; that announcement must not enter a second time.)
-    if (!C.on) { C.on = true; if (typeof GIT !== 'undefined' && GIT && GIT.state.mode !== 'code') { selfEnter = true; try { GIT.setMode('code'); } finally { selfEnter = false; } } }
-    document.body.classList.toggle('codechat', C.chat);
-    setChat(C.chat);
+    C.on = true;
+    if (G0() && (also || !G0().has('code'))) { selfEnter = true; try { G0().setMode('code', also || []); } finally { selfEnter = false; } }
+    setChat(G0() ? G0().has('prompt') : C.chat);
     moveDock(true);
     // The project follows the session, but a folder of the session opened here on purpose (one of
     // its repositories) stays open when the view is left and entered again.
@@ -1136,7 +1139,7 @@ const CodeView = (() => {
     document.body.classList.remove('codechat');
     syncWatch();
   }
-  window.addEventListener('prompter-mode', e => { if (e.detail !== 'code') leave(); else if (!selfEnter) enter(); });
+  window.addEventListener('prompter-mode', e => { if (G0() ? !G0().has('code') : e.detail !== 'code') leave(); else if (!selfEnter) enter(); });
   window.addEventListener('beforeunload', () => { if (C.on) saveState(); });
 
   // ================================================================ keys
@@ -1182,10 +1185,10 @@ const CodeView = (() => {
     revealInTree: () => { const t = cur(); if (t) { if (document.body.classList.contains('collapsed')) setCollapsed(false); tree.reveal(t.path); tree.focus(); } },
     gitView: () => { if (typeof GIT !== 'undefined' && GIT) GIT.switchMode('git'); },
     settings: () => api.openSettings && api.openSettings(), addToPrompt: () => api.addSelection && api.addSelection(), annotate: () => api.annotate && api.annotate(),
-    toggleChat: () => setChat(!C.chat, { focus: true }),
+    toggleChat: () => chatTo(!C.chat, { focus: true }),
     copyPath: () => { const t = cur(); if (t) copyText(t.path, 'path'); },
     copyRef: () => { const t = cur(), h = here(); if (t && h) copyText(`${rel(t.path)}:${h.line}`, 'reference'); },
-    hideAll: () => { const hide = !document.body.classList.contains('collapsed') || C.chat; setCollapsed(hide); setChat(!hide); },
+    hideAll: () => { const hide = !document.body.classList.contains('collapsed') || C.chat; setCollapsed(hide); chatTo(!hide); },
     terminal: () => { const d = window.Panes && Panes.dock; if (!d) return; if (d.isOpen()) d.hide(); else if (!d.tabs().length && C.root) d.newShell(C.root); else d.open(true); },
     reopenTab: () => { const p = C.closed.shift(); if (p) openFile(p); },
     toggleDiff: () => toggleDiff(), nextChange: () => gotoChange(1, true), prevChange: () => gotoChange(-1, true),
@@ -1254,6 +1257,5 @@ const CodeView = (() => {
     mention(p) { const c = sessionCwd(), r = c ? L.relPath(c, p) : null; const s = r != null && r !== '' ? r : L.slash(p); return /\s/.test(s) ? `@"${s}"` : '@' + s; },
     isOpen: () => C.on,
   };
-  document.body.classList.toggle('codechat', C.chat);
   return api;
 })();
