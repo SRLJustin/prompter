@@ -4,6 +4,8 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.26]
+
 ### Changed
 
 - **Suggested replies: the provider's own first.** Where the provider suggests the next message itself (Claude, Codex, the built-in agent), that one is shown; the on-device model is asked only when the provider gives none (a first reply, a cold cache, Gemini, an idle chat opened later). Session names and code completion stay with the on-device model.
@@ -545,7 +547,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.25...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.26...HEAD
+[0.1.26]: https://github.com/roe69/prompter/compare/v0.1.25...v0.1.26
 [0.1.25]: https://github.com/roe69/prompter/compare/v0.1.24...v0.1.25
 [0.1.24]: https://github.com/roe69/prompter/compare/v0.1.23...v0.1.24
 [0.1.23]: https://github.com/roe69/prompter/compare/v0.1.22...v0.1.23
