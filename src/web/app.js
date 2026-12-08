@@ -4331,11 +4331,19 @@ function stepCost(tokens, modelId) {
   const per = pr.promptCacheReadTokens ?? pr.inputTokens;
   return per > 0 ? tokens * per / 1e6 : null;
 }
+// "~X% of your weekly limit ($Y) per step", as "Cache warning shows" says (its Off shows both: this
+// warning has its own switch). Dollars only for API billing or while the plan windows calibrate.
+function stepCostText(usd, modelId) {
+  const mode = warnMode(), isApi = S.plan?.billing === 'api' || PROV().kind === 'api';
+  const share = !isApi && mode !== 'usd' ? limitShare(usd, modelId) : null;
+  if (!share) return `${GL.approx}${money(usd)} per step${isApi ? '' : ' at API prices'}`;
+  return `${GL.approx}${fmtPct(share.pct)} of your ${esc(share.label)} limit${mode === 'pct' ? '' : ` (${money(usd)})`} per step`;
+}
 function renderCtxBar() {
   const bar = $('#ctxBar'), m = S.meta, at = ctxWarnAt(), tokens = (S.current && m?.contextTokens) || 0;
   if (!at || tokens < at || document.body.classList.contains('busy') || $('#cacheBar').classList.contains('cold')) { bar.innerHTML = ''; return; }
   const usd = stepCost(tokens, m.model), cmd = PROV().capabilities?.compact ? '/compact' : PROV().terminalCommands?.compact || '';
-  bar.innerHTML = `${GL.warn} ${fmtK(tokens)} tokens: costs more per turn${usd ? ` (${GL.approx}${money(usd)} per step${S.plan?.billing === 'api' ? '' : ' at API prices'})` : ''}, consider ${cmd ? `<code>${esc(cmd)}</code>` : 'compacting'}.`;
+  bar.innerHTML = `${GL.warn} ${fmtK(tokens)} tokens: costs more per turn${usd ? ` (${stepCostText(usd, m.model)})` : ''}, consider ${cmd ? `<code>${esc(cmd)}</code>` : 'compacting'}.`;
   bar.title = 'Every step of a reply (each round of tool calls) reads the whole conversation again.';
 }
 function confirmSend() {
