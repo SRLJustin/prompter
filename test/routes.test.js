@@ -235,3 +235,34 @@ test('every provider answers the context, model-mark and command routes; the det
   r = await call('POST', '/api/preview', { env: { NODE_OPTIONS: 'x' } });
   assert.match(r.json.error, /NODE_OPTIONS/);
 });
+
+test('a turn starts after the chat folder is synced; what moved is told to the agent and returned', async () => {
+  const sent = [];
+  const provider = { ...minimalProvider(), buildTurn: async body => { sent.push(body.text); return { args: [], displayArgs: [] }; } };
+  let synced = null, list = [{ repo: '/x/app', name: 'app', branch: 'main', ahead: 0, behind: 2, result: 'pulled' }];
+  const prefs = {};
+  const route = createRouter({
+    providers: { default: () => provider, list: [provider] },
+    store: { state: { pins: [], archived: [], prefs }, setListFlag() {}, expirePins() {}, save() {} },
+    runs: { start: () => 'run-1' }, terms: {}, activeBySession: new Map(), dataDir: os.tmpdir(), platformHooks: {},
+    git: { syncUpstream: async cwd => { synced = cwd; return list; } },
+    webRoot: path.join(__dirname, '..', 'src', 'web'), app: { name: 'Prompter', version: 'test' },
+  });
+  const call = async body => {
+    const req = { method: 'POST', headers: {}, on(ev, fn) { if (ev === 'data') fn(JSON.stringify(body)); if (ev === 'end') fn(); return this; } };
+    const res = { status: 0, body: '', writeHead(code) { this.status = code; }, end(s) { this.body = s || ''; } };
+    await route(req, res, new URL('/api/send', 'http://localhost'));
+    return { status: res.status, json: JSON.parse(res.body) };
+  };
+  const r = await call({ text: 'fix it', cwd: os.tmpdir() });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.json));
+  assert.strictEqual(synced, os.tmpdir());
+  assert.match(sent[0], /^<prompter-sync>\napp \(main\): pulled 2 new commit\(s\) from upstream\.\n<\/prompter-sync>\n\nfix it$/);
+  assert.strictEqual(r.json.sync + 'fix it', sent[0]);
+  // Nothing moved: the message goes as typed. Slash commands and a setting that is off: no sync.
+  list = [];
+  assert.strictEqual((await call({ text: 'again', cwd: os.tmpdir() })).json.sync, undefined);
+  assert.strictEqual(sent[1], 'again');
+  synced = null; await call({ text: '/compact', cwd: os.tmpdir() }); assert.strictEqual(synced, null);
+  prefs.syncUpstream = false; await call({ text: 'off', cwd: os.tmpdir() }); assert.strictEqual(synced, null);
+});

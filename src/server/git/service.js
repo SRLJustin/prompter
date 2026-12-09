@@ -679,6 +679,65 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
       return synced(repo);
     });
   }
+  // ---------------------------------------------------------------- before a chat turn
+  // Every repository a chat works in is brought up to date with its upstream before each turn, so an
+  // agent never builds on a stale tree. Only what cannot lose anything: a fast-forward, or a merge
+  // that `git merge-tree` predicts clean. Never a rebase, stash, reset or push (other chats'
+  // uncommitted edits live in the same checkouts); anything else is reported, not forced.
+  const lastSync = new Map(); // repo -> ms of its last fetch here
+  async function syncRepo(repo, { every = 180000, timeout = 20000 } = {}) {
+    if (Date.now() - (lastSync.get(repo) || 0) < every) return null;
+    lastSync.set(repo, Date.now());
+    if (lastSync.size > 500) lastSync.clear();
+    const gd = (await git(repo, ['rev-parse', '--absolute-git-dir'], { okCodes: [0, 128], timeout: 10000 })).stdout.trim();
+    if (!gd || ['MERGE_HEAD', 'rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD', 'REVERT_HEAD'].some(m => fs.existsSync(path.join(gd, m)))) return null;
+    const s0 = await summary(repo);
+    if (s0.detached || !s0.upstream) return null;
+    return exclusive(repo, async () => {
+      await git(repo, ['fetch', '-q', '--no-tags', await upstreamRemote(repo)], { timeout });
+      const s = await summary(repo);
+      if (!s.behind) return null;
+      const base = { repo, name: path.basename(repo), branch: s.branch, ahead: s.ahead, behind: s.behind };
+      if (!s.ahead) {
+        const ff = await git(repo, ['merge', '--ff-only', '-q', '@{upstream}'], { okCodes: [0, 1, 128], timeout: 60000 });
+        return { ...base, result: ff.code === 0 ? 'pulled' : 'blocked' };
+      }
+      const pred = await git(repo, ['merge-tree', '--write-tree', '--quiet', 'HEAD', '@{upstream}'], { okCodes: [0, 1, 128], timeout: 60000 });
+      if (pred.code !== 0) return { ...base, result: 'conflict' };
+      const m = await git(repo, ['merge', '--no-edit', '-q', '@{upstream}'], { okCodes: [0, 1, 128], timeout: 60000 });
+      if (m.code === 0) return { ...base, result: 'merged' };
+      await git(repo, ['merge', '--abort'], { okCodes: [0, 1, 128] }).catch(() => {});
+      return { ...base, result: 'blocked' };
+    });
+  }
+  /**
+   * Sync the repository a folder is in and the ones under it (at most `max`, `concurrency` at a
+   * time). Resolves within `waitMs` with what has finished by then; the rest go on in the background.
+   * @returns {Promise<Array<{repo, name, branch, ahead, behind, result: 'pulled'|'merged'|'blocked'|'conflict'|'failed'}>>}
+   */
+  async function syncUpstream(cwd, { max = 30, concurrency = 8, waitMs = 20000 } = {}) {
+    if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) return [];
+    const base = real(cwd);
+    if (!base || !isDir(base)) return [];
+    const list = [];
+    const add = p => { const r = p && real(p); if (r && !list.includes(r)) list.push(r); };
+    add(findTop(base));
+    let n = nestedCache.get(base);
+    if (!n || Date.now() - n.at > 20000) { n = { at: Date.now(), list: await nestedRepos(base) }; nestedCache.set(base, n); }
+    n.list.forEach(add);
+    const repos = list.slice(0, max), done = [];
+    let i = 0;
+    const work = async () => {
+      while (i < repos.length) {
+        const repo = repos[i++];
+        try { const r = await syncRepo(repo); if (r) done.push(r); }
+        catch (e) { done.push({ repo, name: path.basename(repo), result: 'failed', error: String(e.message || e).split('\n')[0].slice(0, 200) }); }
+      }
+    };
+    const all = Promise.all(Array.from({ length: Math.min(concurrency, repos.length) }, work));
+    await Promise.race([all, new Promise(r => setTimeout(r, waitMs).unref())]);
+    return done.slice();
+  }
   async function push(repoPath) {
     const repo = known(repoPath);
     return exclusive(repo, async () => {
@@ -991,7 +1050,7 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
     status, fileDiff, commit, discard, ignore,
     log, commitInfo, commitDiff, findCommits, revert,
     branches, checkout, createBranch, deleteBranch, merge,
-    fetch: fetchRepo, pull, push, lastFetched,
+    fetch: fetchRepo, pull, push, lastFetched, syncUpstream,
     identity, setIdentity, accounts, switchAccount, emails, avatar,
     runs, runDetail, sessionRun, sessionRuns, jobLog, rerun, cancelRun, prs, checkoutPr, remoteOwners, remoteRepos, clone,
     _state: () => state,

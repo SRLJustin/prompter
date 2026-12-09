@@ -31,7 +31,7 @@ const DEFAULTS = () => ({ rateLimit: null, rateLimits: {}, pins: [], pinnedAt: {
 // autoCompact: compact an idle session shortly before its prompt cache expires (autocompact.js).
 // agentDelegation: sessions may hand work to agents of the other providers (agent_run tool).
 // statsOtherHomes: the lifetime stats also count the CLIs' chats in other user folders (statsImport.js).
-const DEFAULT_PREFS = { keepAwake: true, keepAwakeWarm: true, statsOtherHomes: true, autoCompact: true, autoTitle: true, agentDelegation: true, mcpServer: true, unpinAfterHours: 24, autoTrust: true, theme: 'roelite', mode: 'system', cacheWarn: 'both', costShow: 'both', groupOrder: [], sessionOrder: {}, confirmAboveTokens: 50000, compactAtTokens: 0, contextWarnTokens: 400000, editorCommand: '', searchEngineUrl: 'https://duckduckgo.com/?q=', showDevItems: false, agentWindowControl: false, rightOpen: false, rightSidebar: 'last' };
+const DEFAULT_PREFS = { keepAwake: true, keepAwakeWarm: true, statsOtherHomes: true, autoCompact: true, autoTitle: true, agentDelegation: true, syncUpstream: true, mcpServer: true, unpinAfterHours: 24, autoTrust: true, theme: 'roelite', mode: 'system', cacheWarn: 'both', costShow: 'both', groupOrder: [], sessionOrder: {}, confirmAboveTokens: 50000, compactAtTokens: 0, contextWarnTokens: 400000, editorCommand: '', searchEngineUrl: 'https://duckduckgo.com/?q=', showDevItems: false, agentWindowControl: false, rightOpen: false, rightSidebar: 'last' };
 
 function createStore(dataDir) {
   const file = path.join(dataDir, 'state.json');

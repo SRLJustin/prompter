@@ -85,7 +85,24 @@ function createRouter(ctx) {
   const sessionProv = id => (typeof providers.forSession === 'function' ? providers.forSession(id) : enabledList().find(pr => pr.isValidSessionId(id) && pr.findSession(id)) || null);
   const validSessionId = id => enabledList().some(pr => pr.isValidSessionId(id));
   const turnProvider = body => (body.sessionId ? (validSessionId(body.sessionId) ? sessionProv(body.sessionId) : null) : body.provider ? getProv(String(body.provider)) : P());
-  const gitRoute = createGitRoutes({ git: ctx.git || createGitService({ dataDir }), json, readBody });
+  const gitSvc = ctx.git || createGitService({ dataDir });
+  const gitRoute = createGitRoutes({ git: gitSvc, json, readBody });
+  // Before a turn: the chat's repositories catch up with their upstream (Settings > "Sync
+  // repositories before each message"). What moved or could not move is told to the agent in a
+  // <prompter-sync> block ahead of the message, which the window shows as one line.
+  async function syncNote(cwd) {
+    if (store.state.prefs.syncUpstream === false || !cwd || typeof gitSvc.syncUpstream !== 'function') return '';
+    let list; try { list = await gitSvc.syncUpstream(cwd); } catch { return ''; }
+    const said = list.map(r => {
+      const at = r.branch ? `${r.name} (${r.branch})` : r.name;
+      if (r.result === 'pulled') return `${at}: pulled ${r.behind} new commit(s) from upstream.`;
+      if (r.result === 'merged') return `${at}: merged ${r.behind} upstream commit(s) into ${r.ahead} local one(s); the merge goes out with the next push.`;
+      if (r.result === 'blocked') return `${at}: ${r.behind} commit(s) behind upstream and NOT updated (an incoming change touches a file with uncommitted edits). Do not build on the stale tree: park those edits (a wip/ branch), update, then re-apply them.`;
+      if (r.result === 'conflict') return `${at}: diverged from upstream with CONFLICTS (${r.ahead} local, ${r.behind} upstream). Merge upstream and resolve the conflicts before other work.`;
+      return `${at}: could not be synced with upstream (${r.error || 'unknown error'}).`;
+    });
+    return said.length ? `<prompter-sync>\n${said.join('\n')}\n</prompter-sync>\n\n` : '';
+  }
   // Code view (src/server/code): the project's files and its language servers.
   const codeRoute = createCodeRoutes({
     code: ctx.code || createCodeService({ dataDir, hooks: () => platformHooks }),
@@ -153,6 +170,11 @@ function createRouter(ctx) {
     // Free-form options (env, extra flags): checked for this provider, dropped where it takes none.
     try { body = checkRunOptions(provider, body); } catch (e) { throw fail(400, e.message); }
     if (body.sessionId && !provider.isValidSessionId(body.sessionId)) throw fail(400, 'bad session id');
+    // Before the busy checks below, so they hold after the wait. Not for slash commands (a turn's
+    // whole input) or Prompter's own turns (compaction).
+    const firstText0 = body.text;
+    const sync = !auto && !/^\s*\//.test(body.text) ? await syncNote(body.cwd) : '';
+    if (sync) body = { ...body, text: sync + body.text };
     if (body.sessionId && activeBySession.has(body.sessionId)) throw fail(409, String(activeBySession.get(body.sessionId)).startsWith('term:') ? 'this session is open in the Terminal view: send it there, or close that terminal first' : 'a reply is still running in this session: wait for it to end, or queue the message');
     if (body.sessionId && shellAgents.running(body.sessionId)) throw fail(409, 'an agent started from a shell command is at work in this chat; wait for it to finish');
     if (body.cwd === '__nofolder' && !body.sessionId) body.cwd = makeScratch(scratchRoot);
@@ -169,7 +191,7 @@ function createRouter(ctx) {
     const extras = { ...g.extras, ...(asks ? { permissionPromptTool: g.approveTool } : {}), ...(addDirs.length ? { addDirs } : {}), ...(noShell ? { noShell: true } : {}), ...noAiCredit(), ...compactAt() };
     let spec; try { spec = await provider.buildTurn(body, extras); } catch (e) { g.revoke(); throw fail(400, e.message); }
     // firstText: a new session is named from its first message at once (runs.js earlyTitle); not a command.
-    const firstText = !body.sessionId && typeof body.text === 'string' && !/^\s*\//.test(body.text) ? body.text : null;
+    const firstText = !body.sessionId && typeof firstText0 === 'string' && !/^\s*\//.test(firstText0) ? firstText0 : null;
     const runId = runs.start(provider, { sessionId: body.sessionId, cwd: body.cwd, noPin, firstText }, withRevoke(spec, g.revoke));
     if (asks) g.bind(runId); // the approve tool only works for this turn's own grant
     if (g.attach) g.attach(runId);
@@ -178,7 +200,7 @@ function createRouter(ctx) {
     if (body.sessionId && (auto || /^\/compact\b/.test(String(body.text || '').trim()))) quietStart.set(runId, sessMtime(provider, body.sessionId));
     turnStart.set(runId, { at: Date.now(), providerId: provider.id });
     if (onDevice && onDevice.warm) onDevice.warm(); // loaded by the time the name or the suggested message is asked for
-    return { runId, args: spec.displayArgs, provider: provider.id };
+    return { runId, args: spec.displayArgs, provider: provider.id, ...(sync ? { sync } : {}) };
   }
   // Lifetime usage (./stats.js): a chat is counted when one of its turns ends, and a sweep picks
   // up the chats from before tracking began or continued outside Prompter.
@@ -934,6 +956,7 @@ function createRouter(ctx) {
       if (b.mcpServer != null) store.state.prefs.mcpServer = !!b.mcpServer;
       if (b.agentDelegation != null) store.state.prefs.agentDelegation = !!b.agentDelegation;
       if (b.autoTitle != null) store.state.prefs.autoTitle = !!b.autoTitle;
+      if (b.syncUpstream != null) store.state.prefs.syncUpstream = !!b.syncUpstream;
       if (b.autoCompact != null) store.state.prefs.autoCompact = !!b.autoCompact;
       if (b.statsOtherHomes != null) { store.state.prefs.statsOtherHomes = !!b.statsOtherHomes; sweepOther(); }
       if (b.agentWindowControl != null) store.state.prefs.agentWindowControl = !!b.agentWindowControl;

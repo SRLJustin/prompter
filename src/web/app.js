@@ -2119,7 +2119,18 @@ function termRunHtml(text) {
   const out = m[3] === '(no output)' ? '' : m[3];
   return `<div class="bubble trun"><div class="trh">${icon('terminal')}<span>You ran this in the terminal</span>${m[2] ? '<small>last 60 lines of output</small>' : ''}</div><pre class="term"><span class="cmd">${esc(m[1].split('\n').map(l => '$ ' + l).join('\n'))}</span>${out ? `<span class="out">${esc(out)}</span>` : ''}</pre>${out ? '' : '<div class="trn">No output</div>'}</div>`;
 }
+// What Prompter told the agent about syncing the chat's repositories before the message
+// (routes.js syncNote): one line above the message, not part of it.
+const SYNC_RE = /^<prompter-sync>\n([\s\S]*?)\n<\/prompter-sync>\n\n/;
+function syncLine(lines) {
+  const bad = lines.some(l => /NOT updated|CONFLICTS|could not be synced/.test(l));
+  const n = document.createElement('div'); n.className = 'sysnote';
+  n.innerHTML = `<span class="dot ${bad ? 'bad' : 'ok'}"></span><span class="st">${bad ? 'Not in sync with upstream' : 'Synced with upstream'}</span><span class="sm" title="${esc(lines.join('\n'))}">${esc(lines.join(' ').slice(0, 220))}</span>`;
+  return n;
+}
 function userBubble(text, rec) {
+  const sm = SYNC_RE.exec(String(text || ''));
+  if (sm) { const f = document.createDocumentFragment(); f.append(syncLine(sm[1].split('\n')), userBubble(text.slice(sm[0].length), rec)); return f; }
   const n = sysNotice(text); if (n) return n;
   const d = document.createElement('div'); d.className = 'msg user';
   d.tabIndex = -1; d.setAttribute('role', 'article'); d.setAttribute('aria-label', 'Your message');
@@ -4010,6 +4021,7 @@ function renderSettings() {
         <label>Suggested reply</label><div><select class="fi" id="promptSuggestions" style="max-width:340px" title="Guesses your next message after a reply. Tab to use it."><option value="on" ${CFG.promptSuggestions !== false ? 'selected' : ''}>On (Tab to use)</option><option value="off" ${CFG.promptSuggestions === false ? 'selected' : ''}>Off</option></select>${capNote('promptSuggestions')}</div>
         <label>Ask before sending when over</label><div style="display:flex;gap:8px;align-items:center"><input class="fi" id="confirmTokens" type="number" min="0" step="10000" style="width:130px" value="${esc(confirmThreshold())}"><span class="note">uncached tokens (0 = never)</span></div></div>
       <div class="sgrid" style="margin-bottom:10px"><label>Terminal folder trust</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="autoTrust" ${S.prefs?.autoTrust !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Trust folders opened from Prompter${capNote('folderTrust')}</span></label></div>
+      <div class="sgrid" style="margin-bottom:10px"><label>Repositories</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="syncUpstream" ${S.prefs?.syncUpstream !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Sync with upstream before each message<br><span class="note">The chat folder's repositories, and those inside it, are fast-forwarded (or merged when that is clean). Nothing is forced: what cannot be updated is told to the agent.</span></span></label></div>
       <div class="sgrid" style="margin-bottom:10px"><label>Session names</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="autoTitle" ${S.prefs?.autoTitle !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Let the model name new chats<br><span class="note">One small extra request per chat.</span>${provNote(p => !!p.autoTitle)}</span></label></div>
       <div class="sgrid" style="margin-bottom:10px"><label>Built-in tools</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="mcpServer" ${S.prefs?.mcpServer !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Give chats Prompter's tools: browser, terminal, notifications</span></label></div>
       <div class="sgrid" style="margin-bottom:10px"><label>Other providers' agents</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="agentDelegation" ${S.prefs?.agentDelegation !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Let chats hand work to other providers' agents<br><span class="note">Like "have Codex review this". Needs Built-in tools.</span></span></label></div>
@@ -4111,6 +4123,11 @@ $('#setModal').addEventListener('change', async e => {
   }
   if (e.target.id === 'mcpServer') {
     try { S.prefs = await postJSON('/api/prefs', { mcpServer: e.target.checked }); toast(S.prefs.mcpServer ? 'Built-in tools on' : 'Built-in tools off'); renderMcpInfo(); }
+    catch (err) { toast(err.message); }
+    return;
+  }
+  if (e.target.id === 'syncUpstream') {
+    try { S.prefs = await postJSON('/api/prefs', { syncUpstream: e.target.checked }); toast(S.prefs.syncUpstream ? 'Repositories sync before each message' : 'Repository sync off'); }
     catch (err) { toast(err.message); }
     return;
   }
@@ -4781,7 +4798,7 @@ async function dispatch(text) {
   CFG.sentModel = pickedModelId(); saveCfg();
   if (S.current) { CFG.instrApplied[S.current] = curInstr(); saveCfg(); }
   if (!S.current) { document.body.classList.remove('home'); thread().innerHTML = ''; }
-  closeAssistant(); thread().appendChild(userBubble(text)); scrollDown(true);
+  closeAssistant(); thread().appendChild(userBubble((data.sync || '') + text)); scrollDown(true);
   showSent(data.runId, text);
   attachRun(data.runId, false);
   return true;
@@ -4892,7 +4909,7 @@ async function loadQueue() {
 }
 // A turn the back end started for this session (queued message): show it and stream it.
 function followRun(started) {
-  closeAssistant(); thread().appendChild(userBubble(started.text)); scrollDown(true);
+  closeAssistant(); thread().appendChild(userBubble((started.sync || '') + started.text)); scrollDown(true);
   attachRun(started.runId, false);
   loadQueue();
 }

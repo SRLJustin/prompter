@@ -11,6 +11,7 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ### Added
 
+- **Repositories sync with upstream before each message.** Before every turn, whatever the provider, the chat folder's repository and the repositories inside it are fetched and fast-forwarded, or merged when git predicts a clean merge, so an agent never starts on a stale tree. Nothing is forced: a checkout whose uncommitted edits are in the way, or that would conflict, is left as it is and the agent is told so. A line above your message says what moved. Each repository is fetched at most every three minutes. Settings > Repositories turns it off.
 - **View on GitHub in the Code view.** Right-click a file, folder or tab to open it on GitHub in your browser, on the branch's upstream or the default branch.
 - **A menu for the files of a commit.** In the Git view's History, right-click a file of a commit: open it in the Code view, your editor, the default program or the file manager, view it on GitHub at that commit, its change on the commit page or its history, or copy its path. Files under Changes get View on GitHub too.
 

@@ -50,7 +50,7 @@ function createQueue({ startTurn, file = null }) {
     take(sid, item.id);
     try {
       const r = await startTurn({ ...item.body, sessionId: sid });
-      return { runId: r.runId, text: item.body.text, id: item.id };
+      return { runId: r.runId, text: item.body.text, id: item.id, ...(r.sync ? { sync: r.sync } : {}) };
     } catch (e) {
       // Busy (a terminal took the session meanwhile): keep it for the next turn end.
       if (e.status === 409) set(sid, [item, ...get(sid)]);
