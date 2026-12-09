@@ -15,6 +15,12 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 - **View on GitHub in the Code view.** Right-click a file, folder or tab to open it on GitHub in your browser, on the branch's upstream or the default branch.
 - **A menu for the files of a commit.** In the Git view's History, right-click a file of a commit: open it in the Code view, your editor, the default program or the file manager, view it on GitHub at that commit, its change on the commit page or its history, or copy its path. Files under Changes get View on GitHub too.
 
+### Fixed
+
+- **Other chats' commits in a session.** A session's **Committed** lines and its Git button listed commits made by another chat, when this one ran `git log`, `git push` or similar soon after. Only commits git reports as just made by the session's own command (with the same summary) count now.
+- **Send now no longer stops a reply that cannot take messages.** A reply that cannot take a message while it runs (another provider, a slash command, a lost input pipe) keeps it queued for Send now as for Send faster; it goes out when the reply ends, instead of stopping the reply and its background agents.
+- **Workflow agents' spend counted.** A chat's cost and the lifetime stats now include the agents its workflow runs started; the context ring's details split the tokens between the chat, its subagents and its workflows. Chats already counted are counted again once, by difference.
+
 ## [0.1.32]
 
 ### Changed

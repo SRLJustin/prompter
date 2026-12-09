@@ -7,6 +7,7 @@
 //   s   per chat:  { "<provider>\t<sessionId>": [mtime, { "<model>": [the same six figures] }, { "<day>": { "<model>": [...] } }] }
 //   x   other records of a CLI, kept as read: { "<file>": the CLI's own count, cut down (statsImport.js) }
 //   t   per provider: [turns, seconds worked]
+//   r   counting revision: raising it makes the next sweep count every chat again (by difference)
 //   p   per plan window: { "<provider>\t<label>": [resetsAt, lastPercent, percentSum, windows] }
 // So the file grows with the number of models and chats, not with the number of replies.
 //
@@ -37,7 +38,8 @@ const toRow = b => [int(b.replies), int(b.inp), int(b.out), int(b.cr), int(b.cw)
 
 function createStats({ dataDir = null, now = Date.now } = {}) {
   const file = dataDir ? path.join(dataDir, 'stats.json') : null;
-  let st = { v: 2, since: now(), d: {}, m: {}, s: {}, t: {}, p: {}, x: {} };
+  let st = { v: 2, r: 1, since: now(), d: {}, m: {}, s: {}, t: {}, p: {}, x: {} };
+  let timer = null, dirty = false;
   if (file) {
     try {
       const j = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -45,9 +47,12 @@ function createStats({ dataDir = null, now = Date.now } = {}) {
       // v1 dated a chat's figures by when it was counted: the chats are counted again, by reply.
       else if (j && j.v === 1) st = { ...st, since: j.since || st.since, t: j.t, p: j.p };
       for (const k of ['d', 'm', 's', 't', 'p', 'x']) if (!st[k] || typeof st[k] !== 'object' || Array.isArray(st[k])) st[k] = {};
+      // r: counting revision. Below 1, Claude chats were counted without their workflow agents'
+      // transcripts: forget when each chat was counted so the next sweep adds what was missed.
+      if (j && j.v === 2 && !(j.r >= 1)) { for (const e of Object.values(st.s)) if (Array.isArray(e)) e[0] = 0; dirty = true; }
+      st.r = 1;
     } catch {}
   }
-  let timer = null, dirty = false;
   function flush() {
     clearTimeout(timer); timer = null;
     if (!file || !dirty) return;

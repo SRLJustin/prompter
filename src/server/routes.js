@@ -1160,7 +1160,7 @@ function createRouter(ctx) {
           // its next step) or 'stop' (Stop and send). A reply that takes messages while it runs
           // gets the first two sent into it, and nothing is stopped (runs.js push): a message that
           // waits behind a long tool call waits, it never ends the reply and its background
-          // agents by itself. Only 'stop' does, and says so.
+          // agents by itself, nor does one the reply cannot take. Only 'stop' does, and says so.
           const cur0 = runs.forSession(sid), mode = b.mode === 'faster' || b.mode === 'stop' ? b.mode : 'now';
           // Stop and send without an id: for the messages on their way into the reply. They go
           // back to the front of the queue as the turn ends, and the queue sends them.
@@ -1176,9 +1176,10 @@ function createRouter(ctx) {
             queue.add(sid, item.body); // the reply ended meanwhile: back in the queue, which sends it
             return json(res, 200, { items: queue.list(sid), pushed: false });
           }
-          // A reply that cannot take messages while it runs (another provider, a slash command)
-          // keeps a Send faster message queued; Send now can only stop it to send.
-          if (cur0 && mode === 'faster') return json(res, 200, { items: queue.list(sid), pushed: false, kept: true });
+          // A reply that cannot take messages while it runs (another provider, a slash command, an
+          // input pipe lost) keeps the message queued, for Send now as for Send faster: it goes out
+          // when the reply ends. Stopping here would end its background agents and commands.
+          if (cur0 && mode !== 'stop') return json(res, 200, { items: queue.list(sid), pushed: false, kept: true });
           if (!queue.front(sid, Number(b.id))) return json(res, 404, { error: 'not queued' });
           const cur = runs.forSession(sid);
           if (cur) { runs.stop(cur); runs.resumeAfterStop(cur); return json(res, 200, { items: queue.list(sid), stopping: cur }); }

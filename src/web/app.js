@@ -1634,17 +1634,20 @@ function noteCd(cmd) {
   for (const m of cmd.matchAll(/(?:^|[;&|(]\s*)cd\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|)]+))/g)) noteEdit((m[1] || m[2] || m[3]).replace(/[\\/]+$/, '') + '/.');
 }
 // Commits a session makes get a line in the reply with a link to the diff, and are listed under
-// the message box's Git button. Any commit id in the output of a shell step that involves git is
-// looked up in the session's repositories (/api/git/find-commits); it counts as made by that
-// step when the commit was created around the time the step ran, with the repository's own
-// identity (so old commits a "git log" prints, and fetched ones, are left out). Lookups are batched: opening a long session asks once.
+// the message box's Git button. Only ids git prints for a commit it just made count ("[main 1a2b3c4]
+// Summary", from commit, cherry-pick, revert): ids a "git log" or "git push" prints may be another
+// chat's commits. Each is looked up in the session's repositories (/api/git/find-commits) and kept
+// when it was created around the time the step ran, with the repository's own identity and the
+// same summary. Lookups are batched: opening a long session asks once.
 const COMMIT_Q = { items: [], t: 0 };
 function noteCommits(el, td, out, rec) {
   const cmd = td?.input?.command;
   if (typeof cmd !== 'string' || !/git|commit/i.test(cmd) || !S.cwd) return;
   const at = rec?.ts ? Date.parse(rec.ts) : S.runId && !S.replaying ? Date.now() : NaN;
   if (!at) return;
-  const ids = [...new Set(String(out).match(/\b[0-9a-f]{7,40}\b/g) || [])].filter(x => /[a-f]/.test(x) && /\d/.test(x)).slice(0, 40);
+  const made = new Map();
+  for (const m of String(out).matchAll(/^\[[^\]\n]*?\b([0-9a-f]{7,40})\] (.*)$/gm)) made.set(m[1], m[2].trim());
+  const ids = [...made.keys()].slice(0, 40);
   if (!ids.length) return;
   // Where the command ran: "cd <dir> && ..." or "git -C <dir>", else the session folder.
   const dirs = [];
@@ -1652,7 +1655,7 @@ function noteCommits(el, td, out, rec) {
     const d = m[1] || m[2] || m[3];
     dirs.push(/^([\\/]|[A-Za-z]:[\\/])/.test(d) ? d : S.cwd + '/' + d);
   }
-  COMMIT_Q.items.push({ el, ids, dirs, at, session: S.current });
+  COMMIT_Q.items.push({ el, ids, made, dirs, at, session: S.current });
   clearTimeout(COMMIT_Q.t); COMMIT_Q.t = setTimeout(flushCommits, 200);
 }
 async function flushCommits() {
@@ -1672,7 +1675,7 @@ async function flushCommits() {
     for (const id of it.ids) {
       const c = found.get(id);
       // Made while this step ran (or shortly before it reported): 30 minutes back, 2 forward.
-      if (!c || !c.own || c.at < it.at - 30 * 60e3 || c.at > it.at + 2 * 60e3 || S.commits.some(x => x.sha === c.sha)) continue;
+      if (!c || !c.own || c.at < it.at - 30 * 60e3 || c.at > it.at + 2 * 60e3 || (c.summary || '').trim() !== it.made.get(id) || S.commits.some(x => x.sha === c.sha)) continue;
       S.commits.push({ sha: c.sha, summary: c.summary, dirs: [c.repo], at: c.at });
       const n = document.createElement('div'); n.className = 'sysnote inreply commitnote';
       n.innerHTML = `<span class="dot ok"></span><span class="st">Committed</span><span class="sm" title="${esc(c.summary)}\n${esc(tilde(c.repo))}">${esc(c.sha.slice(0, 7))} ${esc(c.summary)}</span><button class="linkbtn" data-commit="${esc(c.sha)}" title="Show this commit's diff in the Git view">View diff</button>`;
@@ -2908,9 +2911,8 @@ function messageTask(id, text) {
 // the running reply, taken up at the agent's next step, the way the CLI itself picks up a
 // message typed meanwhile. Send now: the same, and what the agent is writing is cut short.
 // Neither stops a tool call in progress, which ends first, or a background agent. Only Stop and
-// send ('stop'), on a message that is on its way, ends the reply and all it has running. A
-// reply that cannot take messages while it runs (another provider, a slash command) keeps a
-// Send faster message queued, and Send now stops it to send.
+// send ('stop') ends the reply and all it has running. A reply that cannot take messages while
+// it runs (another provider, a slash command) keeps a Send now or Send faster message queued.
 const SEND_TIPS = {
   now: 'Send now: interrupts the agent. It leaves off what it is writing and reads this; a tool call in progress ends first, background agents carry on. (Ctrl+X)',
   faster: 'Send faster: the agent reads it as soon as it can, at its next step, after the tool call or message in progress. Nothing is interrupted. (Ctrl+X, then F)',
@@ -4234,7 +4236,7 @@ function setCtx(c) {
   if (c) parts.push(`<span class="ring" style="--p:${pct ?? 0}"></span><span>${pct != null ? pct + '%' : fmtK(c.tokens)}</span>`);
   if (cost) parts.push(`<span class="cc">${esc(cost.text)}</span>`);
   b.innerHTML = parts.join(c && cost ? '<span class="dot"></span>' : '');
-  b.title = [c ? (pct != null ? `Context ${pct}% ${GL.dot} ${fmtK(c.tokens)} of ${fmtK(max)} tokens${c.percentage == null ? ' (estimated)' : ''}` : `${fmtK(c.tokens)} tokens in context`) : '', cost ? cost.title : ''].filter(Boolean).join('\n');
+  b.title = [c ? (pct != null ? `Context ${pct}% ${GL.dot} ${fmtK(c.tokens)} of ${fmtK(max)} tokens${c.percentage == null ? ' (estimated)' : ''}` : `${fmtK(c.tokens)} tokens in context`) : '', cost ? cost.title : '', cost ? costPartsTitle(S.cost) : ''].filter(Boolean).join('\n');
   b.classList.toggle('hot', (pct || 0) >= 80);
 }
 // Every provider answers: its own breakdown (capability contextUsage), or the tokens in context
@@ -4288,6 +4290,24 @@ function renderCost() {
   setCtx();
   if (menuOpen('ctxMenu')) RENDER.ctxMenu();
 }
+// Where the tokens went: the chat itself, the subagents it started, its workflow runs. Shown once
+// there is more than the chat, so the session's whole spend is in one place.
+function costPartsTitle(c) {
+  const p = c?.parts, tok = r => r ? r.inp + r.cw + r.cr + r.out : 0;
+  if (!p || !(p.subagents?.files || p.workflows?.files)) return '';
+  return `${fmtK(tok(p.main) + tok(p.subagents) + tok(p.workflows))} tokens with subagents and workflows (subagents ${fmtK(tok(p.subagents))}, workflows ${fmtK(tok(p.workflows))})`;
+}
+function costParts(c) {
+  const p = c.parts;
+  if (!p || !(p.subagents?.files || p.workflows?.files)) return '';
+  const tok = r => r.inp + r.cw + r.cr + r.out;
+  const rows = [['This chat', p.main, ''], ['Subagents', p.subagents, `${p.subagents.files} agent${p.subagents.files === 1 ? '' : 's'}`],
+    ['Workflows', p.workflows, `${p.workflows.runs || 0} run${p.workflows.runs === 1 ? '' : 's'} ${GL.dot} ${p.workflows.files} agent${p.workflows.files === 1 ? '' : 's'}`]].filter(([, r]) => r && r.files);
+  const all = rows.reduce((n, [, r]) => n + tok(r), 0);
+  return `<div class="ph" style="margin-top:12px">Tokens <b>${fmtK(all)}</b><span>this chat with its subagents and workflows</span></div><table class="ctab"><tr class="free"><td>Spent by</td><td>Replies</td><td>In ${GL.dot} cached ${GL.dot} out</td><td>Tokens</td><td>Cost</td></tr>`
+    + rows.map(([name, r, sub]) => `<tr title="${esc(sub)}"><td>${name}${sub ? ` <small>${esc(sub)}</small>` : ''}</td><td>${r.replies}</td><td>${fmtK(r.inp + r.cw)} ${GL.dot} ${fmtK(r.cr)} ${GL.dot} ${fmtK(r.out)}</td><td>${fmtK(tok(r))}</td><td>${PLogic.usd2(r.usd)}</td></tr>`).join('')
+    + `</table>`;
+}
 RENDER.costMenu = (target) => {
   const c = S.cost, m = target || $('#costMenu');
   if (!c) { m.innerHTML = '<div class="note">No cost data.</div>'; return; }
@@ -4305,7 +4325,7 @@ RENDER.costMenu = (target) => {
   html += rows.map(([model, r]) => `<tr><td>${esc(prettyModel(model))}</td><td>${r.replies}</td><td>${fmtK(r.inp + r.cw)} ${GL.dot} ${fmtK(r.cr)} ${GL.dot} ${fmtK(r.out)}</td>${share ? `<td>${r.priced ? rowPct(model, r.usd) : ''}</td>` : ''}<td>${r.priced ? PLogic.usd2(r.usd) : 'no price'}</td></tr>`).join('');
   if (rows.length > 1) html += `<tr class="total"><td>Total</td><td>${rows.reduce((n, [, r]) => n + r.replies, 0)}</td><td></td>${share ? `<td>${PLogic.fmtPct3(share.pct)}</td>` : ''}<td>${PLogic.usd2(c.total)}</td></tr>`;
   html += `</table>`;
-  if (c.subagentFiles) html += `<div class="note" style="margin-top:8px">Includes ${money(c.subagents)} from ${c.subagentFiles} subagent transcript${c.subagentFiles > 1 ? 's' : ''}.</div>`;
+  html += costParts(c);
   if (c.unpriced.length) html += `<div class="note warn" style="margin-top:6px">No price data for ${esc(c.unpriced.join(', '))}; not counted.</div>`;
   if (share) html += `<div class="note" style="margin-top:8px">Limit share is estimated from your own replies since the ${esc(share.label)} window started (${GL.approx}${money(lim.usdPerPercent)} per 1%); usage from other devices can make it an overestimate.</div>`;
   html += `<div class="note" style="margin-top:8px">Priced per reply from the CLI's price list (input, cache writes, cache reads, output). On a subscription you aren't billed this; it is the API equivalent.</div>`;
@@ -4825,13 +4845,13 @@ async function enqueue(text, mode = null) {
   } catch (e) { toast(e.message); $('#input').value ||= text; autosize(); validateSend(); }
 }
 // Send a queued message ahead of the queue: 'now', 'faster' or 'stop' (SEND_TIPS). The back
-// end sends it into the running reply when that reply can take it; else Send now stops the
-// reply to send it and Send faster leaves it queued. 'stop' with no id is for the messages already
+// end sends it into the running reply when that reply can take it; else it stays queued (only
+// 'stop' ends the reply). 'stop' with no id is for the messages already
 // on their way: the reply is stopped and they go out next.
 async function sendQueued(id, mode) {
   const sid = S.current; if (!sid) return;
   const hadRun = !!S.runId;
-  if (hadRun && mode !== 'faster') S.stopIntent = 'sendnow';
+  if (hadRun && mode === 'stop') S.stopIntent = 'sendnow';
   try {
     const r = await postJSON(`/api/queue/${sid}/now`, { id, mode });
     if (S.current !== sid) return;

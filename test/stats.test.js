@@ -180,3 +180,13 @@ test('stats: days with only a message count share what the all-time totals hold 
   assert.deepStrictEqual(sum.days[0].models.map(m => [m.model, m.cacheRead]), [['m', 210]]);
   assert.strictEqual(sum.estimated.tokens, 1000);
 });
+
+test('a stats file from before workflow agents were counted gets its chats counted again', () => {
+  const fs = require('fs'), os = require('os'), path = require('path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-stats-r-'));
+  fs.writeFileSync(path.join(dir, 'stats.json'), JSON.stringify({ v: 2, since: 1, d: {}, m: {}, s: { 'claude\tx': [5, {}, {}] }, t: {}, p: {}, x: {} }));
+  const s = createStats({ dataDir: dir });
+  assert.strictEqual(s.counted('claude', 'x', 5), false);
+  s.flush();
+  assert.strictEqual(createStats({ dataDir: dir }).counted('claude', 'x', 0), true); // revision kept: not reset again
+});

@@ -501,6 +501,8 @@ folder button under the message box names it beside the session's folder:
 When a session commits, its reply shows a **Committed** line with a **View
 diff** link that opens the commit in History, also for repositories nested
 inside the session folder. The **Git** button lists the session's commits.
+Only commits the session made itself count: ids that a `git log` or `git push`
+prints are not taken for its own.
 
 ![The Git view: repository list with favourites, changed files, a diff and the commit box](screenshot-git.png)
 

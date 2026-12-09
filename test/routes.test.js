@@ -168,13 +168,16 @@ test('queued messages go into a reply that only waits for background work, and o
   r = await post(`/api/queue/${sid}/now`, { mode: 'stop' });
   assert.deepStrictEqual([r.stopping, log.slice(4)], ['run1', ['stop', 'resume']]);
 
-  // A reply that cannot take messages: Send faster keeps it queued, Send now stops the reply to send.
+  // A reply that cannot take messages: Send faster and Send now keep it queued, never stop the reply.
   run.live = false; log.length = 0;
   r = await post(`/api/queue/${sid}`, { text: 'six' });
   const id = r.queued;
   r = await post(`/api/queue/${sid}/now`, { id, mode: 'faster' });
   assert.deepStrictEqual([r.kept, texts(r), log], [true, ['six'], []]);
   r = await post(`/api/queue/${sid}/now`, { id, mode: 'now' });
+  assert.deepStrictEqual([r.kept, r.stopping, texts(r), log], [true, undefined, ['six'], []]);
+  // Only Stop and send stops it to send.
+  r = await post(`/api/queue/${sid}/now`, { id, mode: 'stop' });
   assert.deepStrictEqual([r.stopping, texts(r), log], ['run1', ['six'], ['stop', 'resume']]);
 });
 
