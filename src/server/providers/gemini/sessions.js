@@ -27,6 +27,7 @@ const crypto = require('crypto');
 const paths = require('./paths');
 const { mapTool } = require('./tools');
 const costs = require('./costs');
+const { stripSync } = require('../title');
 
 // Session ids are UUIDs (crypto.randomUUID in the CLI). `--session-id` also accepts other
 // [A-Za-z0-9_-] names; those are not supported here, because `--resume` reads a bare number as a
@@ -275,7 +276,7 @@ function createSessions({ store, knownFolders, trashRoot, hiddenFolders = [] }) 
     let firstPrompt = null, firstReply = null, model = null, lastActive = null, contextTokens = null, lastApiAt = null;
     for (const r of messages) {
       if (r.type !== 'user' && r.type !== 'gemini') continue;
-      if (r.type === 'user' && !firstPrompt) { const t = (partsText(r.displayContent) || partsText(r.content)).trim(); if (t) firstPrompt = t; }
+      if (r.type === 'user' && !firstPrompt) { const t = stripSync(partsText(r.displayContent) || partsText(r.content)).trim(); if (t) firstPrompt = t; }
       if (r.type === 'gemini' && typeof r.model === 'string' && r.model) model = r.model;
       if (r.type === 'gemini' && firstPrompt && !firstReply) { const t = partsText(r.content).trim(); if (t) firstReply = t; }
       // The last call to the model: what it read and wrote is what the next one sends again (the

@@ -33,6 +33,7 @@ const { dayOf } = require('../stats');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { stripSync } = require('../providers/title');
 
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -202,7 +203,7 @@ function sessionMeta(file) {
       // as its request goes out, and that request warms the cache even when no reply follows it
       // (the turn was stopped, failed, or is one the app lost track of).
       lastAt = r.ts || lastAt;
-      if (!first && r.m.role === 'user') first = textOf(r.m.content);
+      if (!first && r.m.role === 'user') first = stripSync(textOf(r.m.content)) || null;
       if (r.m.role === 'assistant') { compacted = null; model = r.model || model; usage = r.usage || usage; if (!reply) reply = textOf(r.m.content); }
     }
   }

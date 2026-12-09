@@ -3,6 +3,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { stripSync } = require('../title');
 const { PROJECTS_DIR } = require('./paths');
 const { toolDetail, compactDivider, compactSummary, refusalNote } = require('./stream');
 
@@ -61,13 +62,13 @@ function sessionMeta(file) {
   for (const r of head) {
     if (!cwd && r.cwd) cwd = r.cwd;
     if (!entrypoint && r.entrypoint) entrypoint = r.entrypoint;
-    if (!firstPrompt && r.type === 'user' && !r.isMeta && !r.isSidechain && !r.isCompactSummary) { const t = userText(r); if (!isNoise(t)) firstPrompt = t; }
+    if (!firstPrompt && r.type === 'user' && !r.isMeta && !r.isSidechain && !r.isCompactSummary) { const t = stripSync(userText(r)); if (!isNoise(t)) firstPrompt = t; }
   }
   for (const r of [...head, ...tail]) {
     if (r.type === 'custom-title' && r.customTitle) title = r.customTitle;
     if (r.type === 'ai-title' && r.aiTitle) aiTitle = r.aiTitle;
     if (r.type === 'summary' && r.summary && !aiTitle) aiTitle = r.summary;
-    if (r.type === 'last-prompt' && r.lastPrompt) lastPrompt = r.lastPrompt;
+    if (r.type === 'last-prompt' && r.lastPrompt) lastPrompt = stripSync(r.lastPrompt);
     if (!cwd && r.cwd) cwd = r.cwd;
     // A compaction since the last reply: the next one sends the summary, not what that reply read.
     if (r.type === 'system' && r.subtype === 'compact_boundary') compacted = { post: Number(r.compactMetadata && r.compactMetadata.postTokens) || null };

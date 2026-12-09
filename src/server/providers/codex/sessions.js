@@ -14,6 +14,7 @@ const zlib = require('zlib');
 const { sessionsDir, sessionIndexFile } = require('./paths');
 const { toolUseFromCall, webSearchInput, toolResult } = require('./tools');
 const { costOf } = require('./prices');
+const { stripSync } = require('../title');
 
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
@@ -92,6 +93,7 @@ function userPrompt(r) {
   let t = null;
   if (r.type === 'event_msg' && p.type === 'user_message' && typeof p.message === 'string') t = p.message;
   else if (r.type === 'response_item' && p.type === 'message' && p.role === 'user') t = userContent(p.content).text;
+  t = stripSync(t);
   return t && !isNoise(t) ? t : null;
 }
 

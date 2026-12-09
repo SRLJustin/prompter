@@ -234,6 +234,9 @@ test('a generated name is used for a session until the user renames it', () => {
 
   assert.strictEqual(cleanTitle('<think>hm</think>\n"Fix flaky login test."\nBecause...'), 'Fix flaky login test');
   assert.strictEqual(cleanTitle('## Title: Fix `login` test'), 'Fix `login` test');
+  const { stripSync } = require('../src/server/providers/title');
+  assert.strictEqual(stripSync('<prompter-sync>\nroeshare (main): pulled 5 new commit(s) from upstream.\n</prompter-sync>\n\nupdate the plugin'), 'update the plugin');
+  assert.strictEqual(stripSync('no block here'), 'no block here');
   assert.strictEqual(cleanTitle('  \n '), null);
   assert.strictEqual(cleanTitle(null), null);
   assert.strictEqual(cleanTitle('word '.repeat(40)), 'word word word word word word word word'); // cut at a word, 40 characters at most

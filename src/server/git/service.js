@@ -28,7 +28,8 @@ const bad = msg => new GitError(msg, { status: 400 });
 const forbidden = msg => new GitError(msg, { status: 403 });
 
 function isDir(p) { try { return fs.statSync(p).isDirectory(); } catch { return false; } }
-function real(p) { try { return fs.realpathSync(p); } catch { return null; } }
+// An empty path is no path: realpathSync('') would answer the process's own working folder.
+function real(p) { if (!p) return null; try { return fs.realpathSync(p); } catch { return null; } }
 // A .git folder only counts when it holds a HEAD (an empty or half-deleted .git is not a repository).
 function hasGit(dir) { try { const s = fs.statSync(path.join(dir, '.git')); return s.isFile() || (s.isDirectory() && fs.existsSync(path.join(dir, '.git', 'HEAD'))); } catch { return false; } }
 
@@ -361,7 +362,7 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
     if (!base || !isDir(base)) return { cwd, repos: [] };
     const paths = [];
     const add = p => { const r = p && real(p); if (r && !paths.includes(r)) paths.push(r); };
-    const top = real(findTop(base) || '');
+    const top = real(findTop(base));
     add(top);
     const committed = new Set();
     let n = nestedCache.get(base);
@@ -373,14 +374,14 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
     n.list.forEach(add);
     for (const d of (Array.isArray(dirs) ? dirs : []).slice(0, 40)) {
       if (typeof d !== 'string' || !path.isAbsolute(d) || d.length > 4096) continue;
-      const r = real(d), t = r && isDir(r) ? real(findTop(r) || '') : null;
+      const r = real(d), t = r && isDir(r) ? real(findTop(r)) : null;
       if (t) { add(t); committed.add(t); }
     }
     // Where it edited files or ran commands outside its folder: a worktree it made, another checkout.
     const wrote = new Set();
     for (const d of (Array.isArray(edited) ? edited : []).slice(0, 40)) {
       if (typeof d !== 'string' || !path.isAbsolute(d) || d.length > 4096) continue;
-      const r = real(d), t = r && isDir(r) ? real(findTop(r) || '') : null;
+      const r = real(d), t = r && isDir(r) ? real(findTop(r)) : null;
       if (t) { add(t); wrote.add(t); }
     }
     const list = paths.slice(0, 30).map(p => {

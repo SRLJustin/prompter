@@ -276,6 +276,14 @@ test('a session\'s repositories: a worktree it edited files in is listed and nam
   ]);
 });
 
+test('a session\'s repositories: a folder in no repository adds none (not the app\'s own working folder)', { skip }, async () => {
+  const { root, repo, svc } = scratch();
+  const plain = path.join(root, 'plain');
+  fs.mkdirSync(plain);
+  assert.deepStrictEqual((await svc.sessionRepos(repo, [plain], [plain])).repos.map(r => r.name), ['demo']);
+  assert.deepStrictEqual((await svc.sessionRepos(plain)).repos, []);
+});
+
 test('webUrl gives a file or folder on GitHub, on the upstream branch or the default one', { skip }, async () => {
   const { repo, g, svc, write } = scratch();
   write('docs/a b.md', 'x\n');

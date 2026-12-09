@@ -32,4 +32,10 @@ function cleanTitle(raw) {
   return t || null;
 }
 
-module.exports = { cleanTitle, TITLE_PROMPT, TITLE_HINT };
+// What Prompter tells the agent about syncing the chat's repositories before a message
+// (routes.js syncNote) is not part of what the user wrote: it never names a session.
+const SYNC_NOTE = /^\s*<prompter-sync>[\s\S]*?<\/prompter-sync>\s*/;
+/** A user message without the <prompter-sync> block ahead of it. */
+function stripSync(text) { return typeof text === 'string' ? text.replace(SYNC_NOTE, '') : text; }
+
+module.exports = { cleanTitle, stripSync, TITLE_PROMPT, TITLE_HINT };
