@@ -4,6 +4,8 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.34]
+
 ### Changed
 
 - **Finished background tasks read better.** A task that ends after a reply is done shows as one quiet line under it ("Agent finished", its name, the time) instead of a reply bubble of its own, and the reply above keeps its footer with the model, duration and cost.
@@ -641,7 +643,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.33...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.34...HEAD
+[0.1.34]: https://github.com/roe69/prompter/compare/v0.1.33...v0.1.34
 [0.1.33]: https://github.com/roe69/prompter/compare/v0.1.32...v0.1.33
 [0.1.32]: https://github.com/roe69/prompter/compare/v0.1.31...v0.1.32
 [0.1.31]: https://github.com/roe69/prompter/compare/v0.1.30...v0.1.31
