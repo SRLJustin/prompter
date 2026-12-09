@@ -23,7 +23,8 @@ function setup() {
   g(other, 'add', '-A'); g(other, 'commit', '-qm', 'first'); g(other, 'push', '-q', 'origin', 'HEAD:main');
   g(root, 'clone', '-q', remote, mine);
   const upstreamCommit = (file, text) => { fs.writeFileSync(path.join(other, file), text); g(other, 'commit', '-qam', 'up ' + file); g(other, 'push', '-q', 'origin', 'HEAD:main'); };
-  const svc = createGitService({ dataDir: path.join(root, 'data') });
+  // The service's own git (the merge commit) needs an identity too: a CI runner has none.
+  const svc = createGitService({ dataDir: path.join(root, 'data'), gitEnv: () => ENV });
   return { root, mine, upstreamCommit, svc };
 }
 
