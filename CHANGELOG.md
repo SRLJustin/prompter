@@ -4,6 +4,8 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.33]
+
 ### Changed
 
 - **The session list makes room for the Code and Git views.** In Code, Git or several views side by side the sidebar with the sessions is hidden; Ctrl+B or the sidebar button shows it until you go back to the chat alone. Your sidebar setting for the chat is kept.
@@ -631,7 +633,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.32...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.33...HEAD
+[0.1.33]: https://github.com/roe69/prompter/compare/v0.1.32...v0.1.33
 [0.1.32]: https://github.com/roe69/prompter/compare/v0.1.31...v0.1.32
 [0.1.31]: https://github.com/roe69/prompter/compare/v0.1.30...v0.1.31
 [0.1.30]: https://github.com/roe69/prompter/compare/v0.1.29...v0.1.30
