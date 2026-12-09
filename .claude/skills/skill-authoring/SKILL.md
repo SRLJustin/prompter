@@ -40,6 +40,7 @@ A skill is what the next session needs to act at once in one area: paths, steps,
 4. `node .claude/tools/atlas.js lint` must print OK.
 
 ## Traps
+- The repository is public: a skill, a hook message or a memory (`.claude/memory/`, shared via `scripts/setup-agents.js`) names no person, email, machine path or session id; 7-bit ASCII only.
 - `.claude/` and `AGENTS.md` are local to this machine (`.git/info/exclude`): the repository is public, so
   nothing here is committed and git keeps no history of it.
 - The hooks are read at session start; a changed `RULES` takes effect at once (the script is run per prompt),
