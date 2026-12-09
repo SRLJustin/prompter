@@ -4,6 +4,8 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.35]
+
 ### Changed
 
 - **Agent instructions are in the repository.** `AGENTS.md`, the playbook skills and hooks in `.claude/`, and Claude Code's project memory (`.claude/memory/`, linked by `npm install`) are shared by every clone; a Stop hook holds agents to committing their work.
@@ -648,7 +650,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.34...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.35...HEAD
+[0.1.35]: https://github.com/roe69/prompter/compare/v0.1.34...v0.1.35
 [0.1.34]: https://github.com/roe69/prompter/compare/v0.1.33...v0.1.34
 [0.1.33]: https://github.com/roe69/prompter/compare/v0.1.32...v0.1.33
 [0.1.32]: https://github.com/roe69/prompter/compare/v0.1.31...v0.1.32

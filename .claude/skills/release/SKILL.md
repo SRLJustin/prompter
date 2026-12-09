@@ -40,6 +40,7 @@ argument-hint: "[version, or which step]"
    the installed copy was left as it is.
 
 ## Traps
+- A deploy covers everything that ships: work that lands after a build started (same session or later in the turn) gets its own release before the task ends; never promote and stop with shipped changes left out of it.
 - A fix may live in a worktree (`git worktree list`): release from it after rebasing on `origin/main`
   (`git push origin HEAD:main`), then `git worktree remove` it and delete its branch (owner rule: never leave one). A worktree whose `node_modules` symlinks to another checkout can fail
   `test/vendor.test.js` on stale packages: `npm ci` in it.
