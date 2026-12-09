@@ -4,6 +4,10 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Changed
+
+- **Wake-ups and check-ins are one quiet line.** A wait that checks in or wakes the agent shows as a line across the chat (what it waited for, how it is going: running, done, failed, timed out, and the time) instead of an amber bubble on your side; the command and its output open below it.
+
 ## [0.1.34]
 
 ### Changed

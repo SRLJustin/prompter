@@ -1059,12 +1059,23 @@ body.home #wakeRow, body.home #agentRow, body.home #queueRow { display: none !im
 .witem.multi .wd { flex-basis: 0; }
 .witem .wruns { display: flex; flex-wrap: wrap; gap: 4px 6px; flex-basis: 100%; padding: 0 6px 2px 22px; }
 .witem .wd code { font: 11.5px var(--mono); }
-.msg.user .bubble.wakeb { white-space: normal; padding: 8px 12px; }
-.wakeb summary { display: flex; align-items: center; gap: 7px; cursor: pointer; list-style: none; font-size: 13px; }
-.wakeb summary::-webkit-details-marker { display: none; }
-.wakeb summary svg { width: 14px; height: 14px; flex: none; color: var(--accentText); }
-.wakeb summary small { margin-left: 8px; color: var(--muted); font-size: 12px; }
-.wakeb pre.term { margin: 8px 0 2px; border-radius: var(--pr-radius-sm); max-height: 320px; overflow: auto; text-align: left; }
+/* A wake-up or check-in: one quiet line like a finished task; the clock shows how it went
+   (running, done, failed). Its command and output open below it. */
+#thread > .sysnote.wakenote { display: block; margin: -2px 14px 10px; }
+.wakenote .wrow { display: flex; align-items: center; gap: 8px; min-width: 0; list-style: none; cursor: default; }
+.wakenote summary.wrow { cursor: pointer; }
+.wakenote summary::-webkit-details-marker { display: none; }
+.wakenote .wrow > svg { width: 13px; height: 13px; flex: none; color: var(--muted); }
+.wakenote.run .wrow > svg { color: var(--accentText); }
+.wakenote.ok .wrow > svg { color: var(--ok); } .wakenote.bad .wrow > svg { color: var(--err); }
+.wakenote .sm { font: 12.5px var(--sans); flex: 0 1 auto; }
+.wakenote .ws { flex: none; white-space: nowrap; font-size: 12px; color: var(--muted); }
+.wakenote .ws::before { content: ''; display: inline-block; width: 3px; height: 3px; border-radius: 50%; background: currentColor; margin: 0 8px 0 0; vertical-align: middle; }
+.wakenote.bad .ws { color: var(--err); }
+.wakenote .btime { margin-left: auto; padding-left: 12px; flex: none; font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.wakenote .chev { width: 12px; height: 12px; flex: none; color: var(--muted); transition: transform .15s; }
+.wakenote[open] .chev { transform: rotate(90deg); }
+.wakenote pre.term { margin: 8px 0 2px 21px; border-radius: var(--pr-radius-sm); max-height: 320px; overflow: auto; font-size: 12px; }
 .qitem { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; max-width: min(75%, 860px); min-width: 0; }
 .qbubble { background: var(--userBg); border: 1px dashed var(--userBorder, var(--border2)); border-radius: var(--pr-radius-lg) var(--pr-radius-lg) 6px var(--pr-radius-lg); padding: 8px 14px; font-size: 14px; line-height: 1.5; color: var(--text); opacity: .55; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 7.5em; overflow: hidden; transition: opacity .12s; }
 .qitem:hover .qbubble { opacity: .8; }
@@ -1387,7 +1398,7 @@ body.home #wakeRow, body.home #agentRow, body.home #queueRow { display: none !im
 .sysnote.tasknote .btime { margin-left: auto; padding-left: 12px; flex: none; font-size: 11.5px; font-variant-numeric: tabular-nums; cursor: default; }
 .msg.assistant > .sysnote.tasknote .btime { display: none; }
 #thread > .sysnote.tasknote { margin: -2px 14px 10px; }
-#thread > .sysnote.tasknote + .sysnote.tasknote { margin-top: -6px; }
+#thread > .sysnote.tasknote + .sysnote.tasknote, #thread > .sysnote.wakenote + .sysnote.wakenote { margin-top: -6px; }
 
 /* Footer: plan usage on its own rows (label, bar, %, reset) above one tight row of buttons
    (mode, view, account, settings) that fits the narrowest sidebar. */

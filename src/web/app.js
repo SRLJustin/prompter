@@ -2112,13 +2112,28 @@ function sysNotice(text, ts) {
   d.innerHTML = `<span class="dot ${status === 'completed' ? 'ok' : status ? 'bad' : ''}"></span><span class="st">${esc(st)}</span><span class="sm" title="${esc(summary)}">${esc(sm.slice(0, 160))}</span>${at ? replyTime(at) : ''}`;
   return d;
 }
-// The message a wake-up sends (src/server/wakes.js: wakeMessage): one line saying what the session
-// was waiting for, with the rest (the command, its output, the agent's note to itself) behind it.
-function wakeHtml(text) {
-  // A check-in (still running, see wakes.js: checkInMessage) reads the same way, as "Checked in".
-  const m = /^\[Prompter (wake-up|check-in)\]\nReason: ([^\n]*)\n([^\n]*)\n?([\s\S]*)$/.exec(String(text)); if (!m) return null;
-  const rest = m[4].trim();
-  return `<details class="bubble wakeb${m[1] === 'check-in' ? ' checkin' : ''}"><summary>${icon('clock')}<span><b>${m[1] === 'check-in' ? 'Checked in' : 'Woke up'}:</b> ${esc(m[2])}</span><small>${esc(m[3])}</small></summary>${rest ? `<pre class="term">${esc(rest)}</pre>` : ''}</details>`;
+// The message a wake-up sends (src/server/wakes.js: wakeMessage, checkInMessage): one quiet line
+// like a finished task (what happened, what it waited for, a short status, the time), not a
+// message of yours; the command, its output and the agent's note to itself open below it.
+const WAKE_RE = /^\[Prompter (wake-up|check-in)\]\nReason: ([^\n]*)\n([^\n]*)\n?([\s\S]*)$/;
+const shortDelay = t => t.replace(/ seconds?\b/g, 's').replace(/ minutes?\b/g, ' min').replace(/ hours?\b/g, ' h');
+function wakeStatus(kind, line) {
+  let m;
+  if (kind === 'check-in' && (m = /^Still running after (.+?); it gives up (.+?) from now/.exec(line))) return { cls: 'run', text: `running ${shortDelay(m[1])}, gives up in ${shortDelay(m[2])}` };
+  if ((m = /ended with exit code (-?\d+)/.exec(line))) return m[1] === '0' ? { cls: 'ok', text: 'done, exit 0' } : { cls: 'bad', text: `failed, exit ${m[1]}` };
+  if ((m = /did not end within (.+?) and was stopped/.exec(line))) return { cls: 'bad', text: `timed out after ${shortDelay(m[1])}` };
+  if (/could not be run/.test(line)) return { cls: 'bad', text: 'could not be run' };
+  if (/was stopped: Prompter quit/.test(line)) return { cls: 'bad', text: 'stopped when Prompter quit' };
+  if ((m = /^The (.+?) you asked to wait (is over|ended while)/.exec(line))) return { cls: 'ok', text: `${shortDelay(m[1])} wait is over` };
+  return { cls: '', text: line };
+}
+function wakeNote(text, ts) {
+  const m = WAKE_RE.exec(String(text)); if (!m) return null;
+  const rest = m[4].trim(), st = wakeStatus(m[1], m[3]);
+  const at = Date.parse(ts || '') || (S.replaying ? 0 : Date.now());
+  const d = document.createElement(rest ? 'details' : 'div'); d.className = `sysnote wakenote ${st.cls}`;
+  d.innerHTML = `<${rest ? 'summary' : 'div'} class="wrow">${icon('clock')}<span class="st">${m[1] === 'check-in' ? 'Checked in' : 'Woke up'}</span><span class="sm" title="${esc(m[2])}">${esc(m[2])}</span><span class="ws" title="${esc(m[3])}">${esc(st.text)}</span>${at ? replyTime(at) : '<span class="btime"></span>'}${rest ? icon('chev', 'i chev') : ''}</${rest ? 'summary' : 'div'}>${rest ? `<pre class="term">${esc(rest)}</pre>` : ''}`;
+  return d;
 }
 // The message "Run" on a command sends for you (runInTerminal): shown as the command and its
 // output in a terminal block, not as the Markdown the agent gets.
@@ -2140,12 +2155,12 @@ function syncLine(lines) {
 function userBubble(text, rec) {
   const sm = SYNC_RE.exec(String(text || ''));
   if (sm) { const f = document.createDocumentFragment(); f.append(syncLine(sm[1].split('\n')), userBubble(text.slice(sm[0].length), rec)); return f; }
-  const n = sysNotice(text, rec?.ts); if (n) return n;
+  const n = sysNotice(text, rec?.ts) || wakeNote(text, rec?.ts); if (n) return n;
   const d = document.createElement('div'); d.className = 'msg user';
   d.tabIndex = -1; d.setAttribute('role', 'article'); d.setAttribute('aria-label', 'Your message');
   const { body, files } = splitAttachments(text);
   const am = agentMsg(body);
-  d.innerHTML = `${termRunHtml(body) || wakeHtml(body) || (am ? `<div class="bubble"><small class="toagent">To agent: ${esc(am.title)}</small>${esc(am.text)}</div>` : `<div class="bubble">${esc(body)}</div>`)}${files.length ? `<div class="uatt">${files.map(attChipHtml).join('')}</div>` : ''}`;
+  d.innerHTML = `${termRunHtml(body) || (am ? `<div class="bubble"><small class="toagent">To agent: ${esc(am.title)}</small>${esc(am.text)}</div>` : `<div class="bubble">${esc(body)}</div>`)}${files.length ? `<div class="uatt">${files.map(attChipHtml).join('')}</div>` : ''}`;
   if (files.length) { d.classList.add('hasatt'); hydrateAttChips(d); }
   META.set(d, { text, uuid: rec?.uuid || null, parentUuid: rec?.parentUuid || null, ts: rec?.ts || null });
   return d;
