@@ -31,6 +31,7 @@ const WS = (() => {
   const ctxCwd = () => { const c = S.current ? S.cwd : (CFG.newCwd && CFG.newCwd !== NOFOLDER ? CFG.newCwd : null); return c && !isScratch(c) ? c : null; };
   const commitDirs = () => [...new Set(((S.current && S.commits) || []).flatMap(c => c.dirs || []))];
   const editDirs = () => (S.current && S.edited) || [];
+  const touchDirs = () => (S.current && S.touched) || [];
   /** True while the list is the open session's (it is kept on screen until the next one loads). */
   const current = () => !!W.cwd && W.cwd === ctxCwd();
   const repos = () => (current() ? W.repos : []);
@@ -60,7 +61,7 @@ const WS = (() => {
   // views with the list is open and the window has the focus.
   let sig = null, statusSig = null, at = 0;
   setInterval(() => {
-    const s = `${S.current || ''}|${ctxCwd() || ''}|${commitDirs().join(',')}|${editDirs().join(',')}`;
+    const s = `${S.current || ''}|${ctxCwd() || ''}|${commitDirs().join(',')}|${editDirs().join(',')}|${touchDirs().length}`;
     const st = GIT.has('git') && G.status ? G.status.sig : statusSig;
     const due = !document.hidden && document.hasFocus() && G.mode !== 'prompt' && Date.now() - at > 30000;
     if (s === sig && st === statusSig && !due) return;
@@ -102,12 +103,16 @@ const WS = (() => {
   }
 
   /**
-   * The repositories in front: the session's own, the ones it committed in, the ones with work in
-   * them and the one that is open. Lists fold the rest away when that hides at least two.
+   * The repositories in front: the session's own, the ones it committed, edited or cd'd in, and
+   * the one that is open. A nested repository with work in it the session never touched (a
+   * sibling checkout under a parent folder) stays folded away. Lists fold the rest away when that
+   * hides at least two. Without a session (a folder chosen for a new one) the ones with work in
+   * them come along too.
    */
   function inFront(act = norm(activePath())) {
     const f = S.current && W.focus.get(S.current);
-    return repos().filter((r, i) => !i || r.committed || r.edited || r.changes || r.ahead || norm(r.path) === act || norm(r.path) === f);
+    const hit = new Set(touchDirs().map(d => repoOf(d)?.path).filter(Boolean).map(norm));
+    return repos().filter((r, i) => !i || r.committed || r.edited || hit.has(norm(r.path)) || (!S.current && (r.changes || r.ahead)) || norm(r.path) === act || norm(r.path) === f);
   }
 
   // ================================================================ each session's own view
@@ -200,7 +205,7 @@ const WS = (() => {
     document.body.classList.toggle('codews', !W.global && codeOn && !!c && !!c.state.root && has(c.state.root));
     if (GIT.has('git')) {
       if (G.repo && !W.global) remember(G.repo);
-      const sig = W.global + title() + JSON.stringify(rs.map(r => [r.path, r.branch, r.changes, r.ahead, r.behind, r.worktreeOf]));
+      const sig = W.global + title() + touchDirs().length + JSON.stringify(rs.map(r => [r.path, r.branch, r.changes, r.ahead, r.behind, r.worktreeOf]));
       if (sig !== gitDrawn) { gitDrawn = sig; GIT.renderSide(); }
     } else gitDrawn = '';
     saveView();

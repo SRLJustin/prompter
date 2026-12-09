@@ -196,7 +196,7 @@ if (CFG.instrSets !== 2) { delete CFG.instrNew; CFG.instrSets = 2; saveCfg(); }
 const S = {
   installInfo: {}, // tool id -> how to install it here (/api/install/<id>), for the "not installed" bar
   sessions: [], current: null, cwd: null, meta: null, view: 'chat',
-  runId: null, es: null, replaying: false, live: null, toolEls: new Map(), perms: new Map(), streamTools: [], seen: new Set(), commits: [], edited: [],
+  runId: null, es: null, replaying: false, live: null, toolEls: new Map(), perms: new Map(), streamTools: [], seen: new Set(), commits: [], edited: [], touched: [],
   catalog: null, models: null, prompts: null, flags: null, printCmds: [], liveCmds: [], limits: null, auth: null, ctx: null,
   lastArgs: null, runModel: null, replyModel: null, fallback: null, fbCount: 0, startedAt: 0, timer: null, coldArmed: 0, showAllGroups: new Set(), subOlder: new Set(), renaming: null,
   term: null, xterm: null, fit: null, slash: { items: [], sel: 0 },
@@ -1620,12 +1620,13 @@ function addSubagentMessage(ev) {
 }
 // Folders outside the session's own where it edited files or ran commands (a worktree it made, another checkout):
 // the workspace (workspace.js) lists their repositories with the session's, and the folder button
-// says where the edits went.
+// says where the edits went. Folders inside its own go to S.touched: the nested repositories it
+// worked in are the ones the workspace puts in front.
 function noteEdit(fp) {
   if (typeof fp !== 'string' || !S.cwd || !/^([\\/]|[A-Za-z]:[\\/])/.test(fp)) return;
   const n = p => String(p).replace(/\\/g, '/').replace(/\/+$/, ''), f = n(fp), c = n(S.cwd);
-  if (f.startsWith(c + '/')) return;
   const d = f.slice(0, f.lastIndexOf('/')) || '/';
+  if (f.startsWith(c + '/')) { if (!S.touched.includes(d) && S.touched.length < 200) S.touched.push(d); return; }
   if (!S.edited.includes(d) && S.edited.length < 40) S.edited.push(d);
 }
 // A shell step that changes to another folder ("cd /abs/dir && ...") works there too.
@@ -2975,7 +2976,7 @@ async function openSession(id) {
   if (!SPLIT && window.Split && Split.intercept(id)) return;
   saveDraft(); stashRunOpts();
   closeStream();
-  S.pendingProv = null; S.current = id; S.suggest = null; browserScope(id); restoreDraft(); loadRunOpts(); syncProvider(); S.toolEls.clear(); S.feeds.clear(); S.wf.clear(); S.commits = []; S.edited = []; S.seen.clear(); S.live = null; S.ctx = null; S.coldArmed = 0; S.fallback = null;
+  S.pendingProv = null; S.current = id; S.suggest = null; browserScope(id); restoreDraft(); loadRunOpts(); syncProvider(); S.toolEls.clear(); S.feeds.clear(); S.wf.clear(); S.commits = []; S.edited = []; S.touched = []; S.seen.clear(); S.live = null; S.ctx = null; S.coldArmed = 0; S.fallback = null;
   S.cost = null; S.costMap = null; renderCost(); // never show the previous session's figure while this one loads
   S.wakes = []; renderWakes(); // nor what the previous session waits for (loadQueue loads this one's)
   document.body.classList.remove('home');
@@ -3095,7 +3096,7 @@ function renderOlder(id, older) {
 function newSession(cwd) {
   saveDraft(); stashRunOpts();
   closeStream();
-  S.current = null; browserScope(''); S.pendingProv = null; restoreDraft(); loadRunOpts(); S.cwd = null; S.meta = null; S.fallback = null; if (!syncProvider()) sanitizeRunOpts(); startOnDefaultModel(); S.cost = null; S.costMap = null; S.toolEls.clear(); S.feeds.clear(); S.wf.clear(); S.commits = []; S.edited = []; S.seen.clear(); S.live = null; S.ctx = null;
+  S.current = null; browserScope(''); S.pendingProv = null; restoreDraft(); loadRunOpts(); S.cwd = null; S.meta = null; S.fallback = null; if (!syncProvider()) sanitizeRunOpts(); startOnDefaultModel(); S.cost = null; S.costMap = null; S.toolEls.clear(); S.feeds.clear(); S.wf.clear(); S.commits = []; S.edited = []; S.touched = []; S.seen.clear(); S.live = null; S.ctx = null;
   if (cwd) { CFG.newCwd = cwd; saveCfg(); }
   window.dispatchEvent(new Event('prompter-session'));
   document.body.classList.add('home');
