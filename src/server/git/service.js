@@ -848,8 +848,9 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
     if (branch) args.push('-b', await branchName(repo, branch));
     if (workflow) args.push('-w', workflow);
     let list = JSON.parse((await gh(repo, args, { timeout: 30000 })).stdout || '[]').map(P.normalizeRun);
-    // Without a commit the list goes back in time: the newest commit's runs, and any still going.
-    if (!commit && list.length) list = list.filter(r => r.sha === list[0].sha || r.status !== 'completed');
+    // The newest commit's runs (without a commit the list goes back in time), the newest of each
+    // workflow, and any still going.
+    list = P.currentRuns(list, { commit });
     return { runs: list.slice(0, 20) };
   }
   async function jobLog(repoPath, jobId, { failed = false, tail = 3000 } = {}) {

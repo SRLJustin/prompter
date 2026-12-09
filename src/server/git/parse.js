@@ -242,6 +242,19 @@ function normalizeRun(r) {
     startedAt: start, endedAt: end,
   };
 }
+/**
+ * The runs a wait on a set of runs (a commit's, a branch's, a workflow's) is about, from a list
+ * newest first: without a commit, those of the newest commit; and of each workflow only its
+ * newest run, so a workflow run again on the same commit replaces the earlier run instead of
+ * showing beside it. Runs still going are always kept.
+ */
+function currentRuns(list, { commit = null } = {}) {
+  const seen = new Set();
+  return list.filter(r => {
+    const first = !seen.has(r.workflow); seen.add(r.workflow);
+    return r.status !== 'completed' || (first && (commit || r.sha === list[0].sha));
+  });
+}
 // Events a workflow run sets off itself: a run of one of these made while another run goes on
 // (or just after it) counts as started by it. Anything else (a push, a tag) only when a bot did it.
 const RUN_CAUSED = new Set(['workflow_run', 'workflow_dispatch', 'repository_dispatch', 'release', 'deployment', 'deployment_status', 'registry_package', 'page_build', 'dynamic']);
@@ -328,5 +341,4 @@ function groupRepos(repos, favourites = [], query = '') {
 module.exports = {
   FS, RS, LOG_FORMAT, BRANCH_FORMAT,
   parseStatusV2, parseLog, parseNameStatus, parseDiff, buildPartialPatch, parseBranches, parseRemoteUrl,
-  parseGhAuthStatus, normalizeRun, startedRuns, normalizeJobs, normalizePrs, runState, groupRepos,
-};
+  parseGhAuthStatus, normalizeRun, startedRuns, normalizeJobs, normalizePrs, runState, groupRepos, currentRuns };

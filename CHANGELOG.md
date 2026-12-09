@@ -4,6 +4,16 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.32]
+
+### Changed
+
+- **Tighter model lists.** The model picker under the message box and the on-device model list have shorter rows, smaller gaps, and the permission modes sit in an even grid.
+
+### Fixed
+
+- **The same workflow run again shows its new run.** A wait on "the newest run" kept showing the run it first found, and a wait on a workflow or a branch showed the earlier run of the same workflow beside the new one. The chip now moves to the new run, and of each workflow only its newest run is shown.
+
 ## [0.1.31]
 
 ### Changed
@@ -604,7 +614,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.31...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.32...HEAD
+[0.1.32]: https://github.com/roe69/prompter/compare/v0.1.31...v0.1.32
 [0.1.31]: https://github.com/roe69/prompter/compare/v0.1.30...v0.1.31
 [0.1.30]: https://github.com/roe69/prompter/compare/v0.1.29...v0.1.30
 [0.1.29]: https://github.com/roe69/prompter/compare/v0.1.28...v0.1.29

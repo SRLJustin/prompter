@@ -202,3 +202,18 @@ test('startedRuns: the runs a run set off, and theirs, but not a push or the sam
   assert.equal(got[0].workflow, 'Smoke test');
   assert.equal(got[0].url, 'u2');
 });
+
+test('currentRuns: the same workflow run again replaces its earlier run; runs going on stay', () => {
+  const r = (id, workflow, sha, status) => ({ id, workflow, sha, status });
+  // Newest first: Build dispatched twice on one commit (the second still queued), CI once, an older commit below.
+  const list = [r(3, 'Build', 'b', 'queued'), r(2, 'CI', 'b', 'completed'), r(1, 'Build', 'b', 'completed'), r(0, 'Build', 'a', 'completed')];
+  assert.deepStrictEqual(P.currentRuns(list).map(x => x.id), [3, 2]);
+  // Both done: the newest Build only.
+  list[0].status = 'completed';
+  assert.deepStrictEqual(P.currentRuns(list).map(x => x.id), [3, 2]);
+  // A run of an older commit that still goes on is kept.
+  assert.deepStrictEqual(P.currentRuns([r(5, 'CI', 'c', 'completed'), r(4, 'Deploy', 'a', 'in_progress')]).map(x => x.id), [5, 4]);
+  // A commit's runs: of each workflow the newest.
+  assert.deepStrictEqual(P.currentRuns([r(7, 'Build', 'b', 'completed'), r(6, 'Build', 'b', 'completed')], { commit: 'b' }).map(x => x.id), [7]);
+  assert.deepStrictEqual(P.currentRuns([]), []);
+});

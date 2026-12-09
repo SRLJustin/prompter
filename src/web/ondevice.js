@@ -32,7 +32,7 @@
     const b = e.target.closest && e.target.closest('[data-odpick]'); if (!b || !st || typeof CM === 'undefined') return;
     const q = b.getBoundingClientRect();
     CM.open({ target: b, x: q.left, y: q.bottom + 4, anchor: b, invoker: b, source: 'button', items: st.models.map(m => ({
-      id: m.id, type: 'radio', checked: !!m.selected, label: m.name + (m.note ? ` - ${m.note}` : ''), sub: `${mem(st, m)} ${GL.dot} ${mb(m.unpackedBytes)} Disk`,
+      id: m.id, type: 'radio', checked: !!m.selected, label: m.name, sub: [m.note, mem(st, m), `${mb(m.unpackedBytes)} Disk`].filter(Boolean).join(` ${GL.dot} `),
       // Chosen while it is on, the model is downloaded at once: its terms come first.
       run: async () => { const on = st.enabled; if (on && !(await agreeTo(m))) return; change({ model: m.id, agree: on && !!m.terms }).then(() => setTimeout(refresh, 600)); },
     })) });

@@ -1105,6 +1105,24 @@ body.home #wakeRow, body.home #agentRow, body.home #queueRow { display: none !im
 #modelMenu .msec.open .chev { transform: rotate(90deg); }
 #modelMenu .msec small { margin-left: auto; font-weight: 400; letter-spacing: 0; text-transform: none; font-size: 11px; }
 
+/* Two-line menu rows (a name and a line under it, as in the model lists): tight, one rhythm. */
+.mi .mt { line-height: 1.3; gap: 1px; }
+.mi:has(> .mt small) { padding-top: 5px; padding-bottom: 5px; }
+.mi .mt small { font-size: 11px; }
+/* Model picker, tighter: rows, section heads, the options under the list. */
+#modelMenu .mrowm { padding-top: 4px; padding-bottom: 4px; }
+#modelMenu .msec { padding: 5px 8px 2px; }
+#modelMenu .mprov { padding: 7px 8px 3px; margin-top: 2px; }
+#modelMenu .mrow { padding: 4px 8px; }
+#modelMenu .mrow .lbl { margin-bottom: 4px; gap: 10px; align-items: baseline; }
+#modelMenu .mrow .lbl > span:first-child { white-space: nowrap; }
+#modelMenu .mrow .lbl > span:last-child:not(:first-child) { text-align: right; }
+#modelMenu .mopts .mh { padding: 6px 8px 2px; }
+#modelMenu .seg button { padding: 4px 0; }
+/* Permission modes: an even grid, every choice the same size. */
+#modelMenu .seg.wrap.perms { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; padding: 2px; }
+#modelMenu .seg.perms button { padding: 4px 4px; white-space: nowrap; }
+
 /* Context + cost control: pie, context %, then the conversation's cost. */
 #ctxBtn { gap: 6px; }
 #ctxBtn .ring { width: 15px; height: 15px; }

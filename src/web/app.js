@@ -2524,7 +2524,7 @@ function endRunCall(id) { for (const t of S.turnRuns.values()) { if (id) t.calls
 function turnRunRefs() {
   const out = [];
   for (const [k, t] of S.turnRuns) {
-    const e = runEntry(t.ref, t.since);
+    const e = runEntry(t.ref, t.since, t.calls.size ? t.callAt || 1 : 0);
     if (t.calls.size || (e && runGoing(e))) out.push(t.ref); else S.turnRuns.delete(k);
   }
   return out;
@@ -2535,7 +2535,7 @@ function noteSleep(b, rec) {
   // since: about when this reply began (its first tool call). A run found as "the newest" has to be newer.
   const at = rec.at || (rec.ts && Date.parse(rec.ts)) || Date.now();
   if (!S.turnAt || at < S.turnAt) S.turnAt = at;
-  if (run) { const k = JSON.stringify(run), t = S.turnRuns.get(k) || { ref: run, calls: new Set(), since: S.turnAt - 60000 }; t.calls.add(b.id); S.turnRuns.set(k, t); }
+  if (run) { const k = JSON.stringify(run), t = S.turnRuns.get(k) || { ref: run, calls: new Set(), since: S.turnAt - 60000 }; t.calls.add(b.id); t.callAt = at; S.turnRuns.set(k, t); }
   const secs = typeof inp.command === 'string' && inp.run_in_background !== true ? PWait.sleepSeconds(inp.command) : 0;
   if (secs >= 3 && !S.sleeps.has(b.id)) S.sleeps.set(b.id, (rec.at || (rec.ts && Date.parse(rec.ts)) || Date.now()) + secs * 1000);
 }
@@ -2610,14 +2610,19 @@ const chipHtml = (key, r) => (r && r.url ? `<button type="button" class="runchip
 // `workflow_run` trigger) shows up a little later.
 const runGoing = e => (!e.d ? (e.fail || 0) < 3 : e.set ? !e.d.runs.length || e.d.runs.some(runActive) : runActive(e.d.run) || (e.d.started || []).some(runActive) || Date.now() - (e.d.run.endedAt || 0) < 180000 || (e.d.guessed && Date.now() - e.first < 180000));
 // since: a run found as "the newest" (no id in the command) must have been made after it.
-function runEntry(ref, since) {
+// live: when the tool call about it that runs now began (0: none), so it is asked again even when
+// what it showed has ended (the same workflow run again: its new run is found).
+function runEntry(ref, since, live = 0) {
   if (!ref || !S.cwd) return null;
   const cwd = ref.dir ? joinDir(S.cwd, ref.dir) : S.cwd;
   const set = ref.commit || ref.branch || ref.workflow || ref.pr != null ? { commit: ref.commit, branch: ref.branch, workflow: ref.workflow, pr: ref.pr } : null;
   const key = `${cwd}|${ref.slug || ''}|${ref.id || ''}|${ref.job || ''}${set ? '|' + JSON.stringify(set) : ''}`;
   let e = S.ghRuns.get(key);
   if (!e) { if (S.ghRuns.size > 200) S.ghRuns.clear(); S.ghRuns.set(key, e = { key, cwd, slug: ref.slug, id: ref.id, job: ref.job || null, set, d: null, at: 0, first: Date.now(), since: since || Date.now() - 600000, busy: false }); }
-  if (!e.busy && Date.now() - e.at > 15000 && runGoing(e) && !document.hidden) loadRunChip(key, e);
+  // A call about "the newest run" made after the one shown ended (the same workflow started
+  // again): looked for afresh, at once.
+  if (live && e.pin && e.d && !e.set && !runActive(e.d.run) && (e.d.run.endedAt || 0) < live) { e.pin = null; e.at = 0; }
+  if (!e.busy && Date.now() - e.at > 15000 && (runGoing(e) || live) && !document.hidden) loadRunChip(key, e);
   return e;
 }
 // "plugins" or "../x" from the chat's folder, or a path of its own.
@@ -2647,13 +2652,15 @@ const setRunKey = (e, r) => `${e.cwd}|${runSlug(r.url) || e.slug || ''}|${r.id}|
 async function loadRunChip(key, e) {
   e.busy = true; e.at = Date.now();
   try {
-    const q = Object.entries(e.set ? { cwd: e.cwd, slug: e.slug, ...e.set } : { cwd: e.cwd, id: e.id, slug: e.slug, job: e.id ? null : e.job, since: e.id || e.job ? null : Math.round(e.since) }).filter(([k, v]) => v || (k === 'pr' && v === '')).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
+    const q = Object.entries(e.set ? { cwd: e.cwd, slug: e.slug, ...e.set } : { cwd: e.cwd, slug: e.slug, job: e.id ? null : e.job, id: e.id || e.pin, since: e.id || e.pin || e.job ? null : Math.round(e.since) }).filter(([k, v]) => v || (k === 'pr' && v === '')).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
     if (e.set) {
       e.d = await getJSON('/api/git/session-runs?' + q);
       keepRuns(e, e.d.runs);
     } else {
       e.d = await getJSON('/api/git/session-run?' + q);
-      if (!e.d.guessed || runActive(e.d.run)) e.id = e.d.run.id || e.id; // a run found by "the newest" stays the one shown once it is going
+      // A run found as "the newest" stays the one shown once it is going (runEntry lets go of it
+      // when a new call about it comes after it ended).
+      if (!e.id && runActive(e.d.run)) e.pin = e.d.run.id;
       keepRuns(e, e.d.started, e.d.run.workflow || e.d.run.title);
     }
     e.fail = 0;
