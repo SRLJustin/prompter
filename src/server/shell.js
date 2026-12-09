@@ -39,6 +39,18 @@ function defaultShell() {
   return { file, args: process.platform === 'darwin' ? ['-l'] : [], name: path.basename(file) };
 }
 
+/**
+ * Arguments that make `sh` (from defaultShell) run one command line and exit with its code.
+ * POSIX shells run it interactive (-i) so the user's rc file, aliases and PATH additions apply
+ * as in a shell they open themselves.
+ */
+function shellOnce(sh, command) {
+  const n = String(sh.name || '').toLowerCase();
+  if (n === 'cmd') return ['/d', '/s', '/c', command];
+  if (n === 'pwsh' || n === 'powershell') return ['-NoLogo', '-Command', command];
+  return [...(sh.args || []), '-i', '-c', command];
+}
+
 // Prompter's own variables (and Electron's node-mode switch) must not reach the shell.
 function shellEnv(scrub) {
   const env = {};
@@ -55,4 +67,4 @@ function shellCwd(dir) {
   return os.homedir();
 }
 
-module.exports = { defaultShell, shellEnv, shellCwd };
+module.exports = { defaultShell, shellEnv, shellCwd, shellOnce };

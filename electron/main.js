@@ -816,6 +816,8 @@ async function smokeMcp({ socket, token, pageUrl, cwd, step = () => {} }) {
     const cmdShell = /(^|[\\/])cmd(\.exe)?$/i.test(process.env.PROMPTER_SHELL || '');
     const ran = (await c.call('terminal_run', { id: term.id, command: cmdShell ? 'set /a N=40+2 >nul & call echo prompter-mcp-%N%' : 'echo prompter-mcp-$((40+2))', waitMs: 3000 }))[0].text;
     const tail = (await c.call('terminal_read', { id: term.id, lines: 20 }))[0].text;
+    // Without an id the command gets a tab of its own, which ends with it: its exit code comes back.
+    const once = (await c.call('terminal_run', { command: cmdShell ? 'echo prompter-once' : 'echo prompter-once; exit 7', waitMs: 15000 }))[0].text;
     const notified = (await c.call('notify', { title: 'Smoke test', body: 'MCP notify works' }))[0].text;
     const state = JSON.parse((await c.call('app_state'))[0].text);
     const dom = (await c.call('app_dom', { selector: '#side', maxChars: 4000 }))[0].text;
@@ -823,7 +825,7 @@ async function smokeMcp({ socket, token, pageUrl, cwd, step = () => {} }) {
     return {
       protocolVersion: init.result.protocolVersion, tools,
       browser: { tabId: opened.tabId, title: opened.title, readOk: /\n\nok\s*$/.test(read), screenshot: shot.type === 'image' && shot.data.length > 100, screenshotError: shot.error },
-      terminal: { ranOk: /prompter-mcp-42/.test(ran), readOk: /prompter-mcp-42/.test(tail) },
+      terminal: { ranOk: /prompter-mcp-42/.test(ran), readOk: /prompter-mcp-42/.test(tail), onceOk: /prompter-once/.test(once) && /ended with exit code (7|0)\b/.test(once) },
       notify: notified,
       app: { title: state.ui && state.ui.title, view: state.ui && state.ui.view, dom: /#newBtn/.test(dom), screenshot: appShot.type === 'image' && appShot.data.length > 100, screenshotError: appShot.error },
     };

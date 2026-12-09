@@ -15,7 +15,7 @@ function createTerminals({ activeBySession }) {
     const cols = Math.max(20, Math.min(400, Number(o.cols) || 100)), rows = Math.max(5, Math.min(200, Number(o.rows) || 30));
     const pty = spawnPty({ file: o.command.file, args: o.command.args, verbatim: o.command.verbatim, cwd: o.cwd, env: o.env, cols, rows });
     const id = crypto.randomUUID();
-    const t = { id, pty, chunks: [], size: 0, clients: new Set(), done: false, exitCode: null, sessionId: o.sessionId || null, kind: o.kind, cwd: o.cwd, label: o.label || null, startedAt: Date.now(), written: 0 };
+    const t = { id, pty, chunks: [], size: 0, clients: new Set(), done: false, exitCode: null, sessionId: o.sessionId || null, kind: o.kind, cwd: o.cwd, label: o.label || null, scope: o.scope || null, title: o.title || null, startedAt: Date.now(), written: 0 };
     terms.set(id, t);
     if (t.sessionId) activeBySession.set(t.sessionId, 'term:' + id);
     pty.onData(chunk => {
@@ -26,6 +26,8 @@ function createTerminals({ activeBySession }) {
     pty.onExit(code => {
       if (t.done) return;
       t.done = true; t.exitCode = code; send(t, { exit: code });
+      for (const cb of t.waiters || []) { try { cb(code); } catch {} }
+      t.waiters = null;
       for (const res of t.clients) res.end();
       t.clients.clear();
       if (t.sessionId && activeBySession.get(t.sessionId) === 'term:' + id) activeBySession.delete(t.sessionId);
@@ -50,6 +52,8 @@ function createTerminals({ activeBySession }) {
     const c = Math.max(20, Math.min(400, Number(cols) || 100)), r = Math.max(5, Math.min(200, Number(rows) || 30));
     if (!t.done) t.pty.resize(c, r);
   }
+  /** Call `cb(exitCode)` when the terminal ends (now, if it has). */
+  function whenDone(t, cb) { if (t.done) cb(t.exitCode); else (t.waiters || (t.waiters = [])).push(cb); }
   function kill(t) { if (!t.done) t.pty.kill(); }
   // SIGINT goes in as Ctrl+C so it reaches the foreground program on every OS (and through ConPTY).
   function signal(t, sig) {
@@ -69,13 +73,14 @@ function createTerminals({ activeBySession }) {
   /** Scrollback as one Buffer, and the total bytes ever written (to find output after a point). */
   function output(t) { return { buf: Buffer.concat(t.chunks.map(c => (Buffer.isBuffer(c) ? c : Buffer.from(c)))), end: t.written }; }
   function killAll() { for (const t of terms.values()) kill(t); }
-  // Live plain-shell terminals, so the terminal pane can reattach after the UI reloads.
+  // Live terminal-pane terminals (plain shells, agents' commands), so the pane can reattach after
+  // the UI reloads. `scope`: the chat an agent's terminal belongs to.
   function list() {
-    return [...terms.values()].filter(t => !t.done && t.kind === 'shell')
-      .map(t => ({ id: t.id, kind: t.kind, cwd: t.cwd, label: t.label, startedAt: t.startedAt }));
+    return [...terms.values()].filter(t => !t.done && (t.kind === 'shell' || t.kind === 'command'))
+      .map(t => ({ id: t.id, kind: t.kind, cwd: t.cwd, label: t.label, scope: t.scope, title: t.title, startedAt: t.startedAt }));
   }
 
-  return { start, get, attach, input, resize, kill, signal, info, killAll, list, output };
+  return { start, get, attach, input, resize, whenDone, kill, signal, info, killAll, list, output };
 }
 
 module.exports = { createTerminals };

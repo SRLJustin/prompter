@@ -342,9 +342,10 @@ test('terminal_run and terminal_read only reach shells opened through MCP in the
   const mk = (cwd, kind = 'shell') => { const id = `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`; live.set(id, { id, kind, cwd, done: false, label: 'sh', typed: [] }); return id; };
   const userShell = mk(root); // opened by the user in the terminal pane, not through MCP
   let s = null;
-  const terms = { get: id => live.get(id) || null, output: () => ({ buf: Buffer.alloc(0), end: 0 }), input(t, d) { t.typed.push(d); } };
+  const terms = { get: id => live.get(id) || null, output: () => ({ buf: Buffer.alloc(0), end: 0 }), input(t, d) { t.typed.push(d); }, whenDone(t, cb) { (t.waiters = t.waiters || []).push(cb); }, kill() {} };
   const { createMcp: create } = require('../src/server/mcp');
-  s = create({ matchesAppToken: () => false, hooks: () => ({}), terms, startShell: cwd => ({ termId: mk(cwd), cwd, shell: 'sh' }), app: { name: 'P', version: 't' } });
+  const started = [];
+  s = create({ matchesAppToken: () => false, hooks: () => ({}), terms, startShell: (cwd, o = {}) => { started.push(o); return { termId: mk(cwd, o.command ? 'command' : 'shell'), cwd, shell: 'sh' }; }, app: { name: 'P', version: 't' } });
   s.ui.count = () => 1; s.ui.emit = () => 1;
   const proto = s.protocol;
   const as = (grant, name, args) => proto.handleMessage(rpc('tools/call', { name, arguments: args }), { grant });
@@ -359,9 +360,15 @@ test('terminal_run and terminal_read only reach shells opened through MCP in the
     const mine = JSON.parse(r.result.content[0].text).id;
     r = await as(b, 'terminal_run', { command: 'echo hi', id: mine, waitMs: 0 });
     assert.strictEqual(r.result.isError, true, "another folder's session can't use it");
-    // A later chat turn (a new process, new grant) in the same folder finds it without an id.
-    r = await as({ cwd: root, terms: new Set() }, 'terminal_run', { command: 'echo hi', waitMs: 0 });
+    // With its id, the command is typed into that shell.
+    r = await as(a, 'terminal_run', { command: 'echo hi', id: mine, waitMs: 0 });
     assert.ok(!r.result.isError, r.result.content[0].text);
+    assert.deepStrictEqual(live.get(mine).typed, ['echo hi\r']);
+    // Without an id, the command gets a tab of its own, which ends when it does.
+    r = await as({ cwd: root, terms: new Set() }, 'terminal_run', { command: 'make', waitMs: 0 });
+    assert.ok(!r.result.isError, r.result.content[0].text);
+    assert.strictEqual(started[started.length - 1].command, 'make');
+    assert.match(r.result.content[0].text, /still running/);
     assert.deepStrictEqual(live.get(mine).typed, ['echo hi\r']);
     // A session whose folder is gone gets no folder-free fallback.
     r = await as({ cwd: path.join(root, 'gone'), terms: new Set() }, 'terminal_open', { cwd: '/' });

@@ -58,8 +58,19 @@
     return cwd && cwd !== '__nofolder' ? cwd : null;
   }
 
+  // A tab an agent opened belongs to its chat (`scope`: a session id, or 'run:<id>' for a new chat
+  // whose id is not known yet) and shows only while that chat is open; the user's own shells
+  // (no scope) show everywhere.
+  function chatScope() { return typeof S === 'undefined' ? '' : S.current || (S.runId ? 'run:' + S.runId : ''); }
+  function shown(t) {
+    if (!t.scope) return true;
+    if (typeof S !== 'undefined' && S.current && S.runId && t.scope === 'run:' + S.runId) t.scope = S.current;
+    return t.scope === chatScope();
+  }
+  const shownTabs = () => D.tabs.filter(shown);
+
   function renderDockTabs() {
-    $('#dockTabs').innerHTML = D.tabs.map(t => `<div class="ptab ${t === D.active ? 'on' : ''} ${t.done ? 'dead' : ''}" data-id="${t.key}" tabindex="${t === D.active ? 0 : -1}" title="${esc(t.cwd || '')}"><span class="pt">${esc(t.customTitle || t.title)}</span><span class="px" data-x="1" title="Close (ends the shell)">${GL.cross}</span></div>`).join('');
+    $('#dockTabs').innerHTML = shownTabs().map(t => `<div class="ptab ${t === D.active ? 'on' : ''} ${t.done ? 'dead' : ''}" data-id="${t.key}" tabindex="${t === D.active ? 0 : -1}" title="${esc(t.cwd || '')}"><span class="pt">${esc(t.customTitle || t.title)}</span><span class="px" data-x="1" title="Close (ends the shell)">${GL.cross}</span></div>`).join('');
     $('#dockToggle').classList.toggle('on', document.body.classList.contains('dockopen'));
   }
 
@@ -72,7 +83,7 @@
     }
   }
 
-  function makeTab(termId, { cwd, shell }) {
+  function makeTab(termId, { cwd, shell, scope = null, command = null }) {
     const el = document.createElement('div');
     el.className = 'dterm';
     dockHost.appendChild(el);
@@ -81,7 +92,9 @@
     xterm.loadAddon(fit);
     xterm.open(el);
     // Pane shortcuts must not also reach the shell (Ctrl+J is a newline: it would run the line).
-    const t = { key: 'd' + (++D.seq), termId, el, xterm, fit, cwd, shell: shell || 'shell', done: false, lastOutputAt: 0, title: `${shell || 'shell'}${cwd ? ` ${GL.dot} ` + base(cwd) : ''}` };
+    const t = { key: 'd' + (++D.seq), termId, el, xterm, fit, cwd, shell: shell || 'shell', scope, command, done: false, lastOutputAt: 0, title: command ? command.slice(0, 40) : `${shell || 'shell'}${cwd ? ` ${GL.dot} ` + base(cwd) : ''}` };
+    // An agent's command: show what runs, as a shell would have echoed it.
+    if (command) xterm.write(`\x1b[2m$ ${command.replace(/[\x00-\x1f\x7f]/g, ' ')}\x1b[0m\r\n`);
     // Ctrl+Shift+C / V copy and paste (handled by the context-menu module, loaded later).
     xterm.attachCustomKeyEventHandler(ev => !isPaneShortcut(ev) && !(window.CMTermKey && window.CMTermKey(ev, t)));
     // Keystrokes are posted in order; anything typed while a post is in flight is batched.
@@ -102,8 +115,10 @@
       }
       if (m.exit !== undefined) {
         t.done = true; es.close();
-        xterm.write(`\r\n\x1b[2m[shell exited${m.exit ? ' with code ' + m.exit : ''}]\x1b[0m\r\n`);
+        xterm.write(`\r\n\x1b[2m[${t.command ? 'command ended' : 'shell exited'}${m.exit ? ' with code ' + m.exit : ''}]\x1b[0m\r\n`);
         renderDockTabs();
+        // An agent's command tab closes by itself a little after it ended (the agent is told the result).
+        if (t.command) setTimeout(() => { if (D.tabs.includes(t)) closeDockTab(t); }, m.exit ? 15000 : 4000);
       }
     };
     D.tabs.push(t);
@@ -112,7 +127,7 @@
 
   function selectDockTab(t) {
     D.active = t || null;
-    for (const x of D.tabs) x.el.classList.toggle('on', x === D.active);
+    for (const x of D.tabs) x.el.classList.toggle('on', x === D.active && shown(x));
     renderDockTabs();
     if (D.active) requestAnimationFrame(() => { fitTab(D.active); D.active.xterm.focus(); });
   }
@@ -136,21 +151,23 @@
     t.el.remove();
     const i = D.tabs.indexOf(t);
     D.tabs.splice(i, 1);
-    if (D.active === t) selectDockTab(D.tabs[Math.min(i, D.tabs.length - 1)]);
+    const rest = shownTabs();
+    if (D.active === t) selectDockTab(rest[Math.min(i, rest.length - 1)] || rest[rest.length - 1]);
     else renderDockTabs();
-    if (!D.tabs.length) closeDock();
+    if (!rest.length) closeDock(true);
   }
 
   function openDock(spawnIfEmpty = true) {
     document.body.classList.add('dockopen');
     store.set('prompter.dockOpen', true);
     renderDockTabs();
-    if (!D.tabs.length && spawnIfEmpty) return newShell();
+    if (!shownTabs().length && spawnIfEmpty) return newShell();
     if (D.active) requestAnimationFrame(() => { fitTab(D.active); D.active.xterm.focus(); });
   }
-  function closeDock() {
+  // `auto`: closed because nothing is left to show here, not by the user; the choice is not kept.
+  function closeDock(auto) {
     document.body.classList.remove('dockopen');
-    store.set('prompter.dockOpen', false);
+    if (auto !== true) store.set('prompter.dockOpen', false);
     renderDockTabs();
   }
   const toggleDock = () => (document.body.classList.contains('dockopen') ? closeDock() : openDock());
@@ -175,7 +192,7 @@
    * password prompt) would read it. `bracketed` says whether the shell takes a paste as one piece.
    */
   async function readyShell(cwd = null) {
-    let t = D.active && !D.active.done ? D.active : null;
+    let t = D.active && !D.active.done && !D.active.command && shown(D.active) ? D.active : null;
     if (!t) {
       t = await newShell(cwd || undefined);
       if (!t) throw new Error('Could not start a terminal');
@@ -196,6 +213,21 @@
     // Enter goes through xterm's own input path so it is posted after the pasted text.
     if (enter) { if (typeof t.xterm.input === 'function') t.xterm.input('\r', true); else setTimeout(() => postJSON(`/api/term/${t.termId}/input`, { data: '\r' }).catch(() => {}), 150); }
     return t;
+  }
+  /**
+   * The open chat changed (app.js, with the browser pane's scope). `from`: a new chat's
+   * 'run:<id>' that became session `id`. Its agent's tabs show, the others' hide; the pane
+   * opens for a chat with an agent's tab and closes when nothing is left to show.
+   */
+  function setDockScope(id, from) {
+    if (from) for (const t of D.tabs) if (t.scope === from) t.scope = id || from;
+    const vis = shownTabs();
+    if (!vis.includes(D.active)) selectDockTab(vis.find(t => t.scope) || vis[0] || null);
+    else renderDockTabs();
+    for (const t of D.tabs) t.el.classList.toggle('on', t === D.active && shown(t));
+    const isOpen = document.body.classList.contains('dockopen');
+    if (!vis.length) { if (isOpen) closeDock(true); }
+    else if (!isOpen && (store.get('prompter.dockOpen', false) || vis.some(t => t.scope && !t.done))) openDock(false);
   }
   /** Show a dock tab by terminal id (from a "Run in terminal" status line). */
   function focusTerm(termId) { const t = D.tabs.find(x => x.termId === termId); if (!t) return false; openDock(false); selectDockTab(t); return true; }
@@ -238,9 +270,9 @@
   (async () => {
     let live = [];
     try { live = await getJSON('/api/terms'); } catch {}
-    for (const x of live) if (!D.tabs.some(t => t.termId === x.id)) makeTab(x.id, { cwd: x.cwd, shell: x.label });
-    if (D.tabs.length) selectDockTab(D.tabs[0]);
-    if (store.get('prompter.dockOpen', false) && D.tabs.length) openDock(false);
+    for (const x of live) if (!D.tabs.some(t => t.termId === x.id)) makeTab(x.id, { cwd: x.cwd, shell: x.label, scope: x.scope || null, command: x.kind === 'command' ? x.title || '' : null });
+    if (shownTabs().length) selectDockTab(shownTabs()[0]);
+    if ((store.get('prompter.dockOpen', false) || shownTabs().some(t => t.scope)) && shownTabs().length) openDock(false);
     renderDockTabs();
   })();
 
@@ -250,8 +282,9 @@
   function mcpEvent(m) {
     if (m.type === 'terminal' && typeof m.termId === 'string') {
       let t = D.tabs.find(x => x.termId === m.termId);
-      if (!t) t = makeTab(m.termId, { cwd: m.cwd, shell: m.shell });
-      openDock(false); selectDockTab(t);
+      if (!t) t = makeTab(m.termId, { cwd: m.cwd, shell: m.shell, scope: m.scope || null, command: m.kind === 'command' ? String(m.command || '') : null });
+      // Brought to the front only in its own chat; another chat finds it there when it is opened.
+      if (shown(t)) { openDock(false); selectDockTab(t); } else { t.el.classList.remove('on'); renderDockTabs(); }
     } else if (m.type === 'notify') {
       const title = String(m.title || '').slice(0, 120), body = String(m.body || '').slice(0, 1000);
       toast(body ? `${title}: ${body}` : title, { ms: 6000 });
@@ -417,7 +450,7 @@
     dock: {
       tabs: () => D.tabs.slice(), active: () => D.active, byKey: k => D.tabs.find(x => x.key === k) || null,
       newShell, close: closeDockTab, select: selectDockTab, open: openDock, hide: closeDock, isOpen: () => document.body.classList.contains('dockopen'),
-      sendText, readyShell, focusTerm, move: moveDockTab, rename: renameDockTab, restart: restartShell, info: termInfo, cwd: dockCwd,
+      sendText, readyShell, focusTerm, scope: setDockScope, move: moveDockTab, rename: renameDockTab, restart: restartShell, info: termInfo, cwd: dockCwd,
     },
     browser: {
       tabs: () => B.tabs.slice(), active: activeBrowserTab, byId: id => B.tabs.find(x => x.id === id) || null,

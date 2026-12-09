@@ -30,7 +30,7 @@ function createWakeTools({ wakes }) {
     return v;
   };
   const when = ms => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  const line = v => (v.kind === 'timer' ? `${v.id}  timer, due ${when(v.due)}: ${v.reason}` : `${v.id}  command (stopped at ${when(v.timeoutAt)} if still running): ${v.reason}\n    ${v.command}`);
+  const line = v => (v.kind === 'timer' ? `${v.id}  timer, due ${when(v.due)}: ${v.reason}` : v.kind === 'terminal' ? `${v.id}  terminal ${v.termId}, running since ${when(v.startedAt)}: ${v.reason}\n    ${v.command}` : `${v.id}  command (stopped at ${when(v.timeoutAt)} if still running): ${v.reason}\n    ${v.command}`);
   // Listed only for a caller that has a session to wake.
   const visible = ctx => { const g = (ctx && ctx.grant) || {}; return !g.app && !!(g.sessionId || g.turn); };
   const AFTER = 'Then end your turn: do not wait, sleep or poll yourself. Tell the user what you are waiting for.';

@@ -22,7 +22,7 @@ const { createCodeService } = require('./code/service');
 const { createLsp } = require('./code/lsp');
 const { createCommitGuard } = require('./commitGuard');
 const { createOnDevice } = require('./ondevice');
-const { defaultShell, shellEnv } = require('./shell');
+const { defaultShell, shellEnv, shellOnce } = require('./shell');
 
 const pkg = require('../../package.json');
 
@@ -64,10 +64,13 @@ async function start(o = {}) {
   const terms = createTerminals({ activeBySession });
   const platformHooks = o.platformHooks || {};
   // A plain shell in the terminal pane (also used by the built-in MCP server's terminal tools).
-  function startShell(cwd, { cols, rows } = {}) {
+  // `command`: run that one command line in the user's shell instead (interactive, so its rc file
+  // and aliases apply); the terminal ends when the command does.
+  function startShell(cwd, { cols, rows, command = null, scope = null } = {}) {
     const sh = defaultShell();
     const scrub = env => providers.list.reduce((e, pr) => (pr.scrubShellEnv ? pr.scrubShellEnv(e) : e), env);
-    const termId = terms.start({ command: { file: sh.file, args: sh.args }, env: commitGuard.env(shellEnv(scrub), 'shell'), cwd, cols, rows, kind: 'shell', label: sh.name });
+    const args = command == null ? sh.args : shellOnce(sh, command);
+    const termId = terms.start({ command: { file: sh.file, args }, env: commitGuard.env(shellEnv(scrub), 'shell'), cwd, cols, rows, kind: command == null ? 'shell' : 'command', label: sh.name, scope, title: command });
     return { termId, cwd, shell: sh.name };
   }
   // Git view (src/server/git): scans the parent folders of the folders sessions use.
@@ -86,7 +89,7 @@ async function start(o = {}) {
     grantsFile: dataDir ? path.join(dataDir, 'run', 'mcp-grants.json') : null,
     agents: () => (route ? route.agents : null), permissions: () => runs, wakes: () => (route ? route.wakes : null),
     matchesAppToken, hooks: () => platformHooks, terms, git, prefs: () => store.state.prefs,
-    startShell: cwd => startShell(cwd, { cols: 120, rows: 30 }), app: { name: 'Prompter', version: pkg.version },
+    startShell: (cwd, o = {}) => startShell(cwd, { cols: 120, rows: 30, ...o }), app: { name: 'Prompter', version: pkg.version },
   });
   const mcpStatus = { state: o.mcpBridge ? 'starting' : 'off', error: null, socket: null, bridge: o.mcpBridge || null, command: o.mcpCommand || null };
   // What Settings shows about the built-in MCP server: listening, failed (with why) or off.

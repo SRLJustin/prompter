@@ -4,6 +4,8 @@
 //   timer    after a delay ("check the deploy again in 10 minutes")
 //   command  when a command the agent started here ends ("gh run watch 123 --exit-status"): the
 //            message carries its exit code and the end of its output
+//   terminal when a command an agent ran in the terminal pane (terminal_run) ends after the tool
+//            returned: the tool reports the end (`finish`); the user watches it, so no check-ins
 // Set through the built-in MCP server (mcp/wakeTools.js). When one fires, its message goes to the
 // session like a message the user queued (routes.js: deliver), so it waits its turn if a reply is
 // running. The UI lists what a session waits for and can cancel each (GET /api/wakes).
@@ -46,7 +48,13 @@ function shellCommand(command, platform = process.platform) {
 function wakeMessage(w, result) {
   const lines = [HEADER, `Reason: ${w.reason}`];
   if (w.kind === 'timer') lines.push(`The ${describeDelay(w.due - w.at)} you asked to wait ${w.late ? 'ended while Prompter was closed' : 'is over'}.`);
-  else {
+  else if (w.kind === 'terminal') {
+    lines.push(result.lost ? 'The command you ran in the terminal was stopped: Prompter quit before it ended.' : `The command you ran in the terminal (${w.termId}) ended with exit code ${result.code}.`);
+    lines.push('', 'Command:', '```', w.command, '```');
+    const out = String(result.output || '').trim();
+    if (!result.lost) lines.push('', out ? `Output${result.cut ? ' (the end of it)' : ''}:` : 'It printed nothing.');
+    if (out) lines.push('```', out, '```');
+  } else {
     lines.push(`The command you asked to wait for ${result.timedOut ? `did not end within ${describeDelay(w.timeoutMs)} and was stopped` : result.error ? 'could not be run' : `ended with exit code ${result.code}`}${result.restarted ? ' (it was started again after Prompter restarted)' : ''}.`);
     lines.push('', 'Command:', '```', w.command, '```');
     if (result.error) lines.push('', `Error: ${result.error}`);
@@ -90,7 +98,7 @@ function createWakes({ file = null, deliver, changed = () => {}, resolveSession 
     try { fs.writeFileSync(file + '.tmp', JSON.stringify({ wakes: [...items.values()] }), { mode: 0o600 }); fs.renameSync(file + '.tmp', file); } catch {}
   }
   const sessionOf = w => w.sessionId || (w.sessionId = resolveSession(null, w.runId) || null);
-  const view = w => ({ id: w.id, kind: w.kind, reason: w.reason, sessionId: sessionOf(w), at: w.at, ...(w.kind === 'timer' ? { due: w.due } : { command: w.command, startedAt: w.startedAt || w.at, timeoutAt: (w.startedAt || w.at) + w.timeoutMs, checkInMs: w.checkInMs || checkInMs, checkIns: w.checkIns || 0 }) });
+  const view = w => ({ id: w.id, kind: w.kind, reason: w.reason, sessionId: sessionOf(w), at: w.at, ...(w.kind === 'timer' ? { due: w.due } : w.kind === 'terminal' ? { command: w.command, termId: w.termId, startedAt: w.at } : { command: w.command, startedAt: w.startedAt || w.at, timeoutAt: (w.startedAt || w.at) + w.timeoutMs, checkInMs: w.checkInMs || checkInMs, checkIns: w.checkIns || 0 }) });
 
   function done(w, result) {
     if (!items.delete(w.id)) return;
@@ -171,6 +179,18 @@ function createWakes({ file = null, deliver, changed = () => {}, resolveSession 
     changed({ sessionId: w.sessionId, id: w.id });
     return view(w);
   }
+  /**
+   * A command running in a terminal-pane tab: the session is woken when the caller reports its end
+   * through the returned `finish({ code, output, cut })`. `stop` ends the command (cancel).
+   */
+  function addTerminal(o) {
+    const command = String(o.command || '').trim().slice(0, 8000);
+    if (!command || !o.termId) throw new Error('a terminal wake-up needs the command and its terminal');
+    const w = { ...base(o), kind: 'terminal', command, termId: String(o.termId) };
+    items.set(w.id, w); live.set(w.id, { stop: typeof o.stop === 'function' ? o.stop : null }); save();
+    changed({ sessionId: w.sessionId, id: w.id });
+    return { ...view(w), finish: result => done(w, result || {}) };
+  }
   // Is this wake-up `who`'s: a session id, or { sessionId, runId } of the turn that asks.
   const owns = (w, who) => {
     const sid = typeof who === 'string' ? who : (who && (who.sessionId || resolveSession(null, who.runId))) || null;
@@ -182,7 +202,7 @@ function createWakes({ file = null, deliver, changed = () => {}, resolveSession 
     if (!w || (who !== undefined && !owns(w, who))) return false;
     items.delete(w.id);
     const l = live.get(w.id); live.delete(w.id);
-    if (l) { clearTimeout(l.timer); clearTimeout(l.killTimer); clearInterval(l.checkTimer); if (l.proc) { l.proc.removeAllListeners('close'); stopProcess(l.proc); } }
+    if (l) { clearTimeout(l.timer); clearTimeout(l.killTimer); clearInterval(l.checkTimer); if (l.proc) { l.proc.removeAllListeners('close'); stopProcess(l.proc); } if (l.stop) { try { l.stop(); } catch {} } }
     save();
     changed({ sessionId: sessionOf(w), id: w.id, cancelled: true });
     return true;
@@ -195,7 +215,7 @@ function createWakes({ file = null, deliver, changed = () => {}, resolveSession 
     const t = mine.filter(w => w.kind === 'timer').sort((a, b) => a.due - b.due)[0];
     if (t) return { kind: 'timer', reason: t.reason, due: t.due };
     const c = mine.sort((a, b) => a.startedAt - b.startedAt)[0];
-    return c ? { kind: 'command', reason: c.reason, startedAt: c.startedAt, timeoutAt: c.timeoutAt } : null;
+    return c ? { kind: c.kind, reason: c.reason, startedAt: c.startedAt, timeoutAt: c.timeoutAt || null } : null;
   };
 
   /** Startup: bring back what was waiting when Prompter last quit. */
@@ -206,6 +226,8 @@ function createWakes({ file = null, deliver, changed = () => {}, resolveSession 
       if (!w || typeof w.id !== 'string' || items.has(w.id) || !w.sessionId) continue; // without a session there is nobody to wake
       if (w.kind === 'timer' && Number.isFinite(w.due)) { items.set(w.id, w); if (w.due < now()) w.late = true; armTimer(w); }
       else if (w.kind === 'command' && typeof w.command === 'string') { items.set(w.id, w); runCommand(w, true); }
+      // Its terminal died with the app that ran it: say so.
+      else if (w.kind === 'terminal' && typeof w.command === 'string') { items.set(w.id, w); setImmediate(() => done(w, { lost: true })); }
     }
     save();
   }
@@ -215,7 +237,7 @@ function createWakes({ file = null, deliver, changed = () => {}, resolveSession 
     live.clear();
   }
 
-  return { addTimer, addCommand, cancel, list, count, next, size: () => items.size, restore, close };
+  return { addTimer, addCommand, addTerminal, cancel, list, count, next, size: () => items.size, restore, close };
 }
 
 module.exports = { createWakes, wakeMessage, checkInMessage, shellCommand, HEADER, CHECK_IN_HEADER, MAX_PER_SESSION };

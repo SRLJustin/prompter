@@ -132,3 +132,24 @@ test('check-ins: check_in_minutes is limited to 1-30', () => {
   assert.strictEqual(v.checkInMs, 300000);
   w.cancel(v.id);
 });
+
+test('a terminal wake-up fires when its command reports the end, stops it on cancel, and says it was lost after a restart', async () => {
+  const sent = [];
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-wakes-')), 'wakes.json');
+  const w = createWakes({ file, deliver: (wake, text) => { sent.push(text); } });
+  const v = w.addTerminal({ sessionId: SID, termId: 't1', command: 'npm run build', reason: 'Building' });
+  assert.strictEqual(w.next(SID).kind, 'terminal');
+  v.finish({ code: 2, output: 'error TS1005' });
+  await until(() => sent.length, 'the wake-up');
+  assert.match(sent[0], /ran in the terminal \(t1\) ended with exit code 2\./);
+  assert.match(sent[0], /error TS1005/);
+  let stopped = 0;
+  const c = w.addTerminal({ sessionId: SID, termId: 't2', command: 'npm run dev', reason: 'Dev server', stop: () => stopped++ });
+  assert.ok(w.cancel(c.id, SID)); assert.strictEqual(stopped, 1);
+  w.addTerminal({ sessionId: SID, termId: 't3', command: 'sleep 99', reason: 'Waiting' });
+  const sent2 = [];
+  const w2 = createWakes({ file, deliver: (wake, text) => { sent2.push(text); } });
+  w2.restore();
+  await until(() => sent2.length, 'the lost wake-up');
+  assert.match(sent2[0], /Prompter quit before it ended/);
+});

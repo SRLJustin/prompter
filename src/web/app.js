@@ -316,7 +316,7 @@ function waitChip(s) {
   const w = s.wake, now = Date.now(), m = ms => { const v = Math.max(0, Math.round(ms / 60000)); return v < 60 ? `${v}m` : `${Math.floor(v / 60)}h${v % 60 ? (v % 60) + 'm' : ''}`; };
   const text = !w ? '' : w.kind === 'timer' ? m(w.due - now) : m(now - w.startedAt);
   const tip = !w ? `Waiting to wake up: ${s.waiting} thing${s.waiting > 1 ? 's' : ''} the agent set`
-    : `Waiting: ${w.reason}\n${w.kind === 'timer' ? `wakes at ${new Date(w.due).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : `running for ${text}, gives up at ${new Date(w.timeoutAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`}${s.waiting > 1 ? `\n(${s.waiting} wake-ups set)` : ''}`;
+    : `Waiting: ${w.reason}\n${w.kind === 'timer' ? `wakes at ${new Date(w.due).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : `running for ${text}${w.timeoutAt ? `, gives up at ${new Date(w.timeoutAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ' in the terminal'}`}${s.waiting > 1 ? `\n(${s.waiting} wake-ups set)` : ''}`;
   return `<span class="ago wait" title="${esc(tip)}">${icon('clock')}${text ? `<span>${text}</span>` : ''}</span>`;
 }
 // A row has no action buttons of its own: a click anywhere on it opens the chat, and every
@@ -4600,7 +4600,7 @@ function setBusy(b) {
 }
 // The browser pane shows the tabs of the chat that is open (not in a split view's inner panes,
 // which share the window's one pane).
-function browserScope(id, from) { if (!SPLIT && window.Panes && Panes.browser.scope) Panes.browser.scope(id, from); }
+function browserScope(id, from) { if (!SPLIT && window.Panes && Panes.browser.scope) Panes.browser.scope(id, from); if (!SPLIT && window.Panes && Panes.dock.scope) Panes.dock.scope(id, from); }
 function closeStream() { if (S.es) { S.es.close(); S.es = null; } S.runId = null; S.turnRuns = new Map(); S.bg = new Map(); S.tasks.clear(); renderTasks(); S.pushing = []; }
 // The running turn takes the mode the chat shows (S.runMode: what its CLI last reported).
 function syncRunMode(runId) {
@@ -4921,9 +4921,9 @@ function renderWakes() {
   row.classList.toggle('on', S.wakes.length > 0);
   const now = Date.now();
   row.innerHTML = S.wakes.map(w => {
-    const chips = runChip(PWait.ghRun(w.kind === 'command' ? w.command : w.reason), (w.startedAt || w.at || Date.now()) - 600000), many = chips.split('data-ghrun=').length > 2;
-    const detail = w.kind === 'timer' ? `wakes at ${clockTime(w.due)} ${GL.dot} in ${span(w.due - now)}` : `running for ${span(now - w.startedAt)} ${GL.dot} checks in every ${span(w.checkInMs || 60000)} ${GL.dot} gives up at ${clockTime(w.timeoutAt)}`;
-    return `<div class="witem${many ? ' multi' : ''}" data-w="${esc(w.id)}">${w.kind === 'timer' ? icon('clock', 'i wic') : spinHtml()}<span class="wt"><b>Waiting:</b> ${esc(w.reason)}</span><span class="wd" title="${esc(w.kind === 'command' ? w.command : '')}">${w.kind === 'command' ? `<code>${esc(w.command.split('\n')[0].slice(0, 60))}</code> ${GL.dot} ` : ''}${esc(detail)}</span>${many ? '' : chips}<button class="qb" data-wcancel="1" title="Cancel: the session is not woken for this">${icon('x')}</button>${many ? `<div class="wruns">${chips}</div>` : ''}</div>`;
+    const chips = runChip(PWait.ghRun(w.command || w.reason), (w.startedAt || w.at || Date.now()) - 600000), many = chips.split('data-ghrun=').length > 2;
+    const detail = w.kind === 'timer' ? `wakes at ${clockTime(w.due)} ${GL.dot} in ${span(w.due - now)}` : w.kind === 'terminal' ? `running in the terminal for ${span(now - w.startedAt)}` : `running for ${span(now - w.startedAt)} ${GL.dot} checks in every ${span(w.checkInMs || 60000)} ${GL.dot} gives up at ${clockTime(w.timeoutAt)}`;
+    return `<div class="witem${many ? ' multi' : ''}" data-w="${esc(w.id)}">${w.kind === 'timer' ? icon('clock', 'i wic') : spinHtml()}<span class="wt"><b>Waiting:</b> ${esc(w.reason)}</span><span class="wd" title="${esc(w.command || '')}">${w.command ? `<code>${esc(w.command.split('\n')[0].slice(0, 60))}</code> ${GL.dot} ` : ''}${esc(detail)}</span>${many ? '' : chips}<button class="qb" data-wcancel="1" title="Cancel: the session is not woken for this">${icon('x')}</button>${many ? `<div class="wruns">${chips}</div>` : ''}</div>`;
   }).join('');
 }
 async function loadWakes() {
