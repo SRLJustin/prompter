@@ -55,7 +55,7 @@ test('local commits: a clean merge is made, a conflicting one is only reported',
   a.upstreamCommit('a.txt', 'two\n');
   fs.writeFileSync(path.join(a.mine, 'b.txt'), 'mine\n'); g(a.mine, 'commit', '-qam', 'local b');
   const r = await a.svc.syncUpstream(a.mine);
-  assert.strictEqual(r[0].result, 'merged');
+  assert.strictEqual(r[0].result, 'merged', r[0].error);
   assert.strictEqual(fs.readFileSync(path.join(a.mine, 'a.txt'), 'utf8'), 'two\n');
 
   const b = setup();

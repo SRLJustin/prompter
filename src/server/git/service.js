@@ -702,7 +702,7 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
         const ff = await git(repo, ['merge', '--ff-only', '-q', '@{upstream}'], { okCodes: [0, 1, 128], timeout: 60000 });
         return { ...base, result: ff.code === 0 ? 'pulled' : 'blocked' };
       }
-      const pred = await git(repo, ['merge-tree', '--write-tree', '--quiet', 'HEAD', '@{upstream}'], { okCodes: [0, 1, 128], timeout: 60000 });
+      const pred = await git(repo, ['merge-tree', '--write-tree', 'HEAD', '@{upstream}'], { okCodes: [0, 1, 128], timeout: 60000 });
       if (pred.code !== 0) return { ...base, result: 'conflict' };
       const m = await git(repo, ['merge', '--no-edit', '-q', '@{upstream}'], { okCodes: [0, 1, 128], timeout: 60000 });
       if (m.code === 0) return { ...base, result: 'merged' };
