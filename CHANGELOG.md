@@ -4,6 +4,11 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Changed
+
+- **A reply's footer shows when it came through.** The time sits at the right of the line with the model and cost (the full date and how long ago on hover), with Copy to its left.
+- **A message is sent once.** A second Enter while the repositories sync before a turn no longer starts the same message again in a new session.
+
 ## [0.1.33]
 
 ### Changed

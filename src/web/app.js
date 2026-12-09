@@ -2197,11 +2197,25 @@ function closeAssistant() {
     last.dataset.closed = '1';
     const text = [...last.querySelectorAll(':scope > .md')].map(m => m.innerText).join('\n\n');
     const f = document.createElement('div'); f.className = 'bfoot';
-    f.innerHTML = `<span class="bmeta"></span><span class="sp"></span>${text ? `<button class="copy">${icon('copy')}Copy</button>` : ''}`;
-    if (text) f.querySelector('button').onclick = () => copyText(text);
+    // When the reply came through: its last message's time from the transcript, else now (live).
+    const recs = META.get(last)?.records || [], ts = Date.parse(recs.length ? recs[recs.length - 1].ts : '') || (S.replaying ? 0 : Date.now());
+    f.innerHTML = `<span class="bmeta"></span><span class="sp"></span>${text ? `<button class="copy">${icon('copy')}Copy</button>` : ''}${ts ? replyTime(ts) : ''}`;
+    if (text) f.querySelector('button.copy').onclick = () => copyText(text);
     last.appendChild(f);
   }
 }
+// The time at the right of a reply's footer: the clock time (with the day when not today); the
+// full date and how long ago in its tooltip, worked out when the pointer reaches it.
+function replyTime(ms) {
+  const d = new Date(ms), hm = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const day = d.toDateString() === new Date().toDateString() ? '' : d.toLocaleDateString([], { month: 'short', day: 'numeric', ...(d.getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }) }) + ', ';
+  return `<span class="btime" data-at="${ms}">${esc(day + hm)}</span>`;
+}
+document.addEventListener('mouseover', e => {
+  const t = e.target.closest?.('.bfoot .btime'); if (!t) return;
+  const ms = Number(t.dataset.at), a = ago(ms);
+  t.title = `${new Date(ms).toLocaleString()} (${a === 'now' ? 'just now' : a + ' ago'})`;
+});
 function setTurnMeta(html) {
   const bubbles = thread().querySelectorAll('.msg.assistant');
   const b = bubbles[bubbles.length - 1];
