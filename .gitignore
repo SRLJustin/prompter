@@ -11,3 +11,6 @@ gha-creds-*.json
 
 # macOS stdio bridge built at packaging (forge.config.js prePackage)
 build/native/
+
+# Claude Code: this clone's own settings (scripts/setup-agents.js writes the shared memory path here)
+.claude/settings.local.json

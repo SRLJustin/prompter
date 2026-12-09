@@ -1,0 +1,71 @@
+---
+name: web-ui
+description: Change what Prompter's window looks like or does - "the sidebar", "the message box", "a button for", "context menu", "the settings page", "split view", "the git view", "a tooltip", "looks wrong", "change the colour", themes, icons, layout. Where each part of the UI is in a 4600-line file, the rules its source follows, and how to look at the result.
+argument-hint: "[the part of the window]"
+---
+
+# web-ui
+
+Plain JS and CSS, no build step, served to the window from `src/web/`.
+
+## Where things live
+- `src/web/app.js`: the chat, sidebar, composer, settings, queue. 4600 lines, some 1500 characters long: never
+  read it whole. `node .claude/tools/atlas.js sections [text]` lists its marked sections with lines,
+  `atlas fn <name>` finds a function; then Read with an offset. State is the object `S`; `$` and `$$` query.
+- `src/web/helpers.js`: shared helpers and `GL`, the table of glyphs. `src/web/transport.js`: calls to the back
+  end (`atlas routes [text]` lists them, in `src/server/routes.js`).
+- `src/web/panes.js` (terminal and browser panes; the browser's main-process side is `electron/browserPane.js`), `src/web/git.js` and `src/web/git.css`, `src/web/split.js`,
+  `src/web/providers.js` (provider settings), `src/web/resize.js`, `src/web/updates.js`,
+  `src/web/contextmenu/` (`docs/CONTEXT-MENUS.md`).
+- The Git view's back end: `src/server/git/` (`routes.js` for `/api/git/*`, `service.js` for every git and gh call,
+  `parse.js` for their output; `test/git-parse.test.js`).
+- A session's repositories: `WS.repos()` in `workspace.js`, from `/api/git/session-repos` (`sessionRepos` in
+  `src/server/git/service.js`): folder, nested, committed in (`S.commits`), edited or `cd`'d into outside the folder
+  (`S.edited`, `noteEdit`/`noteCd` in `app.js`). In front (`inFront`): own, committed, edited, and nested repos the
+  session edited/`cd`'d inside (`S.touched`); a nested repo with changes/ahead it never touched stays folded (trap: a
+  parent folder can hold many sibling repos). A linked worktree has `worktreeOf`: tagged in the lists and on the folder button (`syncFolder`).
+  Trap: `real('')` in service.js must stay null; `realpathSync('')` is the app's own cwd (~), listed as a branchless repo named after the user.
+- The session sidebar hides itself in a session's Code/Git views (`syncViewSide` in `app.js`, called from `setMode` in `git.js` and `place` in `workspace.js`); `setCollapsed` there does not save `CFG.collapsed`.
+- A local path's GitHub URL: `GET /api/git/web-url?path=` (`webUrl` in `src/server/git/service.js`); in `git.js` `ghUrl`/`blobUrl` build them from a repo record.
+- Menus (`src/web/contextmenu/menu.js`) close on a scroll only around the element they were opened from: the chat
+  scrolls with every line an agent writes.
+- Background-task notices: `sysNotice`/`addNotice` in `app.js`; inside an open reply as `.sysnote.inreply`, after a closed one a `.sysnote.tasknote` line of its own (never reopen a closed reply: that drops its footer).
+- A reply's footer (`.bfoot`): built in `closeAssistant` (Copy, `replyTime`), filled by `turnFootHtml`/`setTurnMeta` (models, duration, cost).
+- `src/web/app.css`, `src/web/themes.css`, `src/web/theme.js`: colours come from theme tokens (`docs/THEMES.md`).
+- `src/web/agent.js`: what the `app_*` MCP tools call in the window.
+
+## Rules
+- Source is 7-bit ASCII (the pre-commit hook rejects the rest, escapes included): a glyph goes into `GL`, built
+  from its code point.
+- No edge stripes: no left bar, no gold underline on a selected or active item (owner rule).
+- Buttons side by side are one size: same height, padding and border, set by one rule for all of them (owner rule:
+  never buttons of different heights; a link-styled button beside a pill gets the pill's box).
+- No vendor logos or branding of an agent maker.
+- An animation that runs as long as a chat works uses `steps()` (about 20 a second), never a smooth timing: a
+  smooth one redraws the window at the screen's rate (240 Hz here) for hours. Measure with `pidstat -u 1 30`.
+- UI text is plain and short; the docs that describe a changed feature (`README.md`, `docs/GUIDE.md`) and
+  `CHANGELOG.md` under Unreleased change with it.
+
+## Look at the result
+- Unit tests cover only the helpers: `test/helpers.test.js`, `test/themes.test.js`, `test/resize.test.js`,
+  `test/contextmenu-api.test.js`. `npm run check` catches syntax.
+- A second instance from this checkout, beside the installed one:
+  `PROMPTER_DATA_DIR=/tmp/prompter-dev npm start` (add `xvfb-run -a` without a display). It reads `src/web/`
+  directly: reload the window after an edit. `npm run smoke` is the scripted self-test.
+- No `xvfb-run` on this computer: `npx electron . --no-sandbox --ozone-platform=headless --disable-gpu
+  --remote-debugging-port=9333` runs it with no window; drive the page over the DevTools socket listed at
+  `http://127.0.0.1:9333/json` (`Runtime.evaluate`). `pkill -f` on that flag also kills a shell whose own
+  command line holds it: stop it from a command that does not spell the port out.
+- A run's log is gone when its turn ends: to draw a state that needs stream events, write the CLI lines to a file,
+  put them through `createTurnParser` and call the handler (`onTask`, `addMessage`) in the page with `Runtime.evaluate`.
+  Edits to `src/web/` need a page reload there.
+- The `@` file list: `updateAt`/`atAsk` in `app.js` ask `/api/files/search`, answered by
+  `src/server/fileSearch.js` (`test/fileSearch.test.js`). Its first answer in a folder is tracked files only,
+  with `more: true` until the full index is built.
+- The installed copy is a build: an edit shows there only after `npm run use:local` (AGENTS.md; it restarts the
+  app, so not while other chats work). Then the `app_screenshot`, `app_dom` and `app_state` tools show it.
+- Screenshots for a pull request never show real session titles or paths: use a throwaway data dir.
+
+## Keep this current
+If you had to search for something this skill should have told you, or found a line here wrong, fix this file
+before the turn ends. Keep it a playbook: paths, steps, traps. No history, and delete what a new line replaces.

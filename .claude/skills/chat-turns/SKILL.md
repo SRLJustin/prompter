@@ -1,0 +1,107 @@
+---
+name: chat-turns
+description: How a chat turn runs and what the window shows of it - "the reply is stuck", "stuck on waiting for", "waiting for a background task", "the chat hangs", "the status line", "queued message", "send now", "running agents", "the turn ended", "session lost its reply", subagents, wake-ups, compaction, detached turns that outlive the app. Where the code is, how to read a live turn's log, what the CLI's stream really contains.
+argument-hint: "[symptom, or a run id]"
+---
+
+# chat-turns
+
+One CLI process per turn, detached, its output tailed from files; the window replays those events.
+
+## Diagnose a live chat first
+1. `node .claude/tools/atlas.js runs`: every running turn, whether its process lives, whether the reply
+   ended, and the background tasks the CLI still reports.
+2. `node .claude/tools/atlas.js run <id> 60`: the last events, condensed.
+3. A reply that "waits for a background task" is right as long as that task runs: check the thing itself
+   (`pstree -ap <pid>`, the CI run, the command's output file named in its tool result) before reading code.
+
+## Where things live
+- Before a turn: `startTurn` (`routes.js`) awaits `syncNote` -> `git.syncUpstream(cwd)` (service.js; ff or clean
+  merge only, 3-min throttle per repo, 5 s wait; repos still fetching go on and are reported next turn via `lateSync`) and prepends a `<prompter-sync>` block to the message; the window
+  shows it as a line (`SYNC_RE`/`syncLine` in `app.js`), the send response and `queue.drain` return it as `sync`.
+  Every session name taken from a first prompt goes through `stripSync` (`providers/title.js`), or the sidebar shows "<prompter-sync> ...".
+- `src/server/runs.js`: start, tail, live input (the pipe that keeps the CLI alive; `settleLive` closes it at a
+  `result` with nothing pending and no background task; after a task's end only when no reply follows, `bgGraceMs`), permission asks, `finish`, `recover`
+  after an app restart. Logs: `<data dir>/runs/<run id>.{json,in,out,err,fifo}`, removed when the turn ends.
+  Never grep `runs/*` with a glob: reading the `.fifo` blocks (and can take the turn's input); name `.out` files.
+- `src/server/providers/claude/stream.js`: CLI stream-json lines to UI events (its header lists them).
+  `src/server/providers/claude/args.js` and `src/server/providers/claude/index.js`: the command line, `buildTurn`.
+- `src/server/queue.js` (messages typed while a reply runs), `src/server/wakes.js` (wake-ups),
+  `src/server/autocompact.js`, `src/server/shellAgents.js` (agent CLIs a command started).
+- `src/web/app.js`: `attachRun` holds the switch over every event type; sections "waiting on background work",
+  "running agents", "queued messages", "taking a queued message back", "prompt history (Up/Down)" (`queueKey`; Up in an empty
+  box is the newest queued message's Edit button, `unqueue`), "wake-ups" (`atlas sections <text>` gives the lines).
+- The status line under a reply: `renderWork` (label from `setWork`/`workLabel`, timer, tokens). A command that
+  sleeps first counts down there: `noteSleep`/`sleepLeft` (`S.sleeps`), parsed by `PWait.sleepSeconds` in
+  `src/web/helpers.js` (tested in `test/helpers.test.js`); `waitingText` does the same for a background sleep.
+- The chip for a GitHub run a wait is for (waiting line and wake-up rows): section "the GitHub run a wait is for" in
+  `app.js` (`runChip`, `S.ghRuns`); the command is read by `PWait.ghRun`, the run by `/api/git/session-run`
+  (`sessionRun` in `src/server/git/service.js`). Only background commands and wake-ups get one.
+  Entries are keyed by the command's ref, not by time: "the newest run" is pinned (`e.pin`) while it goes on and let go
+  by `runEntry(.., live)` when a new call comes after it ended; sets go through `currentRuns` (`parse.js`, newest per workflow).
+- Unread in the sidebar is `isUnread` in `app.js`: the session's `mtime` against `CFG.lastSeen`. A compaction's writes
+  are hidden from it by `quiet` on the list item (`quietStart`/`quietEnd` in `routes.js`, kept in `store.state.quiet`).
+- Tests: `test/claude.test.js`, `test/queue.test.js`, `test/wakes.test.js`, `test/autocompact.test.js`,
+  `test/shell-agents.test.js`, `test/permissions.test.js`. Nothing tests `src/web/app.js`.
+
+## What the CLI stream contains (read from real logs; check a log again before relying on more)
+- `result` ends a reply, not the process: with live input the CLI stays until its input pipe closes.
+- A background command starts as an assistant `tool_use` with `run_in_background: true`, followed by system
+  `background_tasks_changed` (the full list of running tasks) and `task_started` (`tool_use_id`, `is_backgrounded`).
+- It ends as system `task_updated` (`patch.status`, no tool id), `task_notification` (`status`, `tool_use_id`) and
+  `background_tasks_changed`; then a new `init` and the next reply. A user message holding
+  `<task-notification>` comes only sometimes (as a replayed message): never key on it.
+- A command put in the background later has no flagged `tool_use`: only `task_updated` with
+  `patch.is_backgrounded`.
+- System `model_refusal_fallback` (`fallback_model`, `api_refusal_category`, `retracted_message_uuids`): the API's
+  safeguards stopped a reply. A tool call cut off by it arrives with input `__unparsedToolInput` and fails as
+  unparsable JSON; the CLI then answers again with the fallback model for the rest of the session. Shown as a note.
+- A workflow (the `Workflow` tool) is one task: `task_started` with `task_type: local_workflow`, `workflow_name` and the
+  script in `prompt`; `task_progress` (no `task_type`) carries either `workflow_progress` (the whole list each time:
+  `workflow_phase` {index, title} and `workflow_agent` {index, label, phaseIndex, state start|progress|done, tokens,
+  toolCalls, durationMs, lastToolSummary}) or `workflow_agent_tool_calls` ([{index, toolCalls}]); the ending
+  `task_notification` has the final list. Its `tool_use` has no `run_in_background`, so it is never in `S.bg`.
+  Window: `S.wf`, `noteWorkflow`, `wfDraw` (step in the reply and the open row), `wfMeta` (name, phases from the script).
+- `keep_alive` lines arrive while the CLI idles; `stream_event` lines are the token stream.
+- A message written to the input pipe (measured, CLI 2.1.335): with no priority it is taken up at the next
+  step, inside the same reply; with `priority: 'now'` the reply is cut (an empty `result`) and a new one starts.
+  Both wait for a tool call in progress, however long; neither touches background tasks. Exception: a
+  pending permission prompt or question (the approve tool) is cancelled at once (`notifications/cancelled`,
+  tool result "Permission prompt was aborted."); `protocol.js` turns that into a closed card. After a `result`
+  with background tasks still running it is taken up at once (`init` within 0.1 s; the replayed user message
+  only after the model's first output, which can take many seconds).
+
+## Traps
+- A `permission` event (sent at once over MCP) nearly always reaches the window before the `assistant` line with
+  its tool_use (file poll, `POLL_MS` 80; the CLI calls approve ~6 ms after writing it): the card lands above the
+  tool row, and that row's `setWork(workLabel)` overwrites "Waiting for your answer".
+- "A restart killed my background tasks": check first whether the turn's pipe was closed. `<data dir>/runs/<id>.json`
+  without `holder` (and no `prompter-keep-<id>` process) = closed. A CLI whose input has ended stops background
+  agents, workflows and commands 10 minutes after a reply (`CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS`, default 600000;
+  the chat turn's env sets 0 in `providers/claude/index.js`); the next resume then reports them as "stopped ... didn't
+  finish before the previous session ended". A restart itself keeps keeper and pipe (`recover`).
+- After the last background task ends the CLI sends `background_tasks_changed []`, then `init` and a reply to the
+  result, which may start new background work: the pipe must stay open over that gap.
+- The window gets a run's events twice over its life: live, and replayed from the start when the chat is opened
+  again (`S.replaying`). A handler must give the same state both ways and must not render during a replay.
+- A chat opened while its turn runs has the transcript drawn first, so the replay's tool calls are already
+  `seen`: whatever a tool call does to run state must happen before the `seen` check in `addMessage`.
+- State kept per run in the window (`S.bg`, `S.sleeps`, `S.tasks`) is reset in `attachRun` and on `end`: add new state to both.
+- Never stop a run on a timer because a pushed message was not taken up, nor because a run cannot take a push
+  (`canPush` false: no live pipe after a restart, another provider): stopping ends every background agent and
+  command. Send now and Send faster then keep it queued (`kept`); only Stop, Esc and Stop and send stop
+  (`/api/queue/<sid>/now`, mode `stop`).
+- The queue goes out when the reply ends, not when the turn does: `settleLive` calls the idle hook while
+  background tasks run, and `sendWhileWaiting` (`routes.js`) pushes the next queued message into that turn.
+- `/api/send` answers only after `syncNote` (seconds): `send()` in `app.js` guards with `S.dispatching`; without it a
+  second Enter starts the same message as a second new session. Meanwhile a `#sending` line shows and `#input` is read-only.
+- Server changes need an app restart, and the restart re-reads every live run's log (`recover`): parsing must
+  be repeatable.
+
+## Verify
+`npm run check && npm test`. For what the window shows, install the build (AGENTS.md) when no other chat is at
+work, and say so when that was not possible.
+
+## Keep this current
+If you had to search for something this skill should have told you, or found a line here wrong, fix this file
+before the turn ends. Keep it a playbook: paths, steps, traps. No history, and delete what a new line replaces.

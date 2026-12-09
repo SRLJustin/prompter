@@ -130,6 +130,14 @@ For a commit that genuinely needs typography in a doc,
 `ALLOW_UNICODE=1 git commit ...` relaxes the typography rules for that commit
 (AI credit lines stay blocked).
 
+## Working with a coding agent
+
+`AGENTS.md` holds the rules every agent follows here (commit your work, stay in sync with `origin/main`, the
+installed copy); `CLAUDE.md` loads it for Claude Code. `.claude/` holds the playbook skills, the hooks that
+route to them and enforce the rules, and `.claude/memory/`, Claude Code's project memory, shared through git:
+`npm install` points this clone's memory there (`scripts/setup-agents.js`, again with `npm run setup:agents`).
+The repository is public, so a memory holds no names, paths or anything else private.
+
 ## Project layout
 
 | Path | What |
