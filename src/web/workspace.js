@@ -154,6 +154,7 @@ const WS = (() => {
     if (W.global && G.mode === 'prompt') W.global = false;
     const g = W.global, side = $('#side'), list = $('#list');
     document.body.classList.toggle('gview', g);
+    if (typeof syncViewSide === 'function') syncViewSide();
     let moved = false;
     const put = (el, on, home) => { if (!el || !home) return; if (on) { if (el.parentNode !== side) { side.insertBefore(el, list); moved = true; } } else if (el.parentNode === side) { home.prepend(el); moved = true; } };
     put($('#gitSide'), g && G.mode === 'git', $('#gitWrap'));

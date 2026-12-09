@@ -309,6 +309,25 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
     return repos().get(r);
   }
 
+  /**
+   * A file or folder's page on its repository's host (GitHub): on the branch's upstream when it
+   * has one, else on the default branch (HEAD). Nothing is added to the repository list.
+   */
+  async function webUrl(p) {
+    const rp = typeof p === 'string' && path.isAbsolute(p) ? real(p) : null;
+    if (!rp) throw bad('file not found');
+    const dir = isDir(rp), top = findTop(dir ? rp : path.dirname(rp));
+    if (!top) throw new GitError('this file is not inside a git repository', { status: 404 });
+    const rec = repoRecord(top);
+    if (!rec.host || !rec.owner) throw new GitError('this repository has no GitHub remote', { status: 404 });
+    const u = (await git(top, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], { okCodes: [0, 128] })).stdout.trim();
+    const ref = u && u.includes('/') ? u.slice(u.indexOf('/') + 1) : 'HEAD';
+    const enc = parts => parts.map(encodeURIComponent).join('/');
+    const rel = path.relative(top, rp).split(path.sep).filter(Boolean);
+    const base = `https://${rec.host}/${rec.owner}/${rec.remoteName}`;
+    return { url: rel.length ? `${base}/${dir ? 'tree' : 'blob'}/${enc(ref.split('/'))}/${enc(rel)}` : base };
+  }
+
   // ---------------------------------------------------------------- a session's repositories
   /** Repositories under a folder (nested ones and submodules too), nearest first. A short, bounded walk. */
   async function nestedRepos(base, { depth = 4, maxDirs = 3000, limitMs = 1500, max = 40 } = {}) {
@@ -968,7 +987,7 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
 
   return {
     subscribe, watching: () => [...live.keys()],
-    listRepos, addRepo, scanFolder, removeRepo, setFavourite, setRoots, openPath, sessionRepos, defaultRoots, known,
+    listRepos, addRepo, scanFolder, removeRepo, setFavourite, setRoots, openPath, webUrl, sessionRepos, defaultRoots, known,
     status, fileDiff, commit, discard, ignore,
     log, commitInfo, commitDiff, findCommits, revert,
     branches, checkout, createBranch, deleteBranch, merge,

@@ -384,7 +384,10 @@ next to the session list, the open files are tabs, the chat stays in a column on
 (Cmd+Alt+C hides it) and the terminal pane sits under the editor. Click the
 project name to open another folder or repository. The folder button above the
 tree adds more folders next to it; search covers all of them. Right-click an
-added folder to take it out again.
+added folder to take it out again. Drag the tree's right edge to widen it when
+names are cut off (double-click resets it). Right-click a file, folder or tab and
+choose **View on GitHub** to open it in your browser, on the branch's upstream
+(or the default branch).
 
 **Finding things.** Press Shift twice (or Cmd+Shift+O) and type a file name;
 `name:42` opens at a line. Cmd+E lists the recent files, Cmd+Shift+F searches
@@ -471,7 +474,9 @@ The buttons at the top right are three groups:
   session in its own CLI.
 - **Terminal pane, Browser pane**.
 
-The session list stays in the sidebar, and each session remembers its views
+In Code, Git, or several views side by side, the session list is hidden to
+give the views the room; Ctrl+B (or the sidebar button) shows it until you
+go back to the chat alone. Each session remembers its views
 and repository, so picking another session shows it as you left it. The
 session details panel on the right opens with Ctrl+Alt+B.
 
@@ -511,6 +516,9 @@ inside the session folder. The **Git** button lists the session's commits.
 - **History, branches and pull requests**: commit history with unpushed
   commits marked, create, switch, merge and delete branches, and check out a
   pull request. Fetch, Pull and Push share one split button.
+  Right-click a file of a commit to open it in the Code view, your editor or
+  the system's file manager, or on GitHub: the file at that commit, its change
+  on the commit page, or its history.
 - **Actions**: GitHub Actions runs with their jobs and logs; re-run or cancel.
 - **Live updates**: while the Git view is open and the window is visible, the
   open repository is watched. Edits, commits, staging, branch switches and

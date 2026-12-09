@@ -993,8 +993,19 @@ async function afterInstall(tool, code, then) {
 { let last = 0; addEventListener('focus', () => { if (S.auth && PROV().capabilities.auth && !S.auth.json?.loggedIn && Date.now() - last > 5000) { last = Date.now(); loadAuth(); } }); }
 function setCollapsed(c) {
   if (innerWidth <= 760) { document.body.classList.toggle('sideopen', !c); return; }
-  document.body.classList.toggle('collapsed', c); CFG.collapsed = c; saveCfg(); sideBtnTitle();
+  document.body.classList.toggle('collapsed', c); if (!S.viewSide) { CFG.collapsed = c; saveCfg(); } sideBtnTitle();
   requestAnimationFrame(() => S.doFit && S.doFit());
+}
+// In a session's Code and Git views (alone or beside the chat) the session list is hidden: the
+// window is that session's. It comes back with the chat alone. Showing it there (Ctrl+B, the
+// views' sidebar buttons) lasts until the view is left and does not change the saved setting.
+// The window's own views (the eye button) keep it: their list is in it. git.js and workspace.js call this.
+function syncViewSide() {
+  const b = document.body, on = (b.classList.contains('gitmode') || b.classList.contains('codemode')) && !b.classList.contains('gview');
+  if (on === !!S.viewSide) return;
+  S.viewSide = on;
+  if (innerWidth > 760) b.classList.toggle('collapsed', on || !!CFG.collapsed); else if (on) b.classList.remove('sideopen');
+  sideBtnTitle(); requestAnimationFrame(() => S.doFit && S.doFit());
 }
 // One button, in the top left corner of the chat, hides and shows the sidebar. While the sidebar
 // is shown it stays out of sight until the pointer is within 10px of where it is.

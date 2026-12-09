@@ -275,3 +275,16 @@ test('a session\'s repositories: a worktree it edited files in is listed and nam
     ['demo-wt', 'feature', true, fs.realpathSync(repo)],
   ]);
 });
+
+test('webUrl gives a file or folder on GitHub, on the upstream branch or the default one', { skip }, async () => {
+  const { repo, g, svc, write } = scratch();
+  write('docs/a b.md', 'x\n');
+  await assert.rejects(svc.webUrl(path.join(repo, 'docs', 'a b.md')), /no GitHub remote/);
+  g('remote', 'add', 'origin', 'https://github.com/acme/widgets.git');
+  assert.strictEqual((await svc.webUrl(path.join(repo, 'docs', 'a b.md'))).url, 'https://github.com/acme/widgets/blob/HEAD/docs/a%20b.md');
+  assert.strictEqual((await svc.webUrl(path.join(repo, 'docs'))).url, 'https://github.com/acme/widgets/tree/HEAD/docs');
+  assert.strictEqual((await svc.webUrl(repo)).url, 'https://github.com/acme/widgets');
+  g('add', '-A'); g('commit', '-qm', 'one'); g('update-ref', 'refs/remotes/origin/feat/x', 'HEAD'); g('branch', '-q', '-u', 'origin/feat/x');
+  assert.strictEqual((await svc.webUrl(path.join(repo, 'docs', 'a b.md'))).url, 'https://github.com/acme/widgets/blob/feat/x/docs/a%20b.md');
+  await assert.rejects(svc.webUrl(os.tmpdir()), /not inside a git repository/);
+});

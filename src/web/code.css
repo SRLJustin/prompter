@@ -23,8 +23,11 @@ body.codemode #hero h1 { font-size: 20px; }
 body.codemode #codeChatSizer { display: block; }
 
 /* ---------- sidebar: the project ---------- */
-#codeSide { flex: none; width: 232px; min-height: 0; flex-direction: column; background: var(--side); border-right: 1px solid var(--border); }
-@media (max-width: 1100px) { #codeSide { width: 190px; } }
+#codeSide { flex: none; width: var(--codeTreeW, 232px); min-height: 0; flex-direction: column; background: var(--side); border-right: 1px solid var(--border); position: relative; }
+@media (max-width: 1100px) { #codeSide { width: var(--codeTreeW, 190px); } }
+/* Long names deep in the tree: the tree is as wide as it is dragged (not in the sidebar, where the sidebar's handle sizes it). */
+#codeTreeSizer { right: -4px; }
+#side #codeTreeSizer { display: none; }
 .cside-top { display: flex; align-items: center; gap: 2px; padding: 8px 6px 6px 8px; }
 /* The project is one of the session's repositories, named in the list above: only the tools stay. */
 body.codews .cside-top { padding-top: 4px; }

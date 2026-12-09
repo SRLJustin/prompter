@@ -16,6 +16,7 @@ function createGitRoutes({ git, json, readBody }) {
     status: url => git.status(q(url, 'repo'), { since: q(url, 'since') || null }),
     diff: url => git.fileDiff(q(url, 'repo'), q(url, 'path'), { untracked: q(url, 'untracked') === '1', origPath: q(url, 'orig') || null }),
     log: url => git.log(q(url, 'repo'), { skip: q(url, 'skip'), limit: q(url, 'limit'), path: q(url, 'path') || null }),
+    'web-url': url => git.webUrl(q(url, 'path')),
     commit: url => git.commitInfo(q(url, 'repo'), q(url, 'sha')),
     'commit-diff': url => git.commitDiff(q(url, 'repo'), q(url, 'sha'), q(url, 'path') || null, q(url, 'orig') || null),
     branches: url => git.branches(q(url, 'repo')),

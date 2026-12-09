@@ -4,6 +4,16 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Changed
+
+- **The session list makes room for the Code and Git views.** In Code, Git or several views side by side the sidebar with the sessions is hidden; Ctrl+B or the sidebar button shows it until you go back to the chat alone. Your sidebar setting for the chat is kept.
+- **The Code view's project tree can be widened.** Drag its right edge when long names deep in the tree are cut off; double-click resets it.
+
+### Added
+
+- **View on GitHub in the Code view.** Right-click a file, folder or tab to open it on GitHub in your browser, on the branch's upstream or the default branch.
+- **A menu for the files of a commit.** In the Git view's History, right-click a file of a commit: open it in the Code view, your editor, the default program or the file manager, view it on GitHub at that commit, its change on the commit page or its history, or copy its path. Files under Changes get View on GitHub too.
+
 ## [0.1.32]
 
 ### Changed

@@ -87,6 +87,8 @@ const GIT = (() => {
   const relTime = ms => (ms ? (ago(ms) === 'now' ? 'just now' : ago(ms) + ' ago') : '');
   const fmtDur = ms => (ms == null ? '' : ms < 60000 ? Math.max(1, Math.round(ms / 1000)) + 's' : dur(ms));
   const ghUrl = (r, suffix = '') => (r && r.host && r.owner ? `https://${r.host}/${r.owner}/${r.remoteName || r.name}${suffix}` : null);
+  /** A file on GitHub at `ref` (branch or SHA): the path's segments escaped one by one. */
+  const blobUrl = (r, ref, p) => (ref && p ? ghUrl(r, `/blob/${encodeURIComponent(ref)}/${String(p).split('/').map(encodeURIComponent).join('/')}`) : null);
   function openUrl(u) { if (!u) return; if (typeof CMA !== 'undefined' && CMA.openUrl) CMA.openUrl(u, { external: true }); else window.open(u, '_blank', 'noopener'); }
   const fail = e => toast((e && e.message) || String(e), { ms: 6000 });
   // GitHub profile pictures (fetched by the back end, see service.avatar) with the initial as the
@@ -214,6 +216,7 @@ const viewTogs = () => `<span class="viewtogs tgroup" role="group" aria-label="V
     document.body.classList.toggle('gitmode', gitOn());
     document.body.classList.toggle('codemode', has('code'));
     document.body.classList.toggle('viewchat', G.mode !== 'prompt' && has('prompt'));
+    if (typeof syncViewSide === 'function') syncViewSide();
     // The Code view listens (it loads its editor on first use, and saves when it is left).
     if (was !== sig() || has('code')) window.dispatchEvent(new CustomEvent('prompter-mode', { detail: G.mode }));
     syncTogs();
@@ -1322,6 +1325,7 @@ const viewTogs = () => `<span class="viewtogs tgroup" role="group" aria-label="V
     const f = G.status?.files.find(x => x.path === p);
     const abs = G.repo + (APP?.paths?.sep || '/') + p;
     const ext = (p.match(/(\.[^./]+)$/) || [])[1];
+    const up = G.status?.branch?.upstream, pushed = up ? up.slice(up.indexOf('/') + 1) : null;
     return [
       { id: 'discard', label: 'Discard changes...', icon: 'undo', danger: true, run: () => discardFiles([p]) },
       { id: 'ignore', label: 'Ignore file (add to .gitignore)', icon: 'eye', visible: !!f?.untracked, run: async () => { try { const r = await post('ignore', { repo: G.repo, path: p }); toast(r.added ? `Added ${r.pattern} to .gitignore` : 'Already ignored'); refreshRepo(); } catch (e) { fail(e); } } },
@@ -1334,6 +1338,32 @@ const viewTogs = () => `<span class="viewtogs tgroup" role="group" aria-label="V
       { id: 'open', label: 'Open with default program', icon: 'open', visible: f?.kind !== 'deleted', run: () => openPath(abs) },
       { id: 'editor', label: 'Open in editor', icon: 'edit', visible: f?.kind !== 'deleted', run: () => openPath(abs, 'editor') },
       { id: 'reveal', label: 'Show in folder', icon: 'folder', visible: f?.kind !== 'deleted', run: () => openPath(abs, 'reveal') },
+      { id: 'github', label: 'View on GitHub', icon: 'globe', visible: !!(pushed && !f?.untracked && f?.kind !== 'added'), run: () => openUrl(blobUrl(cur(), pushed, p)) },
+    ];
+  }
+  /** A file of a commit (History, the commit's file list). The open items act on the file as it is now. */
+  function commitFileItems(p) {
+    const sha = G.hist.sel, f = G.hist.info?.files?.find(x => x.path === p), r = cur();
+    const c = G.hist.commits.find(x => x.sha === sha), abs = G.repo + (APP?.paths?.sep || '/') + p;
+    const gone = f?.kind === 'deleted', onGh = !!ghUrl(r), unpushed = !!c?.unpushed;
+    // GitHub names a file's diff on a commit page by the SHA-256 of its path.
+    const diffUrl = async () => {
+      let h = '';
+      try { h = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(p)))].map(b => b.toString(16).padStart(2, '0')).join(''); } catch { /* no anchor */ }
+      return ghUrl(r, `/commit/${sha}${h ? '#diff-' + h : ''}`);
+    };
+    return [
+      { id: 'code', label: 'Open in Code view', icon: 'code', visible: !gone && !!ws(), run: () => openInCode(p) },
+      { id: 'editor', label: 'Open in editor', icon: 'edit', visible: !gone, run: () => openPath(abs, 'editor') },
+      { id: 'open', label: 'Open with default program', icon: 'open', visible: !gone, run: () => openPath(abs) },
+      { id: 'reveal', label: 'Show in folder', icon: 'folder', visible: !gone, run: () => openPath(abs, 'reveal') },
+      CM.sep(),
+      { id: 'github', label: 'View file on GitHub', sub: 'at this commit', icon: 'globe', visible: onGh && !gone, enabled: !unpushed, hint: unpushed ? 'This commit is not pushed yet' : undefined, run: () => openUrl(blobUrl(r, sha, p)) },
+      { id: 'ghdiff', label: 'View change on GitHub', icon: 'globe', visible: onGh, enabled: !unpushed, hint: unpushed ? 'This commit is not pushed yet' : undefined, run: async () => openUrl(await diffUrl()) },
+      { id: 'ghhist', label: 'File history on GitHub', icon: 'clock', visible: onGh && !gone, enabled: !unpushed, hint: unpushed ? 'This commit is not pushed yet' : undefined, run: () => openUrl(ghUrl(r, `/commits/${sha}/${p.split('/').map(encodeURIComponent).join('/')}`)) },
+      CM.sep(),
+      { id: 'copy', label: 'Copy file path', icon: 'copy', run: () => copyText(abs, 'path') },
+      { id: 'copyrel', label: 'Copy relative path', icon: 'copy', run: () => copyText(p, 'relative path') },
     ];
   }
   function commitItems(sha) {
@@ -1353,6 +1383,7 @@ const viewTogs = () => `<span class="viewtogs tgroup" role="group" aria-label="V
   if (typeof CM !== 'undefined') {
     CM.register('git-repo', { priority: 60, match: t => t.closest('#gitRepoList .grepo[data-path]'), label: el => 'Repository: ' + (G.repos.find(r => r.path === el.dataset.path)?.name || ''), build: ctx => { const p = ctx.el.dataset.path, r = G.repos.find(x => x.path === p), s = ws()?.repos().find(x => x.path === p); return r ? repoItems(r) : s ? ws().items(s) : []; } });
     CM.register('git-file', { priority: 60, match: t => t.closest('#gitMain #gLeft .gfile[data-path]'), label: el => 'File: ' + el.dataset.path, build: ctx => fileItems(ctx.el.dataset.path) });
+    CM.register('git-cfile', { priority: 60, match: t => t.closest('#gitMain #gRight .gcfiles [data-cpath]'), label: el => 'File: ' + el.dataset.cpath, build: ctx => commitFileItems(ctx.el.dataset.cpath) });
     CM.register('git-commit', { priority: 60, match: t => t.closest('#gitMain .gcommit-item[data-sha]'), label: el => 'Commit ' + el.dataset.sha.slice(0, 7), build: ctx => commitItems(ctx.el.dataset.sha) });
     CM.register('git-run', {
       priority: 60, match: t => t.closest('#gitMain .grun[data-run]'), label: 'Workflow run',

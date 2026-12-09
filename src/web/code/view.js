@@ -46,6 +46,13 @@ const CodeView = (() => {
   // A path as shown: relative to its folder, with the folder's name in front when there are several.
   const rel = p => { const top = rootOf(p); if (!top) return tilde(p); const r = L.relPath(top, p); return C.extra.length ? (r ? `${L.baseName(top)}/${r}` : L.baseName(top)) : r; };
   const fail = e => toast((e && e.message) || String(e), { ms: 6000 });
+  /** A file or folder on GitHub (its branch's upstream, else the default branch), in the system browser. */
+  async function viewOnGithub(p) {
+    try {
+      const { url } = await getJSON(`/api/git/web-url?path=${enc(p)}`);
+      if (typeof CMA !== 'undefined' && CMA.openUrl) CMA.openUrl(url, { external: true }); else window.open(url, '_blank', 'noopener');
+    } catch (e) { fail(e); }
+  }
   const sessionCwd = () => { const c = S.current ? S.cwd : (CFG.newCwd && CFG.newCwd !== NOFOLDER ? CFG.newCwd : null); return c && !isScratch(c) ? c : null; };
   const accel = a => (typeof CM !== 'undefined' ? CM.fmtAccel(a) : a);
 
@@ -88,6 +95,11 @@ const CodeView = (() => {
   chatSizer.className = 'sizer'; chatSizer.id = 'codeChatSizer'; chatSizer.setAttribute('role', 'separator'); chatSizer.setAttribute('aria-orientation', 'vertical'); chatSizer.setAttribute('aria-label', 'Resize the chat'); chatSizer.tabIndex = 0;
   chatSizer.title = 'Drag to resize, double-click to reset';
   $('#center').appendChild(chatSizer);
+
+  const treeSizer = document.createElement('div');
+  treeSizer.className = 'sizer'; treeSizer.id = 'codeTreeSizer'; treeSizer.setAttribute('role', 'separator'); treeSizer.setAttribute('aria-orientation', 'vertical'); treeSizer.setAttribute('aria-label', 'Resize the project tree'); treeSizer.tabIndex = 0;
+  treeSizer.title = 'Drag to resize, double-click to reset';
+  side.appendChild(treeSizer);
 
   const hunkPop = document.createElement('div'); hunkPop.id = 'codeHunk'; document.body.appendChild(hunkPop);
 
@@ -241,6 +253,7 @@ const CodeView = (() => {
       { id: 'copy', label: 'Copy Path', icon: 'copy', run: () => copyText(t.path, 'path') },
       { id: 'copyrel', label: 'Copy Relative Path', run: () => copyText(rel(t.path), 'path') },
       { id: 'finder', label: 'Reveal in Folder', icon: 'folder', run: () => postJSON('/api/open', { path: t.path, mode: 'reveal' }).catch(fail) },
+      { id: 'github', label: 'View on GitHub', icon: 'globe', run: () => viewOnGithub(t.path) },
     ]);
   });
   // Tabs are reordered by dragging.
@@ -1013,6 +1026,7 @@ const CodeView = (() => {
       { id: 'copy', label: 'Copy Path', icon: 'copy', visible: !!row && one, run: () => copyText(row.path, 'path') },
       { id: 'copyrel', label: 'Copy Relative Path', visible: !!row && one, run: () => copyText(rel(row.path), 'path') },
       { id: 'reveal', label: 'Reveal in Folder', icon: 'folder', visible: !!row && one, run: () => postJSON('/api/open', { path: row.path, mode: 'reveal' }).catch(fail) },
+      { id: 'github', label: 'View on GitHub', icon: 'globe', visible: !!row && one, run: () => viewOnGithub(row.path) },
       { id: 'term', label: 'Open Terminal Here', icon: 'terminal', visible: one || !row, electronOnly: false, run: () => openTerminalAt(dir) },
       { id: 'session', label: 'New Session Here', icon: 'spark', visible: !!row && row.dir && one, run: () => { GIT.setMode('prompt'); newSession(row.path); } },
       CM.sep(),
@@ -1089,6 +1103,29 @@ const CodeView = (() => {
     chatSizer.addEventListener('pointermove', move); chatSizer.addEventListener('pointerup', up); chatSizer.addEventListener('lostpointercapture', up);
   });
   chatSizer.addEventListener('dblclick', () => { chatW = chatWidth(CHAT.def); store.set('prompter.code.chatW', chatW); });
+  // The project tree's width: unset is the stylesheet's (narrower on small windows).
+  function treeWidth(px) {
+    if (px == null) { document.documentElement.style.removeProperty('--codeTreeW'); return null; }
+    const w = Math.round(Math.max(160, Math.min(Number(px), Math.max(160, innerWidth * 0.5))));
+    document.documentElement.style.setProperty('--codeTreeW', w + 'px');
+    return w;
+  }
+  treeWidth(store.get('prompter.code.treeW', null));
+  const saveTree = w => { store.set('prompter.code.treeW', w); S.doFit && S.doFit(); };
+  treeSizer.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    e.preventDefault(); treeSizer.setPointerCapture(e.pointerId);
+    const x0 = e.clientX, w0 = side.getBoundingClientRect().width; let w = w0;
+    treeSizer.classList.add('drag'); document.body.classList.add('resizing', 'rv');
+    const move = ev => { w = treeWidth(w0 + ev.clientX - x0); };
+    const up = () => { treeSizer.removeEventListener('pointermove', move); treeSizer.removeEventListener('pointerup', up); treeSizer.removeEventListener('lostpointercapture', up); treeSizer.classList.remove('drag'); document.body.classList.remove('resizing', 'rv'); if (w !== w0) saveTree(w); };
+    treeSizer.addEventListener('pointermove', move); treeSizer.addEventListener('pointerup', up); treeSizer.addEventListener('lostpointercapture', up);
+  });
+  treeSizer.addEventListener('keydown', e => {
+    const d = (e.shiftKey ? 64 : 16) * (e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0); if (!d) return;
+    e.preventDefault(); saveTree(treeWidth(side.getBoundingClientRect().width + d));
+  });
+  treeSizer.addEventListener('dblclick', () => { treeWidth(null); saveTree(null); });
   chatSizer.addEventListener('keydown', e => { if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return; e.preventDefault(); chatW = chatWidth(chatW + (e.key === 'ArrowLeft' ? 16 : -16) * (e.shiftKey ? 4 : 1)); store.set('prompter.code.chatW', chatW); });
   window.addEventListener('resize', () => { if (C.on) chatW = chatWidth(chatW); });
 
