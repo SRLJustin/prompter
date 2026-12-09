@@ -66,7 +66,8 @@ an **Install** button there (see [Installing tools](#installing-tools)).
   OpenRouter, Venice, Moonshot, SiliconFlow, Novita). Providers with neither
   (OpenAI, Google, xAI, Mistral, Groq, local models, Gemini CLI) show what
   their chats used over the last 7 days: the cost at API prices where it is
-  priced, else the tokens. Click the footer for the details.
+  priced (under a cent shows as <$0.01), else the tokens. Click the footer for
+  the details.
   Some services show more with an admin key, which you can add under the
   provider's **More settings** in Settings, Providers. It's optional and
   stored like the API key (encrypted with your system keychain when there is
@@ -348,17 +349,17 @@ disk. Roughly:
 
 | Model | Memory | Disk | |
 | --- | --- | --- | --- |
-| Qwen2.5-Coder 0.5B | 0.5 GB | 430 MB | Fastest; the default |
+| Qwen2.5-Coder 0.5B | 0.5 GB | 400 MB | Fastest; the default |
+| Qwen3.5 0.8B | 1 GB | 560 MB | Newer, small |
 | Qwen2.5-Coder 1.5B | 1.3 GB | 1 GB | Better answers |
+| Qwen3.5 2B | 1.9 GB | 1.3 GB | Newer, better answers |
+| Gemma 4 E2B | 4 GB | 2.8 GB | General, quick, more memory |
+| Qwen3.5 4B | 3.6 GB | 3 GB | Newer, best answers; Apple silicon only |
+| Gemma 4 E4B | 5.5 GB | 4.6 GB | General, better answers; Apple silicon only |
 | Qwen2.5-Coder 7B | 5.5 GB | 4.7 GB | Best answers, slower; Apple silicon only |
-| Gemma 3 1B | 1.1 GB | 840 MB | General |
-| Llama 3.2 3B | 2.6 GB | 2.1 GB | General; Apple silicon only |
-| Gemma 3 4B | 3.2 GB | 2.5 GB | General; Apple silicon only |
-| Phi-4 mini | 3.2 GB | 2.5 GB | General; Apple silicon only |
 
-Gemma and Llama come under their makers' own terms (Google's Gemma Terms of
-Use, Meta's Llama 3.2 Community License). A link to them is under the list,
-and Prompter asks you to agree before it downloads one of them.
+All of them are Apache 2.0. If you had chosen a model that is no longer listed,
+the default takes its place.
 
 Choosing another one downloads it and deletes the one before.
 
@@ -479,7 +480,10 @@ tip says how many, and a right click lists the session's repositories (each
 with Changes, History, Actions and Code) and its commits.
 
 A session's repositories are the one its folder is in, the ones nested under
-it and the ones it committed in:
+it, the ones it committed in and the ones it edited files or ran commands in
+outside its folder. A git worktree (a separate checkout of the same repository
+on its own branch) is tagged **worktree**; when the agent works in one, the
+folder button under the message box names it beside the session's folder:
 
 - In the Git view they are the first group of the repository list, named
   after the session, with branch and changed files. In the Code view the same

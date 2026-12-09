@@ -1001,10 +1001,10 @@ function createRouter(ctx) {
         if (live.length && (rateOnly || !cur || (rl.at || 0) > (cur.at || 0))) cur = { limits: [...live, ...(cur ? cur.limits.filter(w => rateOnly || (w.percent == null && w.amount != null)) : [])], at: rateOnly && cur ? cur.at : rl.at || Date.now() };
         // A provider with no plan windows to show (an API service, Gemini CLI, a local model) gets
         // what its chats used over the last 7 days, as counted from its transcripts (stats.js):
-        // the API-priced cost where it is priced, else the tokens.
+        // the API-priced cost where it is priced (to 1/100 cent: a few replies cost under a cent), else the tokens.
         if (!(cur && cur.limits.some(w => w.percent != null && !w.rate)) && typeof stats.recent === 'function') {
           const r = stats.recent(pr.id, 7);
-          if (r.replies > 0) cur = { limits: [...(cur ? cur.limits : []), { label: 'Last 7 days', spent: true, period: '7d', amount: Math.round(r.usd * 100) / 100, currency: 'USD', tokens: r.tokens, replies: r.replies }], at: (cur && cur.at) || Date.now() };
+          if (r.replies > 0) cur = { limits: [...(cur ? cur.limits : []), { label: 'Last 7 days', spent: true, period: '7d', amount: Math.round(r.usd * 1e4) / 1e4, currency: 'USD', tokens: r.tokens, replies: r.replies }], at: (cur && cur.at) || Date.now() };
         }
         if (cur && cur.limits.length) {
           const limits = cur.limits.map(w => ({ label: w.label, short: w.short, percent: w.percent, resetsAt: w.resetsAt, active: w.active, amount: w.amount, currency: w.currency, ...(w.spent ? { spent: true, period: w.period || '7d', ...(w.account ? { account: true } : {}), ...(w.tokens != null ? { tokens: w.tokens, replies: w.replies } : {}) } : {}) }));

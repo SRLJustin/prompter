@@ -1558,7 +1558,7 @@ body.gview.sidesearch #side > #gitSide, body.gview.sidesearch #side > #codeSide 
    the list above them are (same surface, border, corners and inset), from the theme's own
    tokens, so they sit in every theme the way the list does. One main action, filled; the rest
    are plain links. */
-.sidecard, #updBanner.inside { margin: 0 8px 8px; padding: 9px 10px 10px; row-gap: 7px; background: var(--hover); color: var(--text); border: 1px solid var(--border); border-radius: var(--pr-radius); box-shadow: none; font-size: 12px; line-height: 1.4; }
+.sidecard, #updBanner.inside { margin: 0 4px 4px; padding: 9px 10px 10px; row-gap: 7px; background: var(--hover); color: var(--text); border: 1px solid var(--border); border-radius: var(--pr-radius); box-shadow: none; font-size: 12px; line-height: 1.4; }
 .sidecard .ut b, #updBanner.inside .ut b { font-size: 12.5px; font-weight: 600; color: var(--text); }
 .sidecard .ut small, #updBanner.inside .ut small { color: var(--muted); }
 .sidecard .uhint, .sidecard .ub .uhint, #updBanner.inside .uhint { color: var(--text2); font-size: 11.5px; line-height: 1.4; }
@@ -1573,15 +1573,26 @@ body.gview.sidesearch #side > #gitSide, body.gview.sidesearch #side > #codeSide 
 .sidecard .ub .linkbtn:hover, #updBanner.inside .ub .linkbtn:hover { color: var(--text); }
 #updBanner.inside .ut .linkbtn { align-self: auto; color: var(--text2); }
 #updBanner.inside .ut .linkbtn:hover { color: var(--text); }
-.odpick { display: flex; align-items: center; gap: 6px; width: 100%; height: 28px; padding: 0 8px 0 10px; border: 1px solid var(--border2); border-radius: var(--pr-radius-sm); background: var(--inset); color: var(--text); font-size: 12px; text-align: left; }
-.odpick:hover { background: var(--active); }
+.odpick { display: flex; align-items: center; gap: 6px; width: 100%; height: 30px; padding: 0 8px 0 10px; border: 1px solid var(--border); border-radius: var(--pr-radius-sm); background: var(--inset); color: var(--text); font-size: 12px; font-weight: 500; text-align: left; cursor: pointer; transition: border-color .12s, background .12s; }
+.odpick:hover { border-color: var(--border2); background: var(--active); }
+.odpick:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 25%, transparent); }
 .odpick .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .odpick .i { flex: none; width: 13px; height: 13px; color: var(--muted); }
-.odspecs { display: flex; flex-direction: column; gap: 1px; flex: 1 0 100%; color: var(--text2); font-size: 11.5px; line-height: 1.45; font-variant-numeric: tabular-nums; }
-.odspecs b { font-weight: 600; color: var(--text); }
-.odspecs .linkbtn { align-self: flex-start; font-size: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.odspecs { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; flex: 1 0 100%; padding: 0 2px; color: var(--muted); font-size: 11.5px; line-height: 1.45; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.odspecs b { font-weight: 600; color: var(--text2); }
+.odspecs .sep { color: var(--muted); opacity: .7; }
+.odspecs .linkbtn { flex-basis: 100%; text-align: left; font-size: inherit; text-decoration: underline; text-underline-offset: 2px; }
+#odCard .ub { gap: 6px; }
+/* The cards' buttons (on-device model, update): one size for all, from one rule - the same
+   height, width, padding, border and text size, a link-styled one included. Never mixed heights. */
+.sidecard .ub .pill, .sidecard .ub .linkbtn, #updBanner.inside .ub .pill, #updBanner.inside .ub .linkbtn { flex: 1 1 0; min-width: 0; height: 28px; padding: 0 10px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--border2); border-radius: var(--pr-radius-sm); font-size: 12px; line-height: 1; }
+.sidecard .ub .pill.od-go, #updBanner.inside .ub .pill.upd-go { border-color: var(--accent); }
+.sidecard .ub .linkbtn:hover, #updBanner.inside .ub .linkbtn:hover { background: var(--active); }
 .sidecard .ub .odpick { flex: 1 0 100%; }
 #odSection .odset { display: flex; flex-direction: column; gap: 5px; }
 #odSection .odpick { max-width: 340px; height: 32px; font-size: 13px; }
 #odSection .odspecs { font-size: 12px; }
 #confirmBody .clink { padding: 0; font: inherit; color: var(--accentText); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+
+/* The folder button of a session that edits elsewhere: where the edits are, after the folder. */
+#folderLabel .fwt { margin-left: 6px; padding: 0 6px; border-radius: var(--pr-radius-pill); background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accentText); font-size: 11px; line-height: 16px; }

@@ -196,7 +196,7 @@ if (CFG.instrSets !== 2) { delete CFG.instrNew; CFG.instrSets = 2; saveCfg(); }
 const S = {
   installInfo: {}, // tool id -> how to install it here (/api/install/<id>), for the "not installed" bar
   sessions: [], current: null, cwd: null, meta: null, view: 'chat',
-  runId: null, es: null, replaying: false, live: null, toolEls: new Map(), perms: new Map(), streamTools: [], seen: new Set(), commits: [],
+  runId: null, es: null, replaying: false, live: null, toolEls: new Map(), perms: new Map(), streamTools: [], seen: new Set(), commits: [], edited: [],
   catalog: null, models: null, prompts: null, flags: null, printCmds: [], liveCmds: [], limits: null, auth: null, ctx: null,
   lastArgs: null, runModel: null, replyModel: null, fallback: null, fbCount: 0, startedAt: 0, timer: null, coldArmed: 0, showAllGroups: new Set(), subOlder: new Set(), renaming: null,
   term: null, xterm: null, fit: null, slash: { items: [], sel: 0 },
@@ -715,7 +715,7 @@ const isBalance = w => w.percent == null && w.amount != null && !w.spent;
 // What a provider without plan windows used lately (the server's `spent` entry): its cost when it
 // is priced, else its tokens.
 const isSpent = w => !!w.spent;
-const spentText = w => (w.amount > 0 || w.account ? balanceText(w) : `${fmtK(Math.round(w.tokens || 0))} tok`);
+const spentText = w => (w.amount > 0 && w.amount < 0.005 && w.currency === 'USD' ? '<$0.01' : w.amount > 0 || w.account ? balanceText(w) : `${fmtK(Math.round(w.tokens || 0))} tok`);
 // The period of a spend entry: what the service says for its whole account this month, or what
 // Prompter counted over the last 7 days.
 const spentPer = w => (w.period === 'month' ? 'mo' : '7d');
@@ -1607,6 +1607,21 @@ function addSubagentMessage(ev) {
     }
   }
 }
+// Folders outside the session's own where it edited files or ran commands (a worktree it made, another checkout):
+// the workspace (workspace.js) lists their repositories with the session's, and the folder button
+// says where the edits went.
+function noteEdit(fp) {
+  if (typeof fp !== 'string' || !S.cwd || !/^([\\/]|[A-Za-z]:[\\/])/.test(fp)) return;
+  const n = p => String(p).replace(/\\/g, '/').replace(/\/+$/, ''), f = n(fp), c = n(S.cwd);
+  if (f.startsWith(c + '/')) return;
+  const d = f.slice(0, f.lastIndexOf('/')) || '/';
+  if (!S.edited.includes(d) && S.edited.length < 40) S.edited.push(d);
+}
+// A shell step that changes to another folder ("cd /abs/dir && ...") works there too.
+function noteCd(cmd) {
+  if (typeof cmd !== 'string' || !cmd.includes('cd ')) return;
+  for (const m of cmd.matchAll(/(?:^|[;&|(]\s*)cd\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|)]+))/g)) noteEdit((m[1] || m[2] || m[3]).replace(/[\\/]+$/, '') + '/.');
+}
 // Commits a session makes get a line in the reply with a link to the diff, and are listed under
 // the message box's Git button. Any commit id in the output of a shell step that involves git is
 // looked up in the session's repositories (/api/git/find-commits); it counts as made by that
@@ -1706,10 +1721,10 @@ function applyResult(b, rec) {
   if (rec?.detail && !b.is_error) showDetail(el, rec.detail);
   if (!b.is_error) showToolMedia(el, b.content);
   if (name === 'Write' && !b.is_error) { const fp = TOOL.get(el)?.input?.file_path; if (fp && new RegExp(`\\.(${MEDIA_EXT})$`, 'i').test(fp)) showLocalMedia(el.closest('.steps') || el, fp); }
-  if (['Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'TodoWrite'].includes(name) && !b.is_error) { const td = TOOL.get(el); if (td) td.output = resultText(b.content); return; }
+  if (['Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'TodoWrite'].includes(name) && !b.is_error) { const td = TOOL.get(el); if (td) { td.output = resultText(b.content); noteEdit(td.input?.file_path || td.input?.notebook_path); } return; }
   let txt = resultText(b.content);
   const td = TOOL.get(el); if (td) { td.output = txt; td.isError = !!b.is_error; }
-  if (!b.is_error) noteCommits(el, td, txt, rec);
+  if (!b.is_error) { noteCommits(el, td, txt, rec); noteCd(td?.input?.command); }
   if (txt.length > 30000) txt = txt.slice(0, 30000) + '\n... (truncated)';
   const body = el.querySelector('.body');
   const act = el.querySelector('.as-act .as-body');
@@ -2929,7 +2944,7 @@ async function openSession(id) {
   if (!SPLIT && window.Split && Split.intercept(id)) return;
   saveDraft(); stashRunOpts();
   closeStream();
-  S.pendingProv = null; S.current = id; S.suggest = null; browserScope(id); restoreDraft(); loadRunOpts(); syncProvider(); S.toolEls.clear(); S.feeds.clear(); S.wf.clear(); S.commits = []; S.seen.clear(); S.live = null; S.ctx = null; S.coldArmed = 0; S.fallback = null;
+  S.pendingProv = null; S.current = id; S.suggest = null; browserScope(id); restoreDraft(); loadRunOpts(); syncProvider(); S.toolEls.clear(); S.feeds.clear(); S.wf.clear(); S.commits = []; S.edited = []; S.seen.clear(); S.live = null; S.ctx = null; S.coldArmed = 0; S.fallback = null;
   S.cost = null; S.costMap = null; renderCost(); // never show the previous session's figure while this one loads
   S.wakes = []; renderWakes(); // nor what the previous session waits for (loadQueue loads this one's)
   document.body.classList.remove('home');
@@ -3049,7 +3064,7 @@ function renderOlder(id, older) {
 function newSession(cwd) {
   saveDraft(); stashRunOpts();
   closeStream();
-  S.current = null; browserScope(''); S.pendingProv = null; restoreDraft(); loadRunOpts(); S.cwd = null; S.meta = null; S.fallback = null; if (!syncProvider()) sanitizeRunOpts(); startOnDefaultModel(); S.cost = null; S.costMap = null; S.toolEls.clear(); S.feeds.clear(); S.wf.clear(); S.commits = []; S.seen.clear(); S.live = null; S.ctx = null;
+  S.current = null; browserScope(''); S.pendingProv = null; restoreDraft(); loadRunOpts(); S.cwd = null; S.meta = null; S.fallback = null; if (!syncProvider()) sanitizeRunOpts(); startOnDefaultModel(); S.cost = null; S.costMap = null; S.toolEls.clear(); S.feeds.clear(); S.wf.clear(); S.commits = []; S.edited = []; S.seen.clear(); S.live = null; S.ctx = null;
   if (cwd) { CFG.newCwd = cwd; saveCfg(); }
   window.dispatchEvent(new Event('prompter-session'));
   document.body.classList.add('home');
@@ -3109,8 +3124,12 @@ document.addEventListener('click', e => { if (!e.target.closest('.menu') && !e.t
 // ---------- folder ----------
 function syncFolder() {
   const f = S.current ? S.cwd : CFG.newCwd;
-  $('#folderLabel').innerHTML = f === NOFOLDER ? 'No folder' : f ? (isScratch(f) ? 'No folder <small>(scratch)</small>' : `${esc(base(f))} <small>(${esc(tilde(f))})</small>`) : 'Choose folder';
-  $('#folderBtn').title = f || 'Choose a folder';
+  // A session that edits in a worktree of its folder's repository (or another checkout) says so:
+  // its folder is not where the changes are.
+  const away = S.current && typeof WS !== 'undefined' && WS ? WS.repos().filter(r => r.edited && r.worktreeOf) : [];
+  const wt = away.slice(0, 2).map(r => `<span class="fwt">worktree ${esc(r.name)}${r.branch ? ` ${GL.dot} ${esc(r.branch)}` : ''}</span>`).join('');
+  $('#folderLabel').innerHTML = f === NOFOLDER ? 'No folder' : f ? (isScratch(f) ? 'No folder <small>(scratch)</small>' : `${esc(base(f))} <small>(${esc(tilde(f))})</small>${wt}`) : 'Choose folder';
+  $('#folderBtn').title = (f || 'Choose a folder') + away.map(r => `\nWorking in a worktree of ${base(r.worktreeOf)} (a separate checkout): ${tilde(r.path)}${r.branch ? `, branch ${r.branch}` : ''}`).join('');
 }
 RENDER.folderMenu = () => {
   const m = $('#folderMenu');

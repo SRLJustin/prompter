@@ -263,3 +263,15 @@ test('a session\'s repositories: its own, the nested ones and the ones it commit
   assert.deepStrictEqual((await svc.sessionRepos(path.join(root, 'missing'))).repos, []);
   await assert.rejects(svc.sessionRepos('relative'), /absolute/);
 });
+
+test('a session\'s repositories: a worktree it edited files in is listed and named as one', { skip }, async () => {
+  const { root, repo, svc } = scratch();
+  const wt = path.join(root, 'demo-wt');
+  execFileSync('git', ['worktree', 'add', '-q', '-b', 'feature', wt], { cwd: repo });
+  fs.mkdirSync(path.join(wt, 'src'), { recursive: true });
+  const { repos } = await svc.sessionRepos(repo, [], [path.join(wt, 'src'), '/nope', 7]);
+  assert.deepStrictEqual(repos.map(r => [r.name, r.branch, r.edited, r.worktreeOf]), [
+    ['demo', 'main', false, null],
+    ['demo-wt', 'feature', true, fs.realpathSync(repo)],
+  ]);
+});

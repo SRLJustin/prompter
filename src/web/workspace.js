@@ -30,6 +30,7 @@ const WS = (() => {
   /** The folder the lists are about: the open session's, or the one chosen for a new session. */
   const ctxCwd = () => { const c = S.current ? S.cwd : (CFG.newCwd && CFG.newCwd !== NOFOLDER ? CFG.newCwd : null); return c && !isScratch(c) ? c : null; };
   const commitDirs = () => [...new Set(((S.current && S.commits) || []).flatMap(c => c.dirs || []))];
+  const editDirs = () => (S.current && S.edited) || [];
   /** True while the list is the open session's (it is kept on screen until the next one loads). */
   const current = () => !!W.cwd && W.cwd === ctxCwd();
   const repos = () => (current() ? W.repos : []);
@@ -38,15 +39,18 @@ const WS = (() => {
   const repoOf = p => repos().filter(r => under(r.path, p)).sort((a, b) => b.path.length - a.path.length)[0] || null;
   /** A repository's name in the lists: where it is under the session's folder, else its own name. */
   const label = r => (r.inside && r.rel && r.rel.length <= 28 ? r.rel : r.name);
+  /** The tag after a repository's name when it is a linked worktree (git worktree add) of another checkout. */
+  const wtTag = r => (r.worktreeOf ? `<span class="gwt" title="A worktree of ${esc(tilde(r.worktreeOf))}: a separate checkout of the same repository, on its own branch">worktree</span>` : '');
 
   // ================================================================ loading
   async function load() {
     const cwd = ctxCwd(), seq = ++W.seq;
     let list = [];
-    if (cwd) { try { list = (await postJSON('/api/git/session-repos', { cwd, dirs: commitDirs() })).repos || []; } catch { if (cwd === W.cwd) return; } }
+    if (cwd) { try { list = (await postJSON('/api/git/session-repos', { cwd, dirs: commitDirs(), edited: editDirs() })).repos || []; } catch { if (cwd === W.cwd) return; } }
     if (seq !== W.seq) return;
     W.cwd = cwd; W.repos = list;
     render();
+    if (typeof syncFolder === 'function') syncFolder();
   }
   let loadT = 0;
   /** Ask again soon (something changed: a commit, a file, the branch). */
@@ -56,7 +60,7 @@ const WS = (() => {
   // views with the list is open and the window has the focus.
   let sig = null, statusSig = null, at = 0;
   setInterval(() => {
-    const s = `${S.current || ''}|${ctxCwd() || ''}|${commitDirs().join(',')}`;
+    const s = `${S.current || ''}|${ctxCwd() || ''}|${commitDirs().join(',')}|${editDirs().join(',')}`;
     const st = GIT.has('git') && G.status ? G.status.sig : statusSig;
     const due = !document.hidden && document.hasFocus() && G.mode !== 'prompt' && Date.now() - at > 30000;
     if (s === sig && st === statusSig && !due) return;
@@ -103,7 +107,7 @@ const WS = (() => {
    */
   function inFront(act = norm(activePath())) {
     const f = S.current && W.focus.get(S.current);
-    return repos().filter((r, i) => !i || r.committed || r.changes || r.ahead || norm(r.path) === act || norm(r.path) === f);
+    return repos().filter((r, i) => !i || r.committed || r.edited || r.changes || r.ahead || norm(r.path) === act || norm(r.path) === f);
   }
 
   // ================================================================ each session's own view
@@ -195,7 +199,7 @@ const WS = (() => {
     document.body.classList.toggle('codews', !W.global && codeOn && !!c && !!c.state.root && has(c.state.root));
     if (GIT.has('git')) {
       if (G.repo && !W.global) remember(G.repo);
-      const sig = W.global + title() + JSON.stringify(rs.map(r => [r.path, r.branch, r.changes, r.ahead, r.behind]));
+      const sig = W.global + title() + JSON.stringify(rs.map(r => [r.path, r.branch, r.changes, r.ahead, r.behind, r.worktreeOf]));
       if (sig !== gitDrawn) { gitDrawn = sig; GIT.renderSide(); }
     } else gitDrawn = '';
     saveView();
@@ -210,7 +214,7 @@ const WS = (() => {
     const html = `<div class="group${W.closed ? ' closed' : ''}">
       <div class="ghead" data-ws="toggle" title="${S.current ? 'Repositories of this session' : 'Repositories in this folder'}">${icon('chev', 'i chev')}${icon('spark', 'i')}<span class="name">${esc(title())}</span><span class="count">${rs.length}</span></div>
       <div class="gitems">${list.map(r => `<div class="item wsrepo${norm(r.path) === act ? ' active' : ''}" role="option" aria-selected="${norm(r.path) === act}" data-path="${esc(r.path)}" title="${esc(tilde(r.path))}">
-        ${icon('repo', 'i wsic')}<span class="t"><span class="gname">${esc(label(r))}</span>${r.branch ? `<span class="gbranch">${esc(r.branch)}</span>` : ''}</span>
+        ${icon('repo', 'i wsic')}<span class="t"><span class="gname">${esc(label(r))}</span>${wtTag(r)}${r.branch ? `<span class="gbranch">${esc(r.branch)}</span>` : ''}</span>
         <span class="gend">${r.changes ? `<span class="wsn" title="${r.changes} changed file${r.changes === 1 ? '' : 's'}">${r.changes}</span>` : ''}${GIT.abBadges(r)}</span>
         <span class="wsacts">${other ? `<button data-ws="${other.k}" title="${other.t}" aria-label="${other.t}">${icon(other.ic)}</button>` : ''}<button data-ws="more" title="More" aria-label="More" aria-haspopup="menu">${icon('more')}</button></span></div>`).join('')}${fold ? `<div class="showmore" data-ws="all" role="button">${open ? 'Show fewer' : `Show ${rs.length - front.length} more`}</div>` : ''}</div></div>`;
     if (html === drawn) return;
@@ -241,6 +245,6 @@ const WS = (() => {
   if (typeof CM !== 'undefined') CM.register('ws-repo', { priority: 60, match: t => t.closest('#wsBar .wsrepo[data-path]'), label: 'Repository', build: ctx => { const r = repos().find(x => x.path === ctx.el.dataset.path); return r ? items(r) : []; } });
   window.addEventListener('prompter-mode', () => { place(); render(); if (W.cwd) refresh(); });
 
-  return { repos, inFront, has, repoOf, label, items, openGit, openCode, gitTarget, refresh, setGlobal, sync: render, state: W };
+  return { repos, inFront, has, repoOf, label, wtTag, items, openGit, openCode, gitTarget, refresh, setGlobal, sync: render, state: W };
 })();
 if (!WS) document.querySelector('#viewBtn')?.remove();

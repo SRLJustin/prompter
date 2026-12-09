@@ -49,10 +49,12 @@ const TITLE_WRAPS = [q => `Message: """${q}"""\nTitle of the message:`, q => `Me
 // only how the message begins (what it is about comes first, the question it ends on is what
 // the model answers).
 const TITLE_TRIES = [[0, 0, 0], [0, 0.5, 0], [1, 0, 12], [1, 0.5, 12]];
+// Asked of every request too (the chat templates of Qwen3.5 and others read it), with the server's no thinking budget.
+const NO_THINKING = { enable_thinking: false };
 function titleRequest(prompt, attempt = 0) {
   const [w, temperature, head] = TITLE_TRIES[attempt] || TITLE_TRIES[0], wrap = TITLE_WRAPS[w];
   const input = titleInput(prompt), shown = head ? input.split(' ').slice(0, head).join(' ') : input;
-  return { messages: [{ role: 'system', content: TITLE_SYSTEM }, ...shots(TITLE_SHOTS, wrap), { role: 'user', content: wrap(shown) }], max_tokens: 12, temperature, seed: attempt, stop: ['\n'] };
+  return { messages: [{ role: 'system', content: TITLE_SYSTEM }, ...shots(TITLE_SHOTS, wrap), { role: 'user', content: wrap(shown) }], max_tokens: 12, chat_template_kwargs: NO_THINKING, temperature, seed: attempt, stop: ['\n'] };
 }
 // A message too short to have a topic ("fix it", "continue") is not named from itself: the model
 // would make one up from its examples.
@@ -125,7 +127,7 @@ const SUGGEST_SHOTS = [
 const tail = (s, n) => { const t = flat(s); return t.length > n ? '...' + t.slice(-n) : t; };
 function suggestRequest({ user, assistant }, attempt = 0) {
   const conv = `USER: ${flat(user).slice(0, 300)}\nASSISTANT: ${tail(assistant, 700)}`;
-  return { messages: [{ role: 'system', content: SUGGEST_SYSTEM }, ...shots(SUGGEST_SHOTS, x => x), { role: 'user', content: conv }], max_tokens: 16, temperature: [0, 0.5, 0.9][attempt] || 0, seed: attempt, stop: ['\n'] };
+  return { messages: [{ role: 'system', content: SUGGEST_SYSTEM }, ...shots(SUGGEST_SHOTS, x => x), { role: 'user', content: conv }], max_tokens: 16, chat_template_kwargs: NO_THINKING, temperature: [0, 0.5, 0.9][attempt] || 0, seed: attempt, stop: ['\n'] };
 }
 /** A usable suggestion, or null: one short line in the user's voice, not a statement of the agent's. */
 function suggestionFrom(text, last) {

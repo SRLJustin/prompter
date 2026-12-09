@@ -10,7 +10,7 @@
 //    the models under 400 MB: it names chats and guesses a next message best. About 115 MB of memory while loaded on
 //    Metal; on a CPU build the weights are in memory instead (about 350 MB).
 //
-// The user can pick a larger model of the same family instead (MODELS below).
+// The user can pick another model instead (MODELS below).
 //
 // To move to a newer build or model: change the entries, with the new sizes and sums, and bump
 // `id` so the old files are replaced.
@@ -32,9 +32,9 @@ const RUNTIME = {
   },
 };
 
-// The models the user can choose from, smallest first; the first is the one used until another
-// is chosen (Settings, or the offer on first start). The Qwen2.5-Coder ones are Apache 2.0;
-// the general ones after them are other makers'. All are 4-bit, at a fixed revision of the repository, so the file behind an address cannot change.
+// The models the user can choose from; the first is the one used until another is chosen
+// (Settings, or the offer on first start). A model taken off this list falls back to the first,
+// whose install deletes the old file. All are Apache 2.0 and 4-bit, at a fixed revision of the repository, so the file behind an address cannot change.
 // `memory` is roughly what the model takes while it is loaded (weights and a 2048-token
 // context): what the window tells the user before they choose. `gpuOnly`: offered only where
 // the runtime uses the graphics processor; on a CPU it answers too slowly for these jobs.
@@ -52,6 +52,23 @@ const MODELS = [
     memory: 0.5e9,
     context: 2048,
   },
+  // Newer models (Qwen3.5, Gemma 4), Apache 2.0 too. They think before they answer unless told
+  // not to: the server is started with no thinking budget and each request turns it off
+  // (server.js, tasks.js), or the few tokens a name gets go to the thinking. `memory` measured on
+  // the CPU build (2026-12-09); the GPU-only ones are estimated from the file size.
+  {
+    id: 'qwen3.5-0.8b-q4_0',
+    name: 'Qwen3.5 0.8B',
+    note: 'Newer, small',
+    license: 'Apache 2.0',
+    source: 'https://huggingface.co/Qwen/Qwen3.5-0.8B',
+    url: 'https://huggingface.co/ggml-org/Qwen3.5-0.8B-GGUF/resolve/1c0b5292de5ccd62235595d1557c0d70d46c3d9d/Qwen3.5-0.8B-Q4_0.gguf',
+    file: 'qwen3.5-0.8b-q4_0.gguf',
+    size: 563036064,
+    sha256: '57d1997790d1744fba5b40a7317df71ea5e2acee28c47e78f0cce39c0703f8cf',
+    memory: 1.0e9,
+    context: 2048,
+  },
   {
     id: 'qwen2.5-coder-1.5b-instruct-q4_k_m',
     name: 'Qwen2.5-Coder 1.5B',
@@ -66,6 +83,60 @@ const MODELS = [
     context: 2048,
   },
   {
+    id: 'qwen3.5-2b-q4_k_m',
+    name: 'Qwen3.5 2B',
+    note: 'Newer, better answers',
+    license: 'Apache 2.0',
+    source: 'https://huggingface.co/Qwen/Qwen3.5-2B',
+    url: 'https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q4_K_M.gguf',
+    file: 'qwen3.5-2b-q4_k_m.gguf',
+    size: 1280835840,
+    sha256: 'aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223',
+    memory: 1.9e9,
+    context: 2048,
+  },
+  {
+    id: 'gemma-4-e2b-it-q4_0',
+    name: 'Gemma 4 E2B',
+    note: 'General, quick, more memory',
+    license: 'Apache 2.0',
+    source: 'https://huggingface.co/google/gemma-4-E2B-it',
+    url: 'https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF/resolve/2a8538c2e2d4687953a86c422c7c623cfd022880/gemma-4-E2B-it-Q4_0.gguf',
+    file: 'gemma-4-e2b-it-q4_0.gguf',
+    size: 2841481184,
+    sha256: '8e30dff3ac4c8434c49a7036fa15564bdbb6044e42bf04550bf1a096ad7e6a52',
+    memory: 4.0e9,
+    context: 2048,
+  },
+  {
+    id: 'qwen3.5-4b-q4_k_m',
+    name: 'Qwen3.5 4B',
+    note: 'Newer, best answers',
+    license: 'Apache 2.0',
+    source: 'https://huggingface.co/Qwen/Qwen3.5-4B',
+    url: 'https://huggingface.co/ggml-org/Qwen3.5-4B-GGUF/resolve/8d43d974efc48399cb58957ad49c8b26bf5a109c/Qwen3.5-4B-Q4_K_M.gguf',
+    file: 'qwen3.5-4b-q4_k_m.gguf',
+    size: 3032091584,
+    sha256: '217002fa8008ef4fc6d548353a3aebef055a96e6ff8e0e2c0953ef8254a89c14',
+    memory: 3.6e9,
+    context: 2048,
+    gpuOnly: true,
+  },
+  {
+    id: 'gemma-4-e4b-it-q4_0',
+    name: 'Gemma 4 E4B',
+    note: 'General, better answers',
+    license: 'Apache 2.0',
+    source: 'https://huggingface.co/google/gemma-4-E4B-it',
+    url: 'https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/resolve/8903cb408c7df39cde2ed15fac397e6d7be92951/gemma-4-E4B-it-Q4_0.gguf',
+    file: 'gemma-4-e4b-it-q4_0.gguf',
+    size: 4590807392,
+    sha256: 'a555b900214b477d8880e7832e0b8925e139b0159640036b09fe472b6f2097f2',
+    memory: 5.5e9,
+    context: 2048,
+    gpuOnly: true,
+  },
+  {
     id: 'qwen2.5-coder-7b-instruct-q4_k_m',
     name: 'Qwen2.5-Coder 7B',
     note: 'Best answers, slower',
@@ -76,66 +147,6 @@ const MODELS = [
     size: 4683074336,
     sha256: '1664fccab734674a50763490a8c6931b70e3f2f8ec10031b54806d30e5f956b6',
     memory: 5.5e9,
-    context: 2048,
-    gpuOnly: true,
-  },
-  // General models of other makers. `terms`: the maker's own terms, where the model is not under
-  // an open-source licence: the user has to agree to them before it is downloaded.
-  {
-    id: 'gemma-3-1b-it-q4_k_m',
-    name: 'Gemma 3 1B',
-    note: 'General, small',
-    license: 'Gemma Terms of Use',
-    terms: { name: 'Gemma Terms of Use', url: 'https://ai.google.dev/gemma/terms' },
-    source: 'https://huggingface.co/google/gemma-3-1b-it',
-    url: 'https://huggingface.co/bartowski/google_gemma-3-1b-it-GGUF/resolve/116f76234503685a98f572982177b11d44ec8ff1/google_gemma-3-1b-it-Q4_K_M.gguf',
-    file: 'google_gemma-3-1b-it-q4_k_m.gguf',
-    size: 806058496,
-    sha256: '12bf0fff8815d5f73a3c9b586bd8fee8e7b248c935de70dec367679873d0f29d',
-    memory: 1.1e9,
-    context: 2048,
-  },
-  {
-    id: 'llama-3.2-3b-instruct-q4_k_m',
-    name: 'Llama 3.2 3B',
-    note: 'General',
-    license: 'Llama 3.2 Community License',
-    terms: { name: 'Llama 3.2 Community License', url: 'https://www.llama.com/llama3_2/license/' },
-    source: 'https://huggingface.co/meta-llama/Llama-3.2-3B-Instruct',
-    url: 'https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/5ab33fa94d1d04e903623ae72c95d1696f09f9e8/Llama-3.2-3B-Instruct-Q4_K_M.gguf',
-    file: 'llama-3.2-3b-instruct-q4_k_m.gguf',
-    size: 2019377696,
-    sha256: '6c1a2b41161032677be168d354123594c0e6e67d2b9227c84f296ad037c728ff',
-    memory: 2.6e9,
-    context: 2048,
-    gpuOnly: true,
-  },
-  {
-    id: 'gemma-3-4b-it-q4_k_m',
-    name: 'Gemma 3 4B',
-    note: 'General, better answers',
-    license: 'Gemma Terms of Use',
-    terms: { name: 'Gemma Terms of Use', url: 'https://ai.google.dev/gemma/terms' },
-    source: 'https://huggingface.co/google/gemma-3-4b-it',
-    url: 'https://huggingface.co/bartowski/google_gemma-3-4b-it-GGUF/resolve/71506238f970075ca85125cd749c28b1b0eee84e/google_gemma-3-4b-it-Q4_K_M.gguf',
-    file: 'google_gemma-3-4b-it-q4_k_m.gguf',
-    size: 2489758112,
-    sha256: '4996030242583a40aa151ff93f49ed787ac8c25e4120c3ae4588b2e2a7d1ae94',
-    memory: 3.2e9,
-    context: 2048,
-    gpuOnly: true,
-  },
-  {
-    id: 'phi-4-mini-instruct-q4_k_m',
-    name: 'Phi-4 mini',
-    note: 'General, better answers',
-    license: 'MIT',
-    source: 'https://huggingface.co/microsoft/Phi-4-mini-instruct',
-    url: 'https://huggingface.co/bartowski/microsoft_Phi-4-mini-instruct-GGUF/resolve/7ff82c2aaa4dde30121698a973765f39be5288c0/microsoft_Phi-4-mini-instruct-Q4_K_M.gguf',
-    file: 'microsoft_phi-4-mini-instruct-q4_k_m.gguf',
-    size: 2491874688,
-    sha256: '01999f17c39cc3074afae5e9c539bc82d45f2dd7faa3917c66cbef76fce8c0c2',
-    memory: 3.2e9,
     context: 2048,
     gpuOnly: true,
   },

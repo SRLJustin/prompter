@@ -7,7 +7,7 @@
 (() => {
   if (window.SPLIT) { window.OnDeviceUI = { html: () => '', afterRender() {}, afterReply() {} }; return; } // a split view's second chat: the main window's does it
   let st = null, timer = null;
-  const mb = n => (n >= 1e9 ? `${(n / 1e9).toFixed(1).replace(/\.0$/, '')} GB` : `${Math.round(n / 1e6)} MB`);
+  const mb = n => (n >= 1e9 ? `${(n / 1e9).toFixed(1).replace(/\.0$/, '')}GB` : `${Math.round(n / 1e6)}MB`);
   const pct = s => (s.total ? Math.min(100, Math.round(100 * s.done / s.total)) : 0);
   const ready = use => !!(st && st.state === 'ready' && (!use || st.uses[use]));
   // Which model: a button with the chosen one's name that opens the list of the choices, and
@@ -16,7 +16,7 @@
   // agreed to them.
   const chosen = s => (s.models || []).find(m => m.selected) || null;
   const mem = (s, m) => `${mb(m.memoryBytes)} ${s.gpu ? 'GPU' : 'RAM'}`;
-  const specs = (s, m) => `<span class="odspecs"><span><b>${mb(m.memoryBytes)}</b> ${s.gpu ? 'GPU' : 'RAM'}</span><span><b>${mb(m.unpackedBytes)}</b> disk</span>${m.terms ? `<button type="button" class="linkbtn" data-odterms="${esc(m.terms.url)}">${esc(m.terms.name)}</button>` : ''}</span>`;
+  const specs = (s, m) => `<span class="odspecs"><span><b>${mb(m.memoryBytes)}</b> ${s.gpu ? 'GPU' : 'RAM'}</span><span class="sep">${GL.dot}</span><span><b>${mb(m.unpackedBytes)}</b> Disk</span>${m.terms ? `<button type="button" class="linkbtn" data-odterms="${esc(m.terms.url)}">${esc(m.terms.name)}</button>` : ''}</span>`;
   const picker = s => { const m = chosen(s); return m && s.models.length > 1 ? `<button type="button" class="odpick" data-odpick aria-haspopup="menu" title="Choose the model"><span class="t">${esc(m.name)}</span><svg class="i" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>${specs(s, m)}` : m ? specs(s, m) : ''; };
   /** True when the model may be downloaded: it has no terms of its own, or the user agrees to them now. */
   async function agreeTo(m) {
@@ -32,7 +32,7 @@
     const b = e.target.closest && e.target.closest('[data-odpick]'); if (!b || !st || typeof CM === 'undefined') return;
     const q = b.getBoundingClientRect();
     CM.open({ target: b, x: q.left, y: q.bottom + 4, anchor: b, invoker: b, source: 'button', items: st.models.map(m => ({
-      id: m.id, type: 'radio', checked: !!m.selected, label: m.name + (m.note ? ` - ${m.note}` : ''), sub: `${mem(st, m)}, ${mb(m.unpackedBytes)} disk`,
+      id: m.id, type: 'radio', checked: !!m.selected, label: m.name + (m.note ? ` - ${m.note}` : ''), sub: `${mem(st, m)} ${GL.dot} ${mb(m.unpackedBytes)} Disk`,
       // Chosen while it is on, the model is downloaded at once: its terms come first.
       run: async () => { const on = st.enabled; if (on && !(await agreeTo(m))) return; change({ model: m.id, agree: on && !!m.terms }).then(() => setTimeout(refresh, 600)); },
     })) });

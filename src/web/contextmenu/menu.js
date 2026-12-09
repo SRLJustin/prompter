@@ -492,7 +492,14 @@ const CM = (() => {
   document.addEventListener('pointercancel', cancelTouch, true);
   window.addEventListener('blur', () => close({ refocus: false }));
   window.addEventListener('resize', () => close({ refocus: false }));
-  document.addEventListener('scroll', e => { if (st && !(e.target.closest && e.target.closest('.ctxmenu'))) close({ refocus: false }); }, true);
+  // A scroll moves the menu's element away only when it happens around that element: the chat
+  // scrolling as an agent writes leaves a menu of the sidebar or the message box open.
+  document.addEventListener('scroll', e => {
+    if (!st || (e.target.closest && e.target.closest('.ctxmenu'))) return;
+    const at = st.ctx && st.ctx.target && st.ctx.target.isConnected ? st.ctx.target : st.invoker, box = e.target === document ? document.documentElement : e.target;
+    if (at && at.isConnected && box && box.contains && !box.contains(at)) return;
+    close({ refocus: false });
+  }, true);
 
   /** Open the menu for an element from its ... button (or any anchor). */
   function openFor(el, anchor) {

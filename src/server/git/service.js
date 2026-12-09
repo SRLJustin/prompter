@@ -43,6 +43,22 @@ function configFile(dir) {
     try { return path.join(path.resolve(gd, fs.readFileSync(path.join(gd, 'commondir'), 'utf8').trim()), 'config'); } catch { return path.join(gd, 'config'); }
   } catch { return null; }
 }
+/**
+ * The main checkout a linked worktree belongs to (`git worktree add`), else null. Its .git is a
+ * file naming <main>/.git/worktrees/<name>, whose commondir leads back to <main>/.git.
+ */
+function worktreeOf(dir) {
+  try {
+    const dotgit = path.join(dir, '.git');
+    if (!fs.statSync(dotgit).isFile()) return null;
+    const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dotgit, 'utf8'));
+    if (!m) return null;
+    const gd = path.resolve(dir, m[1].trim());
+    if (path.basename(path.dirname(gd)) !== 'worktrees') return null;
+    const common = path.resolve(gd, fs.readFileSync(path.join(gd, 'commondir'), 'utf8').trim());
+    return path.basename(common) === '.git' ? path.dirname(common) : null;
+  } catch { return null; }
+}
 /** origin's URL (or the first remote's) read straight from the config file: no process needed. */
 function remoteUrlOf(dir) {
   const f = configFile(dir);
@@ -320,7 +336,7 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
    * push and pull, and how many files are changed. Read-only: nothing is added to the Git view.
    * @returns {Promise<{cwd: string, repos: object[]}>}
    */
-  async function sessionRepos(cwd, dirs = []) {
+  async function sessionRepos(cwd, dirs = [], edited = []) {
     if (typeof cwd !== 'string' || !path.isAbsolute(cwd) || cwd.length > 4096) throw bad('cwd must be an absolute path');
     const base = real(cwd);
     if (!base || !isDir(base)) return { cwd, repos: [] };
@@ -341,9 +357,16 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
       const r = real(d), t = r && isDir(r) ? real(findTop(r) || '') : null;
       if (t) { add(t); committed.add(t); }
     }
+    // Where it edited files or ran commands outside its folder: a worktree it made, another checkout.
+    const wrote = new Set();
+    for (const d of (Array.isArray(edited) ? edited : []).slice(0, 40)) {
+      if (typeof d !== 'string' || !path.isAbsolute(d) || d.length > 4096) continue;
+      const r = real(d), t = r && isDir(r) ? real(findTop(r) || '') : null;
+      if (t) { add(t); wrote.add(t); }
+    }
     const list = paths.slice(0, 30).map(p => {
       const rel = path.relative(base, p);
-      return { ...repoRecord(p), rel: rel.split(path.sep).join('/'), inside: !rel || (!rel.startsWith('..') && !path.isAbsolute(rel)), known: repos().has(p), favourite: state.favourites.includes(p), committed: committed.has(p) };
+      return { ...repoRecord(p), rel: rel.split(path.sep).join('/'), inside: !rel || (!rel.startsWith('..') && !path.isAbsolute(rel)), known: repos().has(p), favourite: state.favourites.includes(p), committed: committed.has(p), edited: wrote.has(p), worktreeOf: worktreeOf(p) };
     });
     let i = 0;
     const work = async () => {
@@ -359,8 +382,8 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
       }
     };
     await Promise.all(Array.from({ length: Math.min(6, list.length) }, work));
-    // The session's own repository first, then where it committed, then what has work in it.
-    const rank = r => (r.path === top ? 0 : r.committed ? 1 : r.changes || r.ahead ? 2 : 3);
+    // The session's own repository first, then where it committed or edited, then what has work in it.
+    const rank = r => (r.path === top ? 0 : r.committed || r.edited ? 1 : r.changes || r.ahead ? 2 : 3);
     list.sort((a, b) => rank(a) - rank(b) || a.rel.localeCompare(b.rel, undefined, { sensitivity: 'base' }));
     return { cwd: base, repos: list };
   }
@@ -955,4 +978,4 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
   };
 }
 
-module.exports = { createGitService, remoteUrlOf, repoRecord };
+module.exports = { createGitService, remoteUrlOf, repoRecord, worktreeOf };

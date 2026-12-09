@@ -4,6 +4,19 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.31]
+
+### Changed
+
+- **The on-device model card is tidier.** Memory and disk sit on one line (500MB RAM, 445MB Disk), the model picker is restyled, its two buttons and those of the update card are the same size, and the card keeps closer to the sidebar's edges and the usage lines.
+- **Newer on-device models.** Qwen3.5 (0.8B, 2B, 4B) and Gemma 4 (E2B, E4B) can be chosen, all Apache 2.0, with their thinking turned off so they answer as quickly as the others. Gemma 3, Llama 3.2 and Phi-4 mini, which they replace, are gone from the list; whoever had one gets the default.
+- **A worktree the agent works in is shown.** When the agent edits files or runs commands in a git worktree (a separate checkout on its own branch), the folder button names it beside the session's folder, and the session's repositories list it with a **worktree** tag. Before, those changes were in no list.
+
+### Fixed
+
+- **The model list stays open while an agent writes.** Any scroll in the window closed an open menu, and the chat scrolls with every line an agent writes. A menu now closes only when what it was opened from scrolls.
+- **Spend under a cent shows as a cost.** A provider with a few cheap replies in the last 7 days (DeepSeek, say) showed its tokens beside its balance in dollars; it now shows <$0.01.
+
 ## [0.1.30]
 
 ### Fixed
@@ -591,7 +604,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.30...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.31...HEAD
+[0.1.31]: https://github.com/roe69/prompter/compare/v0.1.30...v0.1.31
 [0.1.30]: https://github.com/roe69/prompter/compare/v0.1.29...v0.1.30
 [0.1.29]: https://github.com/roe69/prompter/compare/v0.1.28...v0.1.29
 [0.1.28]: https://github.com/roe69/prompter/compare/v0.1.27...v0.1.28

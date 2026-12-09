@@ -102,6 +102,8 @@ function createServer(o) {
     else { port = await freePort(); host = '127.0.0.1'; target = { host, port }; }
     const args = ['-m', model, '--host', host, ...(port ? ['--port', String(port)] : []), '--parallel', '1', '--no-ui', '--no-slots',
       '-c', String(o.context || 2048), '-b', '512', '--cache-ram', '0', '--ctx-checkpoints', '0',
+      // No thinking: newer models (Qwen3.5) would spend a name's few tokens on it and answer nothing.
+      '--reasoning-budget', '0',
       ...(o.gpu ? ['-ngl', '99'] : ['-ngl', '0', '-t', String(threads())]),
       ...(idleMs > 0 ? ['--sleep-idle-seconds', String(Math.round(idleMs / 1000) + 60)] : [])];
     // The key goes in the environment, not on the command line other users can read. The server

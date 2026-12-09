@@ -395,3 +395,6 @@ button.gid-arow:hover { background: var(--hover); }
 body.viewchat .brow { flex-wrap: wrap; }
 body.viewchat.home #main { padding-bottom: 4vh; }
 body.viewchat #hero h1 { font-size: 20px; }
+
+/* A linked worktree (git worktree add) in a session's repositories: a small tag after the name. */
+.gwt { flex: none; padding: 0 5px; border: 1px solid var(--border2); border-radius: var(--pr-radius-pill); color: var(--text2); font-size: 10px; line-height: 15px; font-weight: 500; }
