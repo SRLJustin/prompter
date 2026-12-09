@@ -1381,6 +1381,13 @@ body.home #wakeRow, body.home #agentRow, body.home #queueRow { display: none !im
 
 /* A background-task notice inside a reply. */
 .msg.assistant > .sysnote.inreply { margin: 2px 0; }
+/* A background task that ended: name in the body font, the time at the right; back-to-back
+   ones sit as one tight list under the reply. */
+.sysnote.tasknote .sm { font: 12.5px var(--sans); color: var(--muted); flex: 0 1 auto; }
+.sysnote.tasknote .btime { margin-left: auto; padding-left: 12px; flex: none; font-size: 11.5px; font-variant-numeric: tabular-nums; cursor: default; }
+.msg.assistant > .sysnote.tasknote .btime { display: none; }
+#thread > .sysnote.tasknote { margin: -2px 14px 10px; }
+#thread > .sysnote.tasknote + .sysnote.tasknote { margin-top: -6px; }
 
 /* Footer: plan usage on its own rows (label, bar, %, reset) above one tight row of buttons
    (mode, view, account, settings) that fits the narrowest sidebar. */

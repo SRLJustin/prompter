@@ -2097,14 +2097,19 @@ const scrollDown = force => { const m = $('#msgs'); if (force) S.stick = true; i
   const ro = new ResizeObserver(follow);
   ro.observe(m); ro.observe($('#thread'));
 }
-// CLI-injected notices (background task finished, etc.) show as one quiet line, not a bubble.
-function sysNotice(text) {
+// CLI-injected notices (background task finished, etc.) show as one quiet line, not a bubble:
+// what ended ("Agent finished"), its name, and when (ts: the record's time, else now when live).
+function sysNotice(text, ts) {
   const m = String(text).match(/^\s*<task-notification>([\s\S]*)<\/task-notification>/);
   if (!m) return null;
   const pick = tag => (m[1].match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`)) || [])[1] || '';
   const status = pick('status'), summary = pick('summary').replace(/\s+/g, ' ').trim();
-  const d = document.createElement('div'); d.className = 'sysnote';
-  d.innerHTML = `<span class="dot ${status === 'completed' ? 'ok' : status ? 'bad' : ''}"></span><span class="st">Background task ${esc(status || 'update')}</span><span class="sm" title="${esc(summary)}">${esc(summary.slice(0, 160))}</span>`;
+  // 'Agent "Survey the PRs" finished' -> "Agent finished" + the name.
+  const s = /^(\w+) "(.+)" (\w[^"]*)$/.exec(summary);
+  const st = s ? `${s[1]} ${s[3]}` : `Background task ${status || 'update'}`, sm = s ? s[2] : summary;
+  const at = Date.parse(ts || '') || (S.replaying ? 0 : Date.now());
+  const d = document.createElement('div'); d.className = 'sysnote tasknote';
+  d.innerHTML = `<span class="dot ${status === 'completed' ? 'ok' : status ? 'bad' : ''}"></span><span class="st">${esc(st)}</span><span class="sm" title="${esc(summary)}">${esc(sm.slice(0, 160))}</span>${at ? replyTime(at) : ''}`;
   return d;
 }
 // The message a wake-up sends (src/server/wakes.js: wakeMessage): one line saying what the session
@@ -2135,7 +2140,7 @@ function syncLine(lines) {
 function userBubble(text, rec) {
   const sm = SYNC_RE.exec(String(text || ''));
   if (sm) { const f = document.createDocumentFragment(); f.append(syncLine(sm[1].split('\n')), userBubble(text.slice(sm[0].length), rec)); return f; }
-  const n = sysNotice(text); if (n) return n;
+  const n = sysNotice(text, rec?.ts); if (n) return n;
   const d = document.createElement('div'); d.className = 'msg user';
   d.tabIndex = -1; d.setAttribute('role', 'article'); d.setAttribute('aria-label', 'Your message');
   const { body, files } = splitAttachments(text);
@@ -2212,7 +2217,7 @@ function replyTime(ms) {
   return `<span class="btime" data-at="${ms}">${esc(day + hm)}</span>`;
 }
 document.addEventListener('mouseover', e => {
-  const t = e.target.closest?.('.bfoot .btime'); if (!t) return;
+  const t = e.target.closest?.('.btime'); if (!t) return;
   const ms = Number(t.dataset.at), a = ago(ms);
   t.title = `${new Date(ms).toLocaleString()} (${a === 'now' ? 'just now' : a + ' ago'})`;
 });
@@ -2290,7 +2295,7 @@ function showInjected(rec) {
   if (!text.trim()) return;
   // The CLI's marker for a reply you stopped: the same quiet line as a live stop.
   if (STOPPED_RE.test(text)) { if (!seen('x:' + (rec.uuid || ''))) { closeAssistant(); thread().insertAdjacentHTML('beforeend', '<div class="sysnote"><span class="dot"></span><span class="st">Stopped</span></div>'); } return; }
-  if (!SKILL_RE.test(text)) { addNotice(text); return; }
+  if (!SKILL_RE.test(text)) { addNotice(text, rec.ts); return; }
   // The Skill step this belongs to: by id, else the latest Skill step.
   let el = rec.source && S.toolEls.get(rec.source);
   if (!el) for (const t of [...S.toolEls.values()].reverse()) if (t.dataset.name === 'Skill') { el = t; break; }
@@ -2303,14 +2308,15 @@ function showInjected(rec) {
   body.appendChild(box);
 }
 // A CLI notice (a background task finished): not a message from you, so it doesn't end the
-// reply. It goes in as a line inside the reply in progress, which carries on in the same bubble.
-function addNotice(text) {
-  const n = sysNotice(text); if (!n) return false;
+// reply. A reply in progress takes it as a line inside it; after a finished reply it is a line of
+// its own below it, and that reply keeps its footer (models, cost, time).
+function addNotice(text, ts) {
+  const n = sysNotice(text, ts); if (!n) return false;
   const last = lastItem();
-  // The reply already finished (live: its result closed it): reopen it, the model continues.
-  if (last && last.classList.contains('assistant') && last.dataset.closed) { last.querySelector(':scope > .bfoot')?.remove(); delete last.dataset.closed; }
-  if (last && last.classList.contains('assistant') && !last.dataset.closed) { n.classList.add('inreply'); last.appendChild(n); }
-  else { const c = lastAssistant(); n.classList.add('inreply'); c.appendChild(n); }
+  if (last && last.classList.contains('assistant') && !last.dataset.closed) { n.classList.add('inreply'); last.appendChild(n); return true; }
+  closeAssistant();
+  const w = $('#working');
+  if (w && w.parentElement === thread()) thread().insertBefore(n, w); else thread().appendChild(n);
   return true;
 }
 function addMessage(rec) {
@@ -2340,11 +2346,11 @@ function addMessage(rec) {
   if (rec.type === 'user') {
     // A message sent into a running turn is in the transcript and in the run's own events.
     if (rec.uuid && (typeof content === 'string' || (content || []).some(b => b.type === 'text')) && seen('m:' + rec.uuid)) return;
-    if (typeof content === 'string') { if (!isNoise(content)) { if (!addNotice(content)) { flushTurnCost(); closeAssistant(); thread().appendChild(userBubble(content, rec)); } } return; }
+    if (typeof content === 'string') { if (!isNoise(content)) { if (!addNotice(content, rec.ts)) { flushTurnCost(); closeAssistant(); thread().appendChild(userBubble(content, rec)); } } return; }
     let isText = false;
     for (const b of content || []) {
       if (b.type === 'tool_result') { if (!seen('r:' + b.tool_use_id)) applyResult(b, rec); if (S.runId) { S.sleeps.delete(b.tool_use_id); endRunCall(b.tool_use_id); setWork('Thinking'); } }
-      else if (b.type === 'text' && !isNoise(b.text)) { if (addNotice(b.text)) continue; isText = true; flushTurnCost(); closeAssistant(); thread().appendChild(userBubble(b.text, rec)); }
+      else if (b.type === 'text' && !isNoise(b.text)) { if (addNotice(b.text, rec.ts)) continue; isText = true; flushTurnCost(); closeAssistant(); thread().appendChild(userBubble(b.text, rec)); }
     }
     // Tool results belong to the reply in progress: its last uuid is where "Fork from here" cuts.
     const la = lastItem();
