@@ -4814,7 +4814,11 @@ async function send(mode = null) {
   // or click meanwhile would start the same message again, in a new session of its own.
   if (S.dispatching) { toast('Still sending: syncing the repositories first'); return; }
   S.dispatching = true;
-  let sent; try { sent = await dispatch(text); } finally { S.dispatching = false; }
+  // Shown at once: the turn starts only after the sync, which can take seconds.
+  const box = $('#input'), note = document.createElement('div');
+  note.className = 'working'; note.id = 'sending'; note.innerHTML = `${icon('spark')}<span>${S.prefs?.syncUpstream === false ? 'Sending' : 'Syncing the repositories'}${GL.hdots}</span>`;
+  thread().appendChild(note); scrollDown(true); box.readOnly = true; document.body.classList.add('sending');
+  let sent; try { sent = await dispatch(text); } finally { S.dispatching = false; note.remove(); box.readOnly = false; document.body.classList.remove('sending'); }
   if (sent) { remember(text); S.hist = null; S.cleared = null; S.lastTyped = { text: '', att: [] }; $('#input').value = ''; clearAttachments(); autosize(); validateSend(); dropDraft(); }
 }
 // Start a turn with this text; false if the back end refused it (the text stays where it was).

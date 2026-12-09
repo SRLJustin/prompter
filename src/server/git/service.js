@@ -713,10 +713,13 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
   }
   /**
    * Sync the repository a folder is in and the ones under it (at most `max`, `concurrency` at a
-   * time). Resolves within `waitMs` with what has finished by then; the rest go on in the background.
+   * time). Resolves within `waitMs` with what has finished by then; the rest go on in the background
+   * and are returned with the same folder's next call.
    * @returns {Promise<Array<{repo, name, branch, ahead, behind, result: 'pulled'|'merged'|'blocked'|'conflict'|'failed'}>>}
    */
-  async function syncUpstream(cwd, { max = 30, concurrency = 8, waitMs = 20000 } = {}) {
+  // What finished after a turn had stopped waiting: told with the folder's next turn.
+  const lateSync = new Map(); // folder -> results
+  async function syncUpstream(cwd, { max = 30, concurrency = 8, waitMs = 5000 } = {}) {
     if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) return [];
     const base = real(cwd);
     if (!base || !isDir(base)) return [];
@@ -737,7 +740,11 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
     };
     const all = Promise.all(Array.from({ length: Math.min(concurrency, repos.length) }, work));
     await Promise.race([all, new Promise(r => setTimeout(r, waitMs).unref())]);
-    return done.slice();
+    const now = done.length, late = lateSync.get(base) || [];
+    lateSync.delete(base);
+    // Repositories still fetching go on in the background; what they did is told next time.
+    all.then(() => { if (done.length > now) { if (lateSync.size > 100) lateSync.clear(); lateSync.set(base, [...(lateSync.get(base) || []), ...done.slice(now)]); } });
+    return [...late.filter(l => !done.some(d => d.repo === l.repo)), ...done.slice(0, now)];
   }
   async function push(repoPath) {
     const repo = known(repoPath);

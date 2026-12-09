@@ -617,6 +617,7 @@ body.home #composer .wrap { max-width: calc(900px + 2 * var(--gutter)); }
 .bfoot .bmeta:empty + .sp + .copy, .bfoot .copy { opacity: 0; transition: opacity .15s; }
 .msg.assistant:hover .bfoot .copy { opacity: 1; }
 .bfoot:has(.bmeta:empty):not(:has(.copy)):not(:has(.btime)) { display: none; }
+body.sending #input { opacity: .55; }
 .bfoot .btime { white-space: nowrap; font-variant-numeric: tabular-nums; cursor: default; }
 /* Nothing to say about the reply yet (its turn still runs): no rule with a lone Copy under it. */
 .bfoot:has(.bmeta:empty) { border-top: 0; padding-top: 0; margin-top: 2px; min-height: 0; }
