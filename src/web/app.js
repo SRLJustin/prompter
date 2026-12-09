@@ -4796,7 +4796,12 @@ async function send(mode = null) {
     return;
   }
   if (S.current && !confirmSend()) return;
-  if (await dispatch(text)) { remember(text); S.hist = null; S.cleared = null; S.lastTyped = { text: '', att: [] }; $('#input').value = ''; clearAttachments(); autosize(); validateSend(); dropDraft(); }
+  // The back end answers a send only after the repositories are synced (seconds): a second Enter
+  // or click meanwhile would start the same message again, in a new session of its own.
+  if (S.dispatching) { toast('Still sending: syncing the repositories first'); return; }
+  S.dispatching = true;
+  let sent; try { sent = await dispatch(text); } finally { S.dispatching = false; }
+  if (sent) { remember(text); S.hist = null; S.cleared = null; S.lastTyped = { text: '', att: [] }; $('#input').value = ''; clearAttachments(); autosize(); validateSend(); dropDraft(); }
 }
 // Start a turn with this text; false if the back end refused it (the text stays where it was).
 async function dispatch(text) {
