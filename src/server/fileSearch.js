@@ -22,6 +22,12 @@ const MIN_TTL = 5000, CHECK_MS = 25, MAX_FILES = 200000, WALK_MAX = 60000, MAX_R
 const SIDE_DIR = /(^|\/)(tests?|__tests__|specs?|resources?|testfixtures|fixtures|testdata|test-data|__mocks__|mocks)(\/|$)/i;
 const SIDE_WORD = /test|spec|resource|fixture|mock/;
 const cache = new Map(); // cwd -> index (see build)
+// The back end runs in Electron's main process, which also carries the window's keystrokes: no
+// synchronous disk call here (slow on a network or WSL drive) and long loops let go every few
+// thousand rows, so building an index never freezes typing.
+const tick = () => new Promise(r => setImmediate(r));
+const exists = p => fs.promises.access(p).then(() => true, () => false);
+const isDir = p => fs.promises.stat(p).then(st => st.isDirectory(), () => false);
 
 // What git knows in a folder: tracked + untracked files, .gitignore respected, without checked-in
 // dependencies and compiled leftovers. null = not a repository. An untracked repository inside
@@ -29,10 +35,13 @@ const cache = new Map(); // cwd -> index (see build)
 // without reading the folders (a big repository takes a second or two to look for new files).
 function gitFiles(cwd, quick) {
   return new Promise(resolve => {
-    execFile('git', quick ? ['ls-files', '-c', '-z'] : ['ls-files', '-co', '--exclude-standard', '-z'], { cwd, maxBuffer: 64 * 1024 * 1024, timeout: 8000, windowsHide: true }, (err, out) => {
+    execFile('git', quick ? ['ls-files', '-c', '-z'] : ['ls-files', '-co', '--exclude-standard', '-z'], { cwd, maxBuffer: 64 * 1024 * 1024, timeout: 8000, windowsHide: true }, async (err, out) => {
       if (err) return resolve(null);
-      const files = [], subs = [];
-      for (const f of String(out).split('\0')) { if (!f) continue; if (f.endsWith('/')) subs.push(f.slice(0, -1)); else if (files.length < MAX_FILES && !JUNK_DIR.test(f) && !JUNK_FILE.test(f)) files.push(f); }
+      const files = [], subs = [], all = String(out).split('\0');
+      for (let i = 0; i < all.length; i++) {
+        const f = all[i]; if (!(i & 8191) && i) await tick();
+        if (!f) continue; if (f.endsWith('/')) subs.push(f.slice(0, -1)); else if (files.length < MAX_FILES && !JUNK_DIR.test(f) && !JUNK_FILE.test(f)) files.push(f);
+      }
       resolve({ files, subs });
     });
   });
@@ -67,7 +76,7 @@ async function nestedRepos(cwd) {
     await Promise.all(ents.map(async e => {
       if (!e.isDirectory() || e.name.startsWith('.') || SKIP.has(e.name)) return;
       const r = rel ? rel + '/' + e.name : e.name;
-      if (fs.existsSync(path.join(cwd, r, '.git'))) found.push(r);
+      if (await exists(path.join(cwd, r, '.git'))) found.push(r);
       if (depth < 2) await scan(r, depth + 1);
     }));
   };
@@ -103,7 +112,7 @@ async function collect(cwd, quick) {
   const found = (base, subs, near) => { // repositories inside the one (or the folder) at base
     for (const s of subs.concat(near)) { const r = base ? base + '/' + s : s; if (!seenRepo.has(r) && seenRepo.size < MAX_REPOS) { seenRepo.add(r); level.push(r); } }
   };
-  if (root) { for (const f of root.files) add(f); found('', root.subs, await nestedRepos(cwd)); }
+  if (root) { for (let i = 0; i < root.files.length; i++) { if (!(i & 8191) && i) await tick(); add(root.files[i]); } found('', root.subs, await nestedRepos(cwd)); }
   else {
     const w = await walk(cwd);
     for (const f of w.files) add(f);
@@ -115,11 +124,11 @@ async function collect(cwd, quick) {
     const lists = await Promise.all(now.map(async r => { const [g, near] = await Promise.all([gitFiles(path.join(cwd, r), quick), nestedRepos(path.join(cwd, r))]); return { r, g, near }; }));
     for (const { r, g, near } of lists) {
       dirs.add(r); // shown even when empty: it is a place to go into
-      for (const f of g ? g.files : []) add(r + '/' + f);
+      for (const f of g ? g.files : []) { if (!(files.length & 8191)) await tick(); add(r + '/' + f); }
       found(r, g ? g.subs : [], near);
     }
   }
-  for (const f of files) { let i = f.lastIndexOf('/'); while (i > 0) { const d = f.slice(0, i); if (dirs.has(d)) break; dirs.add(d); i = d.lastIndexOf('/'); } }
+  for (let k = 0; k < files.length; k++) { if (!(k & 8191) && k) await tick(); const f = files[k]; let i = f.lastIndexOf('/'); while (i > 0) { const d = f.slice(0, i); if (dirs.has(d)) break; dirs.add(d); i = d.lastIndexOf('/'); } }
   for (const d of [...dirs]) { let i = d.lastIndexOf('/'); while (i > 0) { const up = d.slice(0, i); if (dirs.has(up)) break; dirs.add(up); i = up.lastIndexOf('/'); } }
   return { files, dirs: [...dirs] };
 }
@@ -136,7 +145,7 @@ async function build(cwd, quick) {
     rows.push({ p, l, n: l.lastIndexOf('/') + 1, dir, hid: /(^|\/)\./.test(p) ? 10 : 0, side: SIDE_DIR.test(p), deep: Math.min(2, (p.split('/').length - 1) * 0.4) });
   };
   for (const d of dirs) row(d, true);
-  for (const f of files) row(f, false);
+  for (let i = 0; i < files.length; i++) { if (!(i & 4095)) await tick(); row(files[i], false); }
   const took = Date.now() - t0;
   // Fresh for 5 s after a quick listing, longer after a slow one (a rebuild is never most of the time).
   const entry = { at: Date.now(), ttl: quick ? 0 : Math.max(MIN_TTL, took * 20), quick: !!quick, rows, narrow: new Map(), gone: new Set() };
@@ -260,9 +269,8 @@ async function pathSearch(q, cwd) {
     shown += parts[i] + '/';
     const raw = shown.startsWith('~') ? path.join(os.homedir(), shown.slice(1)) : shown;
     const abs = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(cwd || '/', raw);
-    let st; try { st = fs.statSync(abs); } catch { break; }
-    if (!st.isDirectory()) break;
-    const repo = fs.existsSync(path.join(abs, '.git'));
+    if (!await isDir(abs)) break;
+    const repo = await exists(path.join(abs, '.git'));
     if (repo || (isRel && !(pick && pick.repo))) pick = { abs, shown, repo, rest: parts.slice(i + 1).join('/') };
   }
   if (!pick || !pick.rest) return direct;
@@ -278,14 +286,14 @@ function kindOf(p) {
 }
 async function search(cwd, q) {
   // The menu just opened ("@" alone lists the folder): get the index ready for the first letter.
-  if (!q && typeof cwd === 'string' && path.isAbsolute(cwd) && fs.existsSync(cwd)) index(cwd).catch(() => {});
-  const items = await find(cwd, q);
+  const okCwd = typeof cwd === 'string' && path.isAbsolute(cwd) && await exists(cwd) ? cwd : null;
+  if (!q && okCwd) index(okCwd).catch(() => {});
+  const items = await find(okCwd, q);
   for (const it of items) { const k = kindOf(it.path); if (k) it.kind = k; }
   return items;
 }
-async function find(cwd, q) {
+async function find(okCwd, q) {
   q = String(q || '');
-  const okCwd = typeof cwd === 'string' && path.isAbsolute(cwd) && fs.existsSync(cwd) ? cwd : null;
   if (/^(\/|~|\.\.?[\\/]|[A-Za-z]:[\\/])/.test(q)) return pathSearch(q, okCwd);
   if (!okCwd) return browse('~/' + q, null);
   if (!q || /[\\/]$/.test(q)) return browse(q, okCwd); // a folder's own entries
