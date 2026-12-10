@@ -132,9 +132,11 @@ function createPermissionTools({ permissions, ui }) {
       const rule = questions ? null : ruleFor(tool, input, scope);
       const note = pending => ui.emit({ type: 'permission', runId: grant.runId, sessionId: grant.sessionId || null, tool: tool.slice(0, 80), pending, ...(questions ? { kind: 'question' } : {}) });
       const asked = runs.ask(grant.runId, { tool, input: clip(input), rule: rule ? ruleText(rule) : null, kind: questions ? 'question' : null, scope }, ctx.signal);
-      note(true);
+      // Allowed at once (Bypass, "Allow all this turn"): no toast for a prompt nobody can answer.
+      const waits = asked.waiting !== false;
+      if (waits) note(true);
       const d = await asked;
-      note(false);
+      if (waits) note(false);
       if (questions) return JSON.stringify(questionResult(input, questions, d));
       if (!d.allow) return JSON.stringify({ behavior: 'deny', message: d.message || 'The user denied this action.' });
       return JSON.stringify({

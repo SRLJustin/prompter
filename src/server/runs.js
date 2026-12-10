@@ -396,13 +396,13 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
    * hold back. The user chose not to be asked, so such a prompt is allowed by itself: at once, with
    * nothing to answer (the chat only notes that it was), or, when `autoAllowMs` is set, after that
    * long (the event's `autoAt` says when), which leaves time to deny it or to hold it (hold()).
-   * Questions always wait for an answer.
+   * Questions always wait for an answer. The promise's `waiting` is false when it was settled at once.
    */
   function ask(runId, { tool, input, rule = null, kind = null, scope = null }, signal = null) {
     const run = runs.get(runId);
     if (!run || run.done || run.finishing) return Promise.resolve({ allow: false, always: false, message: DENIED.end });
     const id = crypto.randomUUID();
-    return new Promise(resolve => {
+    const p = new Promise(resolve => {
       const a = { resolve, rule, kind, timer: null };
       (run.asks = run.asks || new Map()).set(id, a);
       // "Allow all this turn" was picked on an earlier prompt: allowed at once, like Bypass with no wait.
@@ -421,6 +421,9 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
         else signal.addEventListener('abort', () => settle(run, id, { allow: false, message: why() }), { once: true });
       }
     });
+    // False when it was answered at once (Bypass, "Allow all this turn"): nobody needs telling.
+    p.waiting = run.asks.has(id);
+    return p;
   }
   function settle(run, id, d) {
     const a = run.asks && run.asks.get(id);

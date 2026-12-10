@@ -4,6 +4,10 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed
+
+- **No more "asks permission" popups for prompts nobody has to answer.** In Bypass permissions, a call that Prompter allows by itself (often an agent inside a workflow) no longer shows a toast or system notification.
+
 ## [0.1.40]
 
 ### Added

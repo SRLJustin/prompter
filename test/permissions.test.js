@@ -204,6 +204,7 @@ test('Bypass permissions: by default nothing is asked, the call is allowed at on
     assert.strictEqual(events.find(e => e.type === 'permission').autoAt, undefined);
     assert.strictEqual(events.find(e => e.type === 'permission_result').auto, true);
     assert.strictEqual(s.runs.asking(t.runId), 0);
+    assert.ok(!s.uiEvents.some(e => e.type === 'permission'), 'no "asks permission" toast for a prompt nobody has to answer');
   } finally { await s.close(); }
 });
 
