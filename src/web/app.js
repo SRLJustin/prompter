@@ -1538,9 +1538,12 @@ function mediaFromBlocks(content) {
   walk(content);
   return out;
 }
+// What an image in the thread shows (its file, when it has one): for the image menu.
+const MEDIA = new WeakMap();
 function mediaEl(item) {
   const el = item.kind === 'video' ? document.createElement('video') : document.createElement('img');
   el.src = item.src;
+  if (item.kind !== 'video') MEDIA.set(el, item);
   if (item.kind === 'video') { el.controls = true; el.preload = 'metadata'; el.muted = true; }
   else { el.alt = item.name || ''; el.loading = 'lazy'; el.decoding = 'async'; el.onclick = () => openLightbox(item); }
   if (item.name || item.path) el.title = item.path || item.name;
@@ -1568,7 +1571,7 @@ async function showLocalMedia(anchor, text, cwd = S.cwd) {
     const src = img.getAttribute('src') || '';
     if (/^(data:|blob:|https?:)/.test(src)) continue;
     done.add(src);
-    try { const r = await api(src, cwd); if (r) { img.src = URL.createObjectURL(new Blob([r.bytes], { type: r.type })); img.onclick = () => openLightbox({ kind: 'image', src: img.src, path: r.path }); } else img.remove(); } catch { img.remove(); }
+    try { const r = await api(src, cwd); if (r) { img.src = URL.createObjectURL(new Blob([r.bytes], { type: r.type })); const it = { kind: 'image', src: img.src, path: r.path, name: base(r.path) }; MEDIA.set(img, it); img.onclick = () => openLightbox(it); } else img.remove(); } catch { img.remove(); }
   }
   for (const p of mediaPaths(text)) {
     if (done.has(p)) continue;
@@ -1602,7 +1605,7 @@ function openLightbox(item) {
     lb = document.createElement('div'); lb.id = 'lightbox'; lb.tabIndex = -1;
     lb.innerHTML = `<div class="lbstage"><img alt="" draggable="false"></div><div class="lbbar"><span class="lbname"></span><span class="sp"></span>`
       + `<button class="pill" data-lb="out" title="Zoom out (-)">${icon('zoomout')}</button><button class="pill lbpct" data-lb="fit" title="Fit to window (0)">100%</button><button class="pill" data-lb="in" title="Zoom in (+)">${icon('zoomin')}</button>`
-      + `<button class="pill" data-lb="one" title="Actual size (1)">1:1</button><button class="pill" data-lb="dl" title="Download">${icon('download')}</button>`
+      + `<button class="pill" data-lb="one" title="Actual size (1)">1:1</button><button class="pill" data-lb="copy" title="Copy image (${/Mac|iPhone|iPad/.test(navigator.platform) ? 'Cmd' : 'Ctrl'}+C)">${icon('copy')}</button><button class="pill" data-lb="dl" title="Download">${icon('download')}</button>`
       + `<button class="pill" data-lb="open" title="Open with your image viewer">${icon('open')}</button><button class="pill" data-lb="folder" title="Show in folder">${icon('folder')}</button><button class="pill" data-lb="close" title="Close (Esc)">${icon('x')}</button></div>`;
     document.body.appendChild(lb);
     const stage = lb.querySelector('.lbstage'), img = lb.querySelector('img');
@@ -1618,7 +1621,7 @@ function openLightbox(item) {
     img.onload = fit;
     stage.addEventListener('wheel', e => { e.preventDefault(); zoomAt(V.s * Math.pow(1.0015, -e.deltaY), e.clientX, e.clientY); }, { passive: false });
     let drag = null;
-    stage.addEventListener('pointerdown', e => { if (e.target !== img) return; drag = { x: e.clientX - V.x, y: e.clientY - V.y, moved: false }; stage.setPointerCapture(e.pointerId); });
+    stage.addEventListener('pointerdown', e => { if (e.target !== img || e.button !== 0) return; drag = { x: e.clientX - V.x, y: e.clientY - V.y, moved: false }; stage.setPointerCapture(e.pointerId); });
     stage.addEventListener('pointermove', e => { if (!drag) return; V.x = e.clientX - drag.x; V.y = e.clientY - drag.y; drag.moved = true; apply(); });
     stage.addEventListener('pointerup', () => { drag = null; });
     stage.addEventListener('dblclick', e => { if (V.s > V.fit + 0.001) fit(); else zoomAt(Math.max(1, V.fit * 2), e.clientX, e.clientY); });
@@ -1631,7 +1634,8 @@ function openLightbox(item) {
         case 'out': zoomAt(V.s / 1.25, cx, cy); break;
         case 'fit': fit(); break;
         case 'one': V.x = V.y = 0; V.s = 1; apply(); break;
-        case 'dl': { const a = document.createElement('a'); a.href = img.src; a.download = it.name || (it.path ? base(it.path) : 'image.png'); document.body.appendChild(a); a.click(); a.remove(); break; }
+        case 'copy': copyImage(it); break;
+        case 'dl': saveImage(it); break;
         case 'open': Promise.resolve(window.prompter?.shell.openPath(it.path)).catch(err => toast(err.message)); break;
         case 'folder': Promise.resolve(window.prompter?.shell.showItemInFolder(it.path)).catch(err => toast(err.message)); break;
         case 'close': closeLightbox(); break;
@@ -1644,6 +1648,7 @@ function openLightbox(item) {
       else if (e.key === '-') zoomAt(V.s / 1.25, cx, cy);
       else if (e.key === '0') fit();
       else if (e.key === '1') { V.x = V.y = 0; V.s = 1; apply(); }
+      else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'c') { e.preventDefault(); copyImage(lb.item); }
     });
     window.addEventListener('resize', () => { if (lb.classList.contains('on')) fit(); });
   }
@@ -1656,15 +1661,52 @@ function openLightbox(item) {
   if (img.src === item.src && img.complete) lb.fitNow(); else img.src = item.src;
 }
 // Inspect an image file on disk (an attachment, a file a reply named): loaded through the bridge.
-async function inspectFile(p, name) {
-  const api = window.prompter?.attachments; if (!api) return false;
+async function imageFile(p, name) {
+  const api = window.prompter?.attachments; if (!api) return null;
   let r = null;
   try { r = (await api.preview(p)) || (await api.media(p, S.cwd)); } catch { try { r = await api.media(p, S.cwd); } catch {} }
-  if (!r || !/^image\//.test(r.type)) return false;
-  openLightbox({ kind: 'image', src: URL.createObjectURL(new Blob([r.bytes], { type: r.type })), path: r.path || p, name: name || base(p) });
+  if (!r || !/^image\//.test(r.type)) return null;
+  return { kind: 'image', src: URL.createObjectURL(new Blob([r.bytes], { type: r.type })), path: r.path || p, name: name || base(p) };
+}
+async function inspectFile(p, name) {
+  const it = await imageFile(p, name); if (!it) return false;
+  openLightbox(it);
   return true;
 }
 function closeLightbox() { $('#lightbox')?.classList.remove('on'); }
+// The image under a right-click: in the inspector, a thumbnail on an attachment, or one in the
+// thread. A thread attachment has no `src` yet: imageSrc loads its file (`thumb` if that fails).
+function imageAt(t) {
+  if (!t.closest) return null;
+  if (t.closest('#lightbox .lbstage img')) return { ...$('#lightbox').item, inViewer: true };
+  const chip = t.closest('.attchip');
+  if (chip) {
+    const th = chip.querySelector('img'); if (!th) return null;
+    const a = chip.closest('#attachRow') ? ATT.list.find(z => z.label === chip.dataset.label) : null;
+    return { kind: 'image', src: a?.url || '', thumb: th.src, path: chip.dataset.path || a?.path || '', name: chip.querySelector('.an')?.textContent || '' };
+  }
+  const img = t.closest('#thread img'); if (!img) return null;
+  return MEDIA.get(img) || { kind: 'image', src: img.currentSrc || img.src, name: img.alt || '' };
+}
+async function imageSrc(it) {
+  if (!it.src) it.src = (it.path && (await imageFile(it.path, it.name))?.src) || it.thumb || '';
+  return it.src;
+}
+// Copied as a picture: redrawn as PNG, the format every clipboard takes.
+async function copyImage(it) {
+  try {
+    const im = new Image(); im.src = await imageSrc(it); await im.decode();
+    const c = document.createElement('canvas'); c.width = im.naturalWidth || 300; c.height = im.naturalHeight || 150;
+    c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+    if (BRIDGE?.clipboard?.writeImage) await BRIDGE.clipboard.writeImage(c.toDataURL('image/png'));
+    else { const blob = await new Promise(r => c.toBlob(r, 'image/png')); await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]); }
+    toast('Copied image');
+  } catch { toast("Couldn't copy the image"); }
+}
+async function saveImage(it) {
+  const a = document.createElement('a'); a.href = await imageSrc(it); a.download = it.name || (it.path ? base(it.path) : 'image.png');
+  document.body.appendChild(a); a.click(); a.remove();
+}
 // A subagent's own messages (--forward-subagent-text), inside its Agent step: what it writes and
 // thinks, and the tools it runs with what they returned (a step each, like the reply's own: an
 // edit shows its diff), as they happen. The status line names what it is doing. A saved session

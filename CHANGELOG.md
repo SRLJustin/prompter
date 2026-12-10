@@ -7,6 +7,11 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 ### Added
 
 - **Undo and redo in the sidebar.** Ctrl+Z takes back what you last did to a chat or group (favourite, pin, archive, mark inactive, mark read or unread, rename, delete, reorder), step by step; Ctrl+Y or Ctrl+Shift+Z does it again. A text field keeps its own Ctrl+Z once you type in it.
+- **Copy an image.** Right-click an image in a message, an image you attached, or the image viewer: Copy image, Copy path, Save image as, Show in folder. The viewer also has a Copy button and takes Ctrl+C.
+
+### Fixed
+
+- **Copy with formatting** put only plain text on the clipboard in the desktop app.
 
 ### Changed
 

@@ -414,7 +414,7 @@ body:not(.collapsed) #termBar { padding-left: 2px; }
 #termHost { flex: 1; min-height: 0; background: var(--term-bg); border: 1px solid var(--border); border-radius: var(--pr-radius); padding: 8px; overflow: hidden; }
 #termHost .xterm { height: 100%; }
 
-#toast { position: fixed; top: 14px; left: 0; right: 0; margin: 0 auto; width: fit-content; max-width: min(560px, calc(100vw - 32px)); box-sizing: border-box; transform: translateY(-12px) scale(.98); opacity: 0; background: var(--toastBg); color: var(--toastFg); border: 1px solid color-mix(in srgb, var(--toastFg) 14%, transparent); box-shadow: var(--shadow-lg); font-weight: 500; font-size: 13px; line-height: 1.4; padding: 9px 16px; border-radius: var(--pr-radius); text-align: center; overflow-wrap: anywhere; transition: opacity .18s ease, transform .22s cubic-bezier(.2, .8, .2, 1); pointer-events: none; z-index: 90; }
+#toast { position: fixed; top: 14px; left: 0; right: 0; margin: 0 auto; width: fit-content; max-width: min(560px, calc(100vw - 32px)); box-sizing: border-box; transform: translateY(-12px) scale(.98); opacity: 0; background: var(--toastBg); color: var(--toastFg); border: 1px solid color-mix(in srgb, var(--toastFg) 14%, transparent); box-shadow: var(--shadow-lg); font-weight: 500; font-size: 13px; line-height: 1.4; padding: 9px 16px; border-radius: var(--pr-radius); text-align: center; overflow-wrap: anywhere; transition: opacity .18s ease, transform .22s cubic-bezier(.2, .8, .2, 1); pointer-events: none; z-index: 97; }
 #toast.on { opacity: 1; transform: none; }
 
 /* syntax highlighting (highlight.js classes), warm palette from the theme tokens */
@@ -764,7 +764,7 @@ body.collapsed #sideSizer { display: none; }
 @media (max-width: 760px) { #right, #rightToggle, .sizer { display: none !important; } }
 
 /* ---------- context menus (src/web/contextmenu/), confirmations and Undo toasts ---------- */
-.menu.ctxmenu { position: fixed; z-index: 80; min-width: 230px; max-width: min(420px, calc(100vw - 16px)); outline: none; }
+.menu.ctxmenu { position: fixed; z-index: 96; min-width: 230px; max-width: min(420px, calc(100vw - 16px)); outline: none; }
 .menu.ctxmenu.sub { display: block; }
 .ctxmenu .mi { outline: none; }
 .ctxmenu .mi:focus-visible, .ctxmenu .mi.sel { background: var(--hover); box-shadow: none; }

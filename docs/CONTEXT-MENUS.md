@@ -19,7 +19,7 @@ Inside a menu: Up/Down, Home/End, Right opens a submenu, Left closes it, Enter/S
 | File | Contents |
 | --- | --- |
 | `menu.js` | `CM`: item model, provider registry, resolver, DOM renderer (reuses `#cmenu` and the `.mi`/`.msep` styles), keyboard, touch, positioning, native routing, editable-field extras. |
-| `actions.js` | `CMA`: shared item groups (selection, link, path), quoting into the composer, forking, opening files, the path-existence cache. Also the global link and selection overlays and Ctrl/Cmd+Shift+L. |
+| `actions.js` | `CMA`: shared item groups (selection, link, path), quoting into the composer, forking, opening files, the path-existence cache. Also the global link and selection overlays, the image menu (images in messages, image attachments, the image inspector: Open, Copy image, Copy path, Save image as, Show in folder) and Ctrl/Cmd+Shift+L. |
 | `sidebar.js` | Sessions (single and bulk), group headers, Show more, blank sidebar, Chat/Terminal toggle, plan usage, account. Keyboard model of the session list. |
 | `thread.js` | User messages, replies, code blocks, inline code and paths, tool rows, step groups, diffs, thinking, notices, errors, reply footers. Reply details dialog, Edit and resend. |
 | `composer.js` | Composer extras, the pills under the composer, the cache warning, the search box, settings and advanced-options dialogs, the instructions viewer, the new-session screen. |
@@ -100,7 +100,7 @@ Items cross the bridge as plain data and are validated in the main process (type
 
 - Terminal Find and clickable links in terminals (needs `@xterm/addon-search` and `@xterm/addon-web-links`).
 - Preview of HTML/SVG code blocks in the browser pane (the pane only loads http(s) pages on purpose).
-- Rendering images in messages (and their menu), split terminals, reverting a single edit, media controls in browser-pane pages, read-only subagent transcripts.
+- Split terminals, reverting a single edit, media controls in browser-pane pages, read-only subagent transcripts.
 - F6 to cycle focus between regions.
 - `POST /api/paths/locate` (line numbers for Edit diffs) and `GET /api/session/<id>/subagent/<agentId>`: both optional in the spec; diff menus open the file without a line, and subagent transcripts have no viewer yet.
 - Mod+W to close a terminal or browser tab: on macOS the app menu's Cmd+W closes the window, so the shortcut would clash. Tabs close from their menus and buttons.

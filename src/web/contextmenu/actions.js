@@ -272,6 +272,24 @@ const CMA = (() => {
   };
 })();
 
+// Images: in a message, on an attachment, in the image inspector.
+CM.register('image', {
+  priority: 70, label: 'Image',
+  match: t => (imageAt(t) ? t.closest('.attchip, img') : null),
+  build: ctx => {
+    const it = imageAt(ctx.target); if (!it) return [];
+    return [
+      { id: 'img-open', label: 'Open', icon: 'zoomin', visible: !it.inViewer, run: async () => { if (await imageSrc(it)) openLightbox(it); } },
+      { id: 'img-copy', label: 'Copy image', icon: 'copy', accel: it.inViewer ? 'Mod+C' : '', run: () => copyImage(it) },
+      { id: 'img-path', label: 'Copy path', icon: 'copy', visible: !!it.path, run: () => copyText(it.path, 'path') },
+      { id: 'img-save', label: 'Save image as...', icon: 'download', run: () => saveImage(it) },
+      CM.sep(),
+      { id: 'img-ext', label: 'Open with your image viewer', icon: 'open', electronOnly: true, visible: !!it.path, run: () => window.prompter.shell.openPath(it.path) },
+      { id: 'img-folder', label: 'Show in folder', icon: 'folder', electronOnly: true, visible: !!it.path, run: () => window.prompter.shell.showItemInFolder(it.path) },
+    ];
+  },
+});
+
 // Overlays shared by every surface: links, inline paths and the text selection.
 CM.register('link', {
   kind: 'overlay', priority: 30,

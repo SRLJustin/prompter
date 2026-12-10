@@ -9,7 +9,7 @@
 // CLI; nothing here touches the CLI's credentials. Also hosts the in-app browser pane
 // (WebContentsViews), while terminals run in pseudo-terminals (node-pty).
 
-const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeImage, nativeTheme, powerSaveBlocker, protocol, safeStorage, session, shell } = require('electron');
+const { app, BrowserWindow, ClipboardItem, Menu, clipboard, dialog, ipcMain, nativeImage, nativeTheme, powerSaveBlocker, protocol, safeStorage, session, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { createBrowserPane, isWebUrl, isLocalDevUrl } = require('./browserPane');
@@ -603,14 +603,14 @@ function registerIpc() {
     const str = v => { const t = String(v == null ? '' : v); if (t.length > 20e6) throw new Error('too large'); return t; };
     switch (op) {
       case 'readText': return clipboard.readText();
-      case 'writeText': clipboard.writeText(str(a)); return;
-      case 'write': clipboard.write({ text: str(a && a.text), html: str(a && a.html) }); return;
+      case 'writeText': return clipboard.writeText(str(a));
+      case 'write': return clipboard.write([new ClipboardItem({ 'text/plain': str(a && a.text), 'text/html': str(a && a.html) })]);
       case 'writeImage': {
         const u = str(a);
         if (!/^data:image\/(png|jpeg|gif|webp);base64,/.test(u)) throw new Error('not an image');
         const img = nativeImage.createFromDataURL(u);
         if (img.isEmpty()) throw new Error('not an image');
-        clipboard.writeImage(img); return;
+        return clipboard.write([new ClipboardItem({ 'image/png': new Blob([img.toPNG()], { type: 'image/png' }) })]);
       }
       default: throw new Error('unknown clipboard op');
     }
