@@ -4,18 +4,18 @@
 
 /* ---------- mode switch and visibility ---------- */
 /* Code and Git are views of the session, switched at the top right: two buttons in front of the
-   pane toggles. The bar (#paneToggles) is fixed to the window, left of the right sidebar when
-   that is open, so no button moves when the view changes; the Git toolbar and the Code view's
-   bar keep that corner free. The sidebar stays the session list. */
+   pane toggles. The rail (#paneToggles) is a column of its own, left of the right sidebar, so
+   no button moves when the view changes. The sidebar stays the session list. */
 .viewtogs { display: inline-flex; align-items: center; gap: 2px; flex: none; }
+.viewtogs[hidden] { display: none !important; }
+/* Beside the Git or the Code view the rail takes that view's background. */
+body.gitmode:not(.viewchat) #paneToggles, body.codemode:not(.codechat):not(.gitmode) #paneToggles { background: var(--bg); }
 .viewtogs .iconbtn.on { color: var(--accentText); background: var(--accentSoft); }
 .viewtogs .iconbtn { position: relative; }
 .viewtogs .iconbtn[hidden] { display: none; }
 .viewtogs .iconbtn:disabled { opacity: .35; pointer-events: none; }
 .viewtogs .vdot { position: absolute; top: 5px; right: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--bg); }
 .viewtogs .vdot[hidden] { display: none; }
-body.gitmode:not(.viewchat) .gtoolbar { padding-right: calc(var(--pane-toggles-w, 190px) + 16px); }
-body.codemode:not(.codechat):not(.gitmode) .cbar { padding-right: calc(var(--pane-toggles-w, 190px) + 16px); }
 /* The open session's repositories: above the Code view's tree (workspace.js) and as the first
    group of the Git view's list. */
 #wsBar { flex: none; max-height: 40%; overflow-y: auto; padding: 0 8px; }

@@ -157,7 +157,7 @@ const viewTogs = () => `<span class="viewtogs tgroup" role="group" aria-label="V
       if (v === 'chat' || v === 'term') b.title = b.dataset.label; else if (v !== 'git') b.title = `${b.dataset.label}\nCtrl+click: beside the others`;
     });
   }
-  if (!window.SPLIT && $('#paneToggles')) { $('#paneToggles').insertAdjacentHTML('afterbegin', viewTogs()); document.body.appendChild($('#paneToggles')); }
+  if (!window.SPLIT && $('#paneToggles')) { $('#paneToggles').insertAdjacentHTML('afterbegin', viewTogs()); const r = $('#right'); if (r) r.before($('#paneToggles')); else document.body.appendChild($('#paneToggles')); }
   document.addEventListener('click', e => { const b = e.target.closest('.viewtogs [data-view]'); if (b) clickView(b.dataset.view, e.ctrlKey || e.metaKey || e.shiftKey); });
   // On macOS Ctrl+click arrives as a context-menu request, not a click: taken as the Ctrl+click it is.
   document.addEventListener('contextmenu', e => { const b = e.ctrlKey && e.button === 0 && e.target.closest && e.target.closest('.viewtogs [data-view]'); if (b) { e.preventDefault(); e.stopPropagation(); clickView(b.dataset.view, true); } }, true);

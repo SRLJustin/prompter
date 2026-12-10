@@ -569,7 +569,7 @@ button.ck:hover { background: var(--hover); }
 
 /* ================= chat layout v2: one column, bubbles ================= */
 /* The thread and the message card share one centred column so their edges line up. */
-:root { --col: 1120px; --gutter: clamp(14px, 2.5vw, 32px); --bubbleR: var(--pr-radius-lg); }
+:root { --col: 1120px; --gutter: clamp(10px, 1.2vw, 16px); --bubbleR: var(--pr-radius-lg); }
 .wrap { max-width: calc(var(--col) + 2 * var(--gutter)); margin: 0 auto; padding: 0 var(--gutter); }
 body.home #composer .wrap { max-width: calc(900px + 2 * var(--gutter)); }
 #thread { padding: 26px var(--gutter) 10px; display: flex; flex-direction: column; gap: 14px; }
@@ -655,9 +655,9 @@ body.home #composer .wrap { max-width: calc(900px + 2 * var(--gutter)); }
 
 /* full width: thread and message card share the whole main area (aligned edges) */
 .wrap { max-width: none; }
-.msg.assistant { max-width: 92%; }
+.msg.assistant { max-width: 100%; }
 .msg.user .bubble { max-width: 78%; }
-.errbox { max-width: 92%; }
+.errbox { max-width: 100%; }
 
 
 /* ================= code blocks ================= */
@@ -700,14 +700,14 @@ body.home #composer .wrap { max-width: calc(900px + 2 * var(--gutter)); }
 .thinking.live .tlabel::after { content: '...'; }
 
 /* ---------- side panes: terminal (bottom) and browser (right, desktop app) ---------- */
-body.rightopen #paneToggles, body.browseropen #paneToggles { right: calc(var(--rightW, 440px) + 10px); }
-/* Three groups of buttons, each a strip of its own: the views, the form of the Prompt view, the panes. */
-#paneToggles { position: fixed; top: 8px; right: 10px; z-index: 5; display: flex; gap: 6px; }
-#paneToggles .tgroup { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 10px; border: 1px solid var(--border); background: color-mix(in srgb, var(--bg) 86%, transparent); backdrop-filter: blur(8px); }
+/* The rail: a column of its own between the content and the right sidebar (git.js puts it there), so
+   nothing is ever drawn under its buttons. Three groups, top to bottom: the views, the form of the
+   Prompt view, the panes. */
+#paneToggles { flex: none; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 8px 6px 8px 0; }
+#paneToggles .tgroup { display: inline-flex; flex-direction: column; align-items: center; gap: 2px; padding: 2px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg); }
 #paneToggles .iconbtn { width: 30px; height: 30px; border-radius: var(--pr-radius-sm); }
 #paneToggles .iconbtn.on { color: var(--accentText); background: var(--accentSoft); }
 body:not(.desktop) #browserToggle { display: none; }
-body.termmode #termBar { padding-right: 106px; }
 .iconbtn.sm { width: 26px; height: 26px; border-radius: 7px; }
 .iconbtn.sm svg.i { width: 14px; height: 14px; }
 .resizer { flex: none; background: var(--border); position: relative; z-index: 6; display: none; }
@@ -988,8 +988,8 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { box-shadow: 
 .signinbar .pill { height: 30px; flex: none; text-decoration: none; }
 .signinbar .pill.primary { background: var(--accent); border-color: var(--accent); color: var(--onAccent); font-weight: 600; }
 
-/* The pane toggles float over the top-right corner: keep content clear of them. */
-#thread { padding-top: 52px; }
+/* The Show sidebar button floats over the top-left corner: keep content clear of it. */
+body.collapsed #thread { padding-top: 52px; }
 
 /* Media agents produce or look at (src/web/app.js "media in the chat"). */
 .mediastrip { display: flex; flex-wrap: wrap; gap: 8px; margin: 2px 0; }

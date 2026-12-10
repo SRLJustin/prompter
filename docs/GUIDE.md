@@ -469,7 +469,7 @@ back to that session's own view.
 
 ### The views of a session
 
-The buttons at the top right are three groups:
+The buttons down the right edge are three groups, top to bottom:
 
 - **Prompt, Code, Git**: what the open session shows. A click shows that
   view alone. Ctrl+click (or Cmd, or Shift) adds a view beside the ones on

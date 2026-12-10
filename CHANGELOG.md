@@ -15,6 +15,7 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ### Changed
 
+- **Wider messages, buttons in a rail.** Replies use the full width of the chat, with narrower margins on both sides. The view and pane buttons moved from a bar over the top right corner, where text ran under them, to a slim column down the right edge.
 - **A workflow's agents, all in view.** An open workflow above the message box now grows to half the window's height before its list scrolls, and Show all opens it to its full length.
 - **Notifications appear at the top.** The short messages that confirm an action ("Copied", "Archived", errors) slide in at the top centre of the window instead of the bottom, as a wider card with a border and a softer shadow; long messages wrap instead of being squeezed into half the window.
 
