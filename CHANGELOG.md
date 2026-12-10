@@ -4,6 +4,8 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.39]
+
 ### Fixed
 
 - **Fetch, pull and push belong to their repository.** Switching to another repository while one pushes no longer leaves that one's button stuck on "Pushing..." or drops the result: the push goes on, its row in the list shows a spinner, and its counts update the moment it ends, also in the session's rows. Other repositories can be fetched or pushed meanwhile.
@@ -690,7 +692,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.38...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.39...HEAD
+[0.1.39]: https://github.com/roe69/prompter/compare/v0.1.38...v0.1.39
 [0.1.38]: https://github.com/roe69/prompter/compare/v0.1.37...v0.1.38
 [0.1.37]: https://github.com/roe69/prompter/compare/v0.1.36...v0.1.37
 [0.1.36]: https://github.com/roe69/prompter/compare/v0.1.35...v0.1.36
