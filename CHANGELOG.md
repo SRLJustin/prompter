@@ -6,6 +6,8 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ### Fixed
 
+- **Typing no longer hangs after switching chats.** Each switch made the app check every file path the chat shows and look up the session's repositories, both while holding up the process that carries keystrokes: on a slow drive that was seconds per switch, and again whenever a running reply touched a new folder. Both now run without blocking, and the repository lookup starts one git process per repository instead of three.
+- **Several chats at work no longer stall the app.** Plan-limit spend and usage statistics read each changed transcript in the background instead of in one go.
 - **The window no longer freezes while a chat opens.** A session's whole record is read in a background thread. Before, opening a long chat (and the cost lookup at the end of each reply) stopped every window, running reply and terminal for as long as the read took: seconds for the largest chats.
 - **Long chats stutter less while a reply is written.** Messages off the screen are no longer laid out and painted, so drawing a frame costs about a third of what it did in a chat with thousands of steps. In a chat just opened the scrollbar's size is an estimate until its messages have been scrolled through.
 - **The update card's buttons match the on-device model card's.** Both cards now space their buttons the same, so the buttons are the same width.

@@ -65,6 +65,9 @@ function remoteUrlOf(dir) {
   const f = configFile(dir);
   if (!f) return null;
   let text; try { text = fs.readFileSync(f, 'utf8'); } catch { return null; }
+  return remoteUrlIn(text);
+}
+function remoteUrlIn(text) {
   const remotes = [];
   let cur = null;
   for (const line of text.split(/\r?\n/)) {
@@ -78,8 +81,48 @@ function remoteUrlOf(dir) {
   return o ? o.url : null;
 }
 
-function repoRecord(dir) {
-  const url = remoteUrlOf(dir);
+// The same checks without stopping the main process (which also carries the window's keystrokes)
+// for the time the disk takes: on a slow drive each is milliseconds, and a session's repositories
+// (sessionRepos) need hundreds of them every time a chat is opened.
+const fsp = fs.promises;
+async function isDirA(p) { try { return (await fsp.stat(p)).isDirectory(); } catch { return false; } }
+async function realA(p) { if (!p) return null; try { return await fsp.realpath(p); } catch { return null; } }
+async function hasGitA(dir) {
+  try {
+    const s = await fsp.stat(path.join(dir, '.git'));
+    if (s.isFile()) return true;
+    if (!s.isDirectory()) return false;
+    await fsp.access(path.join(dir, '.git', 'HEAD'));
+    return true;
+  } catch { return false; }
+}
+async function findTopA(dir) {
+  let d = dir;
+  for (let i = 0; i < 40 && d; i++) { if (await hasGitA(d)) return d; const up = path.dirname(d); if (up === d) break; d = up; }
+  return null;
+}
+/** What a work tree's .git says: { config, worktreeOf } (see configFile and worktreeOf). */
+async function gitFilesA(dir) {
+  const dotgit = path.join(dir, '.git');
+  try {
+    if ((await fsp.stat(dotgit)).isDirectory()) return { config: path.join(dotgit, 'config'), worktreeOf: null };
+    const m = /^gitdir:\s*(.+)$/m.exec(await fsp.readFile(dotgit, 'utf8'));
+    if (!m) return { config: null, worktreeOf: null };
+    const gd = path.resolve(dir, m[1].trim());
+    let common = null; try { common = path.resolve(gd, (await fsp.readFile(path.join(gd, 'commondir'), 'utf8')).trim()); } catch {}
+    const linked = common && path.basename(path.dirname(gd)) === 'worktrees' && path.basename(common) === '.git';
+    return { config: path.join(common || gd, 'config'), worktreeOf: linked ? path.dirname(common) : null };
+  } catch { return { config: null, worktreeOf: null }; }
+}
+/** repoRecord and worktreeOf for a work tree, read without blocking. */
+async function repoRecordA(dir) {
+  const g = await gitFilesA(dir);
+  let text = null; if (g.config) { try { text = await fsp.readFile(g.config, 'utf8'); } catch {} }
+  return { ...recordOf(dir, text == null ? null : remoteUrlIn(text)), worktreeOf: g.worktreeOf };
+}
+
+function repoRecord(dir) { return recordOf(dir, remoteUrlOf(dir)); }
+function recordOf(dir, url) {
   const gh = P.parseRemoteUrl(url);
   // Never return credentials embedded in a remote URL (https://user:token@host/...).
   const safeUrl = url ? url.replace(/^(\w+:\/\/)[^@/]+@/, '$1') : null;
@@ -341,7 +384,7 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
         await Promise.all(level.slice(i, i + 32).map(async dir => {
           let ents; try { ents = await fs.promises.readdir(dir, { withFileTypes: true }); } catch { return; }
           dirs++;
-          if (dir !== base && ents.some(e => e.name === '.git') && hasGit(dir)) found.push(dir);
+          if (dir !== base && ents.some(e => e.name === '.git') && await hasGitA(dir)) found.push(dir);
           for (const e of ents) if (e.isDirectory() && !e.name.startsWith('.') && !SKIP_DIRS.has(e.name)) next.push(path.join(dir, e.name));
         }));
       }
@@ -358,50 +401,55 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
    */
   async function sessionRepos(cwd, dirs = [], edited = []) {
     if (typeof cwd !== 'string' || !path.isAbsolute(cwd) || cwd.length > 4096) throw bad('cwd must be an absolute path');
-    const base = real(cwd);
-    if (!base || !isDir(base)) return { cwd, repos: [] };
+    // Nothing here may block: it runs each time a chat is opened and whenever a running reply
+    // touches a new folder, in the process that carries the window's keystrokes.
+    const base = await realA(cwd);
+    if (!base || !(await isDirA(base))) return { cwd, repos: [] };
     const paths = [];
-    const add = p => { const r = p && real(p); if (r && !paths.includes(r)) paths.push(r); };
-    const top = real(findTop(base));
-    add(top);
-    const committed = new Set();
+    const add = async p => { const r = p && await realA(p); if (r && !paths.includes(r)) paths.push(r); return r; };
+    const top = await realA(await findTopA(base));
+    await add(top);
     let n = nestedCache.get(base);
     if (!n || Date.now() - n.at > 20000) {
       n = { at: Date.now(), list: await nestedRepos(base) };
       if (nestedCache.size > 50) nestedCache.clear();
       nestedCache.set(base, n);
     }
-    n.list.forEach(add);
-    for (const d of (Array.isArray(dirs) ? dirs : []).slice(0, 40)) {
-      if (typeof d !== 'string' || !path.isAbsolute(d) || d.length > 4096) continue;
-      const r = real(d), t = r && isDir(r) ? real(findTop(r)) : null;
-      if (t) { add(t); committed.add(t); }
-    }
-    // Where it edited files or ran commands outside its folder: a worktree it made, another checkout.
-    const wrote = new Set();
-    for (const d of (Array.isArray(edited) ? edited : []).slice(0, 40)) {
-      if (typeof d !== 'string' || !path.isAbsolute(d) || d.length > 4096) continue;
-      const r = real(d), t = r && isDir(r) ? real(findTop(r)) : null;
-      if (t) { add(t); wrote.add(t); }
-    }
-    const list = paths.slice(0, 30).map(p => {
+    for (const p of n.list) await add(p);
+    // Where it committed, and where it edited files or ran commands outside its folder: a
+    // worktree it made, another checkout.
+    const topsOf = async list => {
+      const out = new Set();
+      for (const d of (Array.isArray(list) ? list : []).slice(0, 40)) {
+        if (typeof d !== 'string' || !path.isAbsolute(d) || d.length > 4096) continue;
+        const r = await realA(d), t = r && await isDirA(r) ? await add(await findTopA(r)) : null;
+        if (t) out.add(t);
+      }
+      return out;
+    };
+    const committed = await topsOf(dirs), wrote = await topsOf(edited);
+    const known = repos();
+    const list = await Promise.all(paths.slice(0, 30).map(async p => {
       const rel = path.relative(base, p);
-      return { ...repoRecord(p), rel: rel.split(path.sep).join('/'), inside: !rel || (!rel.startsWith('..') && !path.isAbsolute(rel)), own: p === top, known: repos().has(p), favourite: state.favourites.includes(p), committed: committed.has(p), edited: wrote.has(p), worktreeOf: worktreeOf(p) };
-    });
+      return { ...(await repoRecordA(p)), rel: rel.split(path.sep).join('/'), inside: !rel || (!rel.startsWith('..') && !path.isAbsolute(rel)), own: p === top, known: known.has(p), favourite: state.favourites.includes(p), committed: committed.has(p), edited: wrote.has(p) };
+    }));
     let i = 0;
     const work = async () => {
       while (i < list.length) {
         const r = list[i++];
+        // One git process for the branch, what is to push and pull, and the changed files:
+        // starting a process is itself a pause for the app, and there can be thirty repositories.
         try {
-          const [sum, st] = await Promise.all([
-            summary(r.path),
-            git(r.path, ['status', '--porcelain', '--untracked-files=normal'], { okCodes: [0, 128], timeout: 15000 }).catch(() => null),
-          ]);
-          Object.assign(r, sum, { changes: st && st.code === 0 ? st.stdout.split('\n').filter(Boolean).length : null });
+          const st = await git(r.path, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=normal'], { okCodes: [0, 128], timeout: 15000 });
+          if (st.code !== 0) { Object.assign(r, { branch: null, detached: true, ahead: 0, behind: 0, upstream: false, changes: null }); continue; }
+          const { branch: b, files } = P.parseStatusV2(st.stdout);
+          const upstream = /(^|\0)# branch\.ab /.test(st.stdout);
+          Object.assign(r, { branch: b.head || null, detached: !b.head, ahead: upstream ? b.ahead : 0, behind: upstream ? b.behind : 0, upstream, changes: files.length });
         } catch { r.branch = null; r.changes = null; }
       }
     };
-    await Promise.all(Array.from({ length: Math.min(6, list.length) }, work));
+    // Three at a time: starting a process stops the app for a few milliseconds, and more at once make that one long pause.
+    await Promise.all(Array.from({ length: Math.min(3, list.length) }, work));
     // The session's own repository first, then where it committed or edited, then what has work in it.
     const rank = r => (r.path === top ? 0 : r.committed || r.edited ? 1 : r.changes || r.ahead ? 2 : 3);
     list.sort((a, b) => rank(a) - rank(b) || a.rel.localeCompare(b.rel, undefined, { sensitivity: 'base' }));

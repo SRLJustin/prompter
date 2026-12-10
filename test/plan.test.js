@@ -23,8 +23,15 @@ fs.writeFileSync(path.join(proj, 'a.jsonl'), [
 // A fork copies m1 into a new transcript; it must count once.
 fs.writeFileSync(path.join(proj, 'b.jsonl'), reply('m1', 'claude-fable-5', 6, start + 1000) + '\n');
 
-const { spendSince, calibrate } = require('../src/server/providers/claude/plan');
+const { spendSince, spendSinceAsync, calibrate } = require('../src/server/providers/claude/plan');
 const { fromGetUsage, scopeFamily } = require('../src/server/providers/claude/limits');
+
+// First, so the transcripts are really read here (the sync reader below then finds them indexed).
+test('spend since window start, read without blocking: the same figures', async () => {
+  const sp = await spendSinceAsync(start);
+  assert.strictEqual(sp.total, 36);
+  assert.deepStrictEqual(sp.byFam, { fable: 6, opus: 30 });
+});
 
 test('spend since window start counts each reply once, by family', () => {
   const sp = spendSince(start);

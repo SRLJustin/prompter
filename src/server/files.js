@@ -56,22 +56,43 @@ function within(child, parent) {
   return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
-/** Metadata for up to 200 paths: no contents, no listing. */
-function statPaths(cwd, paths) {
-  const base = typeof cwd === 'string' && path.isAbsolute(cwd) ? cwd : null;
-  return paths.slice(0, 200).map(raw => {
+/**
+ * Metadata for up to 200 paths: no contents, no listing. Never blocks: the window asks for every
+ * path a chat shows as soon as the chat is opened, and on a slow drive each answer takes
+ * milliseconds, in the process that also carries the window's keystrokes.
+ */
+async function statPaths(cwd, paths) {
+  const fsp = fs.promises;
+  let base = typeof cwd === 'string' && path.isAbsolute(cwd) ? cwd : null;
+  // A relative path needs the session folder to be there (resolveUserPath): looked at once.
+  let baseIsDir = false;
+  if (base) { try { baseIsDir = (await fsp.stat(base)).isDirectory(); } catch {} }
+  const list = paths.slice(0, 200), out = new Array(list.length);
+  async function one(raw) {
     const { file, line, col } = splitLineCol(String(raw || ''));
-    const abs = resolveUserPath(file, base);
-    const out = { path: String(raw || ''), abs, exists: false, isDir: false, isExec: false, underCwd: false, line, col };
-    if (!abs) return out;
+    let abs = null;
+    if (typeof file === 'string' && file && file.length <= MAX_PATH && !file.includes('\0')) {
+      const e = expandHome(file.trim());
+      abs = path.isAbsolute(e) ? path.normalize(e) : baseIsDir ? path.resolve(base, e) : null;
+    }
+    const r = { path: String(raw || ''), abs, exists: false, isDir: false, isExec: false, underCwd: false, line, col };
+    if (!abs) return r;
     try {
-      const st = fs.statSync(abs);
-      out.exists = true; out.isDir = st.isDirectory(); out.isExec = isExecutable(abs, st);
+      const st = await fsp.stat(abs);
+      r.exists = true; r.isDir = st.isDirectory();
+      // As isExecutable: by either name of a symlink, then by the exec bit.
+      let real = abs; try { real = await fsp.realpath(abs); } catch {}
+      r.isExec = EXEC_EXT.has(path.extname(abs).toLowerCase()) || EXEC_EXT.has(path.extname(real).toLowerCase())
+        || (!st.isDirectory() && process.platform !== 'win32' && (st.mode & 0o111) !== 0);
     } catch {}
-    out.underCwd = !!base && within(abs, base);
-    if (out.underCwd) out.rel = path.relative(base, abs).split(path.sep).join('/');
-    return out;
-  });
+    r.underCwd = !!base && within(abs, base);
+    if (r.underCwd) r.rel = path.relative(base, abs).split(path.sep).join('/');
+    return r;
+  }
+  let i = 0;
+  const work = async () => { while (i < list.length) { const k = i++; out[k] = await one(list[k]); } };
+  await Promise.all(Array.from({ length: Math.min(16, list.length) }, work));
+  return out;
 }
 
 function detached(file, args) {

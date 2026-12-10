@@ -15,7 +15,7 @@ const fs = require('fs');
 const path = require('path');
 const { claudeControl } = require('./control');
 const { authStatus } = require('./auth');
-const { listSessionFiles, readRecords } = require('./transcripts');
+const { listSessionFiles, readRecords, eachRecord } = require('./transcripts');
 const { replyCost } = require('./costs');
 const { priceTable } = require('./globalConfig');
 const { fromGetUsage } = require('./limits');
@@ -76,7 +76,20 @@ function repliesOf(file, table) {
   let recs; try { recs = readRecords(file); } catch { return []; }
   // A reply is written once per content block with the same usage: count each message id once.
   const seen = new Map();
-  for (const r of recs) if (r.type === 'assistant' && r.message && r.message.id && r.message.usage && r.message.model !== '<synthetic>') seen.set(r.message.id, r);
+  for (const r of recs) if (isReply(r)) seen.set(r.message.id, r);
+  return indexReplies(file, st, seen, table);
+}
+const isReply = r => r.type === 'assistant' && r.message && r.message.id && r.message.usage && r.message.model !== '<synthetic>';
+/** repliesOf without stopping the app for a long transcript: read in pieces, assistant lines only. */
+async function repliesOfAsync(file, table) {
+  let st; try { st = await fs.promises.stat(file); } catch { fileIndex.delete(file); return []; }
+  const hit = fileIndex.get(file);
+  if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.replies;
+  const seen = new Map();
+  try { await eachRecord(file, r => { if (isReply(r)) seen.set(r.message.id, r); }, { want: '"assistant"' }); } catch { return []; }
+  return indexReplies(file, st, seen, table);
+}
+function indexReplies(file, st, seen, table) {
   const replies = [];
   for (const r of seen.values()) {
     const c = replyCost(r.message.model, r.message.usage, table);
@@ -95,12 +108,28 @@ function spendSince(startMs) {
   while (!r.done) r = it.next();
   return r.value;
 }
-/** The same, giving way to other work after each transcript it had to read: a start with many changed files must not stall the app. */
+/** The same without stopping the app: files are looked at and read without blocking (a start with many changed files, or several long chats at work, must not stall it). */
 async function spendSinceAsync(startMs) {
-  const it = spendSteps(startMs);
-  let r = it.next();
-  while (!r.done) { await new Promise(resolve => setImmediate(resolve)); r = it.next(); }
-  return r.value;
+  const table = priceTable(), byFam = {}, fsp = fs.promises;
+  loadIndex(table);
+  let total = 0, replies = 0;
+  const files = [];
+  for (const f of listSessionFiles()) {
+    let st; try { st = await fsp.stat(f); } catch { continue; }
+    if (st.mtimeMs < startMs) continue;
+    files.push(f);
+    const sub = path.join(path.dirname(f), path.basename(f, '.jsonl'), 'subagents');
+    try { for (const x of await fsp.readdir(sub)) if (x.endsWith('.jsonl')) files.push(path.join(sub, x)); } catch {}
+  }
+  const ids = new Set();
+  for (const f of files) {
+    for (const r of await repliesOfAsync(f, table)) {
+      if (r.t < startMs || ids.has(r.id)) continue;
+      ids.add(r.id);
+      byFam[r.fam] = (byFam[r.fam] || 0) + r.usd; total += r.usd; replies++;
+    }
+  }
+  return { total, byFam, replies };
 }
 function* spendSteps(startMs) {
   const table = priceTable(), byFam = {};
@@ -203,4 +232,4 @@ function createPlan(store) {
   return { plan, reset };
 }
 
-module.exports = { createPlan, billingMode, spendSince, calibrate, famOf, MIN_PERCENT };
+module.exports = { createPlan, billingMode, spendSince, spendSinceAsync, calibrate, famOf, MIN_PERCENT };

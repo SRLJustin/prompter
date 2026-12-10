@@ -2,7 +2,7 @@
 'use strict';
 // A throwaway copy of Prompter for testing changes from this checkout, next to an installed one.
 //
-//   node scripts/dev-instance.js start [--ttl <minutes>] [--port <n>]   start a copy; prints JSON (id, port, dir)
+//   node scripts/dev-instance.js start [--ttl <minutes>] [--port <n>] [-- <electron flags>]   start a copy; prints JSON (id, port, dir)
 //   node scripts/dev-instance.js stop <id> | --all                      stop it: every process, then its folder
 //   node scripts/dev-instance.js list                                   the copies that are running
 //   node scripts/dev-instance.js run [--ttl <minutes>] -- <command...>  start, run the command, stop
@@ -283,7 +283,7 @@ async function cli() {
   const o = parse(argv);
   if (cmd === 'supervise') return supervise(argv[0]);
   if (cmd === 'reap') return reap(argv[0]);
-  if (cmd === 'start') return console.log(JSON.stringify(await start(o), null, 2));
+  if (cmd === 'start') return console.log(JSON.stringify(await start({ ...o, args: o.rest }), null, 2));
   if (cmd === 'list') {
     sweep();
     return console.log(JSON.stringify(dirs().map(readRec).filter(Boolean).map(r => ({ id: r.id, port: r.port, dir: r.dir, started: new Date(r.created).toISOString(), minutesLeft: Math.max(0, Math.round((r.deadline - Date.now()) / 60000)) })), null, 2));

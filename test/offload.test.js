@@ -47,3 +47,19 @@ test('offload: closed, it answers null and the caller reads the session itself',
   off.close();
   assert.strictEqual(await off.read('claude', 'transcript', '/nowhere.jsonl'), null);
 });
+
+test('eachRecord: the records readRecords gives, read in pieces, and only the wanted lines', async () => {
+  const { readRecords, eachRecord } = require('../src/server/providers/claude/transcripts');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-each-'));
+  try {
+    const file = path.join(dir, 't.jsonl');
+    // Longer than one read (1 MB), with a multi-byte character across lines and no final newline.
+    const lines = [];
+    for (let i = 0; i < 3000; i++) lines.push(JSON.stringify({ type: i % 3 ? 'user' : 'assistant', n: i, text: 'x'.repeat(500) + String.fromCodePoint(0x1F600) }));
+    fs.writeFileSync(file, lines.join('\n') + '\nnot json\n' + JSON.stringify({ type: 'assistant', n: 'last' }));
+    const all = []; await eachRecord(file, r => all.push(r));
+    assert.deepStrictEqual(all, readRecords(file));
+    const some = []; await eachRecord(file, r => some.push(r.n), { want: '"assistant"' });
+    assert.deepStrictEqual(some, readRecords(file).filter(r => r.type === 'assistant').map(r => r.n));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

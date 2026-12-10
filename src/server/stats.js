@@ -211,12 +211,12 @@ function createStats({ dataDir = null, now = Date.now } = {}) {
 /**
  * Count every chat of the given providers that changed since it was last counted. Chats are read
  * one at a time, with a pause between them, so a first run over years of history does not stall
- * the app. `providers`: () => enabled providers (listSessions, findSession, and sessionCost or
+ * the app (`read` gets one off the main thread). `providers`: () => enabled providers (listSessions, findSession, and sessionCost or
  * sessionStats). That is every chat a CLI keeps on this computer, whichever app ran it.
  */
 /** A provider's figures for one chat ({ byModel, byDay }): priced (sessionCost), or tokens only (sessionStats). */
 const usageFn = p => (typeof p.sessionCost === 'function' ? h => p.sessionCost(h) : typeof p.sessionStats === 'function' ? h => p.sessionStats(h) : null);
-async function sweep(stats, providers, { pause = () => new Promise(r => setImmediate(r)), progress = () => {} } = {}) {
+async function sweep(stats, providers, { pause = () => new Promise(r => setImmediate(r)), progress = () => {}, read = null } = {}) {
   let n = 0, done = 0, total = 0;
   for (const p of providers()) {
     const usage = usageFn(p);
@@ -228,7 +228,7 @@ async function sweep(stats, providers, { pause = () => new Promise(r => setImmed
       progress(done++, total);
       try {
         const h = p.findSession(s.id);
-        const c = h && usage(h);
+        const c = h && (read ? await read(p, h) : usage(h)); // read: the same figures, got without blocking (routes.js usageOf)
         if (c && c.byModel && stats.record(p.id, s.id, c.byModel, { at: s.mtime || Date.now(), mtime: s.mtime, byDay: c.byDay })) n++;
       } catch {}
       await pause();

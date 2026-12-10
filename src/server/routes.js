@@ -230,8 +230,17 @@ function createRouter(ctx) {
     const p = t ? getProv(t.providerId) : sessionProv(ev.sessionId); // no start seen: a turn recovered after a restart
     if (!p) return;
     if (t) stats.turn(p.id, Date.now() - t.at);
-    const usage = usageFn(p); if (!usage) return;
-    try { const h = p.findSession(ev.sessionId), c = h && usage(h); if (c && c.byModel) stats.record(p.id, ev.sessionId, c.byModel, { byDay: c.byDay }); } catch {}
+    if (!usageFn(p)) return;
+    (async () => {
+      try { const h = p.findSession(ev.sessionId), c = h && await usageOf(p, h); if (c && c.byModel) stats.record(p.id, ev.sessionId, c.byModel, { byDay: c.byDay }); } catch {}
+    })();
+  }
+  // A chat's figures for the statistics: its whole record is read, so off the main thread where
+  // that can be done (./offload.js), and by the provider itself otherwise.
+  async function usageOf(p, h) {
+    if (typeof p.sessionCost === 'function') { const text = await offThread(p, 'sessionCost', h); if (text != null) return JSON.parse(text); }
+    const usage = usageFn(p);
+    return usage ? usage(h) : null;
   }
   // Other user folders on this computer (./statsImport.js), read with the providers' own readers
   // whether or not the provider is in use here. One sweep at a time; `other` is what the page shows.
@@ -241,14 +250,14 @@ function createRouter(ctx) {
   // its chats there, a count of its own); the chats are read with the provider's own reader.
   const statsSources = () => {
     const out = {};
-    for (const pr of providers.list) { const src = pr.statsSource, read = usageFn(pr); if (src && typeof src.chats === 'function' && read) out[pr.id] = { dir: src.dir, chats: src.chats, own: src.own, read }; }
+    for (const pr of providers.list) { const src = pr.statsSource, read = usageFn(pr); if (src && typeof src.chats === 'function' && read) out[pr.id] = { dir: src.dir, chats: src.chats, own: src.own, read: h => usageOf(pr, h) }; }
     return out;
   };
   const ownCountFiles = () => Object.values(statsSources()).filter(x => x.own).map(x => { try { return x.own(os.homedir()).file; } catch { return null; } }).filter(Boolean);
   async function sweepLocal() {
     if (counting.busy) return;
     Object.assign(counting, { busy: true, done: 0, total: 0, what: 'chats' });
-    try { await sweepStats(stats, enabledList, { progress: (d, t) => { counting.done = d; counting.total = t; } }); } catch {} finally { counting.busy = false; }
+    try { await sweepStats(stats, enabledList, { read: usageOf, progress: (d, t) => { counting.done = d; counting.total = t; } }); } catch {} finally { counting.busy = false; }
     // A CLI's own daily count in this user's home (it reaches back past the transcripts the CLI
     // has deleted since), for the providers that have one.
     for (const src of Object.values(statsSources())) { if (!src.own) continue; try { const o = src.own(os.homedir()); stats.extra(o.file, o.record); } catch {} }
@@ -910,7 +919,7 @@ function createRouter(ctx) {
     if (req.method === 'POST' && p === '/api/paths/stat') {
       const b = await readBody(req);
       if (!Array.isArray(b.paths) || b.paths.length > 200) return json(res, 400, { error: 'paths must be a list of at most 200' });
-      return json(res, 200, files.statPaths(typeof b.cwd === 'string' ? b.cwd : null, b.paths.map(x => String(x).slice(0, 4096))));
+      return json(res, 200, await files.statPaths(typeof b.cwd === 'string' ? b.cwd : null, b.paths.map(x => String(x).slice(0, 4096))));
     }
     if (req.method === 'GET' && p === '/api/prefs') return json(res, 200, store.state.prefs);
     if (req.method === 'POST' && p === '/api/prefs') {

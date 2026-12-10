@@ -68,7 +68,7 @@ async function sweepHomes({ stats, homes, sources, local = () => false, progress
   for (const c of todo) {
     progress(done++, todo.length);
     try {
-      const u = sources[c.pid].read(c.file);
+      const u = await sources[c.pid].read(c.file); // may be read off the main thread (routes.js usageOf)
       if (u && u.byModel && stats.record(c.pid, c.id, u.byModel, { at: c.mtime || Date.now(), mtime: c.mtime, byDay: u.byDay })) n++;
     } catch {}
     await pause();

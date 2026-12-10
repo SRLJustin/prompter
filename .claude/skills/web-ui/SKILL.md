@@ -70,6 +70,12 @@ Plain JS and CSS, no build step, served to the window from `src/web/`.
   long loop there freezes typing. Use `fs.promises` and yield (`setImmediate`) in loops over thousands of rows.
   A provider's `transcript(h)` and `sessionCost(h)` run in a worker thread (`src/server/offload.js`, `offThread` in
   `routes.js`, `test/offload.test.js`); a new route that needs a whole session goes through it too.
+- "Lag when switching chats or typing" is the main process blocked, not the page: start a test copy with
+  `node scripts/dev-instance.js start -- --inspect=9339`, take a CPU profile of the main process over that port
+  (`Profiler.start`/`stop` on the socket from `http://127.0.0.1:9339/json`) while switching chats, and read the
+  inclusive times. Session folders are often on a slow drive: `statSync`/`realpathSync` cost milliseconds each there.
+- Whole transcripts on the main process are read with `eachRecord` (`providers/claude/transcripts.js`, in slices) or
+  through `usageOf`/`offThread` in `routes.js`; starting a process (`execFile`) is itself a ~5 ms pause, so few at a time.
 - Measure, do not guess: in a test copy (`scripts/dev-instance.js`) over DevTools, `Tracing.start` with
   `devtools.timeline` and sum the `X` events by name (PrePaint, Layout, BeginMainFrame) for what a frame costs;
   time `getJSON('/api/prefs')` in a loop while another request runs for how long that one blocks the main process.

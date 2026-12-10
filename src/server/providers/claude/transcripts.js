@@ -26,6 +26,30 @@ function parseLines(text, dropFirst, dropLast) {
   return out;
 }
 function readRecords(file) { return parseLines(fs.readFileSync(file, 'utf8'), false, false); }
+/**
+ * Every record of a transcript, handed to `fn` one at a time, without stopping the process for
+ * the whole file: it is read in pieces and other work gets its turn every few milliseconds.
+ * `want`: only lines holding this text are parsed (most of a long transcript is tool output).
+ */
+async function eachRecord(file, fn, { want = null, sliceMs = 6 } = {}) {
+  const fh = await fs.promises.open(file, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(1 << 20), dec = new (require('string_decoder').StringDecoder)('utf8');
+    let rest = '', t = Date.now();
+    const take = l => { if (!l || (want && !l.includes(want)) || !l.trim()) return; try { fn(JSON.parse(l)); } catch {} };
+    for (;;) {
+      const { bytesRead } = await fh.read(buf, 0, buf.length, null);
+      if (!bytesRead) break;
+      const lines = (rest + dec.write(buf.subarray(0, bytesRead))).split('\n');
+      rest = lines.pop();
+      for (const l of lines) {
+        take(l);
+        if (Date.now() - t > sliceMs) { await new Promise(r => setImmediate(r)); t = Date.now(); }
+      }
+    }
+    take(rest + dec.end());
+  } finally { await fh.close(); }
+}
 function userText(rec) {
   const c = rec.message && rec.message.content;
   if (typeof c === 'string') return c;
@@ -227,4 +251,4 @@ function restoreSession(id, from, to, trashRoot) {
   return to;
 }
 
-module.exports = { restoreSession, ID_RE, parseLines, readRecords, sessionMeta, forget, listSessionFiles, findSessionFile, listSessions, loadTranscript, renameSession, untitledPrompt, setAiTitle, trashSession };
+module.exports = { restoreSession, ID_RE, parseLines, readRecords, eachRecord, sessionMeta, forget, listSessionFiles, findSessionFile, listSessions, loadTranscript, renameSession, untitledPrompt, setAiTitle, trashSession };
