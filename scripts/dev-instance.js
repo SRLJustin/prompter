@@ -2,7 +2,8 @@
 'use strict';
 // A throwaway copy of Prompter for testing changes from this checkout, next to an installed one.
 //
-//   node scripts/dev-instance.js start [--ttl <minutes>] [--port <n>] [-- <electron flags>]   start a copy; prints JSON (id, port, dir)
+//   node scripts/dev-instance.js start [--ttl <minutes>] [--port <n>] [--seed <dir>] [-- <electron flags>]   start a copy; prints JSON (id, port, dir)
+//                                                                       --seed: files copied into its data dir first (a store, a runs/ folder to replay)
 //   node scripts/dev-instance.js stop <id> | --all                      stop it: every process, then its folder
 //   node scripts/dev-instance.js list                                   the copies that are running
 //   node scripts/dev-instance.js run [--ttl <minutes>] -- <command...>  start, run the command, stop
@@ -237,6 +238,7 @@ async function start(opts) {
   sweep();
   const dir = fs.mkdtempSync(path.join(BASE, PREFIX));
   fs.mkdirSync(path.join(dir, 'tmp'));
+  if (opts.seed) fs.cpSync(opts.seed, dir, { recursive: true });
   const port = opts.port || await freePort();
   const ttlMin = opts.ttl || DEFAULT_TTL_MIN;
   writeRec(dir, { id: path.basename(dir), dir, port, ttlMs: ttlMin * 60000, created: Date.now(), args: opts.args || [], owner: opts.owner || null });
@@ -271,6 +273,7 @@ function parse(argv) {
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--ttl') o.ttl = Math.max(1, Number(argv[++i]) || DEFAULT_TTL_MIN);
     else if (argv[i] === '--port') o.port = Number(argv[++i]) || 0;
+    else if (argv[i] === '--seed') o.seed = path.resolve(argv[++i] || '');
     else if (argv[i] === '--all') o.all = true;
     else if (argv[i] === '--') { o.rest.push(...argv.slice(i + 1)); break; }
     else o.rest.push(argv[i]);

@@ -5,6 +5,8 @@ const fs = require('fs');
 const path = require('path');
 const { stripSync } = require('../title');
 const { PROJECTS_DIR } = require('./paths');
+const { isMainThread, workerData } = require('worker_threads');
+const { cachedRecords } = require('../recordCache');
 const { toolDetail, compactDivider, compactSummary, refusalNote } = require('./stream');
 
 const ID_RE = /^[0-9a-f-]{36}$/;
@@ -25,7 +27,10 @@ function parseLines(text, dropFirst, dropLast) {
   for (const l of lines) { if (!l.trim()) continue; try { out.push(JSON.parse(l)); } catch {} }
   return out;
 }
-function readRecords(file) { return parseLines(fs.readFileSync(file, 'utf8'), false, false); }
+// In the thread that opens chats (../../offload.js: the 'chat' lane) the parsed lines are kept
+// between reads (../recordCache.js): nothing there changes a record.
+const KEEP_RECORDS = !isMainThread && !!workerData && workerData.lane === 'chat';
+function readRecords(file) { return KEEP_RECORDS ? cachedRecords(file) : parseLines(fs.readFileSync(file, 'utf8'), false, false); }
 /**
  * Every record of a transcript, handed to `fn` one at a time, without stopping the process for
  * the whole file: it is read in pieces and other work gets its turn every few milliseconds.

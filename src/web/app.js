@@ -1952,24 +1952,22 @@ setInterval(pollSubchats, 3000);
 // no turn of Prompter's to follow, so its transcript is read again every few seconds and what is
 // new is added, until the process is gone. S.ext: the open chat's id, the messages drawn, and
 // whether it was at work when last read.
-function extKeys(msgs) {
-  const n = {};
-  return msgs.map(m => m.uuid || `${m.type}:${m.parent || ''}:${n[m.parent || ''] = (n[m.parent || ''] || 0) + 1}`);
-}
+function extKeys(msgs) { return msgs.map(m => m.uuid || m.k); } // k: the back end's key for a message without a uuid (sessionView.js)
 async function pollExternal() {
   const id = S.current, x = S.ext;
   if (!id || S.runId || !x || x.id !== id || x.busy) return;
   const listed = S.sessions.find(s => s.id === id);
   if (!x.live && !(listed && listed.external)) return;
   x.busy = true;
-  let data; try { data = await getJSON('/api/session/' + id); } catch { x.busy = false; return; }
+  // The recent part is enough: what is new is at the end (and a long chat's whole record is tens of megabytes).
+  let data; try { data = await getJSON('/api/session/' + id + '?tail=1'); } catch { x.busy = false; return; }
   x.busy = false;
   if (S.current !== id || S.runId || S.ext !== x) return;
   const msgs = data.messages || [], keys = extKeys(msgs), th = thread();
   const atEnd = th.scrollHeight - th.scrollTop - th.clientHeight < 80;
   let added = 0;
   S.cost = data.cost || S.cost; S.costMap = data.cost?.perReply || S.costMap;
-  fallbackOf(msgs);
+  fallbackOf(data.older ? data.older.scan.concat(msgs) : msgs);
   msgs.forEach((m, i) => { if (x.keys.has(keys[i])) return; x.keys.add(keys[i]); addMessage(m); added++; });
   x.live = !!data.external;
   if (!x.live) { flushTurnCost(); closeAssistant(); $$('#thread .pending').forEach(p => p.remove()); S.meta = data.meta; if (data.provider) S.meta.provider = data.provider; renderCost(); updateCache(); loadSessions(); }
@@ -3163,6 +3161,8 @@ async function openSession(id) {
   if (!SPLIT && window.Split && Split.intercept(id)) return;
   saveDraft(); stashRunOpts();
   closeStream();
+  S.gen = (S.gen || 0) + 1; // what is still being built for the chat left behind (renderOlder) stops
+  S.tailAt = 0;
   S.pendingProv = null; S.current = id; S.suggest = null; browserScope(id); restoreDraft(); loadRunOpts(); syncProvider(); S.toolEls.clear(); S.feeds.clear(); S.wf.clear(); S.commits = []; S.edited = []; S.touched = []; S.seen.clear(); S.live = null; S.ctx = null; S.coldArmed = 0; S.fallback = null;
   S.cost = null; S.costMap = null; renderCost(); // never show the previous session's figure while this one loads
   S.wakes = []; renderWakes(); // nor what the previous session waits for (loadQueue loads this one's)
@@ -3171,7 +3171,9 @@ async function openSession(id) {
   renderList(); splitNotify();
   thread().innerHTML = '';
   let data;
-  try { data = await getJSON('/api/session/' + id); } catch { if (S.current === id) thread().innerHTML = '<div class="errbox">Session not found.</div>'; return false; }
+  // Long chats open at once: the back end gives the last few exchanges only (?tail=1), drawn now.
+  // The history above them is fetched and built off-screen afterwards (renderOlder).
+  try { data = await getJSON('/api/session/' + id + '?tail=1'); } catch { if (S.current === id) thread().innerHTML = '<div class="errbox">Session not found.</div>'; return false; }
   if (S.current !== id) return;
   S.cwd = data.meta.cwd; S.meta = data.meta; if (data.provider) S.meta.provider = data.provider;
   window.dispatchEvent(new Event('prompter-session')); // the session's own view (Code, Git) comes back: workspace.js
@@ -3179,13 +3181,14 @@ async function openSession(id) {
   renderSetup(); // clears the new-session "choose a folder" highlight
   S.cost = data.cost || null; S.costMap = data.cost?.perReply || null; S.costSeen = new Set(); S.turnCost = null;
   document.title = `${data.meta.title} ${GL.dot} Prompter`;
-  // Long chats open at once: the last few exchanges are drawn now, older history is built
-  // off-screen in short idle-time chunks and put above them (you start at the bottom anyway).
   bootMark('sessionData');
-  const msgs = data.messages, K = recentStart(msgs);
-  fallbackOf(msgs);
+  const msgs = data.messages, old = data.older || null;
+  fallbackOf(old ? old.scan.concat(msgs) : msgs);
   S.ext = { id, keys: new Set(extKeys(msgs)), live: !!data.external };
-  for (let i = K; i < msgs.length; i++) addMessage(msgs[i]);
+  for (const m of msgs) addMessage(m);
+  // When the part drawn here begins. A running reply's earlier events that are older belong to the
+  // history above it, which renderOlder draws: the replay leaves them out (attachRun).
+  S.tailAt = old ? Date.parse((msgs.find(m => m.ts) || {}).ts || '') || 0 : 0;
   bootMark('sessionDrawn');
   // A reply still running is the last turn here: leave it open (no footer) so the live stream
   // continues the same bubble instead of starting a second one.
@@ -3196,7 +3199,7 @@ async function openSession(id) {
   // At the end before the first frame is drawn (the chat left behind may have been scrolled up),
   // and again once the layout has settled.
   scrollDown(true); requestAnimationFrame(() => scrollDown(true));
-  if (K > 0) renderOlder(id, msgs.slice(0, K));
+  if (old) renderOlder(id, old);
   if (data.running && !String(data.running).startsWith('term:')) attachRun(data.running, true); else setBusy(false);
   S.queueItems = []; S.earlyQueue = []; loadQueue();
   if (!data.running) adoptSessionModel(true); // quietly: the picker shows the chat's model, as for any chat opened
@@ -3246,31 +3249,35 @@ function loadRunOpts() {
   for (const k of RUN_KEYS) CFG[k] = o[k] ?? DEFAULT_CFG[k];
   saveCfg(); syncPills(); updateCache();
 }
-// Where the recent part of a chat starts: at a message of yours, so no turn is split.
-function recentStart(msgs, turns = 6, minRecords = 80) {
-  if (msgs.length < 250) return 0;
-  const isUserText = m => {
-    if (m.type !== 'user') return false;
-    const c = m.message?.content;
-    return typeof c === 'string' ? !isNoise(c) : Array.isArray(c) && c.some(b => b.type === 'text' && !isNoise(b.text));
-  };
-  let k = 0, n = 0;
-  for (let i = msgs.length - 1; i >= 0; i--) if (isUserText(msgs[i])) { n++; k = i; if (n >= turns && msgs.length - i >= minRecords) break; }
-  return k;
-}
-function renderOlder(id, older) {
-  const holder = document.createElement('div');
-  let i = 0;
+// The history above the recent part of a long chat: fetched a piece at a time (the back end kept
+// it: old.token), built off-screen in short idle-time chunks and then put above what is drawn
+// (you start at the bottom anyway).
+function renderOlder(id, old) {
+  const holder = document.createElement('div'), gen = S.gen;
+  let list = [], i = 0, from = 0;
   const idle = cb => (window.requestIdleCallback ? requestIdleCallback(cb, { timeout: 200 }) : setTimeout(cb, 16));
+  const gone = () => S.current !== id || S.gen !== gen; // switched away (and maybe back: that open builds its own)
+  const more = async () => {
+    let part = null;
+    try { part = await getJSON(`/api/session/${id}/older?token=${encodeURIComponent(old.token)}&from=${from}`); } catch {}
+    if (gone()) return;
+    // The back end no longer has the view (it restarted, or many chats were opened since): the whole record, once.
+    if (!part) { try { part = { messages: (await getJSON('/api/session/' + id)).messages.slice(from, old.count), next: null }; } catch { part = { messages: [], next: null }; } }
+    if (gone()) return;
+    list = part.messages || []; i = 0; from = part.next;
+    idle(step);
+  };
   const step = () => {
-    if (S.current !== id) return; // switched away: drop it
+    if (gone()) return;
+    const last = from == null;
     S.renderTarget = holder;
     try {
       const until = performance.now() + 10;
-      while (i < older.length && performance.now() < until) addMessage(older[i++]);
-      if (i >= older.length) { flushTurnCost(); closeAssistant(); }
+      while (i < list.length && performance.now() < until) addMessage(list[i++]);
+      if (i >= list.length && last) { flushTurnCost(); closeAssistant(); }
     } finally { S.renderTarget = null; }
-    if (i < older.length) { idle(step); return; }
+    if (i < list.length) { idle(step); return; }
+    if (!last) { more(); return; }
     const m = $('#msgs'), fromBottom = m.scrollHeight - m.scrollTop;
     const frag = document.createDocumentFragment();
     while (holder.firstChild) frag.appendChild(holder.firstChild);
@@ -3278,12 +3285,12 @@ function renderOlder(id, older) {
     // Keep what is on screen in place, in the same frame: the end of the chat, or what you're reading.
     m.scrollTop = S.stick ? m.scrollHeight : m.scrollHeight - fromBottom;
   };
-  idle(step);
+  more();
 }
 function newSession(cwd) {
   saveDraft(); stashRunOpts();
   closeStream();
-  S.current = null; browserScope(''); S.pendingProv = null; restoreDraft(); loadRunOpts(); S.cwd = null; S.meta = null; S.fallback = null; if (!syncProvider()) sanitizeRunOpts(); startOnDefaultModel(); S.cost = null; S.costMap = null; S.toolEls.clear(); S.feeds.clear(); S.wf.clear(); S.commits = []; S.edited = []; S.touched = []; S.seen.clear(); S.live = null; S.ctx = null;
+  S.current = null; S.tailAt = 0; browserScope(''); S.pendingProv = null; restoreDraft(); loadRunOpts(); S.cwd = null; S.meta = null; S.fallback = null; if (!syncProvider()) sanitizeRunOpts(); startOnDefaultModel(); S.cost = null; S.costMap = null; S.toolEls.clear(); S.feeds.clear(); S.wf.clear(); S.commits = []; S.edited = []; S.touched = []; S.seen.clear(); S.live = null; S.ctx = null;
   if (cwd) { CFG.newCwd = cwd; saveCfg(); }
   window.dispatchEvent(new Event('prompter-session'));
   document.body.classList.add('home');
@@ -4814,6 +4821,9 @@ function attachRun(runId, fromHistory) {
   S.bg = new Map(); S.bgCount = 0; S.sleeps = new Map(); S.turnRuns = new Map(); S.turnAt = 0; S.waiting = null; S.afterResult = false; clearTimeout(S.waitTimer);
   setBusy(true); S.verb = spinnerVerb(runId); S.phased = false; S.lastAt = 0; S.mainDone = false; S.pushing = []; showWorking();
   const es = openStream('/api/run/' + runId); S.es = es;
+  // In a replay: an event from before the part of the chat that is drawn (a long turn reaches back
+  // past it). Drawn here it would land below the newest messages; it comes with the older history.
+  const above = ev => S.replaying && S.tailAt > 0 && ev.at > 0 && ev.at < S.tailAt;
   es.onmessage = e => {
     const ev = JSON.parse(e.data);
     if (ev.at) S.lastAt = ev.at;
@@ -4847,7 +4857,7 @@ function attachRun(runId, fromHistory) {
         const i = S.pushing.findIndex(p => p.text === ev.text);
         if (i >= 0) { S.pushing.splice(i, 1); if (!S.replaying) renderQueue(); }
         return; }
-      case 'sub': addSubagentMessage(ev); return;
+      case 'sub': if (!above(ev)) addSubagentMessage(ev); return;
       case 'divider': case 'compact': if (!S.replaying) addMessage(ev); return;
       case 'note': {
         const had = S.fallback; trackFallback(ev);
@@ -4871,13 +4881,13 @@ function attachRun(runId, fromHistory) {
           if (i >= 0) { S.pushing.splice(i, 1); if (!S.replaying) renderQueue(); }
         }
         if (ev.type === 'assistant') trackReplyModel(ev);
-        trackBackground(ev); endWaiting(ev); const w = $('#working'); noteStreamTools(ev); addMessage(ev);
+        trackBackground(ev); endWaiting(ev); const w = $('#working'); noteStreamTools(ev); if (!above(ev)) addMessage(ev);
         // A replay is hundreds of these at once: the status line and the scroll position are set
         // once, when it is through ('replayed'), not after each (a layout every time).
         if (!S.replaying) { if (w) thread().appendChild(w); scrollDown(); }
         return; }
       case 'result': {
-        const empty = closeAssistant() === false; hideWorking();
+        const empty = above(ev) ? false : closeAssistant() === false; hideWorking();
         // The run normally ends right after its result. If it does not, the agent is waiting for
         // background work: say so (in a replay, once the replay is through).
         S.afterResult = !ev.isError;

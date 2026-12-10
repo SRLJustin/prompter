@@ -83,6 +83,13 @@ Plain JS and CSS, no build step, served to the window from `src/web/`.
   `node scripts/dev-instance.js start -- --inspect=9339`, take a CPU profile of the main process over that port
   (`Profiler.start`/`stop` on the socket from `http://127.0.0.1:9339/json`) while switching chats, and read the
   inclusive times. Session folders are often on a slow drive: `statSync`/`realpathSync` cost milliseconds each there.
+- A chat opens from its end: `GET /api/session/<id>?tail=1` gives the recent part (`src/server/sessionView.js`: `recentStart`, keys `k`, `older.scan`), `renderOlder` in `app.js` fetches the rest from `/api/session/<id>/older?token=&from=` in pieces. Trap: anything at open that needs every message gets it from `older.scan` or waits for `renderOlder`; never fetch the whole record on a switch.
+- A running reply's replay (`attachRun`) skips events older than the drawn part (`S.tailAt`): drawn there they land below the newest messages.
+- A JSON answer over 64 KB crosses to the page as text (`BIG_JSON` in `electron/main.js`, parsed in `transport.js`); stream events of one tick go as one `batch` message (`preload.js`).
+- `src/server/offload.js` has two threads: `chat` (transcript, older; keeps parsed session files, `providers/recordCache.js`, Claude only: a reader that changes its records cannot use it) and `figures` (sessionCost, the statistics).
+- The Git view's repository scan (`scanSteps` in `src/server/git/service.js`) asks each folder once and a rescan runs in 5 ms slices; `scan()` (whole, sync) is for the first list and explicit refreshes only.
+- A test copy with real state: `node scripts/dev-instance.js start --seed <dir>` copies `<dir>` into its data dir first. A running reply to replay: `<dir>/runs/<id>.json` and `.out` copied from `~/.config/Prompter/runs/`, with `pid` of a placeholder process (`sleep`) and `startedAt` now.
+- DevTools targets: pick the one whose url starts `app://`; the browser pane's pages are listed too.
 - Whole transcripts on the main process are read with `eachRecord` (`providers/claude/transcripts.js`, in slices) or
   through `usageOf`/`offThread` in `routes.js`; starting a process (`execFile`) is itself a ~5 ms pause, so few at a time.
 - Measure, do not guess: in a test copy (`scripts/dev-instance.js`) over DevTools, `Tracing.start` with

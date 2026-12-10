@@ -499,6 +499,7 @@ function createWindow(state) {
 const openStreams = new WeakMap();
 const streamPage = new WeakMap(); // web contents -> Map(frame id -> current page nonce)
 const MAX_STREAMS = 200;
+const BIG_JSON = 64 * 1024;
 const STREAM_ID = /^([0-9a-f]{16})-\d{1,12}$/;
 const frameId = event => event.senderFrame.frameTreeNodeId;
 /** Close the streams of one frame of a web contents, or of all its frames. */
@@ -519,6 +520,9 @@ function registerApiIpc() {
     if (!fromApp(event)) throw new Error('forbidden');
     const r = await core.request(String(method), String(p), body == null ? undefined : body);
     if (/^application\/json/.test(r.type)) {
+      // A large answer goes on as the text it is and the page parses it: parsed here it would be
+      // copied to the page value by value, which stops this process and the page for as long.
+      if (r.status < 400 && r.body.length > BIG_JSON) return { status: r.status, jsonText: r.body };
       let json; try { json = r.body ? JSON.parse(r.body) : null; } catch { json = null; }
       return { status: r.status, json };
     }
@@ -554,7 +558,12 @@ function registerApiIpc() {
     }
     if (!m) { m = new Map(); openStreams.set(wc, m); }
     if (m.has(id) || m.size >= MAX_STREAMS) { send({ id, end: true, error: { status: 429, error: 'too many streams' } }); return; }
-    const close = core.stream(String(p), data => send({ id, data }), err => { m.delete(id); send({ id, end: true, error: err }); });
+    // Events that come in one go (a running reply's earlier events, thousands of them, when its
+    // chat is opened) go to the page as one message, not one each.
+    let batch = null;
+    const flush = () => { const b = batch; batch = null; if (b) send(b.length === 1 ? { id, data: b[0] } : { id, batch: b }); };
+    const push = data => { if (batch) batch.push(data); else { batch = [data]; setImmediate(flush); } };
+    const close = core.stream(String(p), push, err => { flush(); m.delete(id); send({ id, end: true, error: err }); });
     m.set(id, { close, frame });
   });
   ipcMain.on('prompter:stream-close', (event, id) => {

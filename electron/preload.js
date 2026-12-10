@@ -8,7 +8,8 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron');
 const invoke = (channel, ...args) => ipcRenderer.invoke(channel, ...args);
 
 // The back end's API (src/server/routes.js), in the main process. api() answers
-// { status, json } for JSON or { status, text, type } for anything else.
+// { status, json } for JSON ({ status, jsonText } for a large one, still to be parsed) or
+// { status, text, type } for anything else.
 function api(method, path, body) {
   return invoke('prompter:api', String(method || ''), String(path || ''), body == null ? null : body);
 }
@@ -23,6 +24,8 @@ ipcRenderer.on('prompter:stream', (_event, msg) => {
   const s = msg && streams.get(msg.id);
   if (!s) return;
   if (msg.end) { streams.delete(msg.id); s.onEnd(msg.error || null); return; }
+  // Several events at once: each in its turn, as long as the page has not closed the stream.
+  if (Array.isArray(msg.batch)) { for (const d of msg.batch) { if (streams.get(msg.id) !== s) return; s.onData(String(d)); } return; }
   s.onData(String(msg.data));
 });
 function stream(path, onData, onEnd) {

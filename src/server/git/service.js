@@ -144,12 +144,12 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
 
   // ---------------------------------------------------------------- discovery
   /** Parent folders of the folders Prompter sessions use (e.g. ~/code for ~/code/app). */
-  function defaultRoots(folders = sessionFolders()) {
+  function defaultRoots(folders = sessionFolders(), has = hasGit) {
     const home = os.homedir();
     const out = new Set();
-    for (const cwd of folders) {
+    for (const cwd of new Set(folders)) {
       if (!cwd || !path.isAbsolute(cwd) || /[\\/]scratch-workspaces[\\/]/.test(cwd) || cwd.startsWith(path.join(dataDir, 'scratch'))) continue;
-      const top = findTop(cwd);
+      const top = findTop(cwd, has);
       const parent = path.dirname(top || cwd);
       // Never scan a filesystem root or the folder that holds home directories.
       if (parent === path.parse(parent).root || parent === path.dirname(home)) continue;
@@ -157,43 +157,73 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
     }
     return [...out].filter(isDir).sort();
   }
-  function roots(folders) { return state.roots || defaultRoots(folders); }
-  function findTop(dir) {
+  function roots(folders, has) { return state.roots || defaultRoots(folders, has); }
+  function findTop(dir, has = hasGit) {
     let d = dir;
-    for (let i = 0; i < 40 && d; i++) { if (hasGit(d)) return d; const up = path.dirname(d); if (up === d) break; d = up; }
+    for (let i = 0; i < 40 && d; i++) { if (has(d)) return d; const up = path.dirname(d); if (up === d) break; d = up; }
     return null;
   }
 
   let cache = null; // { at, repos: Map(path -> record), roots }
-  function scan() {
-    const found = new Map();
-    const add = dir => { const r = real(dir); if (r && !found.has(r) && hasGit(r)) found.set(r, repoRecord(r)); };
+  // The scan asks the disk about every folder a session ran in and every folder beside it. That is
+  // hundreds of checks for a few dozen folders (many sessions share one), and a check takes
+  // milliseconds on a slow or busy drive: each folder is asked once per scan, and the scan is cut
+  // into steps (a `yield` between them) so a rescan in the background never holds the process.
+  function* scanSteps() {
+    const found = new Map(), git = new Map(), tried = new Set();
+    const has = d => { let v = git.get(d); if (v === undefined) { v = hasGit(d); git.set(d, v); } return v; };
+    const add = dir => {
+      if (tried.has(dir)) return;
+      tried.add(dir);
+      const r = real(dir);
+      if (r && !found.has(r) && has(r)) found.set(r, repoRecord(r));
+    };
     // Listing sessions reads every transcript folder: once per scan, not once per use.
-    const folders = sessionFolders();
-    const rootList = roots(folders);
+    const folders = [...new Set(sessionFolders())];
+    yield;
+    const rootList = roots(folders, has);
+    yield;
     for (const root of rootList) {
       if (!isDir(root)) continue;
-      if (hasGit(root)) add(root);
+      if (has(root)) add(root);
       let ents = []; try { ents = fs.readdirSync(root, { withFileTypes: true }); } catch {}
       for (const e of ents.slice(0, 2000)) {
         if (!e.isDirectory() || e.name.startsWith('.') || SKIP_DIRS.has(e.name)) continue;
         const d = path.join(root, e.name);
-        if (hasGit(d)) add(d);
+        if (has(d)) add(d);
+        yield;
       }
     }
-    for (const cwd of folders) { const t = cwd && isDir(cwd) ? findTop(cwd) : null; if (t) add(t); }
+    for (const cwd of folders) { const t = cwd && isDir(cwd) ? findTop(cwd, has) : null; if (t) add(t); yield; }
     for (const p of state.added) if (isDir(p)) add(p);
     const removed = new Set(state.removed);
     for (const p of [...found.keys()]) if (removed.has(p) && !state.added.includes(p)) found.delete(p);
     cache = { at: Date.now(), repos: found, roots: rootList };
     return found;
   }
-  // A stale list is served as is and rescanned after the response, so a request never waits on
-  // a scan of the folders (only the first one, or an explicit refresh, does).
+  /** The whole scan at once: for the first list and for a change the caller waits for. */
+  function scan() {
+    const g = scanSteps();
+    for (;;) { const r = g.next(); if (r.done) return r.value; }
+  }
+  // A stale list is served as is and rescanned after the response, a few milliseconds at a time,
+  // so a request never waits on a scan of the folders (only the first one, or an explicit refresh, does).
   let rescanQueued = false;
+  function rescan() {
+    if (rescanQueued) return;
+    rescanQueued = true;
+    const g = scanSteps();
+    const slice = () => {
+      const until = Date.now() + 5;
+      try { do { if (g.next().done) { rescanQueued = false; return; } } while (Date.now() < until); }
+      catch { rescanQueued = false; return; }
+      setImmediate(slice);
+    };
+    setImmediate(slice);
+  }
   function repos(refresh) {
     if (refresh || !cache) scan();
-    else if (Date.now() - cache.at > 30000 && !rescanQueued) { rescanQueued = true; setImmediate(() => { rescanQueued = false; try { scan(); } catch {} }); }
+    else if (Date.now() - cache.at > 30000) rescan();
     return cache.repos;
   }
   const realCache = new Map();

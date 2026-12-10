@@ -34,6 +34,7 @@ const statsImport = require('./statsImport');
 const { setRateLimit, getRateLimit } = require('./limitsStore');
 const { createShellAgents } = require('./shellAgents');
 const { createTitles } = require('./titles');
+const { createViews } = require('./sessionView');
 const { markModel, withMarks } = require('./modelMarks');
 const { checkRunOptions } = require('./providers/runOptions');
 
@@ -79,7 +80,10 @@ function createRouter(ctx) {
   const compactAt = () => { const n = Number(store.state.prefs.compactAtTokens) || 0; return n > 0 ? { compactAtTokens: n } : {}; };
   const noAiCredit = () => { try { return ctx.commitGuard && ctx.commitGuard.settings().level !== 'off' ? { noAiCredit: true } : {}; } catch { return {}; } };
   // A whole session read in a worker thread; null when there is none or it could not (then the route does it itself).
-  const offThread = async (pr, method, h) => { try { return ctx.offload ? await ctx.offload.read(pr.id, method, h) : null; } catch { return null; } };
+  const offThread = async (pr, method, h, opts) => { try { return ctx.offload ? await ctx.offload.read(pr.id, method, h, opts) : null; } catch { return null; } };
+  // A chat opened from its end (./sessionView.js). The worker keeps the views it made; these are
+  // the ones made here, when it could not.
+  const views = createViews('m');
   const P = () => providers.default();
   const installer = ctx.installer || createInstaller();
   // Providers the user turned on (Settings > Providers). Sessions find their provider by id; other
@@ -1144,10 +1148,20 @@ function createRouter(ctx) {
         res.writeHead(200, { 'Content-Type': x.type + '; charset=utf-8', 'Content-Disposition': `attachment; filename="${name}"` });
         return res.end(x.text);
       }
+      // The messages before the recent part of a chat opened with ?tail=1, a piece at a time.
+      if (seg[4] === 'older') {
+        const token = url.searchParams.get('token') || '', from = Number(url.searchParams.get('from')) || 0;
+        let text = null;
+        if (views.owns(token)) text = views.older(token, from);
+        else if (ctx.offload && ctx.offload.owns(token)) { try { text = await ctx.offload.older(token, from); } catch {} }
+        return text ? jsonText(res, 200, text) : json(res, 410, { error: 'gone' });
+      }
       // The whole record, read and turned into JSON off the main thread (./offload.js). Its text is
-      // passed on as it is; only the few fields added here are put into it.
+      // passed on as it is; only the few fields added here are put into it. With ?tail=1 the recent
+      // part only: what the window draws at once (older.token leads to the rest).
+      const tail = url.searchParams.get('tail') === '1';
       const state = () => ({ running: activeBySession.get(id) || null, external: !activeBySession.get(id) && !!shellAgents.running(id), provider: provider.id });
-      const text = await offThread(provider, 'transcript', h);
+      const text = await offThread(provider, 'transcript', h, { tail });
       if (text != null && text.startsWith('{"meta":')) {
         // The session's name can be Prompter's own (titles): its metadata is read here, which is cheap.
         const meta = provider.sessionMeta(h);
@@ -1155,7 +1169,8 @@ function createRouter(ctx) {
         const add = JSON.stringify({ ...state(), ...(meta ? { meta } : {}) });
         return jsonText(res, 200, text.length > 2 ? `${text.slice(0, -1)},${add.slice(1)}` : add);
       }
-      const tr = provider.transcript(h);
+      let tr = provider.transcript(h);
+      if (tail && tr) tr = views.open(tr);
       if (tr && tr.meta) titles.apply(tr.meta, ownTitles(provider));
       return json(res, 200, { ...tr, ...state() });
     }

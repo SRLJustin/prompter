@@ -13,6 +13,9 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 - **A page reloading in the browser pane no longer takes the keyboard** from the message box. Click the page to type in it.
 - **Copy with formatting** put only plain text on the clipboard in the desktop app.
+- **Switching into a long chat no longer freezes the app.** A chat now opens from its last few exchanges and loads the history above them in small pieces afterwards, instead of taking in its whole record (tens of megabytes for a long chat) at once. Going back into a chat you had open is close to instant, also while a reply is running in it.
+- **A chat with a long-running reply shows its messages in order.** Opening one could put earlier parts of the running reply below the newest messages.
+- **No more pauses from the repository scan.** The check for repositories in your session folders ran in one go every half minute and could stop the app for seconds on a slow or busy drive; it now runs a few milliseconds at a time.
 
 ### Changed
 

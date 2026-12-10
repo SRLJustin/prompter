@@ -8,6 +8,7 @@ async function apiCall(method, path, body) {
   if (!window.prompter || typeof window.prompter.api !== 'function') throw new Error('Prompter bridge unavailable');
   const r = await window.prompter.api(method, path, body);
   if (r.status >= 400) throw new Error((r.json && r.json.error) || String(r.status));
+  if (r.jsonText != null) return JSON.parse(r.jsonText); // a large answer comes as text (electron/main.js)
   return r.json !== undefined ? r.json : r.text;
 }
 function getJSON(path) { return apiCall('GET', path); }
@@ -16,7 +17,7 @@ function postJSON(path, body) { return apiCall('POST', path, body || {}); }
 async function getText(path) {
   const r = await window.prompter.api('GET', path);
   if (r.status >= 400) throw new Error((r.json && r.json.error) || String(r.status));
-  return r.text != null ? r.text : JSON.stringify(r.json);
+  return r.text != null ? r.text : r.jsonText != null ? r.jsonText : JSON.stringify(r.json);
 }
 
 /**
