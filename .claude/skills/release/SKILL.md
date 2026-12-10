@@ -37,7 +37,7 @@ argument-hint: "[version, or which step]"
 9. Promote: `gh release edit vx.y.z -R roe69/prompter --prerelease=false --latest`, check with
    `gh release list -R roe69/prompter -L 3`. Then `npm run use:live -- --refresh`, but only when
    `node .claude/tools/atlas.js runs` shows no other chat at work (it restarts the app); otherwise say that
-   the installed copy was left as it is.
+   the installed copy was left as it is. An owner who asks for the live build in the prompt has decided: install it then.
 
 ## Traps
 - A deploy covers everything that ships: work that lands after a build started (same session or later in the turn) gets its own release before the task ends; never promote and stop with shipped changes left out of it.
