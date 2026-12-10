@@ -55,7 +55,7 @@ Use only colours that belong to the new theme. Don't reach into another theme's 
 | Status | `--ok`, `--warn`, `--err`, `--info`, `--onErr` | success, warnings (cache bar, plan bars near the limit), errors and danger, info; text on an `--err` fill |
 | Diff | `--addFg`, `--delFg` | added and removed line text |
 | Shadows | `--shadow-sm`, `--shadow`, `--shadow-lg` | segmented controls; cards and the composer; menus and modals |
-| Toast | `--toastBg`, `--toastFg` | the toast at the bottom |
+| Toast | `--toastBg`, `--toastFg` | the toast at the top |
 | Logo | `--logoBg` | the inline brand logo's square (its cards use `--logoCard`, default `--accent`) |
 | Syntax | `--syn-keyword`, `--syn-string`, `--syn-number`, `--syn-title`, `--syn-comment`, `--syn-type`, `--syn-attr`, `--syn-variable`, `--syn-meta`, `--syn-regexp`, `--syn-symbol` | highlight.js classes in code blocks |
 | Terminal | `--term-black` ... `--term-white`, `--term-bright-black` ... `--term-bright-white` (16) | the xterm ANSI palette (terminal view and terminal pane) |

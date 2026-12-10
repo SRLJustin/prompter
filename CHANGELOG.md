@@ -8,6 +8,10 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 - **Undo and redo in the sidebar.** Ctrl+Z takes back what you last did to a chat or group (favourite, pin, archive, mark inactive, mark read or unread, rename, delete, reorder), step by step; Ctrl+Y or Ctrl+Shift+Z does it again. A text field keeps its own Ctrl+Z once you type in it.
 
+### Changed
+
+- **Notifications appear at the top.** The short messages that confirm an action ("Copied", "Archived", errors) slide in at the top centre of the window instead of the bottom, as a wider card with a border and a softer shadow; long messages wrap instead of being squeezed into half the window.
+
 ## [0.1.39]
 
 ### Fixed

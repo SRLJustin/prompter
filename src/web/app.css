@@ -414,8 +414,8 @@ body:not(.collapsed) #termBar { padding-left: 2px; }
 #termHost { flex: 1; min-height: 0; background: var(--term-bg); border: 1px solid var(--border); border-radius: var(--pr-radius); padding: 8px; overflow: hidden; }
 #termHost .xterm { height: 100%; }
 
-#toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%) translateY(20px); opacity: 0; background: var(--toastBg); color: var(--toastFg); box-shadow: var(--shadow); font-weight: 500; padding: 8px 14px; border-radius: var(--pr-radius-sm); font-size: 13px; transition: all .2s; pointer-events: none; z-index: 90; }
-#toast.on { opacity: 1; transform: translateX(-50%); }
+#toast { position: fixed; top: 14px; left: 0; right: 0; margin: 0 auto; width: fit-content; max-width: min(560px, calc(100vw - 32px)); box-sizing: border-box; transform: translateY(-12px) scale(.98); opacity: 0; background: var(--toastBg); color: var(--toastFg); border: 1px solid color-mix(in srgb, var(--toastFg) 14%, transparent); box-shadow: var(--shadow-lg); font-weight: 500; font-size: 13px; line-height: 1.4; padding: 9px 16px; border-radius: var(--pr-radius); text-align: center; overflow-wrap: anywhere; transition: opacity .18s ease, transform .22s cubic-bezier(.2, .8, .2, 1); pointer-events: none; z-index: 90; }
+#toast.on { opacity: 1; transform: none; }
 
 /* syntax highlighting (highlight.js classes), warm palette from the theme tokens */
 .hljs-keyword, .hljs-selector-tag, .hljs-built_in, .hljs-doctag, .hljs-template-tag { color: var(--syn-keyword); }
@@ -785,8 +785,8 @@ body.collapsed #sideSizer { display: none; }
 .item:focus-visible, .ghead:focus-visible, .msg:focus-visible, pre.codeblock:focus-visible, .tool > .head:focus-visible { outline: none; box-shadow: var(--focus); border-radius: 8px; }
 .msg:focus { outline: none; }
 
-#toast.hasundo { pointer-events: auto; display: inline-flex; align-items: center; gap: 12px; }
-#toast .tundo { color: var(--toastFg); background: var(--toastHover); font-weight: 600; padding: 2px 8px; border-radius: var(--pr-radius-xs); }
+#toast.hasundo { pointer-events: auto; display: flex; align-items: center; gap: 12px; padding-right: 9px; text-align: left; }
+#toast .tundo { color: var(--toastFg); background: var(--toastHover); font-weight: 600; flex: none; padding: 3px 10px; border-radius: var(--pr-radius-xs); }
 #toast .tundo:hover, #toast .tundo:focus-visible { background: color-mix(in srgb, var(--toastFg) 22%, transparent); }
 
 .mbox.confirm { width: min(480px, 100%); height: auto; max-height: 86vh; }
