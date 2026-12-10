@@ -11,6 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const { createStore } = require('./store');
 const { createProviders } = require('./providers');
+const { createOffload } = require('./offload');
 const { createRuns } = require('./runs');
 const { createTerminals } = require('./terminals');
 const { createRouter } = require('./routes');
@@ -93,8 +94,9 @@ async function start(o = {}) {
   });
   const mcpStatus = { state: o.mcpBridge ? 'starting' : 'off', error: null, socket: null, bridge: o.mcpBridge || null, command: o.mcpCommand || null };
   // What Settings shows about the built-in MCP server: listening, failed (with why) or off.
+  const offload = createOffload({ dataDir, store });
   route = createRouter({
-    providers, store, runs, terms, activeBySession, dataDir, platformHooks, mcp, startShell, git, code, lsp, commitGuard, onDevice, mcpStatus: () => mcpStatus,
+    offload, providers, store, runs, terms, activeBySession, dataDir, platformHooks, mcp, startShell, git, code, lsp, commitGuard, onDevice, mcpStatus: () => mcpStatus,
     app: { name: 'Prompter', version: pkg.version },
   });
   const { request, stream } = createDispatcher(route);
@@ -136,7 +138,7 @@ async function start(o = {}) {
     // out (prefs.keepAwakeWarm keeps the machine up for that too).
     warm: () => !!(route && route.warmSessions && route.warmSessions() > 0),
     async close() {
-      runs.detachAll(); terms.killAll(); mcp.close(); lsp.closeAll(); code.closeAll(); onDevice.close(); // chat turns keep running; recovered next start
+      runs.detachAll(); terms.killAll(); offload.close(); mcp.close(); lsp.closeAll(); code.closeAll(); onDevice.close(); // chat turns keep running; recovered next start
       if (route.wakes) route.wakes.close();           // wake-ups stay on disk and are set again next start
       if (socket) {
         try { const cur = JSON.parse(fs.readFileSync(endpointFile, 'utf8')); if (cur.pid === process.pid) fs.unlinkSync(endpointFile); } catch {}

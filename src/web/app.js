@@ -459,7 +459,20 @@ function renderList() {
   if (!$('#list .item[tabindex="0"]')) $('#list .item')?.setAttribute('tabindex', '0');
   const inp = $('#list input[data-rename], #list input[data-pairrename]');
   if (inp) { inp.focus(); inp.select(); }
+  flashTick();
 }
+// The light that moves back and forth over the title of a chat at work (.item.busy .t in app.css):
+// its position is set here, 20 times a second while such a chat is listed and the window shows.
+// Taken from the clock, so a list drawn again goes on where the light was.
+let flashTimer = null;
+function flashTick() {
+  const els = document.hidden ? [] : $$('#list .item.busy .t');
+  if (!els.length) { clearInterval(flashTimer); flashTimer = null; return; }
+  const ph = (Date.now() % 3600) / 1800, at = Math.round((ph < 1 ? 1 - ph : ph - 1) * 36) / 36 * 100;
+  for (const el of els) el.style.backgroundPosition = `${at.toFixed(1)}% 0`;
+  if (!flashTimer) flashTimer = setInterval(flashTick, 50);
+}
+document.addEventListener('visibilitychange', flashTick);
 
 // ---------- sidebar drag and drop: reorder groups and chats, drag onto Pinned to pin ----------
 // Orders are saved server-side (prefs.groupOrder / prefs.sessionOrder) so they survive restarts.

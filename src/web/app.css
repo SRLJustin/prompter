@@ -79,12 +79,12 @@ body.collapsed #side { margin-left: calc(-1 * var(--sideW, 216px)); }
 .item .subtog .chev { width: 11px; height: 11px; stroke-width: 2.2; transition: transform .12s; }
 .item .subtog.open .chev { transform: rotate(90deg); }
 /* At work: a light moves back and forth over the title, in place of a spinner beside it. */
-/* Every animation that runs for as long as a chat works moves in steps (about 20 a second), never
-   smoothly: a smooth one redraws the window at the screen's rate (240 a second on a fast monitor)
-   for hours, which costs a fifth of a processor core here and as much again in the desktop's compositor. */
-.item.busy .t { color: transparent; background: linear-gradient(90deg, var(--muted) 0 38%, var(--text) 50%, var(--muted) 62% 100%) 0 0 / 300% 100%; -webkit-background-clip: text; background-clip: text; animation: tflash 1.8s steps(36) infinite alternate; }
-@keyframes tflash { from { background-position: 100% 0; } to { background-position: 0 0; } }
-@media (prefers-reduced-motion: reduce) { .item.busy .t { animation: none; background: none; color: var(--accentText); } }
+/* Every animation that runs for as long as a chat works is one the compositor runs by itself (a
+   transform or an opacity, like .spin), in steps. Any other kind, stepped or not, draws a frame on
+   the page's main thread at the screen's rate (240 a second on a fast monitor) for hours. This
+   light is a background position, so a timer moves it 20 times a second (flashTick in app.js). */
+.item.busy .t { color: transparent; background: linear-gradient(90deg, var(--muted) 0 38%, var(--text) 50%, var(--muted) 62% 100%) 100% 0 / 300% 100%; -webkit-background-clip: text; background-clip: text; }
+@media (prefers-reduced-motion: reduce) { .item.busy .t { background: none !important; color: var(--accentText); } }
 .item .subtog.busy, .item .subtog.new { color: var(--accentText); }
 .extwork { display: flex; align-items: center; gap: 8px; margin: 10px 0 4px; color: var(--muted); font-size: 12.5px; }
 /* A chat it started waits for an answer to a permission prompt. */
@@ -566,6 +566,10 @@ button.ck:hover { background: var(--hover); }
 .wrap { max-width: calc(var(--col) + 2 * var(--gutter)); margin: 0 auto; padding: 0 var(--gutter); }
 body.home #composer .wrap { max-width: calc(900px + 2 * var(--gutter)); }
 #thread { padding: 26px var(--gutter) 10px; display: flex; flex-direction: column; gap: 14px; }
+/* A message off the screen is not laid out or painted (a long chat has a hundred thousand elements,
+   and every frame of a reply being written walked them all). Its height is remembered once it has
+   been drawn; until then it counts as 160px, so the scrollbar is an estimate in a chat just opened. */
+#thread > .msg, #thread > .compactsum { content-visibility: auto; contain-intrinsic-block-size: auto 160px; }
 #composer { padding-top: 6px; }
 
 /* both bubbles */

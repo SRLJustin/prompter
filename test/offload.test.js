@@ -1,0 +1,49 @@
+'use strict';
+// A whole session read in a worker thread (src/server/offload.js): the same answer as the
+// provider gives on the main thread, as JSON text.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { createOffload } = require('../src/server/offload');
+const { createProviders } = require('../src/server/providers');
+
+function session(dir) {
+  const file = path.join(dir, '11111111-2222-4333-8444-555555555555.jsonl');
+  const recs = [
+    { type: 'user', uuid: 'u1', timestamp: '2026-01-01T00:00:00Z', cwd: '/tmp/x', sessionId: '11111111-2222-4333-8444-555555555555', message: { role: 'user', content: 'hello there' } },
+    { type: 'assistant', uuid: 'a1', parentUuid: 'u1', timestamp: '2026-01-01T00:00:02Z', message: { role: 'assistant', model: 'claude-x', content: [{ type: 'text', text: 'hi' }], usage: { input_tokens: 3, output_tokens: 1 } } },
+  ];
+  fs.writeFileSync(file, recs.map(r => JSON.stringify(r)).join('\n') + '\n');
+  return file;
+}
+
+test('offload: transcript and cost come back as the JSON the provider gives', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-offload-'));
+  const store = { state: { prefs: {} }, save() {} };
+  const off = createOffload({ dataDir: dir, store });
+  try {
+    const file = session(dir);
+    const own = createProviders({ dataDir: dir, store }).get('claude');
+    const text = await off.read('claude', 'transcript', file);
+    assert.ok(text.startsWith('{"meta":'), 'the metadata comes first: the route adds its own fields after it');
+    assert.deepStrictEqual(JSON.parse(text), JSON.parse(JSON.stringify(own.transcript(file))));
+    assert.deepStrictEqual(JSON.parse(await off.read('claude', 'sessionCost', file)), JSON.parse(JSON.stringify(own.sessionCost(file))));
+    // What it does not do is left to the caller: other methods, handles that are not a path, unknown providers.
+    assert.strictEqual(await off.read('claude', 'listSessions', file), null);
+    assert.strictEqual(await off.read('claude', 'transcript', { file }), null);
+    assert.strictEqual(await off.read('nope', 'transcript', file), null);
+    // A session that cannot be read is the provider's error.
+    await assert.rejects(off.read('claude', 'transcript', path.join(dir, 'missing.jsonl')));
+  } finally {
+    off.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('offload: closed, it answers null and the caller reads the session itself', async () => {
+  const off = createOffload({ dataDir: os.tmpdir(), store: { state: {}, save() {} } });
+  off.close();
+  assert.strictEqual(await off.read('claude', 'transcript', '/nowhere.jsonl'), null);
+});

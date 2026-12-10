@@ -42,8 +42,11 @@ Plain JS and CSS, no build step, served to the window from `src/web/`.
 - Buttons side by side are one size: same height, padding and border, set by one rule for all of them (owner rule:
   never buttons of different heights; a link-styled button beside a pill gets the pill's box).
 - No vendor logos or branding of an agent maker.
-- An animation that runs as long as a chat works uses `steps()` (about 20 a second), never a smooth timing: a
-  smooth one redraws the window at the screen's rate (240 Hz here) for hours. Measure with `pidstat -u 1 30`.
+- An animation that runs as long as a chat works animates only `transform` or `opacity` (the compositor runs it,
+  no frame on the page's main thread). Any other property, also with `steps()`, draws a main-thread frame at the
+  screen's rate for hours: drive it from a timer instead (`flashTick` in `app.js`, 20 a second, off when hidden).
+- `#thread > .msg` has `content-visibility: auto` (off-screen messages are not laid out or painted): nothing inside a
+  message may be drawn outside its box (it is clipped), and popups stay top-level elements.
 - UI text is plain and short; the docs that describe a changed feature (`README.md`, `docs/GUIDE.md`) and
   `CHANGELOG.md` under Unreleased change with it.
 
@@ -65,6 +68,11 @@ Plain JS and CSS, no build step, served to the window from `src/web/`.
   with `more: true` until the full index is built.
 - `src/server/` runs in Electron's main process, which also carries the window's keystrokes: a sync fs call or a
   long loop there freezes typing. Use `fs.promises` and yield (`setImmediate`) in loops over thousands of rows.
+  A provider's `transcript(h)` and `sessionCost(h)` run in a worker thread (`src/server/offload.js`, `offThread` in
+  `routes.js`, `test/offload.test.js`); a new route that needs a whole session goes through it too.
+- Measure, do not guess: in a test copy (`scripts/dev-instance.js`) over DevTools, `Tracing.start` with
+  `devtools.timeline` and sum the `X` events by name (PrePaint, Layout, BeginMainFrame) for what a frame costs;
+  time `getJSON('/api/prefs')` in a loop while another request runs for how long that one blocks the main process.
 - The installed copy is a build: an edit shows there only after a release is installed (AGENTS.md; never
   `npm run use:local` unasked). The `app_screenshot`, `app_dom` and `app_state` tools show the installed copy.
 - Screenshots for a pull request never show real session titles or paths: use a throwaway data dir.

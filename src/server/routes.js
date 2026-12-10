@@ -41,6 +41,8 @@ const { checkRunOptions } = require('./providers/runOptions');
 // would resolve against wherever Prompter happened to start).
 function isDir(p) { try { return typeof p === 'string' && path.isAbsolute(p) && fs.statSync(p).isDirectory(); } catch { return false; } }
 function json(res, code, obj) { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); }
+/** An answer that is JSON text already. */
+function jsonText(res, code, text) { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(text); }
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let b = '';
@@ -76,6 +78,8 @@ function createRouter(ctx) {
   // The size the user lets a conversation reach before it is compacted (prefs.compactAtTokens).
   const compactAt = () => { const n = Number(store.state.prefs.compactAtTokens) || 0; return n > 0 ? { compactAtTokens: n } : {}; };
   const noAiCredit = () => { try { return ctx.commitGuard && ctx.commitGuard.settings().level !== 'off' ? { noAiCredit: true } : {}; } catch { return {}; } };
+  // A whole session read in a worker thread; null when there is none or it could not (then the route does it itself).
+  const offThread = async (pr, method, h) => { try { return ctx.offload ? await ctx.offload.read(pr.id, method, h) : null; } catch { return null; } };
   const P = () => providers.default();
   const installer = ctx.installer || createInstaller();
   // Providers the user turned on (Settings > Providers). Sessions find their provider by id; other
@@ -1114,7 +1118,11 @@ function createRouter(ctx) {
         if (r.rateLimit) setRateLimit(store, provider.id, r.rateLimit);
         return json(res, 200, r.data);
       }
-      if (seg[4] === 'cost') return lacks('sessionCost') ? unsupported() : json(res, 200, provider.sessionCost(h));
+      if (seg[4] === 'cost') {
+        if (lacks('sessionCost')) return unsupported();
+        const text = await offThread(provider, 'sessionCost', h);
+        return text != null ? jsonText(res, 200, text) : json(res, 200, provider.sessionCost(h));
+      }
       if (seg[4] === 'file') return lacks('sessionFile') ? unsupported() : json(res, 200, { path: provider.sessionFile(h) });
       if (seg[4] === 'export') {
         if (lacks('exportSession')) return unsupported();
@@ -1124,9 +1132,20 @@ function createRouter(ctx) {
         res.writeHead(200, { 'Content-Type': x.type + '; charset=utf-8', 'Content-Disposition': `attachment; filename="${name}"` });
         return res.end(x.text);
       }
+      // The whole record, read and turned into JSON off the main thread (./offload.js). Its text is
+      // passed on as it is; only the few fields added here are put into it.
+      const state = () => ({ running: activeBySession.get(id) || null, external: !activeBySession.get(id) && !!shellAgents.running(id), provider: provider.id });
+      const text = await offThread(provider, 'transcript', h);
+      if (text != null && text.startsWith('{"meta":')) {
+        // The session's name can be Prompter's own (titles): its metadata is read here, which is cheap.
+        const meta = provider.sessionMeta(h);
+        if (meta) titles.apply(meta, ownTitles(provider));
+        const add = JSON.stringify({ ...state(), ...(meta ? { meta } : {}) });
+        return jsonText(res, 200, text.length > 2 ? `${text.slice(0, -1)},${add.slice(1)}` : add);
+      }
       const tr = provider.transcript(h);
       if (tr && tr.meta) titles.apply(tr.meta, ownTitles(provider));
-      return json(res, 200, { ...tr, running: activeBySession.get(id) || null, external: !activeBySession.get(id) && !!shellAgents.running(id), provider: provider.id });
+      return json(res, 200, { ...tr, ...state() });
     }
     if (req.method === 'POST' && p === '/api/sync/warm') {
       const body = await readBody(req).catch(() => ({}));
