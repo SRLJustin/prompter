@@ -8,6 +8,7 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 - **The window no longer freezes while a chat opens.** A session's whole record is read in a background thread. Before, opening a long chat (and the cost lookup at the end of each reply) stopped every window, running reply and terminal for as long as the read took: seconds for the largest chats.
 - **Long chats stutter less while a reply is written.** Messages off the screen are no longer laid out and painted, so drawing a frame costs about a third of what it did in a chat with thousands of steps. In a chat just opened the scrollbar's size is an estimate until its messages have been scrolled through.
+- **The update card's buttons match the on-device model card's.** Both cards now space their buttons the same, so the buttons are the same width.
 - **Chats at work cost less in the sidebar.** The light moving over their titles redrew the window at the screen's rate; it now moves 20 times a second, and not at all while the window is hidden.
 
 ## [0.1.37]

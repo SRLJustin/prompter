@@ -1606,7 +1606,7 @@ body.gview.sidesearch #side > #gitSide, body.gview.sidesearch #side > #codeSide 
 .sidecard .uhint, .sidecard .ub .uhint, #updBanner.inside .uhint { color: var(--text2); font-size: 11.5px; line-height: 1.4; }
 .sidecard .ubar, #updBanner.inside .ubar { height: 4px; border-radius: var(--pr-radius-pill); background: color-mix(in srgb, var(--text) 10%, transparent); }
 .sidecard .ubar i, #updBanner.inside .ubar i { border-radius: var(--pr-radius-pill); }
-.sidecard .ub, #updBanner.inside .ub { gap: 6px 12px; }
+.sidecard .ub, #updBanner.inside .ub { gap: 6px; }
 .sidecard .ub .pill, #updBanner.inside .ub .pill { height: 26px; padding: 0 11px; font-size: 12px; border-radius: var(--pr-radius-sm); border-color: var(--border2); color: var(--text); background: transparent; }
 .sidecard .ub .pill:hover, #updBanner.inside .ub .pill:hover { background: var(--active); }
 .sidecard .ub .pill.od-go, #updBanner.inside .ub .pill.upd-go { background: var(--accent); border-color: transparent; color: var(--onAccent); font-weight: 600; }
@@ -1624,7 +1624,6 @@ body.gview.sidesearch #side > #gitSide, body.gview.sidesearch #side > #codeSide 
 .odspecs b { font-weight: 600; color: var(--text2); }
 .odspecs .sep { color: var(--muted); opacity: .7; }
 .odspecs .linkbtn { flex-basis: 100%; text-align: left; font-size: inherit; text-decoration: underline; text-underline-offset: 2px; }
-#odCard .ub { gap: 6px; }
 /* The cards' buttons (on-device model, update): one size for all, from one rule - the same
    height, width, padding, border and text size, a link-styled one included. Never mixed heights. */
 .sidecard .ub .pill, .sidecard .ub .linkbtn, #updBanner.inside .ub .pill, #updBanner.inside .ub .linkbtn { flex: 1 1 0; min-width: 0; height: 28px; padding: 0 10px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--border2); border-radius: var(--pr-radius-sm); font-size: 12px; line-height: 1; }
