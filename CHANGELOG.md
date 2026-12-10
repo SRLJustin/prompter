@@ -4,6 +4,10 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Added
+
+- **Undo and redo in the sidebar.** Ctrl+Z takes back what you last did to a chat or group (favourite, pin, archive, mark inactive, mark read or unread, rename, delete, reorder), step by step; Ctrl+Y or Ctrl+Shift+Z does it again. A text field keeps its own Ctrl+Z once you type in it.
+
 ## [0.1.39]
 
 ### Fixed

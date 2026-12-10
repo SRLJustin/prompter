@@ -21,8 +21,10 @@ try {
   }
 } catch {}
 // toast(text) or toast(text, { undo: async () => {...} }): reversible actions get an Undo button
-// and stay up for 5s instead of 1.8s; o.ms sets another duration.
+// and stay up for 5s instead of 1.8s; o.ms sets another duration. o.act is an entry of the undo
+// history (did): its button undoes that entry.
 function toast(t, o = {}) {
+  if (o.act) o = { ...o, undo: () => undoStep(false, o.act), quiet: true };
   const el = $('#toast');
   el.innerHTML = `<span>${esc(t)}</span>` + (o.undo ? '<button class="tundo" type="button">Undo</button>' : '');
   el.classList.toggle('hasundo', !!o.undo);
@@ -30,9 +32,50 @@ function toast(t, o = {}) {
   el._t = setTimeout(() => el.classList.remove('on'), o.ms || (o.undo ? 5000 : 1800));
   if (o.undo) el.querySelector('.tundo').onclick = async () => {
     el.classList.remove('on');
-    try { await o.undo(); toast('Undone'); } catch (e) { toast(e.message || String(e)); }
+    try { await o.undo(); if (!o.quiet) toast('Undone'); } catch (e) { toast(e.message || String(e)); }
   };
 }
+// ---------- undo and redo (Ctrl+Z; Ctrl+Y or Ctrl+Shift+Z) for what was just done in the sidebar ----------
+// did(label, undo, redo) records a reversible action; undo and redo must not record again.
+// A text field keeps its own Ctrl+Z, except right after such an action and until a key is typed
+// (UNDO.typed): the focus is often still in the message box then.
+const UNDO = { done: [], undone: [], typed: false, busy: false };
+function did(label, undo, redo) {
+  if (SPLIT) return parent.did(label, undo, redo); // one history, in the main window
+  const a = { label, undo, redo };
+  UNDO.done.push(a); if (UNDO.done.length > 50) UNDO.done.shift();
+  UNDO.undone = []; UNDO.typed = false;
+  return a;
+}
+// Undo the newest action (or `a`, from a toast's Undo button); with `redo`, redo the last undone one.
+async function undoStep(redo, a) {
+  if (SPLIT) return parent.undoStep(redo, a);
+  const from = redo ? UNDO.undone : UNDO.done, to = redo ? UNDO.done : UNDO.undone;
+  a = a || from[from.length - 1];
+  if (!a || UNDO.busy || !from.includes(a)) return;
+  UNDO.busy = true;
+  from.splice(from.indexOf(a), 1);
+  try { await (redo ? a.redo() : a.undo()); to.push(a); toast((redo ? 'Redone: ' : 'Undone: ') + a.label); } catch (e) { toast(e.message || String(e)); }
+  UNDO.busy = false; UNDO.typed = false;
+}
+// The key was taken (true) or belongs to the field it was typed in. A split view's half asks the main window.
+function undoKey(redo, target) {
+  if (SPLIT) return parent.undoKey(redo, target);
+  if (!(redo ? UNDO.undone : UNDO.done).length || $$('.modal.on').length) return false;
+  if (UNDO.typed && target && target.closest && target.closest('input, textarea, [contenteditable], .monaco-editor, .cm-editor')) return false;
+  undoStep(redo);
+  return true;
+}
+function undoTyped() { if (SPLIT) parent.undoTyped(); else UNDO.typed = true; }
+addEventListener('keydown', e => {
+  const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
+  if (!mod && !e.altKey && (e.key.length === 1 || k === 'backspace' || k === 'delete' || k === 'enter')) return undoTyped();
+  if (!mod || e.altKey || !(k === 'z' || (k === 'y' && !e.shiftKey))) return;
+  if (e.target && e.target.closest && e.target.closest('.xterm')) return; // a terminal's keys are its program's
+  if (undoKey(k === 'y' || e.shiftKey, e.target)) { e.preventDefault(); e.stopPropagation(); }
+}, true);
+for (const type of ['paste', 'cut', 'drop']) addEventListener(type, undoTyped, true);
+
 // Desktop: the main process clipboard (works unfocused, no permission prompt). Web: the async API.
 const BRIDGE = window.prompter || null;
 async function writeClipboard(t) { if (BRIDGE?.clipboard) return BRIDGE.clipboard.writeText(t); return navigator.clipboard.writeText(t); }
@@ -476,18 +519,24 @@ document.addEventListener('visibilitychange', flashTick);
 
 // ---------- sidebar drag and drop: reorder groups and chats, drag onto Pinned to pin ----------
 // Orders are saved server-side (prefs.groupOrder / prefs.sessionOrder) so they survive restarts.
-function saveGroupOrder(keys) {
-  const groupOrder = PLogic.nextSaved(keys, S.prefs?.groupOrder);
+function putGroupOrder(groupOrder) {
   S.prefs = { ...(S.prefs || {}), groupOrder };
   renderList();
-  postJSON('/api/prefs', { groupOrder }).then(p => { S.prefs = p; }).catch(err => toast(err.message));
+  return postJSON('/api/prefs', { groupOrder }).then(p => { S.prefs = p; }).catch(err => toast(err.message));
 }
-function saveSessionOrder(key, ids) {
+function saveGroupOrder(keys) {
+  const prev = S.prefs?.groupOrder || [], next = PLogic.nextSaved(keys, prev);
+  putGroupOrder(next);
+  did('Group moved', () => putGroupOrder(prev), () => putGroupOrder(next));
+}
+// A group's saved order; null forgets it (the list's own order again).
+function putSessionOrder(key, list) {
   const so = { ...(S.prefs?.sessionOrder || {}) };
-  so[key] = PLogic.nextSaved(ids, [], 2000);
+  if (list) so[key] = list; else delete so[key];
   S.prefs = { ...(S.prefs || {}), sessionOrder: so };
-  return postJSON('/api/prefs', { sessionOrder: { [key]: so[key] } }).then(p => { S.prefs = p; }).catch(err => toast(err.message));
+  return postJSON('/api/prefs', { sessionOrder: { [key]: list || null } }).then(p => { S.prefs = p; }).catch(err => toast(err.message));
 }
+const saveSessionOrder = (key, ids) => putSessionOrder(key, PLogic.nextSaved(ids, [], 2000));
 // A chat just pinned or added to favourites goes first, also in a group with a dragged order.
 function orderFirst(key, id) {
   const cur = S.prefs?.sessionOrder?.[key];
@@ -506,17 +555,21 @@ function splitRowAt(e) {
 /** Move session `id` to position `to` of group `key` (pinning or unpinning when it changes group). */
 async function moveSession(id, key, to) {
   const s = S.sessions.find(x => x.id === id); if (!s) return;
-  const from = groupKeyOf(s);
-  if (from !== key) {
-    const pin = key === '__pinned';
+  const from = groupKeyOf(s), pin = key === '__pinned', moved = from !== key;
+  const setPinned = async on => { await postJSON('/api/sessions/bulk', { action: on ? 'pin' : 'unpin', ids: [id] }); const z = S.sessions.find(x => x.id === id); if (z) z.pinned = on; };
+  if (moved) {
     if (!(pin ? !s.archived : from === '__pinned' && key === folderKey(s))) return;
-    try { await postJSON('/api/sessions/bulk', { action: pin ? 'pin' : 'unpin', ids: [id] }); } catch (err) { toast(err.message); return; }
-    s.pinned = pin;
+    try { await setPinned(pin); } catch (err) { toast(err.message); return; }
   }
-  const ids = PLogic.moveTo(groupIds(key), id, to);
-  const done = saveSessionOrder(key, ids);
+  const before = S.prefs?.sessionOrder?.[key] || null;
+  const ids = PLogic.nextSaved(PLogic.moveTo(groupIds(key), id, to), [], 2000);
+  if (!moved && String(ids) === String(groupIds(key))) return;
+  const done = putSessionOrder(key, ids);
   renderList();
-  if (from !== key) toast(key === '__pinned' ? 'Pinned' : 'Unpinned');
+  const act = did(moved ? (pin ? 'Pinned' : 'Unpinned') : 'Chat moved',
+    async () => { if (moved) await setPinned(!pin); await putSessionOrder(key, before); renderList(); },
+    async () => { if (moved) await setPinned(pin); await putSessionOrder(key, ids); renderList(); });
+  if (moved) toast(pin ? 'Pinned' : 'Unpinned', { act });
   return done;
 }
 // What may be dropped where: a chat into its own group (reorder), into Pinned (pin), or from
@@ -691,9 +744,14 @@ async function finishRename(id, value) {
   const s = S.sessions.find(z => z.id === id);
   const t = value.trim();
   if (!s || !t || t === s.title) { renderList(); return; }
-  try { await postJSON(`/api/session/${id}/rename`, { title: t }); s.title = t; toast('Renamed'); } catch (e) { toast(e.message); }
-  renderList();
-  if (S.current === id) document.title = `${t} ${GL.dot} Prompter`;
+  const was = s.title;
+  const put = async title => {
+    await postJSON(`/api/session/${id}/rename`, { title });
+    const z = S.sessions.find(x => x.id === id); if (z) z.title = title;
+    renderList();
+    if (S.current === id) document.title = `${title} ${GL.dot} Prompter`;
+  };
+  try { await put(t); toast('Renamed', { act: did('Renamed', () => put(was), () => put(t)) }); } catch (e) { toast(e.message); renderList(); }
 }
 
 // ---------- sidebar footer: view toggle, limits, account ----------

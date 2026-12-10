@@ -12,27 +12,41 @@
 
   // ---------------------------------------------------------------- session actions (with Undo)
   // Favourites (the top group; stored as "pins") and pins (top of a chat's own folder: "tops").
-  async function setPin(ids, on) {
+  // Each records what it changed in the undo history (did, app.js): Ctrl+Z, Ctrl+Y. The *Raw ones do not.
+  const differs = (ids, k, on) => ids.filter(id => { const s = sess(id); return s && !!s[k] !== on; });
+  async function pinRaw(ids, on) {
     await postJSON('/api/sessions/bulk', { action: on ? 'pin' : 'unpin', ids });
     for (const id of ids) { const s = sess(id); if (s) { s.pinned = on; if (on) { s.pinnedAt = Date.now(); orderFirst('__pinned', id); } } }
     renderList();
   }
-  async function setTop(ids, on) {
+  async function setPin(ids, on) {
+    ids = differs(ids, 'pinned', on); if (!ids.length) return null;
+    await pinRaw(ids, on);
+    return did(on ? 'Added to favourites' : 'Removed from favourites', () => pinRaw(ids, !on), () => pinRaw(ids, on));
+  }
+  async function topRaw(ids, on) {
     await postJSON('/api/sessions/bulk', { action: on ? 'top' : 'untop', ids });
     for (const id of ids) { const s = sess(id); if (s) { s.top = on; if (on) { s.topAt = Date.now(); orderFirst(folderKey(s), id); } } }
     renderList();
   }
-  async function setArchived(ids, on, { undo = true } = {}) {
-    const pinned = ids.filter(id => sess(id)?.pinned);
+  async function setTop(ids, on) {
+    ids = differs(ids, 'top', on); if (!ids.length) return null;
+    await topRaw(ids, on);
+    return did(on ? 'Pinned' : 'Unpinned', () => topRaw(ids, !on), () => topRaw(ids, on));
+  }
+  async function archiveRaw(ids, on) {
     await postJSON('/api/sessions/bulk', { action: on ? 'archive' : 'unarchive', ids });
     for (const id of ids) { const s = sess(id); if (s) { s.archived = on; if (on) s.pinned = false; } }
     renderList();
-    const what = ids.length > 1 ? `${ids.length} sessions` : '';
-    toast(on ? `Archived ${what}`.trim() : `Unarchived ${what}`.trim(), undo ? {
-      undo: async () => { await setArchived(ids, !on, { undo: false }); if (on && pinned.length) await setPin(pinned, true); },
-    } : {});
   }
-  async function trash(ids) {
+  async function setArchived(ids, on) {
+    ids = differs(ids, 'archived', on); if (!ids.length) return;
+    const pinned = ids.filter(id => sess(id).pinned); // archiving takes a chat out of the favourites
+    await archiveRaw(ids, on);
+    const label = (on ? 'Archived' : 'Unarchived') + (ids.length > 1 ? ` ${ids.length} sessions` : '');
+    toast(label, { act: did(label, async () => { await archiveRaw(ids, !on); if (on && pinned.length) await pinRaw(pinned, true); }, () => archiveRaw(ids, on)) });
+  }
+  async function trashRaw(ids) {
     const r = await postJSON('/api/sessions/bulk', { action: 'trash', ids });
     const done = r.results.filter(x => x.ok).map(x => x.id);
     const failed = r.results.filter(x => x.error);
@@ -40,10 +54,33 @@
     if (done.includes(S.current)) newSession();
     renderList();
     if (failed.length && !done.length) throw new Error(failed[0].error);
-    toast(done.length > 1 ? `Moved ${done.length} sessions to trash` : 'Moved to trash', caps().restore ? {
-      undo: async () => { await postJSON('/api/sessions/bulk', { action: 'restore', ids: done }); await loadSessions(); },
-    } : {});
+    return done;
   }
+  async function trash(ids) {
+    const done = await trashRaw(ids);
+    const label = done.length > 1 ? `Moved ${done.length} sessions to trash` : 'Moved to trash';
+    toast(label, caps().restore ? { act: did(label,
+      async () => { await postJSON('/api/sessions/bulk', { action: 'restore', ids: done }); await loadSessions(); },
+      () => trashRaw(done)) } : {});
+  }
+  function markInactive(id) {
+    setInactive(id, true);
+    toast('Marked inactive', { act: did('Marked inactive', () => setInactive(id, false), () => setInactive(id, true)) });
+  }
+  // Read and unread marks of `ids`, as they are now; fn changes them.
+  const seenNow = ids => ({ ids, unread: ids.filter(id => CFG.unread.includes(id)), seen: ids.map(id => CFG.lastSeen[id]) });
+  function seenPut(m) {
+    CFG.unread = [...CFG.unread.filter(x => !m.ids.includes(x)), ...m.unread];
+    m.ids.forEach((id, i) => { if (m.seen[i] == null) delete CFG.lastSeen[id]; else CFG.lastSeen[id] = m.seen[i]; });
+    saveCfg(); renderList();
+  }
+  function seenMark(label, ids, fn) {
+    const before = seenNow(ids);
+    fn(); saveCfg(); renderList();
+    const after = seenNow(ids);
+    did(label, () => seenPut(before), () => seenPut(after));
+  }
+  const setUnread = ids => { CFG.unread = [...new Set([...CFG.unread, ...ids.filter(i => i !== S.current)])]; };
   function trashConfirm(ids) {
     const one = ids.length === 1 ? sess(ids[0]) : null;
     return {
@@ -53,8 +90,7 @@
     };
   }
   function toggleUnread(s) {
-    if (isUnread(s)) markSeen(s.id); else { CFG.unread = [...CFG.unread.filter(x => x !== s.id), s.id]; saveCfg(); }
-    renderList();
+    if (isUnread(s)) seenMark('Marked as read', [s.id], () => markSeen(s.id)); else seenMark('Marked as unread', [s.id], () => setUnread([s.id]));
   }
   async function revealTranscript(id) {
     const { path } = await getJSON(`/api/session/${id}/file`);
@@ -75,7 +111,7 @@
       CM.sep(),
       { id: 'fav', label: s.pinned ? 'Remove from favourites' : 'Add to favourites', icon: 'star', visible: !s.archived, run: () => setPin([s.id], !s.pinned) },
       { id: 'pin', label: s.top ? 'Unpin' : 'Pin to top of folder', icon: 'pin', accel: 'Mod+Shift+P', visible: !s.archived && !s.pinned, run: () => setTop([s.id], !s.top) },
-      { id: 'idle', label: 'Mark inactive', icon: 'sleep', visible: !s.running && groupKeyOf(s) === '__active', run: () => { setInactive(s.id, true); toast('Marked inactive', { undo: () => setInactive(s.id, false) }); } },
+      { id: 'idle', label: 'Mark inactive', icon: 'sleep', visible: !s.running && groupKeyOf(s) === '__active', run: () => markInactive(s.id) },
       { id: 'unread', label: unread ? 'Mark as read' : 'Mark as unread', icon: 'dot', accel: 'Mod+Shift+U', visible: !isCur, run: () => toggleUnread(s) },
       { id: 'archive', label: s.archived ? 'Unarchive' : 'Archive', icon: 'archive', accel: 'Mod+Shift+A', run: () => setArchived([s.id], !s.archived) },
       CM.sep(),
@@ -112,8 +148,8 @@
       { id: 'unfav', label: 'Remove from favourites', icon: 'star', visible: any(s => s.pinned), run: () => setPin(ids, false) },
       { id: 'pin', label: 'Pin to top of folder', icon: 'pin', visible: any(s => !s.top && !s.pinned && !s.archived), run: () => setTop(ids, true) },
       { id: 'unpin', label: 'Unpin', icon: 'pin', visible: any(s => s.top), run: () => setTop(ids, false) },
-      { id: 'read', label: 'Mark as read', icon: 'dot', visible: any(isUnread), run: () => { ids.forEach(markSeen); renderList(); } },
-      { id: 'unread', label: 'Mark as unread', icon: 'dot', run: () => { CFG.unread = [...new Set([...CFG.unread, ...ids.filter(i => i !== S.current)])]; saveCfg(); renderList(); } },
+      { id: 'read', label: 'Mark as read', icon: 'dot', visible: any(isUnread), run: () => seenMark('Marked as read', ids, () => ids.forEach(markSeen)) },
+      { id: 'unread', label: 'Mark as unread', icon: 'dot', run: () => seenMark('Marked as unread', ids, () => setUnread(ids)) },
       { id: 'archive', label: 'Archive', icon: 'archive', visible: any(s => !s.archived), run: () => setArchived(ids, true) },
       { id: 'unarchive', label: 'Unarchive', icon: 'archive', visible: any(s => s.archived), run: () => setArchived(ids, false) },
       CM.sep(),
@@ -161,9 +197,9 @@
     const head = [{ type: 'header', label: real ? base(key) : g.querySelector('.name').textContent, sub: real ? tilde(key) : '' },
       { id: 'toggle', label: closed ? 'Expand' : 'Collapse', icon: 'chev', run: () => toggleGroup(g) }, ...collapseItems()];
     const unread = all.filter(isUnread);
-    const markRead = { id: 'read', label: 'Mark all as read', icon: 'dot', visible: unread.length > 0, run: () => { unread.forEach(s => markSeen(s.id)); renderList(); } };
+    const markRead = { id: 'read', label: 'Mark all as read', icon: 'dot', visible: unread.length > 0, run: () => seenMark('Marked as read', unread.map(s => s.id), () => unread.forEach(s => markSeen(s.id))) };
     if (key === '__pinned') return [...head, CM.sep(), markRead,
-      { id: 'unfavall', label: 'Remove all from favourites', icon: 'star', visible: all.length > 0, run: async () => { const ids = all.map(s => s.id); await setPin(ids, false); toast('Removed all from favourites', { undo: () => setPin(ids, true) }); } }];
+      { id: 'unfavall', label: 'Remove all from favourites', icon: 'star', visible: all.length > 0, run: async () => toast('Removed all from favourites', { act: await setPin(all.map(s => s.id), false) }) }];
     if (key === '__archived') return [...head, CM.sep(),
       { id: 'unarchiveall', label: 'Unarchive all', icon: 'archive', visible: all.length > 0, run: () => setArchived(all.map(s => s.id), false) },
       { id: 'trashall', label: 'Delete all archived...', icon: 'trash', danger: true, visible: all.length > 0, enabled: !all.some(s => s.running), hint: 'A session is busy', confirm: () => trashConfirm(all.map(s => s.id)), run: () => trash(all.map(s => s.id)) },
