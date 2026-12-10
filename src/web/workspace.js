@@ -56,6 +56,8 @@ const WS = (() => {
     render();
     if (typeof syncFolder === 'function') syncFolder();
   }
+  /** New counts for one repository, known before the next load (a push or fetch just ended). */
+  function patch(p, f) { const r = W.repos.find(x => norm(x.path) === norm(p)); if (r) Object.assign(r, f); }
   let loadT = 0;
   /** Ask again soon (something changed: a commit, a file, the branch). */
   function refresh() { clearTimeout(loadT); loadT = setTimeout(load, 300); }
@@ -254,6 +256,6 @@ const WS = (() => {
   if (typeof CM !== 'undefined') CM.register('ws-repo', { priority: 60, match: t => t.closest('#wsBar .wsrepo[data-path]'), label: 'Repository', build: ctx => { const r = repos().find(x => x.path === ctx.el.dataset.path); return r ? items(r) : []; } });
   window.addEventListener('prompter-mode', () => { place(); render(); if (W.cwd) refresh(); });
 
-  return { repos, inFront, has, repoOf, label, wtTag, items, openGit, openCode, gitTarget, refresh, setGlobal, sync: render, state: W };
+  return { repos, inFront, has, repoOf, label, wtTag, items, openGit, openCode, gitTarget, refresh, patch, setGlobal, sync: render, state: W };
 })();
 if (!WS) document.querySelector('#viewBtn')?.remove();

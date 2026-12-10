@@ -4,6 +4,10 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed
+
+- **Fetch, pull and push belong to their repository.** Switching to another repository while one pushes no longer leaves that one's button stuck on "Pushing..." or drops the result: the push goes on, its row in the list shows a spinner, and its counts update the moment it ends, also in the session's rows. Other repositories can be fetched or pushed meanwhile.
+
 ## [0.1.38]
 
 ### Added

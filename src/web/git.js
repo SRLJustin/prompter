@@ -39,8 +39,11 @@ const GIT = (() => {
   const G = {
     mode: window.SPLIT ? 'prompt' : store.get('prompter.mode', 'prompt'), also: new Set(window.SPLIT ? [] : store.get('prompter.also', [])), repos: [], favs: [], roots: [], customRoots: false, loaded: false,
     repo: store.get('prompter.git.repo', null), tab: store.get('prompter.git.tab', 'changes'), query: '',
-    ...perRepo(), accounts: null, busy: null, closed: new Set(store.get('prompter.git.closed', [])),
+    ...perRepo(), accounts: null, closed: new Set(store.get('prompter.git.closed', [])),
   };
+  // A fetch, pull or push in flight, per repository (path -> 'Pushing...'): it goes on, and is shown
+  // as such, whichever repository is on screen.
+  const busy = new Map();
   function swapRepo(from, to) {
     const prevId = G.identity;
     if (from) {
@@ -362,7 +365,7 @@ const viewTogs = () => `<span class="viewtogs tgroup" role="group" aria-label="V
     el.innerHTML = gs.map(g => `<div class="group${G.closed.has(g.key) && !G.query ? ' closed' : ''}" data-key="${esc(g.key)}">
       <div class="ghead" data-gtoggle="${esc(g.key)}"${g.key === '__active' ? ' title="Repositories with an agent running, or a chat whose prompt cache is still warm"' : g.key === '__session' ? ` title="Repositories of ${S.current ? 'this session' : 'this folder'}"` : ''}>${icon('chev', 'i chev')}${g.key === '__active' ? icon('bolt', 'i') : g.key === '__session' ? icon('spark', 'i') : ''}<span class="name">${g.key === '__fav' ? icon('star', 'i gstar') : ''}${esc(g.name)}</span><span class="count">${g.total || g.repos.length}</span></div>
       <div class="gitems">${g.repos.map(r => { const fav = g.key === '__fav' || (g.key === '__active' && r.favourite); return `<div class="item grepo${r.path === G.repo ? ' active' : ''}${r.favourite ? ' isfav' : ''}" role="option" tabindex="-1" aria-selected="${r.path === G.repo}" data-path="${esc(r.path)}"${g.key === '__session' ? ' data-sess' : ''} title="${esc(tilde(r.path))}">
-        <button class="gicon" data-gfav title="${r.favourite ? 'Remove from favourites' : 'Add to favourites'}" aria-pressed="${!!r.favourite}">${icon('repo', 'i grepo-ic')}</button><span class="t"><span class="gname">${fav && r.owner ? `<span class="gown">${esc(r.owner)}/</span>${esc(r.remoteName || r.name)}` : esc(g.key === '__session' ? ws().label(r) : r.name)}</span>${g.key === '__session' ? ws().wtTag(r) : ''}${r.branch ? `<span class="gbranch" title="Branch ${esc(r.branch)}">${esc(r.branch)}</span>` : ''}</span><span class="gend"><button class="more" data-gmore title="Repository actions" aria-haspopup="menu">${icon('more')}</button>${agents(r)}${g.key === '__session' && r.changes ? `<span class="wsn" title="${r.changes} changed file${r.changes === 1 ? '' : 's'}">${r.changes}</span>` : ''}${abBadges(r)}</span></div>`; }).join('')}${g.more ? `<div class="showmore" data-gact="sessall" role="button">${G.sessAll ? 'Show fewer' : `Show ${g.more} more`}</div>` : ''}</div></div>`).join('');
+        <button class="gicon" data-gfav title="${r.favourite ? 'Remove from favourites' : 'Add to favourites'}" aria-pressed="${!!r.favourite}">${icon('repo', 'i grepo-ic')}</button><span class="t"><span class="gname">${fav && r.owner ? `<span class="gown">${esc(r.owner)}/</span>${esc(r.remoteName || r.name)}` : esc(g.key === '__session' ? ws().label(r) : r.name)}</span>${g.key === '__session' ? ws().wtTag(r) : ''}${r.branch ? `<span class="gbranch" title="Branch ${esc(r.branch)}">${esc(r.branch)}</span>` : ''}</span><span class="gend"><button class="more" data-gmore title="Repository actions" aria-haspopup="menu">${icon('more')}</button>${agents(r)}${busy.has(r.path) ? `<span class="gspin sm" title="${esc(busy.get(r.path))}"></span>` : ''}${g.key === '__session' && r.changes ? `<span class="wsn" title="${r.changes} changed file${r.changes === 1 ? '' : 's'}">${r.changes}</span>` : ''}${abBadges(r)}</span></div>`; }).join('')}${g.more ? `<div class="showmore" data-gact="sessall" role="button">${G.sessAll ? 'Show fewer' : `Show ${g.more} more`}</div>` : ''}</div></div>`).join('');
   }
   $('#gitRepoList').addEventListener('click', e => {
     const t = e.target.closest('[data-gtoggle]');
@@ -636,8 +639,9 @@ const viewTogs = () => `<span class="viewtogs tgroup" role="group" aria-label="V
     const branch = b ? (b.detached ? 'Detached HEAD' : b.head) : (r.branch || '...');
     const ahead = b ? b.ahead : r.ahead || 0, behind = b ? b.behind : r.behind || 0;
     const hasUp = b ? !!b.upstream : r.upstream;
+    const working = busy.get(r.path);
     let sync;
-    if (G.busy) sync = { act: null, ic: 'sync', title: G.busy, sub: 'Working...' };
+    if (working) sync = { act: null, ic: 'sync', title: working, sub: 'Working...' };
     else if (b && !b.detached && !hasUp) sync = { act: 'push', ic: 'up', title: 'Publish branch', sub: 'Publish this branch to the remote' };
     else if (behind) sync = { act: 'pull', ic: 'down', title: 'Pull origin', sub: G.fetchedAt ? 'Last fetched ' + relTime(G.fetchedAt) : '' };
     else if (ahead) sync = { act: 'push', ic: 'up', title: 'Push origin', sub: G.fetchedAt ? 'Last fetched ' + relTime(G.fetchedAt) : '' };
@@ -646,8 +650,8 @@ const viewTogs = () => `<span class="viewtogs tgroup" role="group" aria-label="V
       <button class="iconbtn" id="gSideBtn" title="Show sidebar (Ctrl+B)">${icon('sidebar')}</button>
       <div class="gtb-grp gtb-repo${r.favourite ? ' isfav' : ''}"><button class="gicon gtb-fav" id="gFavBtn" title="${r.favourite ? 'Remove from favourites' : 'Add to favourites'}" aria-pressed="${!!r.favourite}">${icon('repo', 'i grepo-ic')}</button><button class="gtb" id="gRepoBtn" aria-haspopup="menu" title="${esc(tilde(r.path))}"><span class="gtbt"><small>Current repository</small><b>${esc(r.name)}</b></span>${icon('chev', 'i chev')}</button></div>
       <button class="gtb" id="gBranchBtn" aria-haspopup="dialog">${icon('branch')}<span class="gtbt"><small>Current branch</small><b>${esc(branch)}</b></span>${icon('chev', 'i chev')}</button>
-      <div class="gtb-grp gtb-split"><button class="gtb${G.busy ? ' busy' : ''}" id="gSyncBtn"${G.busy ? ' disabled' : ''}>${icon(sync.ic)}<span class="gtbt"><small>${esc(sync.title)}</small><b>${esc(sync.sub)}</b></span>${behind ? `<span class="gab">${icon('down')}${behind}</span>` : ''}${ahead ? `<span class="gab">${icon('up')}${ahead}</span>` : ''}</button>
-<button class="gtb-more" id="gSyncMore" title="Fetch, pull or push" aria-haspopup="menu"${G.busy ? ' disabled' : ''}>${icon('chev', 'i chev')}</button></div>
+      <div class="gtb-grp gtb-split"><button class="gtb${working ? ' busy' : ''}" id="gSyncBtn"${working ? ' disabled' : ''}>${icon(sync.ic)}<span class="gtbt"><small>${esc(sync.title)}</small><b>${esc(sync.sub)}</b></span>${behind ? `<span class="gab">${icon('down')}${behind}</span>` : ''}${ahead ? `<span class="gab">${icon('up')}${ahead}</span>` : ''}</button>
+<button class="gtb-more" id="gSyncMore" title="Fetch, pull or push" aria-haspopup="menu"${working ? ' disabled' : ''}>${icon('chev', 'i chev')}</button></div>
       <span class="sp"></span>
       <button class="chip" id="gSession" title="Start a Prompter session in this repository">${icon('spark')}<span class="lbl">Start session here</span></button>`;
     $('#gSideBtn').onclick = () => typeof setCollapsed === 'function' && setCollapsed(false);
@@ -663,29 +667,46 @@ const viewTogs = () => `<span class="viewtogs tgroup" role="group" aria-label="V
     $('#gSession').onclick = () => startSession(r.path);
     const cc = $('#gChangesCount'); if (cc) { if (G.status) cc.textContent = String(G.status.files.length || ''); else cc.innerHTML = '<span class="gspin sm" aria-hidden="true"></span>'; }
   }
-  async function remoteOp(op) {
-    const repo = G.repo;
-    G.busy = op === 'fetch' ? 'Fetching...' : op === 'pull' ? 'Pulling...' : 'Pushing...'; renderToolbar();
+  /** Redraw what shows that a repository is fetching, pulling or pushing: its row, the toolbar, the push button of a clean tree. */
+  function drawBusy(repo) {
+    renderSide();
+    if (G.repo !== repo) return;
+    renderToolbar();
+    if (G.tab === 'changes' && G.status && !G.status.files.length) renderChanges();
+  }
+  async function remoteOp(op, repo = G.repo) {
+    if (!repo || busy.has(repo)) return;
+    const name = G.repos.find(x => x.path === repo)?.name || '';
+    busy.set(repo, op === 'fetch' ? 'Fetching...' : op === 'pull' ? 'Pulling...' : 'Pushing...'); drawBusy(repo);
     let r = null, err = null;
     try { r = await post(op, { repo }); } catch (e) { err = e; }
-    G.busy = null;
-    if (G.repo === repo) {
-      // The answer says where the branch stands now: the button, the counts and the pushed
-      // commits change first, then the notice shows. Status and history catch up behind them.
-      if (r) applySynced(r, op);
-      renderToolbar();
+    busy.delete(repo);
+    // The answer says where the branch stands now: the button, the counts and the pushed commits
+    // change first, then the notice shows. Status and history catch up behind them. A repository
+    // that is no longer on screen gets the same, in the list and in what is kept of it.
+    if (r) applySynced(repo, r, op);
+    drawBusy(repo);
+    const shown = G.repo === repo;
+    if (shown) {
       if (G.tab === 'history') loadHistory(); else G.hist.stale = true;
       refreshRepo();
     }
-    if (err) fail(err); else toast(op === 'fetch' ? 'Fetched' : op === 'pull' ? 'Pulled' : 'Pushed');
+    const done = op === 'fetch' ? 'Fetched' : op === 'pull' ? 'Pulled' : 'Pushed';
+    if (err) fail(shown || !name ? err : new Error(`${name}: ${err.message || err}`)); else toast(shown || !name ? done : `${done} ${name}`);
   }
-  function applySynced(r, op) {
-    const b = G.status && G.status.branch;
-    if (b) Object.assign(b, { ahead: r.ahead, behind: r.behind, upstream: r.upstream ? b.upstream || true : null });
-    if (r.fetchedAt) G.fetchedAt = r.fetchedAt;
-    const c = cur();
-    if (c) { Object.assign(c, { ahead: r.ahead, behind: r.behind, upstream: r.upstream }); renderSide(); }
-    if (op === 'push' && !r.ahead && G.hist.commits.some(x => x.unpushed)) { for (const x of G.hist.commits) x.unpushed = false; renderHistory(); }
+  function applySynced(repo, r, op) {
+    const st = repo === G.repo ? G : repoCache.get(repo);
+    if (st) {
+      const b = st.status && st.status.branch;
+      if (b) Object.assign(b, { ahead: r.ahead, behind: r.behind, upstream: r.upstream ? b.upstream || true : null });
+      if (r.fetchedAt) st.fetchedAt = r.fetchedAt;
+      if (op === 'push' && !r.ahead && st.hist.commits.some(x => x.unpushed)) { for (const x of st.hist.commits) x.unpushed = false; if (st === G) renderHistory(); }
+    }
+    const now = { ahead: r.ahead, behind: r.behind, upstream: r.upstream };
+    const c = G.repos.find(x => x.path === repo);
+    if (c) Object.assign(c, now);
+    // The session's rows are records of their own (workspace.js).
+    ws()?.patch(repo, { ahead: r.ahead, behind: r.behind });
   }
   function startSession(p) { setMode('prompt'); if (typeof setView === 'function' && S.view === 'term') setView('chat'); newSession(p); toast(`New session in ${tilde(p)}`); }
 
@@ -975,7 +996,7 @@ const viewTogs = () => `<span class="viewtogs tgroup" role="group" aria-label="V
       <div class="gfiles" role="listbox" aria-label="Changed files" style="height:${files.length * ROW_H}px"><div class="gfwin"></div></div>`;
     const all = $('#gAll'); if (all) all.indeterminate = nOn > 0 && nOn < files.length;
     drawFiles(true);
-    if (!files.length) left.insertAdjacentHTML('beforeend', `<div class="gclean">${icon('okcircle', 'i big')}<p>Nothing to commit on <b>${esc(G.status.branch.head || 'this branch')}</b>.</p>${G.status.branch.ahead ? `<button class="pill" data-gpush>${icon('up')}Push ${G.status.branch.ahead} commit${G.status.branch.ahead === 1 ? '' : 's'}</button>` : ''}<button class="pill ghost" data-gopen>${icon('folder')}Show in folder</button></div>`);
+    if (!files.length) left.insertAdjacentHTML('beforeend', `<div class="gclean">${icon('okcircle', 'i big')}<p>Nothing to commit on <b>${esc(G.status.branch.head || 'this branch')}</b>.</p>${G.status.branch.ahead ? `<button class="pill" data-gpush${busy.has(G.repo) ? ' disabled' : ''}>${icon('up')}${busy.has(G.repo) ? esc(busy.get(G.repo)) : `Push ${G.status.branch.ahead} commit${G.status.branch.ahead === 1 ? '' : 's'}`}</button>` : ''}<button class="pill ghost" data-gopen>${icon('folder')}Show in folder</button></div>`);
     left.querySelector('[data-gpush]') && (left.querySelector('[data-gpush]').onclick = () => remoteOp('push'));
     left.querySelector('[data-gopen]') && (left.querySelector('[data-gopen]').onclick = () => openPath(G.repo));
     renderCommitBox();
@@ -1534,7 +1555,7 @@ CM.register('git-modeseg', { priority: 50, match: t => t.closest('.viewtogs'), l
   // when status is slow: a 1 s status is polled every 10 s).
   (function poll() {
     setTimeout(async () => {
-      if (gitOn() && G.repo && !document.hidden && !G.busy) await refreshRepo({ quiet: true }).catch(() => {});
+      if (gitOn() && G.repo && !document.hidden && !busy.has(G.repo)) await refreshRepo({ quiet: true }).catch(() => {});
       poll();
     }, watchOk ? 60000 : Math.min(60000, Math.max(6000, statusMs * 10)));
   })();

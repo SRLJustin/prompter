@@ -27,6 +27,7 @@ Plain JS and CSS, no build step, served to the window from `src/web/`.
   "Show n more". A linked worktree has `worktreeOf`: tagged in the lists and on the folder button (`syncFolder`).
   Trap: `real('')` in service.js must stay null; `realpathSync('')` is the app's own cwd (~), listed as a branchless repo named after the user.
 - The session sidebar hides itself in a session's Code/Git views (`syncViewSide` in `app.js`, called from `setMode` in `git.js` and `place` in `workspace.js`); `setCollapsed` there does not save `CFG.collapsed`.
+- Git view state is per repository: `perRepo()` keys of `G` are swapped by `swapRepo` into `repoCache`; fetch/pull/push in flight are in `busy` (path -> label), and `applySynced` writes the answer to `G` or the cached snapshot, `G.repos` and the session's rows (`WS.patch`). Trap: anything awaited must write to the repository it was started for, not to whatever `G.repo` is by then.
 - A local path's GitHub URL: `GET /api/git/web-url?path=` (`webUrl` in `src/server/git/service.js`); in `git.js` `ghUrl`/`blobUrl` build them from a repo record.
 - Menus (`src/web/contextmenu/menu.js`) close on a scroll only around the element they were opened from: the chat
   scrolls with every line an agent writes.
