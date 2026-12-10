@@ -62,7 +62,10 @@ argument-hint: "[version, or which step]"
 - Each self-hosted runner is switched on by a repository variable (`gh variable list -R roe69/prompter`,
   `docs/BUILDING.md`); another chat may be setting one up. Do not flip a variable to get a build through: ask.
 - `channel=none` builds without publishing; `channel=release` publishes as latest at once; a `v*` tag does the
-  same. Running again for the same version replaces that prerelease and moves its tag.
+  same. Running again for the same version replaces that prerelease's files, but its tag can stay on the first
+  build's commit (the tag delete fails quietly, "Tag ... was already gone"): before promoting compare
+  `git ls-remote --tags origin vx.y.z` with the run's commit and move it
+  (`gh api -X PATCH repos/roe69/prompter/git/refs/tags/vx.y.z -f sha=<commit> -F force=true`).
 - The release notes are GitHub's generated ones (commit titles since the last release), not the changelog: the
   commit title is public text.
 - Only the 3 newest releases keep their files (`.github/workflows/prune-releases.yml`).
