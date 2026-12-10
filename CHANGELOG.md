@@ -6,6 +6,7 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ### Fixed
 
+- **No notice about the model when a chat is opened.** A chat whose last reply came from another model than it was sent with still moves the picker to that model, without a message each time you switch to it; the message stays for a reply that ends while you watch.
 - **Typing no longer hangs after switching chats.** Each switch made the app check every file path the chat shows and look up the session's repositories, both while holding up the process that carries keystrokes: on a slow drive that was seconds per switch, and again whenever a running reply touched a new folder. Both now run without blocking, and the repository lookup starts one git process per repository instead of three.
 - **Several chats at work no longer stall the app.** Plan-limit spend and usage statistics read each changed transcript in the background instead of in one go.
 - **The window no longer freezes while a chat opens.** A session's whole record is read in a background thread. Before, opening a long chat (and the cost lookup at the end of each reply) stopped every window, running reply and terminal for as long as the read took: seconds for the largest chats.

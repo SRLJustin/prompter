@@ -22,7 +22,7 @@ A provider launches the user's own CLI (Claude Code, Codex, Gemini) or, for API 
 - Tests: `test/providers.test.js`, `test/claude.test.js`, `test/codex.test.js`, `test/gemini.test.js`,
   `test/agent.test.js`, `test/modelCatalog.test.js`.
 - The model picker per chat: `src/web/app.js` (`loadRunOpts`, `selModel`, `cacheState`). `adoptSessionModel` moves
-  the picker to the model the last reply really came from (a fallback); `CFG.sentModel` is what the chat was sent with.
+  the picker to the model the last reply really came from (a fallback; silent when a chat is opened, a toast when a reply ends); `CFG.sentModel` is what the chat was sent with.
 - Default for new chats: `defaultModelId()` (`CFG.defaultModel` from "Make default", per provider, else
   settings.json / the CLI default); `newSession` calls `startOnDefaultModel()`, so the `__new` run options never
   carry a model pick into the next chat. A limit error's buttons: `errBoxHtml` (Fable and Mythos share a limit).

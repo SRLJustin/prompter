@@ -3060,7 +3060,7 @@ async function openSession(id) {
   if (K > 0) renderOlder(id, msgs.slice(0, K));
   if (data.running && !String(data.running).startsWith('term:')) attachRun(data.running, true); else setBusy(false);
   S.queueItems = []; S.earlyQueue = []; loadQueue();
-  if (!data.running) adoptSessionModel();
+  if (!data.running) adoptSessionModel(true); // quietly: the picker shows the chat's model, as for any chat opened
   syncPills(); updateCache();
   setCtx(data.meta.contextTokens ? { tokens: data.meta.contextTokens, max: data.meta.contextWindow || undefined } : null);
   if (!data.running) loadContext(id);
@@ -3516,7 +3516,7 @@ function fitOptsToModel() {
 // model took over, or the CLI moved the session) continues on that model: the picker follows it,
 // so the next message reuses the cache instead of switching back. A model you picked since the
 // message was sent stands.
-function adoptSessionModel() {
+function adoptSessionModel(quiet) {
   if (settleFallback() || (CFG.fbBack && CFG.fbBack[S.current] != null)) return; // the user chose to go back
   const used = S.meta?.model, sent = CFG.sentModel;
   if (!S.current || !used || !sent || used === sent || pickedModelId() !== sent) return;
@@ -3526,7 +3526,7 @@ function adoptSessionModel() {
   CFG.sentModel = pickedModelId();
   saveCfg(); syncPills(); updateCache();
   if (menuOpen('modelMenu')) RENDER.modelMenu(true);
-  toast(`The last reply came from ${m.label}, not ${prettyModel(sent)}: this chat continues with ${m.label}`);
+  if (!quiet) toast(`The last reply came from ${m.label}, not ${prettyModel(sent)}: this chat continues with ${m.label}`);
 }
 const modelMeta = v => { const m = findModel(v || S.models?.settingsModel); return m?.catalog || null; };
 const price = p => p == null ? '' : '$' + (p < 1 ? String(p) : p % 1 ? p.toFixed(2) : p);
