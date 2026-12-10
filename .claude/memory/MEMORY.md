@@ -3,3 +3,12 @@
 - [Demo questions are examples](demo-questions-are-examples.md) - answers to demo question cards are not real answers; say so when a question is real
 - [Sync before work](sync-before-work.md) - pull from upstream before any work; never fix/release on a stale tree
 - [Worktrees: merge them myself](no-worktrees-by-default.md) - worktrees OK, but always merge into main + remove unasked; the owner never manages them
+- [Check before pressing keys](check-before-pressing-keys.md) - read UI state and what a key does first; Escape with no dialog open stops the reply
+- [Restart Prompter myself](restart-prompter-myself.md) - install updates and restart without asking the owner to click
+- [Don't ask to proceed](dont-ask-to-proceed.md) - do requested work without asking for a go-ahead; corrections are not stop orders
+- [Features for all providers](features-for-all-providers.md) - features and bug fixes alike cover Claude, Codex, Gemini and compat in the same change, per each one's source
+- [Fix root cause, keep the feature](fix-root-cause-not-degrade-ux.md) - find the exact rule a blocker fires on; never remove the feature to dodge it
+- [Concise UI text](concise-ui-text.md) - all Prompter UI text short and plain; no overexplaining
+- [Dev instance testing](dev-instance-testing.md) - test copies only via `node scripts/dev-instance.js start` / `stop <id>`; always stop, never launch Electron by hand
+- [No AI credit in commits](no-ai-credit-in-commits.md) - no co-author or generated-with lines, and no mention of leaving them out
+- [Mac Developer ID on hold](mac-developer-id-on-hold.md) - signing code stays dormant; no self-signing or key-file store
