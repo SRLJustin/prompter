@@ -20,10 +20,11 @@ Plain JS and CSS, no build step, served to the window from `src/web/`.
 - The Git view's back end: `src/server/git/` (`routes.js` for `/api/git/*`, `service.js` for every git and gh call,
   `parse.js` for their output; `test/git-parse.test.js`).
 - A session's repositories: `WS.repos()` in `workspace.js`, from `/api/git/session-repos` (`sessionRepos` in
-  `src/server/git/service.js`): folder, nested, committed in (`S.commits`), edited or `cd`'d into outside the folder
-  (`S.edited`, `noteEdit`/`noteCd` in `app.js`). In front (`inFront`): own, committed, edited, and nested repos the
-  session edited/`cd`'d inside (`S.touched`); a nested repo with changes/ahead it never touched stays folded (trap: a
-  parent folder can hold many sibling repos). A linked worktree has `worktreeOf`: tagged in the lists and on the folder button (`syncFolder`).
+  `src/server/git/service.js`, which also returns every nested repo). With a session open `repos()` is only
+  `inFront()`: the folder's own (`own`), committed in (`S.commits`), edited or `cd`'d into outside the folder
+  (`S.edited`) or inside a nested one (`S.touched`; `noteEdit`/`noteCd` in `app.js`). Untouched nested repos are not
+  listed (trap: a parent folder can hold many sibling repos); `all()` has them. Without a session: all, folded behind
+  "Show n more". A linked worktree has `worktreeOf`: tagged in the lists and on the folder button (`syncFolder`).
   Trap: `real('')` in service.js must stay null; `realpathSync('')` is the app's own cwd (~), listed as a branchless repo named after the user.
 - The session sidebar hides itself in a session's Code/Git views (`syncViewSide` in `app.js`, called from `setMode` in `git.js` and `place` in `workspace.js`); `setCollapsed` there does not save `CFG.collapsed`.
 - A local path's GitHub URL: `GET /api/git/web-url?path=` (`webUrl` in `src/server/git/service.js`); in `git.js` `ghUrl`/`blobUrl` build them from a repo record.

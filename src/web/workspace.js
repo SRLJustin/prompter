@@ -34,10 +34,13 @@ const WS = (() => {
   const touchDirs = () => (S.current && S.touched) || [];
   /** True while the list is the open session's (it is kept on screen until the next one loads). */
   const current = () => !!W.cwd && W.cwd === ctxCwd();
-  const repos = () => (current() ? W.repos : []);
+  /** Every repository found for the folder: its own, the ones under it, the ones worked in elsewhere. */
+  const all = () => (current() ? W.repos : []);
+  /** The repositories the lists show: a session's are only the ones it has to do with (inFront). */
+  const repos = () => (S.current ? inFront() : all());
   const has = p => repos().some(r => norm(r.path) === norm(p));
   /** The session's repository a path is in (the innermost one). */
-  const repoOf = p => repos().filter(r => under(r.path, p)).sort((a, b) => b.path.length - a.path.length)[0] || null;
+  const repoOf = p => all().filter(r => under(r.path, p)).sort((a, b) => b.path.length - a.path.length)[0] || null;
   /** A repository's name in the lists: where it is under the session's folder, else its own name. */
   const label = r => (r.inside && r.rel && r.rel.length <= 28 ? r.rel : r.name);
   /** The tag after a repository's name when it is a linked worktree (git worktree add) of another checkout. */
@@ -103,16 +106,16 @@ const WS = (() => {
   }
 
   /**
-   * The repositories in front: the session's own, the ones it committed, edited or cd'd in, and
-   * the one that is open. A nested repository with work in it the session never touched (a
-   * sibling checkout under a parent folder) stays folded away. Lists fold the rest away when that
-   * hides at least two. Without a session (a folder chosen for a new one) the ones with work in
-   * them come along too.
+   * The repositories in front. Of a session: the one its folder is in and the ones it committed,
+   * edited or cd'd in, nothing else (a parent folder can hold many sibling checkouts that have
+   * nothing to do with the prompt; those stay in the Git view's own groups). Without a session (a
+   * folder chosen for a new one): the folder's own, the ones with work in them and the one that
+   * is open; lists fold the rest away when that hides at least two.
    */
   function inFront(act = norm(activePath())) {
-    const f = S.current && W.focus.get(S.current);
     const hit = new Set(touchDirs().map(d => repoOf(d)?.path).filter(Boolean).map(norm));
-    return repos().filter((r, i) => !i || r.committed || r.edited || hit.has(norm(r.path)) || (!S.current && (r.changes || r.ahead)) || norm(r.path) === act || norm(r.path) === f);
+    const mine = r => r.own || r.committed || r.edited || hit.has(norm(r.path));
+    return all().filter(r => mine(r) || (!S.current && (r.changes || r.ahead || norm(r.path) === act)));
   }
 
   // ================================================================ each session's own view

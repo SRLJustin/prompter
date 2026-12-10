@@ -386,7 +386,7 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
     }
     const list = paths.slice(0, 30).map(p => {
       const rel = path.relative(base, p);
-      return { ...repoRecord(p), rel: rel.split(path.sep).join('/'), inside: !rel || (!rel.startsWith('..') && !path.isAbsolute(rel)), known: repos().has(p), favourite: state.favourites.includes(p), committed: committed.has(p), edited: wrote.has(p), worktreeOf: worktreeOf(p) };
+      return { ...repoRecord(p), rel: rel.split(path.sep).join('/'), inside: !rel || (!rel.startsWith('..') && !path.isAbsolute(rel)), own: p === top, known: repos().has(p), favourite: state.favourites.includes(p), committed: committed.has(p), edited: wrote.has(p), worktreeOf: worktreeOf(p) };
     });
     let i = 0;
     const work = async () => {

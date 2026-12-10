@@ -484,16 +484,18 @@ The Git button has a dot while the session has changed files or commits; its
 tip says how many, and a right click lists the session's repositories (each
 with Changes, History, Actions and Code) and its commits.
 
-A session's repositories are the one its folder is in, the ones nested under
-it, the ones it committed in and the ones it edited files or ran commands in
-outside its folder. A git worktree (a separate checkout of the same repository
+A session's repositories are the one its folder is in and the ones it
+committed in, edited files in or ran commands in, under its folder or outside
+it. Other repositories that happen to sit under the same folder are not the
+session's: they stay in the Git view's own groups. A git worktree (a separate checkout of the same repository
 on its own branch) is tagged **worktree**; when the agent works in one, the
 folder button under the message box names it beside the session's folder:
 
 - In the Git view they are the first group of the repository list, named
   after the session, with branch and changed files. In the Code view the same
   group sits above the file tree; a click makes that repository the project.
-  Repositories the session has no work in are behind **Show n more**.
+  For a new session, the list is the chosen folder's repositories, the ones
+  without work in them behind **Show n more**.
 - Switching views keeps the repository: Code opens the one Git shows, Git
   opens the one Code shows. In Git, a double click on a changed file opens it
   in the editor.

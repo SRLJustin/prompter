@@ -4,6 +4,10 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed
+
+- **A session's repository list holds only its own repositories.** In the Git and Code views, a session whose folder holds many checkouts listed all of them under its name, most behind "Show n more". Now the group has the repository of the session's folder and the ones it committed, edited or ran commands in; the others are in the Git view's usual groups. The Git button's tip and dot count only those too.
+
 ## [0.1.36]
 
 ### Changed
