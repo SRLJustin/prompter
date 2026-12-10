@@ -17,6 +17,7 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ### Fixed
 
+- **The message box is ready the moment a reply ends.** A turn stays open one to five seconds after its reply (the CLI may still suggest a next message, then exits), and the window looked busy for all of it. Now it does not, and a message sent in that moment goes out as an ordinary message as soon as the turn has ended, not through the queue.
 - **"Stopped" shows once** after Esc or Stop, not twice.
 - **No notice about the model when a chat is opened.** A chat whose last reply came from another model than it was sent with still moves the picker to that model, without a message each time you switch to it; the message stays for a reply that ends while you watch.
 - **Typing no longer hangs after switching chats.** Each switch made the app check every file path the chat shows and look up the session's repositories, both while holding up the process that carries keystrokes: on a slow drive that was seconds per switch, and again whenever a running reply touched a new folder. Both now run without blocking, and the repository lookup starts one git process per repository instead of three.

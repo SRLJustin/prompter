@@ -74,6 +74,9 @@ One CLI process per turn, detached, its output tailed from files; the window rep
   only after the model's first output, which can take many seconds).
 
 ## Traps
+- Between a reply's `result` and the turn's `end` (suggestion wait `suggestWaitMs`, then the CLI exiting: 1 to 5 s) the
+  window is not busy: `settle`/`unsettle` in `app.js` (`S.settling`). A send then asks `POST /api/run/<id>/settle`
+  (`endSuggestWait`) and dispatches at `end` (`endSettling`); a reply that goes on (`endWaiting`, `bgtasks`) unsettles.
 - A `permission` event (sent at once over MCP) nearly always reaches the window before the `assistant` line with
   its tool_use (file poll, `POLL_MS` 80; the CLI calls approve ~6 ms after writing it): the card lands above the
   tool row, and that row's `setWork(workLabel)` overwrites "Waiting for your answer".

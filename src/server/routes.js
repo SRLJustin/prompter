@@ -1240,6 +1240,11 @@ function createRouter(ctx) {
       return;
     }
     // The permission mode was changed while the turn runs: its prompts follow the new one.
+    // A message is about to be sent to a chat whose reply has ended: its turn stops waiting for the
+    // CLI's suggested next message and ends now (the window sends once it has).
+    if (req.method === 'POST' && seg[1] === 'api' && seg[2] === 'run' && seg[3] && seg[4] === 'settle' && !seg[5]) {
+      return json(res, 200, { ok: typeof runs.endSuggestWait === 'function' && runs.endSuggestWait(seg[3]) });
+    }
     if (req.method === 'POST' && seg[1] === 'api' && seg[2] === 'run' && seg[3] && seg[4] === 'mode' && !seg[5]) {
       const b = await readBody(req);
       if (typeof b.mode !== 'string' || !/^[A-Za-z]{1,40}$/.test(b.mode)) return json(res, 400, { error: 'mode is required' });

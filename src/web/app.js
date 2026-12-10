@@ -2692,6 +2692,7 @@ function showWaiting() {
 // Something arrived after the wait (the background task reported back): a normal reply again.
 function endWaiting(ev) {
   if (!S.afterResult) return;
+  unsettle();
   S.afterResult = false; S.waiting = null; clearTimeout(S.waitTimer);
   S.startedAt = ev?.at || (S.replaying && S.lastAt) || Date.now(); S.phased = true; S.work = 'Thinking'; resetTokens(); showWorking();
 }
@@ -4656,6 +4657,32 @@ function routeToTerminal(text) {
 }
 
 // ============================================================ send / stream
+// ---------- a reply that has ended, in a turn that has not ----------
+// After a reply the turn stays open a moment: the CLI may still send its suggested next message,
+// then it exits (one to five seconds). Nothing is at work then, so the message box is ready as
+// soon as the reply ends (S.settling) and does not look busy. A message sent in that moment asks
+// the back end to end the turn now, waits for that, and goes out as an ordinary message.
+function settle(runId) {
+  if (S.runId !== runId || !S.afterResult || S.bgCount > 0 || S.bg.size || S.settling) return;
+  S.settling = true; document.body.classList.remove('busy'); hideWorking(); validateSend(); renderQueue();
+}
+// The reply goes on after all (a background task reported back, a queued message went in).
+function unsettle() {
+  if (!S.settling) return;
+  S.settling = false; settled(false);
+  if (S.runId) { document.body.classList.add('busy'); validateSend(); }
+}
+function settled(ended) { const l = S.settleWait || []; S.settleWait = []; for (const f of l) f(ended); }
+/** The settling turn's end: true when it has ended, false when its reply went on or it took too long. */
+function endSettling() {
+  const runId = S.runId;
+  return new Promise(resolve => {
+    let done = false; const fin = v => { if (!done) { done = true; clearTimeout(t); resolve(v); } };
+    const t = setTimeout(() => fin(false), 8000);
+    (S.settleWait = S.settleWait || []).push(fin);
+    postJSON(`/api/run/${runId}/settle`, {}).catch(() => {});
+  });
+}
 function setBusy(b) {
   document.body.classList.toggle('busy', b);
   clearInterval(S.timer);
@@ -4676,7 +4703,7 @@ function syncRunMode(runId) {
 }
 function attachRun(runId, fromHistory) {
   closeStream(); setSuggestion(null);
-  S.runId = runId; S.replaying = !!fromHistory; S.live = null; S.perms = new Map(); S.streamTools = []; S.runMode = null;
+  S.runId = runId; S.replaying = !!fromHistory; S.live = null; S.settling = false; settled(false); S.perms = new Map(); S.streamTools = []; S.runMode = null;
   S.bg = new Map(); S.bgCount = 0; S.sleeps = new Map(); S.turnRuns = new Map(); S.turnAt = 0; S.waiting = null; S.afterResult = false; clearTimeout(S.waitTimer);
   setBusy(true); S.verb = spinnerVerb(runId); S.phased = false; S.lastAt = 0; S.mainDone = false; S.pushing = []; showWorking();
   const es = openStream('/api/run/' + runId); S.es = es;
@@ -4686,7 +4713,7 @@ function attachRun(runId, fromHistory) {
     switch (ev.type) {
       // The run's earlier events are through: the timer counts from when the run (or the part
       // of it after a wait) really started, not from when this page opened it.
-      case 'replayed': { bootMark('replayed'); syncRunMode(runId); S.replaying = false; const w = $('#working'); if (w && w !== thread().lastElementChild) thread().appendChild(w); } renderQueue(); if (!S.phased && ev.startedAt) S.startedAt = ev.startedAt; if (S.waiting) showWaiting(); else renderWork(); renderTasks(); scrollDown(); return;
+      case 'replayed': { bootMark('replayed'); syncRunMode(runId); S.replaying = false; const w = $('#working'); if (w && w !== thread().lastElementChild) thread().appendChild(w); } renderQueue(); if (!S.phased && ev.startedAt) S.startedAt = ev.startedAt; if (S.waiting) showWaiting(); else renderWork(); renderTasks(); settle(runId); scrollDown(); return;
       case 'init':
         S.runModel = ev.model; S.replyModel = null; if (ev.permissionMode) S.runMode = ev.permissionMode;
         // A turn Prompter started by itself (a queued message, a wake-up) may run in another mode
@@ -4700,7 +4727,7 @@ function attachRun(runId, fromHistory) {
       case 'title': if (!S.replaying) loadSessions(); return; // a new session's name (runs.js earlyTitle)
       case 'task': onTask(ev); return;
       case 'tooloutput': showLiveOutput(ev); return;
-      case 'bgtasks': S.bgCount = ev.count; if (!S.replaying && S.afterResult && !S.waiting && ev.count > 0) showWaiting(); return;
+      case 'bgtasks': S.bgCount = ev.count; if (ev.count > 0) unsettle(); if (!S.replaying && S.afterResult && !S.waiting && ev.count > 0) showWaiting(); return;
       case 'pushing': {
         // The back end can send a queued message into the reply by itself (the agent only waits for
         // its background agents): it is out of the queue then, so its Queued row goes too.
@@ -4747,7 +4774,7 @@ function attachRun(runId, fromHistory) {
         // The run normally ends right after its result. If it does not, the agent is waiting for
         // background work: say so (in a replay, once the replay is through).
         S.afterResult = !ev.isError;
-        if (!ev.isError) { if (S.replaying) S.waiting = ev.at || Date.now(); else { clearTimeout(S.waitTimer); S.waitTimer = setTimeout(() => { if (S.runId === runId) showWaiting(); }, 1200); } }
+        if (!ev.isError) { if (S.replaying) S.waiting = ev.at || Date.now(); else { clearTimeout(S.waitTimer); S.waitTimer = setTimeout(() => { if (S.runId === runId) showWaiting(); }, 1200); settle(runId); } }
         if (S.replaying) return;
         // The on-device model's suggested next message, at once, unless the provider's own may still come (then at the turn's end, if it did not).
         if (!ev.isError && S.current && window.OnDeviceUI) OnDeviceUI.afterReply(S.current, { afterResult: true });
@@ -4761,12 +4788,13 @@ function attachRun(runId, fromHistory) {
       }
       case 'error': if (S.stopIntent) return; thread().insertAdjacentHTML('beforeend', errBoxHtml(ev.text)); scrollDown(); checkModelError(ev.text); return;
       case 'end':
-        es.close(); S.es = null; S.runId = null; S.replaying = false; S.live = null;
+        es.close(); S.es = null; S.runId = null; S.replaying = false; S.live = null; S.settling = false;
         S.stopIntent = null; S.waiting = null; S.afterResult = false; clearTimeout(S.waitTimer); S.bg = new Map(); S.sleeps = new Map(); S.turnRuns = new Map(); S.tasks.clear(); renderTasks(); S.pushing = []; renderQueue();
         $$('#thread .pending').forEach(p => p.remove()); $$('#thread .caret').forEach(c => c.classList.remove('caret'));
         setBusy(false); closeAssistant();
         if (ev.sessionId) { if (S.current !== ev.sessionId) browserScope(ev.sessionId, S.current || ''); S.current = ev.sessionId; }
         afterTurn();
+        settled(!ev.next);
         // The back end started this session's next queued message: follow it here.
         if (ev.next && ev.sessionId && S.current === ev.sessionId) followRun(ev.next);
         else loadQueue();
@@ -4854,7 +4882,7 @@ async function checkModelError(text) {
 }
 function validateSend() {
   $('#sendBtn').disabled = !$('#input').value.trim() || (!S.current && !CFG.newCwd) || ATT.list.some(a => !a.path);
-  $('#sendBtn').title = S.runId ? 'Queue: sends when the agent\'s reply ends, also while its background agents still run (Enter). Ctrl+X sends now, Ctrl+X then F sends faster' : 'Send (Enter)';
+  $('#sendBtn').title = S.runId && !S.settling ? 'Queue: sends when the agent\'s reply ends, also while its background agents still run (Enter). Ctrl+X sends now, Ctrl+X then F sends faster' : 'Send (Enter)';
 }
 // mode: how a message typed while a reply runs goes out (sendNow), else it is queued.
 async function send(mode = null) {
@@ -4867,8 +4895,10 @@ async function send(mode = null) {
   if (routed === 'busy') { toast('That command changes the conversation: send it when the reply has ended'); return; }
   if (routed) { remember(text); S.hist = null; $('#input').value = ''; autosize(); validateSend(); dropDraft(); return; }
   if (!S.current && !CFG.newCwd) { toggleMenu('folderMenu', true); return; }
+  // The reply has ended and its turn is about to (settle): sent as usual once it has, below.
+  const ending = S.runId && S.settling && !S.queueItems.length && !mode ? endSettling() : null;
   // While a reply is running, the message waits in the queue and goes out when the turn ends.
-  if (S.runId) {
+  if (S.runId && !ending) {
     remember(text); S.hist = null; S.cleared = null; S.lastTyped = { text: '', att: [] };
     $('#input').value = ''; clearAttachments(); autosize(); validateSend(); dropDraft();
     enqueue(text, typeof mode === 'string' ? mode : null);
@@ -4891,6 +4921,8 @@ async function send(mode = null) {
   early.classList.add('sending');
   note.className = 'working'; note.id = 'sending'; note.innerHTML = `${icon('spark')}<span>${S.prefs?.syncUpstream === false ? 'Sending' : 'Syncing the repositories'}${GL.hdots}</span>`;
   thread().append(early, note); scrollDown(true);
+  // The turn did not end after all (its reply went on): the message waits in the queue like any other.
+  if (ending && !(await ending) && S.current === sid) { S.dispatching = false; note.remove(); early.remove(); for (const a of att) if (a.url) URL.revokeObjectURL(a.url); dropDraft(); enqueue(text, null); return; }
   let sent; try { sent = await dispatch(text, { early, sid }); } finally { S.dispatching = false; note.remove(); }
   if (sent) { for (const a of att) if (a.url) URL.revokeObjectURL(a.url); dropDraft(); return; }
   // Refused: the message goes back in the box (unless something new was typed there) and off the chat.
