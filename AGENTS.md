@@ -29,9 +29,10 @@ the worktree and its branch, unasked. Never end a task with work left in a workt
 The owner runs an installed copy of Prompter, not the checkout, so an edit is invisible to them until it is
 installed. `scripts/use-build.js` swaps that install between two builds and restarts the running app:
 
-- **After changing the app's code** (anything that ships: `electron/`, `src/`, `build/`, `package.json`):
-  `npm run use:local` builds this checkout, installs it and restarts Prompter. Skip it for changes that do not
-  ship (docs, tests, workflows, scripts, `.claude/`).
+- **A local build only when the owner asks for one** (owner rule): never run `npm run use:local` unasked, and do
+  not offer it. It builds this checkout, installs it and restarts Prompter. Changed code that ships (`electron/`,
+  `src/`, `build/`, `package.json`) reaches the owner through a release (the `release` skill), when they ask to
+  deploy; until then say that it is committed and not released.
 - **After a release that contains the work is published:** `npm run use:live -- --refresh` downloads the newest
   release, checks it against `sha256sums.txt`, installs it and restarts Prompter.
 - `npm run use:status` shows which build is in use and what is running.
@@ -39,8 +40,8 @@ installed. `scripts/use-build.js` swaps that install between two builds and rest
   files into those folders by hand. Both builds share `~/.config/Prompter`.
 - Chat turns are detached and survive the restart; a session loses its built-in Prompter tools until its next
   turn. Before restarting, look for other agents at work
-  (`ps -eo pid,etimes,args | grep -E 'claude|codex|gemini|agent-turn'`): if only your own turn runs, install
-  unasked; otherwise say the build is not installed yet. Never park a wait on another chat's process.
+  (`ps -eo pid,etimes,args | grep -E 'claude|codex|gemini|agent-turn'`): if other turns run, say the released
+  build is not installed yet. Never park a wait on another chat's process.
 - Say in your final message which build is left in use.
 
 ## Skills and lookups

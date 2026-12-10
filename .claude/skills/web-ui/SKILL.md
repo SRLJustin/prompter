@@ -65,8 +65,8 @@ Plain JS and CSS, no build step, served to the window from `src/web/`.
   with `more: true` until the full index is built.
 - `src/server/` runs in Electron's main process, which also carries the window's keystrokes: a sync fs call or a
   long loop there freezes typing. Use `fs.promises` and yield (`setImmediate`) in loops over thousands of rows.
-- The installed copy is a build: an edit shows there only after `npm run use:local` (AGENTS.md; it restarts the
-  app, so not while other chats work). Then the `app_screenshot`, `app_dom` and `app_state` tools show it.
+- The installed copy is a build: an edit shows there only after a release is installed (AGENTS.md; never
+  `npm run use:local` unasked). The `app_screenshot`, `app_dom` and `app_state` tools show the installed copy.
 - Screenshots for a pull request never show real session titles or paths: use a throwaway data dir.
 
 ## Keep this current

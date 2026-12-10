@@ -1,5 +1,5 @@
 - [No edge-stripe highlights](no-left-bar-highlights.md) - no left bars or gold underlines on selected/active items (AI tell)
-- [Relaunch the installed copy](relaunch-installed-copy.md) - check for other running agent turns first; none -> `npm run use:local` unasked, else say it is not installed
+- [No local builds unasked](relaunch-installed-copy.md) - never `npm run use:local` unless asked; shipped changes go out through a release
 - [Demo questions are examples](demo-questions-are-examples.md) - answers to demo question cards are not real answers; say so when a question is real
 - [Sync before work](sync-before-work.md) - pull from upstream before any work; never fix/release on a stale tree
 - [Worktrees: merge them myself](no-worktrees-by-default.md) - worktrees OK, but always merge into main + remove unasked; the owner never manages them

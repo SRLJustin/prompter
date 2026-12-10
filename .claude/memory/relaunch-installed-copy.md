@@ -1,12 +1,12 @@
 ---
 name: relaunch-installed-copy
-description: After changing shipped code, install it with npm run use:local, but only when no other agent turn is at work; end with one Prompter window on that build
+description: Never run a local build (npm run use:local) unless the owner asks for one; shipped changes reach them through a release
 metadata:
   type: feedback
 ---
 
-The owner runs an installed copy, not the checkout, so leave them with exactly one Prompter window, running the build that has the session's changes: `npm run use:local` after changing shipped code, `npm run use:live -- --refresh` after a release with the work is out. Say which build is left in use.
+Do not run `npm run use:local` unasked, and do not offer it at the end of a turn. The owner runs an installed copy and gets changed code through a release: when they say deploy, run the whole `release` skill, then `npm run use:live -- --refresh`. Say which build is left in use.
 
-**Why:** edits were invisible to the owner until installed, and a restart once relaunched the wrong build. Restarting while other chats were at work was also blamed for killed agents; the real cause turned out to be elsewhere (a closed input pipe), and turns now survive a restart.
+**Why:** the owner said to stop trying to run local builds unless specifically asked, and to deploy instead (stated after a turn that ended with an offer to install a local build).
 
-**How to apply:** check before restarting: `ps -eo pid,etimes,args | grep -E 'claude|codex|gemini|agent-turn'`. If only this session's own turn runs, install unasked. If other turns run, say the build is not installed yet and end the turn, or install when the owner asks; never park a wait on another chat's process (it can live for hours). After the restart, verify the line says "local build" and that exactly one app process runs. Never copy files into the install by hand.
+**How to apply:** after changing shipped code, commit it and say it is committed and not released. Before `use:live` restarts the app, check for other turns: `ps -eo pid,etimes,args | grep -E 'claude|codex|gemini|agent-turn'`; if others run, say the release is not installed yet, unless the owner asked for the live build in the prompt. Never park a wait on another chat's process. Never copy files into the install by hand.

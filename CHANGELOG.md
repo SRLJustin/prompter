@@ -4,6 +4,8 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.37]
+
 ### Fixed
 
 - **A session's repository list holds only its own repositories.** In the Git and Code views, a session whose folder holds many checkouts listed all of them under its name, most behind "Show n more". Now the group has the repository of the session's folder and the ones it committed, edited or ran commands in; the others are in the Git view's usual groups. The Git button's tip and dot count only those too.
@@ -661,7 +663,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.36...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.37...HEAD
+[0.1.37]: https://github.com/roe69/prompter/compare/v0.1.36...v0.1.37
 [0.1.36]: https://github.com/roe69/prompter/compare/v0.1.35...v0.1.36
 [0.1.35]: https://github.com/roe69/prompter/compare/v0.1.34...v0.1.35
 [0.1.34]: https://github.com/roe69/prompter/compare/v0.1.33...v0.1.34

@@ -7,7 +7,7 @@ argument-hint: "[version, or which step]"
 # release
 
 "Commit, push, deploy and promote" is one job: steps 1 to 9, none skipped. Installing a build on this machine
-(`npm run use:local` / `use:live`) is in AGENTS.md; step 9 says when not to.
+(`use:live`; `use:local` only when the owner asks for a local build) is in AGENTS.md; step 9 says when not to.
 
 ## Where things live
 - `.github/workflows/build-all.yml`: the only release workflow (channels in its header). `docs/BUILDING.md`:
