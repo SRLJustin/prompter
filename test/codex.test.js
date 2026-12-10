@@ -600,7 +600,9 @@ test('images: a message\'s image files go to Codex as localImage items, in a tur
   const block = files => `\n\n<attachments>\nFiles attached to this message (open them with the Read tool when you need to see them):\n${files.map((f, i) => `[image-${i + 1}]: ${f}`).join('\n')}\n</attachments>`;
   const text = 'What is this?' + block([png, txt, outside]);
   const steer = JSON.stringify({ type: 'user', text: 'And this' + block([png]) }) + '\n';
-  const r = await runTurn({ text, dataDir }, { push: [{ at: 150, line: steer }], endAt: 2500, env: { FAKE_LONG: '700' } });
+  // Sent when the turn's command writes its first line, not after a fixed wait: on a busy machine a timer fires before the turn has started, and the message becomes the next turn instead.
+  let sent = false;
+  const r = await runTurn({ text, dataDir }, { react: ev => (!sent && JSON.stringify(ev).includes('a.txt') ? (sent = true, steer) : null), endAt: 4000, env: { FAKE_LONG: '1500' } });
   assert.strictEqual(r.code, 0, r.err);
   const start = r.got.find(m => m.method === 'turn/start').params.input;
   // The text as written (its paths are how the chat shows the files), then the image inside the attachments folder only.
