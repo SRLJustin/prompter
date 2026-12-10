@@ -5145,7 +5145,7 @@ function flushEarlyQueue() {
 // wake_when_done; src/server/wakes.js): a line each above the message box, with how long is left
 // or how long the command has run, and Cancel. When one fires, its message arrives like a queued one.
 S.wakes = [];
-const span = ms => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? `${s}s` : s < 3600 ? `${Math.round(s / 60)}m` : `${Math.floor(s / 3600)}h ${Math.round((s % 3600) / 60)}m`; };
+const span = ms => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? `${s}s` : s < 3600 ? `${Math.round(s / 60)} min` : `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`; };
 const clockTime = ms => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 function renderWakes() {
   const row = $('#wakeRow'); if (!row) return;
