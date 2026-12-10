@@ -3116,11 +3116,11 @@ document.addEventListener('click', e => {
     const el = S.toolEls.get(S.tasks.get(show.closest('.arun').dataset.task)?.tool); if (!el) return;
     for (let p = el; p; p = p.parentElement?.closest('.steps, .tool')) p.classList.add('open');
     el.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    return;
+  }
   // A workflow's list at its full height (the row then scrolls only when the window is too short for it).
   const full = e.target.closest?.('#agentRow [data-afull]');
   if (full) { const on = full.closest('.arun').classList.toggle('full'); full.textContent = on ? 'Show less' : 'Show all'; full.setAttribute('aria-pressed', on); return; }
-    return;
-  }
   const b = e.target.closest?.('#agentRow .arun > .witem'); if (b) toggleTask(b.parentElement.dataset.task);
 });
 document.addEventListener('submit', e => {
