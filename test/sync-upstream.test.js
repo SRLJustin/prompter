@@ -85,8 +85,9 @@ test('a repository still syncing when the wait is over is reported with the next
   upstreamCommit('a.txt', 'two\n');
   assert.deepStrictEqual(await svc.syncUpstream(mine, { waitMs: 0 }), []);
   for (let i = 0; i < 100 && fs.readFileSync(path.join(mine, 'a.txt'), 'utf8') !== 'two\n'; i++) await new Promise(r => setTimeout(r, 50));
-  await new Promise(r => setTimeout(r, 50));
-  const r = await svc.syncUpstream(mine);
+  // The file is there before the sync has recorded its result: ask until it is told (a busy machine takes a while).
+  let r = [];
+  for (let i = 0; i < 100 && !r.length; i++) { await new Promise(w => setTimeout(w, 50)); r = await svc.syncUpstream(mine); }
   assert.strictEqual(r.length, 1);
   assert.strictEqual(r[0].result, 'pulled');
   assert.deepStrictEqual(await svc.syncUpstream(mine), []); // told once
