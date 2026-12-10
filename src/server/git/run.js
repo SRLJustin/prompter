@@ -46,7 +46,7 @@ function run(program, args, o = {}) {
   if (program === 'gh' && args.some(a => a === '--show-token' || a === '-t' && args[0] === 'auth' || /^--show-token=/.test(a))) return Promise.reject(new GitError('refusing to show a token'));
   if (program === 'gh' && args[0] === 'auth' && args[1] === 'token') return Promise.reject(new GitError('refusing to print a token'));
   const okCodes = o.okCodes || [0];
-  return new Promise((resolve, reject) => {
+  return paced().then(() => new Promise((resolve, reject) => {
     const child = execFile(program, args, {
       cwd: o.cwd, timeout: o.timeout || DEFAULT_TIMEOUT, maxBuffer: o.maxBuffer || MAX_OUTPUT, windowsHide: true,
       env: childEnv(o.env), encoding: 'utf8', killSignal: 'SIGKILL',
@@ -60,7 +60,17 @@ function run(program, args, o = {}) {
       reject(new GitError(msg, { code, stderr: cleanError(stderr), stdout: stdout || '' }));
     });
     if (o.input != null) { child.stdin.on('error', () => {}); child.stdin.end(o.input); }
-  });
+  }));
+}
+
+// Starting a process blocks the main process for a few ms, and that process also carries the
+// window's keystrokes: a sync over 30 repositories, 8 at a time, froze typing for tens of ms at once.
+// Each start waits its turn and yields to the event loop first, so input is handled between them.
+let gate = Promise.resolve();
+function paced() {
+  const turn = gate.then(() => new Promise(r => setImmediate(r)));
+  gate = turn;
+  return turn;
 }
 
 /** First meaningful lines of an error, with anything token-like removed. */

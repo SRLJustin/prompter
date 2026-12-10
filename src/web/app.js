@@ -728,6 +728,8 @@ $('#list').addEventListener('click', e => {
 // Multi-selection for bulk menu actions: Ctrl/Cmd+click toggles, Shift+click extends.
 function toggleBulk(id, range) {
   S.bulk = S.bulk || new Set();
+  // The first Ctrl/Shift+click starts from the open chat, as in a file list.
+  if (!S.bulk.size && S.current && S.current !== id && $(`#list .item[data-id="${CSS.escape(S.current)}"]`)) { S.bulk.add(S.current); S.bulkAnchor = S.current; }
   if (range && S.bulkAnchor) {
     const ids = $$('#list .item').map(x => x.dataset.id), a = ids.indexOf(S.bulkAnchor), b = ids.indexOf(id);
     if (a >= 0 && b >= 0) for (const x of ids.slice(Math.min(a, b), Math.max(a, b) + 1)) S.bulk.add(x);
