@@ -3059,14 +3059,14 @@ function renderTasks() {
 function toggleTask(id) {
   const el = $(`#agentRow .arun[data-task="${CSS.escape(id)}"]`), t = S.tasks.get(id); if (!el || !t) return;
   if (S.taskOpen.has(id)) {
-    S.taskOpen.delete(id); el.classList.remove('open'); el.querySelector('.apanel')?.remove(); el.querySelector('.witem').setAttribute('aria-expanded', 'false');
+    S.taskOpen.delete(id); el.classList.remove('open', 'full'); el.querySelector('.apanel')?.remove(); el.querySelector('.witem').setAttribute('aria-expanded', 'false');
     if (t.done) { S.tasks.delete(id); renderTasks(); renderQueue(); }
     return;
   }
   S.taskOpen.add(id); el.classList.add('open'); el.querySelector('.witem').setAttribute('aria-expanded', 'true');
   const p = document.createElement('div'); p.className = 'apanel';
   // A workflow: its phases and agents (wfDraw). There is no one agent to message.
-  if (t.wf) { p.innerHTML = `<div class="afeed wfprog" tabindex="0" aria-label="The workflow's phases and agents"></div><div class="amsg"><button type="button" class="linkbtn" data-ashow title="Show this workflow's step in the reply, with its plan and script">Show in reply</button></div>`; el.appendChild(p); renderTasks(); return; }
+  if (t.wf) { p.innerHTML = `<div class="afeed wfprog" tabindex="0" aria-label="The workflow's phases and agents"></div><div class="amsg"><button type="button" class="linkbtn" data-afull aria-pressed="false" title="Show every agent without scrolling the list">Show all</button><button type="button" class="linkbtn" data-ashow title="Show this workflow's step in the reply, with its plan and script">Show in reply</button></div>`; el.appendChild(p); renderTasks(); return; }
   // Messaging a running agent needs the provider's main agent to be able to pass a message on (capability agentMessages).
   const canMsg = !!PROV().capabilities?.agentMessages, showBtn = `<button type="button" class="linkbtn" data-ashow title="Show this agent's step in the reply, with its tool results and diffs">Show in reply</button>`;
   p.innerHTML = `<div class="afeed" tabindex="0" aria-label="What this agent wrote and did"></div><div class="aqueue" aria-label="Messages queued for this agent"></div>${canMsg ? `<form class="amsg"><input type="text" maxlength="4000" placeholder="Message this agent" aria-label="Message this agent"><button type="submit" class="pill primary">Send</button>${showBtn}</form><div class="ahint">Queued like a message to the session, which passes it on to the agent: out when the session's reply ends, or sooner with Send faster or Send now. Neither stops the agents.</div>` : `<div class="amsg">${showBtn}</div>`}`;
@@ -3118,6 +3118,9 @@ document.addEventListener('click', e => {
     const el = S.toolEls.get(S.tasks.get(show.closest('.arun').dataset.task)?.tool); if (!el) return;
     for (let p = el; p; p = p.parentElement?.closest('.steps, .tool')) p.classList.add('open');
     el.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  // A workflow's list at its full height (the row then scrolls only when the window is too short for it).
+  const full = e.target.closest?.('#agentRow [data-afull]');
+  if (full) { const on = full.closest('.arun').classList.toggle('full'); full.textContent = on ? 'Show less' : 'Show all'; full.setAttribute('aria-pressed', on); return; }
     return;
   }
   const b = e.target.closest?.('#agentRow .arun > .witem'); if (b) toggleTask(b.parentElement.dataset.task);

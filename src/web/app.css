@@ -1033,7 +1033,11 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { box-shadow: 
 /* The new session page has no session: nothing of another session's (what it waits for, its agents, its queue) shows there. */
 body.home #wakeRow, body.home #agentRow, body.home #queueRow { display: none !important; }
 /* Agents running in the session: what each is doing, its tool uses, tokens and time. */
-#agentRow { display: none; flex-direction: column; gap: 4px; margin: 0 0 8px; max-height: min(480px, 55vh); overflow-y: auto; }
+#agentRow { display: none; flex-direction: column; gap: 4px; margin: 0 0 8px; max-height: 50vh; overflow-y: auto; }
+/* A workflow's list of agents: with the row's head and foot, half the window before it scrolls; Show all lifts that. */
+#agentRow:has(.arun.full) { max-height: calc(100vh - 220px); }
+#agentRow .afeed.wfprog { max-height: max(120px, calc(50vh - 92px)); }
+#agentRow .arun.full .afeed.wfprog { max-height: none; }
 #agentRow.on { display: flex; }
 #agentRow .arun { flex: none; border: 1px solid var(--border); border-radius: var(--pr-radius-sm); background: var(--inset); min-width: 0; }
 #agentRow .witem { cursor: pointer; text-align: left; font-family: inherit; width: 100%; border: 0; background: transparent; }
