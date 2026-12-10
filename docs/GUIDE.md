@@ -173,8 +173,11 @@ an **Install** button there (see [Installing tools](#installing-tools)).
 
 Shortcuts: Ctrl+K new session, Ctrl+B sidebar, Ctrl+` chat or terminal view,
 Ctrl+J terminal pane, Ctrl+Shift+B browser pane, Ctrl+Shift+G Git view,
-Ctrl+Shift+E Code view, `/`
-slash commands. On macOS use Cmd.
+Ctrl+Shift+E Code view, Alt+Up / Alt+Down jump to your previous / next message
+in the chat, `/` slash commands. On macOS use Cmd.
+
+Up in an empty message box recalls your last prompt; Up and Down first move
+through its lines, then to the older or newer prompt.
 
 ## Instructions
 

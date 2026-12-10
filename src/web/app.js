@@ -5215,7 +5215,10 @@ function showHistory(i) {
   S.hist.i = i; S.hist.applying = true;
   loadComposer(h[i].text);
   S.hist.applying = false; S.hist.shown = inp.value; S.lastTyped = { text: inp.value, att: ATT.list.slice() };
-  inp.setSelectionRange(0, 0); // so Up keeps walking back
+  // Where the next press of the same key leaves the text: Up starts at its end and goes up
+  // through its lines first, Down starts at its beginning and goes down through them.
+  const at = S.hist.dir > 0 ? 0 : inp.value.length;
+  inp.setSelectionRange(at, at);
 }
 // ---------- suggested next message (a provider's 'suggestion' events: capability promptSuggestions) ----------
 // After a reply the CLI may suggest what you would most likely type next. It shows as the empty
@@ -5243,29 +5246,41 @@ function queueKey(e) {
   const plain = !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey;
   if (!plain || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return false;
   const browsing = !!(S.hist && S.hist.shown === inp.value);
+  // In a recalled prompt the arrows first move through its lines, as in any text: only from the
+  // first line does Up show the older prompt, only from the last line Down the newer one. The
+  // lines are the ones on the screen (a long line wraps), which only the box itself knows: there
+  // an arrow puts the caret at the very start or end, so that is looked at once the key has acted.
+  if (browsing) {
+    const up = e.key === 'ArrowUp', v = inp.value, a = inp.selectionStart, b = inp.selectionEnd;
+    const step = () => {
+      S.hist.dir = up ? -1 : 1;
+      const i = S.hist.i + (up ? -1 : 1);
+      if (i < 0) return;
+      if (i < S.hist.list.length) showHistory(i);
+      else { S.hist = null; clearAttachments(); inp.value = ''; autosize(); validateSend(); }
+    };
+    if (a === b && a === (up ? 0 : v.length)) { e.preventDefault(); step(); return true; }
+    // Its first (last) line as typed: the key may take the caret off the text's edge line.
+    if (a === b && !(up ? v.slice(0, a) : v.slice(b)).includes('\n')) {
+      setTimeout(() => { if (S.hist && S.hist.shown === inp.value && inp.value === v && inp.selectionStart === inp.selectionEnd && inp.selectionStart === (up ? 0 : v.length)) step(); }, 0);
+    }
+    return false;
+  }
   if (e.key === 'ArrowUp') {
-    if (browsing ? inp.selectionStart !== 0 || inp.selectionEnd !== 0 : !!inp.value) return false;
+    if (inp.value) return false;
     // A message waits in the queue: Up takes the newest back to edit, like its Edit button. One
     // for an agent stays in that agent's row.
-    const q = browsing ? null : items.filter(x => !agentMsg(x.text)).pop();
+    const q = items.filter(x => !agentMsg(x.text)).pop();
     if (q) { e.preventDefault(); unqueue(q.id); return true; }
     // None queued, but one is on its way into the reply: taken back the same way, if not yet read.
-    const p = browsing ? null : S.pushing.filter(x => !agentMsg(x.text)).pop();
+    const p = S.pushing.filter(x => !agentMsg(x.text)).pop();
     if (p) { e.preventDefault(); unpush(p.text, 'edit'); return true; }
-    const list = browsing ? S.hist.list : historyList();
-    const i = browsing ? S.hist.i - 1 : list.length - 1;
-    if (i < 0) { e.preventDefault(); return true; }
-    if (!browsing) S.hist = { list, i: list.length };
-    e.preventDefault(); showHistory(i); return true;
+    const list = historyList();
+    if (!list.length) { e.preventDefault(); return true; }
+    S.hist = { list, i: list.length, dir: -1 };
+    e.preventDefault(); showHistory(list.length - 1); return true;
   }
   // ArrowDown
-  if (browsing) {
-    if (inp.selectionStart !== inp.value.length && inp.selectionStart !== 0) return false;
-    e.preventDefault();
-    if (S.hist.i + 1 < S.hist.list.length) showHistory(S.hist.i + 1);
-    else { S.hist = null; clearAttachments(); inp.value = ''; autosize(); validateSend(); }
-    return true;
-  }
   if (!inp.value && S.cleared) {
     e.preventDefault();
     const c = S.cleared; S.cleared = null;
@@ -5276,6 +5291,40 @@ function queueKey(e) {
   }
   return false;
 }
+// ---------- jumping to your messages ----------
+// Two round buttons at the chat's lower right: up to your last message above what is on screen
+// (again: the one before it), down to the next one, and past the last to the end of the chat.
+// Alt+Up and Alt+Down do the same from the message box. Each shows only when there is somewhere to go.
+const JUMP_Y = 52; // where a message jumped to sits below the chat's top: its scroll-margin-top in app.css
+function jumpUser(dir) {
+  const m = $('#msgs'), top = m.getBoundingClientRect().top, els = $$('#thread > .msg.user');
+  const y = u => u.getBoundingClientRect().top - top;
+  const to = dir < 0 ? els.reverse().find(u => y(u) < JUMP_Y - 10) : els.find(u => y(u) > JUMP_Y + 10);
+  if (!to) { if (dir > 0) scrollDown(true); return; }
+  S.stick = false;
+  // Twice: messages off the screen are only measured once they come near it (content-visibility).
+  to.scrollIntoView({ block: 'start' }); requestAnimationFrame(() => { to.scrollIntoView({ block: 'start' }); jumpSync(); });
+}
+let jumpDue = false;
+function jumpSync() {
+  if (jumpDue) return; jumpDue = true;
+  requestAnimationFrame(() => {
+    jumpDue = false;
+    const m = $('#msgs'), first = $('#thread > .msg.user');
+    $('#jumpUp').hidden = !first || first.getBoundingClientRect().top >= m.getBoundingClientRect().top + JUMP_Y - 10;
+    $('#jumpDown').hidden = atBottom(m);
+  });
+}
+{ const arrow = d => `<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
+  $('#jumpUp').innerHTML = arrow('M12 19V5M6 11l6-6 6 6'); $('#jumpDown').innerHTML = arrow('M12 5v14M6 13l6 6 6-6'); }
+$('#jumpUp').onclick = () => jumpUser(-1); $('#jumpDown').onclick = () => jumpUser(1);
+$('#msgs').addEventListener('scroll', jumpSync, { passive: true });
+new ResizeObserver(jumpSync).observe($('#thread'));
+document.addEventListener('keydown', e => {
+  if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+  if (S.view !== 'chat' || document.body.classList.contains('home') || (e.target !== $('#input') && e.target !== document.body && !e.target.closest?.('#msgs'))) return;
+  e.preventDefault(); jumpUser(e.key === 'ArrowUp' ? -1 : 1);
+});
 // What was in the box just before you emptied it (deleted it all, or Clear draft).
 S.lastTyped = { text: '', att: [] };
 function noteCleared() {

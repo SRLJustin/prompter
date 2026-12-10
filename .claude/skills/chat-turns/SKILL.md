@@ -31,6 +31,8 @@ One CLI process per turn, detached, its output tailed from files; the window rep
 - `src/web/app.js`: `attachRun` holds the switch over every event type; sections "waiting on background work",
   "running agents", "queued messages", "taking a queued message back", "prompt history (Up/Down)" (`queueKey`; Up in an empty
   box is the newest queued message's Edit button, `unqueue`), "wake-ups" (`atlas sections <text>` gives the lines).
+  In a recalled prompt the arrows move through its lines first (`queueKey`: the key acts, then a caret at the text's very start or end steps the history).
+  "jumping to your messages": `jumpUser`/`jumpSync`, the `#jump` buttons in `#msgs`, Alt+Up/Down; `JUMP_Y` is the `scroll-margin-top` of `.msg.user`.
 - The status line under a reply: `renderWork` (label from `setWork`/`workLabel`, timer, tokens). A command that
   sleeps first counts down there: `noteSleep`/`sleepLeft` (`S.sleeps`), parsed by `PWait.sleepSeconds` in
   `src/web/helpers.js` (tested in `test/helpers.test.js`); `waitingText` does the same for a background sleep.

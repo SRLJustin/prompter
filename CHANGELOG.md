@@ -6,8 +6,13 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [0.1.38]
 
+### Added
+
+- **Jump to your messages.** Two round buttons at the chat's lower right: up to your last message above what is on screen (again for the one before), down to the next one and then to the end of the chat. Alt+Up and Alt+Down do the same.
+
 ### Changed
 
+- **Arrow keys move through a recalled prompt's lines first.** Up in an empty message box still shows your last prompt, now with the caret at its end: Up goes up through its lines and only from the first line to the older prompt; Down goes down through them and only from the last line to the newer one.
 - **Background-task notices are tidier.** The same notice several times in a row (a monitor reporting every few minutes) is one line with a count; a monitor's line shows what it wrote; a finished command reads "Command completed" with its name, and a failed one shows its exit code. A reply that is nothing but such notices is drawn as plain lines, not as a bubble.
 
 ### Fixed

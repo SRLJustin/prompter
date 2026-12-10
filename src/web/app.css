@@ -130,6 +130,13 @@ body.collapsed #side { margin-left: calc(-1 * var(--sideW, 216px)); }
 body.collapsed .floatbtn { display: inline-grid; }
 .wrap { width: 100%; padding: 0 clamp(16px, 3vw, 40px); }
 #msgs { flex: 1; overflow-y: auto; }
+/* Jump to your messages: stays at the lower right of the chat while it scrolls, taking no room. */
+#jump { position: sticky; bottom: 12px; height: 0; z-index: 3; display: flex; justify-content: flex-end; align-items: flex-end; gap: 6px; padding-right: 18px; pointer-events: none; }
+#jump button { pointer-events: auto; width: 30px; height: 30px; display: grid; place-items: center; border-radius: 50%; border: 1px solid var(--border2); background: var(--raised); color: var(--text2); box-shadow: var(--shadow); cursor: pointer; padding: 0; }
+#jump button[hidden] { display: none; }
+#jump button:hover { color: var(--text); background: var(--hover); }
+#jump button svg { width: 15px; height: 15px; }
+#thread > .msg.user { scroll-margin-top: 52px; } /* clear of the pane buttons at the window's top right */
 #thread { padding: 22px 0 28px; }
 .msg { margin: 16px 0; }
 .msg.user { display: flex; justify-content: flex-end; }
