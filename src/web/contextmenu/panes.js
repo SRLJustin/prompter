@@ -38,13 +38,15 @@
       { id: 'search', label: `Search the web for "${CMA.short(sel)}"`, icon: 'search', visible: !!sel && sel.length <= 500 && !!CMA.searchUrl(sel), run: () => CMA.openUrl(CMA.searchUrl(sel)) },
     ];
   }
-  // Ctrl+Shift+C / Ctrl+Shift+V in terminals (macOS keeps Cmd+C / Cmd+V). Returns true if handled.
+  // Ctrl+Shift+C / Ctrl+Shift+V in terminals (macOS keeps Cmd+C / Cmd+V). Plain Ctrl+C copies when text is
+  // selected (else it interrupts); plain Ctrl+V pastes in sign-in and install terminals only, since a CLI
+  // agent reads Ctrl+V itself (image paste) and a shell uses it as literal-next. Returns true if handled.
   window.CMTermKey = (ev, tab) => {
-    if (ev.type !== 'keydown' || isMac() || !ev.ctrlKey || !ev.shiftKey || ev.altKey) return false;
+    if (ev.type !== 'keydown' || isMac() || !ev.ctrlKey || ev.altKey || ev.metaKey) return false;
     const k = ev.key.toLowerCase(), x = tab ? tab.xterm : S.xterm;
     if (!x) return false;
-    if (k === 'c' && x.hasSelection()) { ev.preventDefault(); copyText(x.getSelection()); return true; }
-    if (k === 'v') { ev.preventDefault(); pasteInto(x, { shell: !!tab }).catch(e => toast(e.message)); return true; }
+    if (k === 'c' && x.hasSelection()) { ev.preventDefault(); copyText(x.getSelection()); if (!ev.shiftKey) x.clearSelection(); return true; }
+    if (k === 'v' && (ev.shiftKey || (!tab && S.term && S.term.kind !== 'agent'))) { ev.preventDefault(); pasteInto(x, { shell: !!tab }).catch(e => toast(e.message)); return true; }
     return false;
   };
 

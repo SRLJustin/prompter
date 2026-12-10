@@ -5884,7 +5884,7 @@ function ensureXterm() {
   const t = new Terminal({ fontFamily: '"JetBrains Mono", ui-monospace, Menlo, Consolas, monospace', fontSize: 13, cursorBlink: true, scrollback: 5000, rightClickSelectsWord: /Mac/.test(navigator.platform),
     theme: xtermTheme() });
   const fit = new FitAddon.FitAddon(); t.loadAddon(fit); t.open($('#termHost'));
-  t.attachCustomKeyEventHandler(ev => !(window.CMTermKey && window.CMTermKey(ev, null))); // Ctrl+Shift+C/V
+  t.attachCustomKeyEventHandler(ev => !(window.CMTermKey && window.CMTermKey(ev, null))); // Ctrl+Shift+C/V; Ctrl+C with a selection, Ctrl+V in sign-in terminals
   let chain = Promise.resolve(), pending = '';
   t.onData(data => {
     if (!S.term || S.term.done) return;
