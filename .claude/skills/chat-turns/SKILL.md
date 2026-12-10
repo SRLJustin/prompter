@@ -17,7 +17,7 @@ One CLI process per turn, detached, its output tailed from files; the window rep
 
 ## Where things live
 - Before a turn: `startTurn` (`routes.js`) awaits `syncNote` -> `git.syncUpstream(cwd)` (service.js; ff or clean
-  merge only, 3-min throttle per repo, 5 s wait; repos still fetching go on and are reported next turn via `lateSync`) and prepends a `<prompter-sync>` block to the message; the window
+  merge only, 3-min throttle per repo, 5 s wait; repos still fetching go on and are reported next turn via `lateSync`; typing in the composer starts it early, `warmSync` in `app.js` -> `POST /api/sync/warm` -> `warmSync` in `routes.js`, whose result `syncNote` takes) and prepends a `<prompter-sync>` block to the message; the window
   shows it as a line (`SYNC_RE`/`syncLine` in `app.js`), the send response and `queue.drain` return it as `sync`.
   Every session name taken from a first prompt goes through `stripSync` (`providers/title.js`), or the sidebar shows "<prompter-sync> ...".
 - `src/server/runs.js`: start, tail, live input (the pipe that keeps the CLI alive; `settleLive` closes it at a
@@ -93,8 +93,9 @@ One CLI process per turn, detached, its output tailed from files; the window rep
   (`/api/queue/<sid>/now`, mode `stop`).
 - The queue goes out when the reply ends, not when the turn does: `settleLive` calls the idle hook while
   background tasks run, and `sendWhileWaiting` (`routes.js`) pushes the next queued message into that turn.
-- `/api/send` answers only after `syncNote` (seconds): `send()` in `app.js` guards with `S.dispatching`; without it a
-  second Enter starts the same message as a second new session. Meanwhile a `#sending` line shows and `#input` is read-only.
+- `/api/send` answers only after `syncNote`: `send()` in `app.js` shows the bubble (`.msg.user.sending`) and clears the box at
+  once, guards with `S.dispatching` (a second Enter would start a second new session), and puts the text back if refused.
+  `dispatch(text, { early, sid })` swaps that bubble for the real one; another chat opened meanwhile gets nothing drawn.
 - Server changes need an app restart, and the restart re-reads every live run's log (`recover`): parsing must
   be repeatable.
 

@@ -4831,28 +4831,44 @@ async function send(mode = null) {
     return;
   }
   if (S.current && !confirmSend()) return;
-  // The back end answers a send only after the repositories are synced (seconds): a second Enter
-  // or click meanwhile would start the same message again, in a new session of its own.
+  // The back end answers a send only after the repositories are synced (usually done already:
+  // typing started it, warmSync). The message shows at once and the box is free again; a second
+  // Enter meanwhile would start the same message again, in a new session of its own.
   if (S.dispatching) { toast('Still sending: syncing the repositories first'); return; }
   S.dispatching = true;
-  // Shown at once: the turn starts only after the sync, which can take seconds.
-  const box = $('#input'), note = document.createElement('div');
+  const box = $('#input'), raw = box.value, att = ATT.list.slice(), sid = S.current, fresh = !sid;
+  remember(text); S.hist = null; S.cleared = null; S.lastTyped = { text: '', att: [] };
+  box.value = ''; ATT.list = []; renderAttachments(); autosize(); validateSend();
+  if (fresh) { document.body.classList.remove('home'); thread().innerHTML = ''; }
+  closeAssistant();
+  const ub = userBubble(text), note = document.createElement('div');
+  const early = ub instanceof Element ? ub : document.createElement('div');
+  if (early !== ub) early.append(ub);
+  early.classList.add('sending');
   note.className = 'working'; note.id = 'sending'; note.innerHTML = `${icon('spark')}<span>${S.prefs?.syncUpstream === false ? 'Sending' : 'Syncing the repositories'}${GL.hdots}</span>`;
-  thread().appendChild(note); scrollDown(true); box.readOnly = true; document.body.classList.add('sending');
-  let sent; try { sent = await dispatch(text); } finally { S.dispatching = false; note.remove(); box.readOnly = false; document.body.classList.remove('sending'); }
-  if (sent) { remember(text); S.hist = null; S.cleared = null; S.lastTyped = { text: '', att: [] }; $('#input').value = ''; clearAttachments(); autosize(); validateSend(); dropDraft(); }
+  thread().append(early, note); scrollDown(true);
+  let sent; try { sent = await dispatch(text, { early, sid }); } finally { S.dispatching = false; note.remove(); }
+  if (sent) { for (const a of att) if (a.url) URL.revokeObjectURL(a.url); dropDraft(); return; }
+  // Refused: the message goes back in the box (unless something new was typed there) and off the chat.
+  early.remove();
+  if (S.current === sid && fresh && !thread().children.length) document.body.classList.add('home');
+  if (S.current === sid && !box.value && !ATT.list.length) { box.value = raw; ATT.list = att; renderAttachments(); autosize(); validateSend(); }
 }
 // Start a turn with this text; false if the back end refused it (the text stays where it was).
-async function dispatch(text) {
+// early: the message's bubble, already shown by send(); sid: the chat it was sent from.
+async function dispatch(text, { early = null, sid = S.current } = {}) {
   const body = { text, ...settingsBody() };
-  if (S.current) { body.sessionId = S.current; body.cwd = S.cwd; } else body.cwd = CFG.newCwd;
+  if (sid) { body.sessionId = sid; body.cwd = S.cwd; } else body.cwd = CFG.newCwd;
   try { if (Notification.permission === 'default') Notification.requestPermission(); } catch {}
   let data;
-  try { data = await postJSON('/api/send', body); } catch (e) { toast(e.message); return; }
+  try { data = await postJSON('/api/send', body); } catch (e) { toast(e.message); return false; }
+  // Another chat was opened while the repositories synced: the turn runs there, this view stays.
+  if (S.current !== sid) { early?.remove(); if (data.runId && !sid) S.pendingRows.set(data.runId, { id: 'pending:' + data.runId, title: String(text).split('\n').find(l => l.trim())?.trim().slice(0, 80) || 'New chat', cwd: body.cwd === NOFOLDER ? '' : body.cwd, provider: provId(), mtime: Date.now(), running: data.runId, at: Date.now() }); loadSessions(); return true; }
   // A reply of this session was still running (this window had lost track of it): the back end
   // queued the message for it. Follow that reply; the message shows in the queue, or as a new
   // turn when it went out at once.
   if (!data.args && S.current && body.sessionId === S.current && (data.running || data.started)) {
+    early?.remove();
     CFG.sentModel = pickedModelId(); saveCfg();
     if (data.started) followRun(data.started);
     else openSession(S.current); // redrawn with that reply attached, and the queue loaded
@@ -4862,8 +4878,11 @@ async function dispatch(text) {
   S.lastRequested = body.model || S.models?.settingsModel || null;
   CFG.sentModel = pickedModelId(); saveCfg();
   if (S.current) { CFG.instrApplied[S.current] = curInstr(); saveCfg(); }
-  if (!S.current) { document.body.classList.remove('home'); thread().innerHTML = ''; }
-  closeAssistant(); thread().appendChild(userBubble((data.sync || '') + text)); scrollDown(true);
+  if (!S.current) document.body.classList.remove('home');
+  const bubble = userBubble((data.sync || '') + text);
+  if (early?.isConnected) early.replaceWith(bubble);
+  else { if (!S.current) thread().innerHTML = ''; closeAssistant(); thread().appendChild(bubble); }
+  scrollDown(true);
   showSent(data.runId, text);
   attachRun(data.runId, false);
   return true;
@@ -5402,7 +5421,17 @@ function autosize() {
 // (In the next frame: changing the box's height inside the observer's own callback makes the
 // browser report a "ResizeObserver loop".)
 { let w = 0; new ResizeObserver(() => { const n = $('#input').clientWidth; if (n !== w) { w = n; requestAnimationFrame(autosize); } }).observe($('#input')); }
-$('#input').addEventListener('input', () => { noteCleared(); syncAttachments(); autosize(); validateSend(); updateSlash(true); updateAt(); saveDraftSoon(); });
+// The chat's repositories start syncing while the message is typed, so Send does not wait for it
+// (the back end's warmSync; at most once a minute per folder).
+const warmed = new Map();
+function warmSync() {
+  const cwd = S.current ? S.cwd : CFG.newCwd;
+  if (!cwd || cwd === NOFOLDER || S.prefs?.syncUpstream === false || S.runId || Date.now() - (warmed.get(cwd) || 0) < 50000) return;
+  if (!$('#input').value.trim() || /^\s*\//.test($('#input').value)) return;
+  warmed.set(cwd, Date.now());
+  postJSON('/api/sync/warm', { cwd }).catch(() => {});
+}
+$('#input').addEventListener('input', () => { warmSync(); noteCleared(); syncAttachments(); autosize(); validateSend(); updateSlash(true); updateAt(); saveDraftSoon(); });
 $('#input').addEventListener('click', () => updateAt());
 $('#input').addEventListener('blur', () => setTimeout(() => { if (!$('#atMenu').matches(':hover')) closeAt(); }, 150));
 

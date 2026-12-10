@@ -269,3 +269,33 @@ test('a turn starts after the chat folder is synced; what moved is told to the a
   synced = null; await call({ text: '/compact', cwd: os.tmpdir() }); assert.strictEqual(synced, null);
   prefs.syncUpstream = false; await call({ text: 'off', cwd: os.tmpdir() }); assert.strictEqual(synced, null);
 });
+
+test('a sync started while the message is typed is what the send reports, and the send does not repeat it', async () => {
+  const sent = [];
+  const provider = { ...minimalProvider(), buildTurn: async body => { sent.push(body.text); return { args: [], displayArgs: [] }; } };
+  let calls = 0;
+  const pulled = [{ repo: '/x/app', name: 'app', branch: 'main', ahead: 0, behind: 1, result: 'pulled' }];
+  const route = createRouter({
+    providers: { default: () => provider, list: [provider] },
+    store: { state: { pins: [], archived: [], prefs: {} }, setListFlag() {}, expirePins() {}, save() {} },
+    runs: { start: () => 'run-1' }, terms: {}, activeBySession: new Map(), dataDir: os.tmpdir(), platformHooks: {},
+    // The first call (the warm-up) does the work; later ones are throttled and find nothing new.
+    git: { syncUpstream: async () => (++calls === 1 ? pulled : []) },
+    webRoot: path.join(__dirname, '..', 'src', 'web'), app: { name: 'Prompter', version: 'test' },
+  });
+  const call = async (p, body) => {
+    const req = { method: 'POST', headers: {}, on(ev, fn) { if (ev === 'data') fn(JSON.stringify(body)); if (ev === 'end') fn(); return this; } };
+    const res = { status: 0, body: '', writeHead(code) { this.status = code; }, end(s) { this.body = s || ''; } };
+    await route(req, res, new URL(p, 'http://localhost'));
+    return { status: res.status, json: JSON.parse(res.body) };
+  };
+  assert.deepStrictEqual((await call('/api/sync/warm', { cwd: os.tmpdir() })).json, { ok: true });
+  await call('/api/sync/warm', { cwd: os.tmpdir() }); // typing on: not started twice
+  assert.strictEqual(calls, 1);
+  const r = await call('/api/send', { text: 'go', cwd: os.tmpdir() });
+  assert.match(sent[0], /^<prompter-sync>\napp \(main\): pulled 1 new commit\(s\) from upstream\.\n<\/prompter-sync>\n\ngo$/);
+  assert.strictEqual(r.json.sync + 'go', sent[0]);
+  // Used once: the next send reports only what is new.
+  await call('/api/send', { text: 'again', cwd: os.tmpdir() });
+  assert.strictEqual(sent[1], 'again');
+});

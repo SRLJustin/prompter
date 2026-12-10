@@ -90,9 +90,23 @@ function createRouter(ctx) {
   // Before a turn: the chat's repositories catch up with their upstream (Settings > "Sync
   // repositories before each message"). What moved or could not move is told to the agent in a
   // <prompter-sync> block ahead of the message, which the window shows as one line.
+  // The window starts a folder's sync while the message is being typed (warmSync, POST
+  // /api/sync/warm), so the send finds it done: syncNote takes what that sync found, then asks once
+  // more (throttled per repository, so that call only picks up what finished late).
+  const syncOn = cwd => store.state.prefs.syncUpstream !== false && typeof cwd === 'string' && !!cwd && typeof gitSvc.syncUpstream === 'function';
+  const warm = new Map(); // cwd -> { at, p: Promise<list> }
+  function warmSync(cwd) {
+    if (!syncOn(cwd)) return false;
+    const w = warm.get(cwd);
+    if (w && Date.now() - w.at < 60000) return true;
+    if (warm.size > 50) warm.clear();
+    warm.set(cwd, { at: Date.now(), p: gitSvc.syncUpstream(cwd).catch(() => []) });
+    return true;
+  }
   async function syncNote(cwd) {
-    if (store.state.prefs.syncUpstream === false || !cwd || typeof gitSvc.syncUpstream !== 'function') return '';
-    let list; try { list = await gitSvc.syncUpstream(cwd); } catch { return ''; }
+    if (!syncOn(cwd)) return '';
+    const w = warm.get(cwd); warm.delete(cwd);
+    let list; try { const early = w && Date.now() - w.at < 300000 ? await w.p : []; const now = await gitSvc.syncUpstream(cwd); list = [...early.filter(e => !now.some(n => n.repo === e.repo)), ...now]; } catch { return ''; }
     const said = list.map(r => {
       const at = r.branch ? `${r.name} (${r.branch})` : r.name;
       if (r.result === 'pulled') return `${at}: pulled ${r.behind} new commit(s) from upstream.`;
@@ -1113,6 +1127,10 @@ function createRouter(ctx) {
       const tr = provider.transcript(h);
       if (tr && tr.meta) titles.apply(tr.meta, ownTitles(provider));
       return json(res, 200, { ...tr, running: activeBySession.get(id) || null, external: !activeBySession.get(id) && !!shellAgents.running(id), provider: provider.id });
+    }
+    if (req.method === 'POST' && p === '/api/sync/warm') {
+      const body = await readBody(req).catch(() => ({}));
+      return json(res, 200, { ok: warmSync(body && body.cwd) });
     }
     if (req.method === 'POST' && p === '/api/send') {
       try {
