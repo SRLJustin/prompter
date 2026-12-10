@@ -166,7 +166,10 @@ function supervise(dir) {
   delete env.ELECTRON_RUN_AS_NODE; delete env.PROMPTER_SMOKE;
   // The Electron binary itself, not node_modules/.bin/electron: that wrapper is one more process
   // between us and the app, and killing it leaves the app running.
-  const child = spawn(require('electron'), ['.', `--remote-debugging-port=${rec.port}`, ...(rec.args || [])], { cwd: ROOT, env, stdio: 'inherit' });
+  // Linux: the checkout's chrome-sandbox helper is not setuid root (npm cannot make it so), and
+  // Electron aborts at start rather than run without it; the installed app's wrapper does the same.
+  const flags = process.platform === 'linux' ? ['--no-sandbox'] : [];
+  const child = spawn(require('electron'), ['.', `--remote-debugging-port=${rec.port}`, ...flags, ...(rec.args || [])], { cwd: ROOT, env, stdio: 'inherit' });
   const tracked = new Map();
   const note = () => {
     const list = procs();
