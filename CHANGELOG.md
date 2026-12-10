@@ -11,6 +11,7 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ### Fixed
 
+- **A page reloading in the browser pane no longer takes the keyboard** from the message box. Click the page to type in it.
 - **Copy with formatting** put only plain text on the clipboard in the desktop app.
 
 ### Changed

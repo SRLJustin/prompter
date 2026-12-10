@@ -103,6 +103,18 @@ function createBrowserPane({ window, isAppUrl, prefs = () => ({}), devAllowed = 
     if (attached !== want) { window.contentView.addChildView(want); attached = want; }
   }
 
+  // Focus the window's own page again. webContents.focus() also raises the window on macOS and
+  // Linux, so for a window in the background it waits until the window is used again.
+  let owed = false;
+  function giveBack() {
+    // Not from inside the focus event: the page's focus is still being set and would win.
+    setImmediate(() => {
+      if (window.isDestroyed()) return;
+      if (window.isFocused()) host().focus(); else owed = true;
+    });
+  }
+  window.on('focus', () => { if (owed) { owed = false; host().focus(); } });
+
   function create(url, sc) {
     const id = crypto.randomUUID();
     const view = new WebContentsView({
@@ -121,6 +133,20 @@ function createBrowserPane({ window, isAppUrl, prefs = () => ({}), devAllowed = 
     });
     wc.on('will-navigate', (e, next) => { if (!isPaneUrl(next) || isAppUrl(next)) e.preventDefault(); });
     wc.on('will-redirect', (e, next) => { if (!isPaneUrl(next) || isAppUrl(next)) e.preventDefault(); });
+    // A page that loads or reloads while the keyboard is elsewhere (the message box) must not
+    // take it: Chromium focuses the new page, and pages focus themselves. From the start of a
+    // load until shortly after its end, focus that arrives without a press on the page goes back
+    // to the window's own page.
+    let guard = false, guardTimer = null;
+    wc.on('did-start-loading', () => { if (!wc.isFocused()) { clearTimeout(guardTimer); guard = true; } });
+    wc.on('did-stop-loading', () => { if (guard) { clearTimeout(guardTimer); guardTimer = setTimeout(() => { guard = false; }, 500); } });
+    wc.on('focus', () => { if (guard) giveBack(); });
+    // The press may be reported after the focus it caused: hand the focus back to the page then.
+    wc.on('input-event', (_e, ev) => {
+      if (!guard || (ev.type !== 'mouseDown' && ev.type !== 'touchStart' && ev.type !== 'gestureTapDown')) return;
+      guard = false; owed = false;
+      if (!wc.isDestroyed() && !wc.isFocused() && window.isFocused()) wc.focus();
+    });
     wc.on('render-process-gone', () => push());
     wc.on('audio-state-changed', () => push());
     wc.on('context-menu', (_e, p) => pageMenu(t, p));
