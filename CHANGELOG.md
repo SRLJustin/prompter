@@ -4,6 +4,8 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.40]
+
 ### Added
 
 - **Undo and redo in the sidebar.** Ctrl+Z takes back what you last did to a chat or group (favourite, pin, archive, mark inactive, mark read or unread, rename, delete, reorder), step by step; Ctrl+Y or Ctrl+Shift+Z does it again. A text field keeps its own Ctrl+Z once you type in it.
@@ -711,7 +713,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.39...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.40...HEAD
+[0.1.40]: https://github.com/roe69/prompter/compare/v0.1.39...v0.1.40
 [0.1.39]: https://github.com/roe69/prompter/compare/v0.1.38...v0.1.39
 [0.1.38]: https://github.com/roe69/prompter/compare/v0.1.37...v0.1.38
 [0.1.37]: https://github.com/roe69/prompter/compare/v0.1.36...v0.1.37
