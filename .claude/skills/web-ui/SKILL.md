@@ -15,9 +15,9 @@ Plain JS and CSS, no build step, served to the window from `src/web/`.
 - `src/web/helpers.js`: shared helpers and `GL`, the table of glyphs. `src/web/transport.js`: calls to the back
   end (`atlas routes [text]` lists them, in `src/server/routes.js`).
 - `src/web/panes.js` (terminal and browser panes; the browser's main-process side is `electron/browserPane.js`), `src/web/git.js` and `src/web/git.css`, `src/web/split.js`,
-- Terminal copy/paste keys (all xterms): `window.CMTermKey` in `src/web/contextmenu/panes.js`; plain Ctrl+V stays off in agent and shell terminals (the CLI reads it for image paste).
   `src/web/providers.js` (provider settings), `src/web/resize.js`, `src/web/updates.js`,
   `src/web/contextmenu/` (`docs/CONTEXT-MENUS.md`).
+- Terminal copy/paste keys (all xterms): `window.CMTermKey` in `src/web/contextmenu/panes.js`; plain Ctrl+V stays off in agent and shell terminals (the CLI reads it for image paste).
 - The browser pane must not take the keyboard on a load: `giveBack` in `electron/browserPane.js` hands focus back to the window's page (deferred: a refocus from inside the `focus` event is lost). To test it the copy's window must hold OS focus (`win.isFocused()` in its main process).
 - The Git view's back end: `src/server/git/` (`routes.js` for `/api/git/*`, `service.js` for every git and gh call,
   `parse.js` for their output; `test/git-parse.test.js`).
