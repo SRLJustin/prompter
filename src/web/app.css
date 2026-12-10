@@ -1400,7 +1400,21 @@ body.home #wakeRow, body.home #agentRow, body.home #queueRow { display: none !im
    ones sit as one tight list under the reply. */
 .sysnote.tasknote .sm { font: 12.5px var(--sans); color: var(--muted); flex: 0 1 auto; }
 .sysnote.tasknote .btime { margin-left: auto; padding-left: 12px; flex: none; font-size: 11.5px; font-variant-numeric: tabular-nums; cursor: default; }
+/* What a monitor wrote, or a failed command's exit code: after the name, cut to the line. */
+.sysnote.tasknote .sm { flex: 0 1 auto; max-width: 46%; }
+.sysnote.tasknote .nmore { flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font: 11.5px var(--mono); color: var(--muted); opacity: .8; }
+.sysnote.tasknote .ncount { flex: none; font-size: 11.5px; font-variant-numeric: tabular-nums; color: var(--text2); }
+.sysnote.tasknote .ncount:empty { display: none; }
 .msg.assistant > .sysnote.tasknote .btime { display: none; }
+/* A reply that is only such notices (the agent was woken and said nothing): lines, not a bubble. */
+.msg.assistant.notesonly { background: none; border: 0; box-shadow: none; padding: 0 14px; max-width: 100%; align-self: stretch; }
+.msg.assistant.notesonly > * + * { margin-top: 4px; }
+.msg.assistant.notesonly > .sysnote.tasknote .btime { display: inline; }
+.msg.assistant.notesonly > .bfoot { border-top: 0; margin: 0; padding: 0; min-height: 0; }
+.msg.assistant.notesonly > .bfoot .btime { display: none; }
+.msg.assistant.notesonly > .bfoot .bmeta:empty { display: none; }
+#thread > .msg.assistant.notesonly + .msg.assistant.notesonly { margin-top: -8px; }
+#thread > .sysnote.stopnote { margin: 0 14px; }
 #thread > .sysnote.tasknote { margin: -2px 14px 10px; }
 #thread > .sysnote.tasknote + .sysnote.tasknote, #thread > .sysnote.wakenote + .sysnote.wakenote { margin-top: -6px; }
 

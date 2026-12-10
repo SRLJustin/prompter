@@ -2117,13 +2117,32 @@ function sysNotice(text, ts) {
   if (!m) return null;
   const pick = tag => (m[1].match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`)) || [])[1] || '';
   const status = pick('status'), summary = pick('summary').replace(/\s+/g, ' ').trim();
-  // 'Agent "Survey the PRs" finished' -> "Agent finished" + the name.
-  const s = /^(\w+) "(.+)" (\w[^"]*)$/.exec(summary);
-  const st = s ? `${s[1]} ${s[3]}` : `Background task ${status || 'update'}`, sm = s ? s[2] : summary;
+  // What happened, and to what: 'Agent "Survey the PRs" finished' -> "Agent finished" + the name;
+  // 'Background command "Deploy" completed (exit code 0)' -> "Command completed" + the name;
+  // 'Monitor event: "cloud box"' -> "Monitor event" + the name + the line the monitor wrote.
+  let st = `Background task ${status || 'update'}`, sm = summary, more = '', bad = !!status && status !== 'completed';
+  const ev = /^Monitor event: "(.+)"$/.exec(summary), s = /^([\w ]+?) "(.+)" (\w[^"]*)$/.exec(summary);
+  if (ev) { st = 'Monitor event'; sm = ev[1]; more = pick('event').replace(/\s+/g, ' ').trim(); }
+  else if (s) {
+    const code = /\(exit code (-?\d+)\)\s*$/.exec(s[3]);
+    const what = s[1].replace(/^Background /, ''), did = s[3].replace(/\s*\(exit code -?\d+\)\s*$/, '');
+    st = `${what[0].toUpperCase()}${what.slice(1)} ${did}`; sm = s[2];
+    if (code && code[1] !== '0') { more = `exit ${code[1]}`; bad = true; }
+  }
   const at = Date.parse(ts || '') || (S.replaying ? 0 : Date.now());
   const d = document.createElement('div'); d.className = 'sysnote tasknote';
-  d.innerHTML = `<span class="dot ${status === 'completed' ? 'ok' : status ? 'bad' : ''}"></span><span class="st">${esc(st)}</span><span class="sm" title="${esc(summary)}">${esc(sm.slice(0, 160))}</span>${at ? replyTime(at) : ''}`;
+  d.dataset.nkey = `${st}\n${sm}`;
+  d.innerHTML = `<span class="dot ${bad ? 'bad' : status ? 'ok' : ''}"></span><span class="st">${esc(st)}</span><span class="sm" title="${esc(sm)}">${esc(sm.slice(0, 160))}</span>${more ? `<span class="nmore" title="${esc(more.slice(0, 2000))}">${esc(more.slice(0, 240))}</span>` : ''}<span class="ncount"></span>${at ? replyTime(at) : ''}`;
   return d;
+}
+// The same notice again right after itself (a monitor that reports every few minutes) is one
+// line with a count: the newest one's text and time, not a column of the same words.
+function mergeNotice(prev, n) {
+  if (!prev || !prev.classList.contains('tasknote') || prev.dataset.nkey !== n.dataset.nkey) return false;
+  const count = (Number(prev.dataset.ncount) || 1) + 1;
+  prev.innerHTML = n.innerHTML; prev.dataset.ncount = count;
+  const c = prev.querySelector('.ncount'); c.textContent = `${GL.times}${count}`; c.title = `${count} in a row; this is the newest`;
+  return true;
 }
 // The message a wake-up sends (src/server/wakes.js: wakeMessage, checkInMessage): one quiet line
 // like a finished task (what happened, what it waited for, a short status, the time), not a
@@ -2228,6 +2247,8 @@ function closeAssistant() {
     for (const m of last.querySelectorAll(':scope > .md')) if (!m.textContent.trim() && !m.querySelector('img, video, audio, hr, table, pre')) m.remove();
     if (!last.children.length) { last.remove(); return false; }
     last.dataset.closed = '1';
+    // Woken by a background task and nothing said: its notices are plain lines, not a bubble of them.
+    if ([...last.children].every(c => c.classList.contains('tasknote'))) last.classList.add('notesonly');
     const text = [...last.querySelectorAll(':scope > .md')].map(m => m.innerText).join('\n\n');
     const f = document.createElement('div'); f.className = 'bfoot';
     // When the reply came through: its last message's time from the transcript, else now (live).
@@ -2318,11 +2339,20 @@ function isInjected(rec) {
   if (Array.isArray(c) && c.some(b => b.type === 'tool_result')) return false;
   return SKILL_RE.test(userTextOf(rec));
 }
+// The quiet line for a reply that was stopped. A stop is reported twice while it happens (the
+// CLI's marker message and the turn's result): one line, the later words when they say more.
+function stoppedLine(why) {
+  const w = $('#working'), prev = w && w.parentElement === thread() ? w.previousElementSibling : thread().lastElementChild;
+  if (prev && prev.classList.contains('stopnote')) { if (why !== 'Stopped') prev.querySelector('.st').textContent = why; return; }
+  const d = document.createElement('div'); d.className = 'sysnote stopnote';
+  d.innerHTML = `<span class="dot"></span><span class="st">${esc(why)}</span>`;
+  if (w && w.parentElement === thread()) thread().insertBefore(d, w); else thread().appendChild(d);
+}
 function showInjected(rec) {
   const text = userTextOf(rec);
   if (!text.trim()) return;
   // The CLI's marker for a reply you stopped: the same quiet line as a live stop.
-  if (STOPPED_RE.test(text)) { if (!seen('x:' + (rec.uuid || ''))) { closeAssistant(); thread().insertAdjacentHTML('beforeend', '<div class="sysnote"><span class="dot"></span><span class="st">Stopped</span></div>'); } return; }
+  if (STOPPED_RE.test(text)) { if (!seen('x:' + (rec.uuid || ''))) { closeAssistant(); stoppedLine('Stopped'); } return; }
   if (!SKILL_RE.test(text)) { addNotice(text, rec.ts); return; }
   // The Skill step this belongs to: by id, else the latest Skill step.
   let el = rec.source && S.toolEls.get(rec.source);
@@ -2341,10 +2371,11 @@ function showInjected(rec) {
 function addNotice(text, ts) {
   const n = sysNotice(text, ts); if (!n) return false;
   const last = lastItem();
-  if (last && last.classList.contains('assistant') && !last.dataset.closed) { n.classList.add('inreply'); last.appendChild(n); return true; }
+  if (last && last.classList.contains('assistant') && !last.dataset.closed) { if (!mergeNotice(last.lastElementChild, n)) { n.classList.add('inreply'); last.appendChild(n); } return true; }
   closeAssistant();
-  const w = $('#working');
-  if (w && w.parentElement === thread()) thread().insertBefore(n, w); else thread().appendChild(n);
+  const w = $('#working'), inThread = w && w.parentElement === thread();
+  if (mergeNotice(inThread ? w.previousElementSibling : thread().lastElementChild, n)) return true;
+  if (inThread) thread().insertBefore(n, w); else thread().appendChild(n);
   return true;
 }
 function addMessage(rec) {
@@ -4723,7 +4754,7 @@ function attachRun(runId, fromHistory) {
         if (ev.isError && (ev.interrupted || S.stopIntent)) {
           // Stopped on purpose (Stop, Ctrl+C, Send now): a quiet line, not an error.
           const why = S.stopIntent === 'sendnow' ? 'Stopped to send your queued message' : 'Stopped';
-          thread().insertAdjacentHTML('beforeend', `<div class="sysnote"><span class="dot"></span><span class="st">${why}</span></div>`);
+          stoppedLine(why);
         } else if (ev.isError) { thread().insertAdjacentHTML('beforeend', errBoxHtml(ev.result || ev.subtype || 'Error')); checkModelError(ev.result); }
         if (!empty) { const b = lastBubble(); if (b && ev.durationMs) b.dataset.dur = ev.durationMs; setTurnMeta(b ? turnFootHtml(b) : esc(exactModel(S.runModel))); }
         scrollDown(); return;
