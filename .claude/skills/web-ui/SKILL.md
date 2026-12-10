@@ -38,6 +38,7 @@ Plain JS and CSS, no build step, served to the window from `src/web/`.
   scrolls with every line an agent writes.
 - Background-task notices: `sysNotice`/`addNotice` in `app.js`; inside an open reply as `.sysnote.inreply`, after a closed one a `.sysnote.tasknote` line of its own (never reopen a closed reply: that drops its footer).
   A repeat of the line before it is merged with a count (`mergeNotice`, `data-nkey`); a reply holding only notices gets `.notesonly` in `closeAssistant` (lines, no bubble). The stop line is `stoppedLine` (`.stopnote`): a stop arrives twice live (the CLI's marker message and the `result`), drawn once.
+- Running agents and workflows above the composer: `#agentRow` (`renderTasks`, `toggleTask` in `app.js`); an open workflow's list is `.afeed.wfprog` (`wfDraw`), heights in `app.css` (`.arun.full` = Show all).
 - A reply's footer (`.bfoot`): built in `closeAssistant` (Copy, `replyTime`), filled by `turnFootHtml`/`setTurnMeta` (models, duration, cost).
 - `src/web/app.css`, `src/web/themes.css`, `src/web/theme.js`: colours come from theme tokens (`docs/THEMES.md`).
 - `src/web/agent.js`: what the `app_*` MCP tools call in the window.
