@@ -2068,7 +2068,8 @@ function noteStreamTools(ev) {
 // the chat: a question never takes a stand-in (it always comes with its AskUserQuestion row).
 function placeCard(ev, card) {
   // Calls of that name before it may have needed no prompt: the one with this input, else the latest.
-  const same = S.streamTools.filter(x => !x.card && x.name === ev.tool), inp = JSON.stringify(ev.input ?? null);
+  // Not one that has ended (its result is in): a second question of a turn took the first one's row.
+  const same = S.streamTools.filter(x => !x.card && x.name === ev.tool && !S.toolEls.get(x.id)?.dataset.done), inp = JSON.stringify(ev.input ?? null);
   const t = same.find(x => x.input === inp) || same[same.length - 1] || (S.replaying && ev.kind !== 'question' ? S.streamTools[S.streamTools.length - 1] : null);
   const el = t && S.toolEls.get(t.id);
   if (t) t.card = true; else S.cardWait.push(ev);
@@ -2089,7 +2090,7 @@ function placeWaiting() {
   for (const ev of wait) {
     const p = S.perms.get(ev.id);
     if (!p || !p.el.isConnected || !p.el.classList.contains('permask')) continue; // answered, or the chat was left
-    if (!S.streamTools.some(x => !x.card && x.name === ev.tool)) { S.cardWait.push(ev); continue; }
+    if (!S.streamTools.some(x => !x.card && x.name === ev.tool && !S.toolEls.get(x.id)?.dataset.done)) { S.cardWait.push(ev); continue; }
     p.el.remove(); placeCard(ev, p.el);
     setWork('Waiting for your answer');
   }
