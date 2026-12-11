@@ -25,8 +25,11 @@ function createQueue({ startTurn, file = null }) {
   const get = sid => queues.get(sid) || [];
   const view = q => ({ id: q.id, text: q.body.text, at: q.at });
 
+  // Text is kept trimmed: the CLI trims a message it takes up, and a message sent into a running
+  // reply is matched by its text when the CLI repeats it (runs.js push), so both must agree.
+  const clean = body => (body && typeof body.text === 'string' ? { ...body, text: body.text.trim() } : body);
   function add(sid, body) {
-    const item = { id: ++seq, body, at: Date.now() };
+    const item = { id: ++seq, body: clean(body), at: Date.now() };
     set(sid, [...get(sid), item]);
     return item;
   }
@@ -60,7 +63,7 @@ function createQueue({ startTurn, file = null }) {
   /** Startup: send the next message of every session that has nothing running. */
   function resumeIdle(isIdle) { for (const sid of [...queues.keys()]) if (isIdle(sid)) drain(sid); }
   /** Replace one queued message's text (edited in place). */
-  function edit(sid, id, text) { const q = get(sid).find(x => x.id === id); if (!q) return false; q.body = { ...q.body, text }; save(); return true; }
+  function edit(sid, id, text) { const q = get(sid).find(x => x.id === id); if (!q) return false; q.body = clean({ ...q.body, text }); save(); return true; }
   return { add, take, front, drain, view, resumeIdle, edit, list: sid => get(sid).map(view) };
 }
 

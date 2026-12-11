@@ -327,6 +327,7 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
    */
   function push(runId, text, now) {
     if (!canPush(runId)) return false;
+    text = String(text).trim(); // as the CLI repeats it when it takes it up: matched by that text
     const run = runs.get(runId), L = run.live;
     const id = crypto.randomUUID();
     try { L.stdin.write(L.line(text, now ? 'now' : undefined, id)); } catch { closeLive(run); return false; }

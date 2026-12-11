@@ -102,6 +102,8 @@ One CLI process per turn, detached, its output tailed from files; the window rep
 - `/api/send` answers only after `syncNote`: `send()` in `app.js` shows the bubble (`.msg.user.sending`) and clears the box at
   once, guards with `S.dispatching` (a second Enter would start a second new session), and puts the text back if refused.
   `dispatch(text, { early, sid })` swaps that bubble for the real one; another chat opened meanwhile gets nothing drawn.
+- A pushed message is matched by its text when the CLI repeats it (`trackLive`, the window's `S.pushing`), and the CLI
+  trims it: queued text is trimmed in `queue.js` (`clean`) and `push()`, or a trailing space leaves it "Sending" forever.
 - Server changes need an app restart, and the restart re-reads every live run's log (`recover`): parsing must
   be repeatable.
 

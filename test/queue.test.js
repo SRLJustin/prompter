@@ -22,6 +22,14 @@ test('queue sends in order, one per drain, and keeps busy items', async () => {
   assert.deepStrictEqual(q.list('s'), []);
 });
 
+test('queued text is trimmed, as the CLI repeats a message it takes up', () => {
+  const q = createQueue({ startTurn: async () => ({ runId: 'r' }) });
+  const a = q.add('s', { text: '  check the box too \n' });
+  assert.strictEqual(q.list('s')[0].text, 'check the box too');
+  assert.ok(q.edit('s', a.id, 'edited  '));
+  assert.strictEqual(q.take('s', a.id).body.text, 'edited');
+});
+
 test('a finished run starts the next queued turn and reports it in its end event', async () => {
   const active = new Map();
   const runs = createRuns({ store: { state: { pins: [] }, setListFlag() {}, save() {} }, activeBySession: active });
