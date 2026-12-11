@@ -537,12 +537,20 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
    * status the caller already has: when nothing changed only { unchanged, sig, fetchedAt } comes
    * back, so polling a repository with thousands of changed files stays cheap.
    */
+  // Callers asking at the same time (the view opening, a change notice, a poll) share one git status.
+  const statusRuns = new Map(); // repo -> Promise<stdout>
+  function statusRaw(repo) {
+    let p = statusRuns.get(repo);
+    if (!p) {
+      p = out(repo, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all'], { timeout: 60000, walk: 'high' });
+      statusRuns.set(repo, p);
+      p.finally(() => { if (statusRuns.get(repo) === p) statusRuns.delete(repo); }).catch(() => {});
+    }
+    return p;
+  }
   async function status(repoPath, { since = null } = {}) {
     const repo = known(repoPath);
-    const [raw, dirs] = await Promise.all([
-      out(repo, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all'], { timeout: 60000, walk: 'high' }),
-      dirsOf(repo),
-    ]);
+    const [raw, dirs] = await Promise.all([statusRaw(repo), dirsOf(repo)]);
     const ex = f => fs.existsSync(path.join(dirs.gd, f));
     const state = ex('MERGE_HEAD') ? 'merging' : ex('rebase-merge') || ex('rebase-apply') ? 'rebasing' : ex('CHERRY_PICK_HEAD') ? 'cherry-picking' : ex('REVERT_HEAD') ? 'reverting' : null;
     let fetchedAt = null; try { fetchedAt = fs.statSync(path.join(dirs.common, 'FETCH_HEAD')).mtimeMs; } catch {}
