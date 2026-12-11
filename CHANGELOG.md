@@ -7,6 +7,7 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 ### Fixed
 
 - **No more "asks permission" popups for prompts nobody has to answer.** In Bypass permissions, a call that Prompter allows by itself (often an agent inside a workflow) no longer shows a toast or system notification.
+- **Popups stay clear of the browser pane.** Notices such as "has a question for you" are centred over the chat instead of the whole window, so the open browser no longer covers them.
 
 ## [0.1.40]
 
