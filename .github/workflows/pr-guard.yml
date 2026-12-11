@@ -55,7 +55,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          # Persistent runner, no checkout: work in a fresh directory and leave nothing behind.
+          # No checkout: work in a fresh directory and leave nothing behind.
           work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT; cd "$work"
           number="${EVENT_PR:-$INPUT_PR}"
           case "$number" in ""|*[!0-9]*) echo "::error::not a pull request number"; exit 1 ;; esac
