@@ -46,6 +46,7 @@ function run(program, args, o = {}) {
   if (program === 'gh' && args.some(a => a === '--show-token' || a === '-t' && args[0] === 'auth' || /^--show-token=/.test(a))) return Promise.reject(new GitError('refusing to show a token'));
   if (program === 'gh' && args[0] === 'auth' && args[1] === 'token') return Promise.reject(new GitError('refusing to print a token'));
   const okCodes = o.okCodes || [0];
+  if (o.walk) return walkSlot(o.walk === 'high').then(done => run(program, args, { ...o, walk: null }).finally(done));
   return paced().then(() => new Promise((resolve, reject) => {
     const child = execFile(program, args, {
       cwd: o.cwd, timeout: o.timeout || DEFAULT_TIMEOUT, maxBuffer: o.maxBuffer || MAX_OUTPUT, windowsHide: true,
@@ -71,6 +72,24 @@ function paced() {
   const turn = gate.then(() => new Promise(r => setImmediate(r)));
   gate = turn;
   return turn;
+}
+
+// A git call that walks the whole working tree (status) holds one of WALKS slots: on a slow drive
+// several at once each take longer than all of them one after another, and the thirty statuses of
+// a chat's repositories must not hold up the one the Git view is waiting for ('high' goes first).
+const WALKS = 2;
+let walking = 0;
+const waitHigh = [], waitLow = [];
+function walkSlot(high) {
+  return new Promise(res => { (high ? waitHigh : waitLow).push(res); nextWalk(); });
+}
+function nextWalk() {
+  while (walking < WALKS && (waitHigh.length || waitLow.length)) {
+    const res = waitHigh.shift() || waitLow.shift();
+    walking++;
+    let freed = false;
+    res(() => { if (freed) return; freed = true; walking--; nextWalk(); });
+  }
 }
 
 /** First meaningful lines of an error, with anything token-like removed. */

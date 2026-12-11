@@ -13,6 +13,7 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const { run, childEnv } = require('../git/run');
+const { gitConfigFor } = require('../git/mounts');
 const { parseStatusV2 } = require('../git/parse');
 const { watchRepo } = require('../git/watch');
 
@@ -98,7 +99,7 @@ function which(name) {
  * @param {() => object} [o.hooks]  the desktop shell's hooks ({ trashItem?(p) })
  */
 function createCodeService({ dataDir, hooks = () => ({}) }) {
-  const git = (cwd, args, o = {}) => run('git', ['--no-optional-locks', ...args], { cwd, ...o });
+  const git = (cwd, args, o = {}) => run('git', ['--no-optional-locks', ...gitConfigFor(cwd), ...args], { cwd, ...o });
 
   // ---------------------------------------------------------------- folders and files
   /** One folder's entries, folders first. `ignored` marks what git ignores. */
@@ -247,11 +248,19 @@ function createCodeService({ dataDir, hooks = () => ({}) }) {
    * What git says about a project folder: its repository, branch and the changed files, as
    * [absolute path, kind]. An untracked folder is one entry ending in "/".
    */
+  const statusRuns = new Map(); // top -> Promise<stdout> in flight
   async function gitInfo(rootPath) {
     const root = abs(rootPath, 'root');
     const top = await topOf(root);
     if (!top) return { top: null, branch: null, files: [] };
-    const raw = (await git(top, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=normal'], { timeout: 60000 })).stdout;
+    // Callers asking at once (the tree, the tabs, a focus) share one status.
+    let p = statusRuns.get(top);
+    if (!p) {
+      p = git(top, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=normal'], { timeout: 60000, walk: 'high' }).then(r => r.stdout);
+      statusRuns.set(top, p);
+      p.finally(() => statusRuns.delete(top)).catch(() => {});
+    }
+    const raw = await p;
     const s = parseStatusV2(raw);
     return {
       top, branch: s.branch.head || (s.branch.oid ? s.branch.oid.slice(0, 7) : null), detached: s.branch.detached, ahead: s.branch.ahead, behind: s.branch.behind,

@@ -11,7 +11,7 @@
 //   - the working tree. macOS and Windows have native recursive watches. On Linux fs.watch needs
 //     one inotify watch per directory, so the tree is walked once, skipping .git and every folder
 //     git ignores (node_modules, build output: `git ls-files --others --ignored --directory`),
-//     up to MAX_DIRS directories; past that the watch is `partial` and the page keeps polling.
+//     up to MAX_DIRS directories (and half the system's inotify watches in all); past that the watch is `partial` and the page keeps polling.
 // Events are coalesced for DEBOUNCE_MS and sent as { kinds: [...], paths?: [...] }.
 
 const fs = require('fs');
@@ -19,7 +19,12 @@ const path = require('path');
 const { run } = require('./run');
 
 const DEBOUNCE_MS = 120;
-const MAX_DIRS = 5000;
+// One inotify watch per folder on Linux: a repository may use up to MAX_DIRS, and all of them
+// together at most half of the system's fs.inotify.max_user_watches (other programs need theirs).
+const MAX_DIRS = 30000;
+let inUse = 0;
+const systemWatches = (() => { try { return parseInt(require('fs').readFileSync('/proc/sys/fs/inotify/max_user_watches', 'utf8'), 10) || 8192; } catch { return 8192; } })();
+const budgetLeft = () => Math.floor(systemWatches / 2) - inUse;
 const MAX_PATHS = 40;
 const NATIVE_RECURSIVE = process.platform === 'darwin' || process.platform === 'win32';
 
@@ -64,8 +69,8 @@ function watchRepo(repo, dirs, emit) {
     if (closed || watchers.has(dir)) return true;
     try {
       const w = fs.watch(dir, { persistent: false, ...opts }, onEvent);
-      w.on('error', () => { try { w.close(); } catch {} watchers.delete(dir); });
-      watchers.set(dir, w);
+      w.on('error', () => { try { w.close(); } catch {} if (watchers.delete(dir)) inUse--; });
+      watchers.set(dir, w); inUse++;
       return true;
     } catch (e) {
       if (e && (e.code === 'ENOSPC' || e.code === 'EMFILE')) partial = true;
@@ -104,7 +109,7 @@ function watchRepo(repo, dirs, emit) {
   async function walk(start) {
     const queueDirs = [...start];
     while (queueDirs.length && !closed) {
-      if (watchers.size >= MAX_DIRS) { partial = true; return; }
+      if (watchers.size >= MAX_DIRS || (!NATIVE_RECURSIVE && budgetLeft() <= 0)) { partial = true; return; }
       const dir = queueDirs.shift();
       const rel = relOf(dir);
       if (rel === '.git' || rel.startsWith('.git/') || isIgnoredDir(rel)) continue;
@@ -126,7 +131,7 @@ function watchRepo(repo, dirs, emit) {
         queue('worktree', rel);
       })) partial = true;
     } else {
-      const r = await run('git', ['--no-optional-locks', 'ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z'], { cwd: repo, timeout: 20000 }).catch(() => null);
+      const r = await run('git', ['--no-optional-locks', 'ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z'], { cwd: repo, timeout: 20000, walk: 'low' }).catch(() => null);
       if (r) ignored = new Set(r.stdout.split('\0').filter(s => s.endsWith('/')).map(s => s.slice(0, -1)));
       else partial = true; // without the ignore list a walk could wander into node_modules
       if (r) await walk([repo]);
@@ -140,6 +145,7 @@ function watchRepo(repo, dirs, emit) {
     close() {
       closed = true; clearTimeout(timer);
       for (const w of watchers.values()) { try { w.close(); } catch {} }
+      inUse -= watchers.size;
       watchers.clear();
     },
   };

@@ -50,7 +50,7 @@ const WS = (() => {
   async function load() {
     const cwd = ctxCwd(), seq = ++W.seq;
     let list = [];
-    if (cwd) { try { list = (await postJSON('/api/git/session-repos', { cwd, dirs: commitDirs(), edited: editDirs() })).repos || []; } catch { if (cwd === W.cwd) return; } }
+    if (cwd) { try { list = (await postJSON('/api/git/session-repos', { cwd, dirs: commitDirs(), edited: editDirs(), touched: S.current ? touchDirs() : null })).repos || []; } catch { if (cwd === W.cwd) return; } }
     if (seq !== W.seq) return;
     W.cwd = cwd; W.repos = list;
     render();
@@ -64,14 +64,15 @@ const WS = (() => {
   // The session, its folder and its commits are plain state of app.js: looked at once a second.
   // Counts are refreshed when the Git view's status changes, and every 30 s while one of the two
   // views with the list is open and the window has the focus.
-  let sig = null, statusSig = null, at = 0;
+  let sig = null, statusSig = null, at = 0, lastSid = null;
   setInterval(() => {
     const s = `${S.current || ''}|${ctxCwd() || ''}|${commitDirs().join(',')}|${editDirs().join(',')}|${touchDirs().length}`;
     const st = GIT.has('git') && G.status ? G.status.sig : statusSig;
     const due = !document.hidden && document.hasFocus() && G.mode !== 'prompt' && Date.now() - at > 30000;
     if (s === sig && st === statusSig && !due) return;
-    const now = s !== sig;
-    sig = s; statusSig = st; at = Date.now();
+    // Only another chat loads at once; a running reply's new folders and commits wait for a pause.
+    const now = s !== sig && (S.current || null) !== lastSid;
+    sig = s; statusSig = st; at = Date.now(); lastSid = S.current || null;
     if (now) { clearTimeout(loadT); load(); } else refresh();
   }, 1000);
   window.addEventListener('focus', () => { if (W.cwd) refresh(); });

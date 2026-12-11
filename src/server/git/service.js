@@ -259,9 +259,10 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
   // Mutations of one repository run one at a time (git's index.lock would fail the second).
   const locks = new Map();
   function exclusive(repo, fn) {
+    forgetSummary(repo);
     const prev = locks.get(repo) || Promise.resolve();
     const next = prev.catch(() => {}).then(fn);
-    locks.set(repo, next.finally(() => { if (locks.get(repo) === next) locks.delete(repo); }).catch(() => {}));
+    locks.set(repo, next.finally(() => { forgetSummary(repo); if (locks.get(repo) === next) locks.delete(repo); }).catch(() => {}));
     return next;
   }
 
@@ -431,7 +432,39 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
    * push and pull, and how many files are changed. Read-only: nothing is added to the Git view.
    * @returns {Promise<{cwd: string, repos: object[]}>}
    */
-  async function sessionRepos(cwd, dirs = [], edited = []) {
+  // One status per repository for the session lists, shared by every caller for SUMMARY_MS (each
+  // chat switch asked again for all of them) and dropped when the repository changes.
+  const SUMMARY_MS = 15000, summaries = new Map(); // repo -> { at, p }
+  function forgetSummary(repo) { summaries.delete(repo); }
+  function repoSummary(repo) {
+    const c = summaries.get(repo);
+    if (c && Date.now() - c.at < SUMMARY_MS) return c.p;
+    // One git process for the branch, what is to push and pull, and the changed files.
+    const p = git(repo, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=normal'], { okCodes: [0, 128], timeout: 15000, walk: 'low' }).then(st => {
+      if (st.code !== 0) return { branch: null, detached: true, ahead: 0, behind: 0, upstream: false, changes: null };
+      const { branch: b, files } = P.parseStatusV2(st.stdout);
+      const upstream = /(^|\0)# branch\.ab /.test(st.stdout);
+      return { branch: b.head || null, detached: !b.head, ahead: upstream ? b.ahead : 0, behind: upstream ? b.behind : 0, upstream, changes: files.length };
+    });
+    p.catch(() => { if (summaries.get(repo)?.p === p) summaries.delete(repo); });
+    summaries.set(repo, { at: Date.now(), p });
+    if (summaries.size > 200) summaries.delete(summaries.keys().next().value);
+    return p;
+  }
+  /** The branch from .git/HEAD, without starting git (a folded repository of a session). */
+  async function headOnly(repo) {
+    const c = summaries.get(repo);
+    if (c && Date.now() - c.at < SUMMARY_MS) { try { return await c.p; } catch {} }
+    let head = null;
+    try {
+      let gd = path.join(repo, '.git');
+      if (!(await fs.promises.stat(gd)).isDirectory()) { const m = /^gitdir:\s*(.+)$/m.exec(await fs.promises.readFile(gd, 'utf8')); gd = m ? path.resolve(repo, m[1].trim()) : gd; }
+      const m = /^ref: refs\/heads\/(.+)$/m.exec(await fs.promises.readFile(path.join(gd, 'HEAD'), 'utf8'));
+      head = m ? m[1].trim() : null;
+    } catch {}
+    return { branch: head, detached: !head, ahead: 0, behind: 0, upstream: false, changes: null };
+  }
+  async function sessionRepos(cwd, dirs = [], edited = [], touched = null) {
     if (typeof cwd !== 'string' || !path.isAbsolute(cwd) || cwd.length > 4096) throw bad('cwd must be an absolute path');
     // Nothing here may block: it runs each time a chat is opened and whenever a running reply
     // touches a new folder, in the process that carries the window's keystrokes.
@@ -460,6 +493,9 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
       return out;
     };
     const committed = await topsOf(dirs), wrote = await topsOf(edited);
+    // The repositories a touched folder is in: with a chat open only those, its own, and where it
+    // committed or edited get a status; the rest are shown folded, with their branch only.
+    const hit = Array.isArray(touched) ? await topsOf(touched) : null;
     const known = repos();
     const list = await Promise.all(paths.slice(0, 30).map(async p => {
       const rel = path.relative(base, p);
@@ -469,15 +505,8 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
     const work = async () => {
       while (i < list.length) {
         const r = list[i++];
-        // One git process for the branch, what is to push and pull, and the changed files:
-        // starting a process is itself a pause for the app, and there can be thirty repositories.
-        try {
-          const st = await git(r.path, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=normal'], { okCodes: [0, 128], timeout: 15000 });
-          if (st.code !== 0) { Object.assign(r, { branch: null, detached: true, ahead: 0, behind: 0, upstream: false, changes: null }); continue; }
-          const { branch: b, files } = P.parseStatusV2(st.stdout);
-          const upstream = /(^|\0)# branch\.ab /.test(st.stdout);
-          Object.assign(r, { branch: b.head || null, detached: !b.head, ahead: upstream ? b.ahead : 0, behind: upstream ? b.behind : 0, upstream, changes: files.length });
-        } catch { r.branch = null; r.changes = null; }
+        if (hit && !(r.own || r.committed || r.edited || hit.has(r.path))) { Object.assign(r, await headOnly(r.path)); continue; }
+        try { Object.assign(r, await repoSummary(r.path)); } catch { r.branch = null; r.changes = null; }
       }
     };
     // Three at a time: starting a process stops the app for a few milliseconds, and more at once make that one long pause.
@@ -507,7 +536,7 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
   async function status(repoPath, { since = null } = {}) {
     const repo = known(repoPath);
     const [raw, dirs] = await Promise.all([
-      out(repo, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all'], { timeout: 60000 }),
+      out(repo, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all'], { timeout: 60000, walk: 'high' }),
       dirsOf(repo),
     ]);
     const ex = f => fs.existsSync(path.join(dirs.gd, f));
@@ -1121,7 +1150,7 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
     let e = live.get(repo);
     if (!e) {
       e = { subs: new Set() };
-      e.w = watchRepo(repo, dirs, ev => { for (const f of e.subs) { try { f(ev); } catch {} } });
+      e.w = watchRepo(repo, dirs, ev => { forgetSummary(repo); for (const f of e.subs) { try { f(ev); } catch {} } });
       live.set(repo, e);
     }
     e.subs.add(fn);
