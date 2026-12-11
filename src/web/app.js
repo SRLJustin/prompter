@@ -23,11 +23,21 @@ try {
 // toast(text) or toast(text, { undo: async () => {...} }): reversible actions get an Undo button
 // and stay up for 5s instead of 1.8s; o.ms sets another duration. o.act is an entry of the undo
 // history (did): its button undoes that entry.
+// Centred over the chat column (#main, both halves of a split), not the window: the browser pane
+// is a native view that paints above the page, so a toast reaching into the right sidebar is hidden.
+function placeToast(el) {
+  const r = document.getElementById('main')?.getBoundingClientRect();
+  const ok = r && r.width > 120;
+  el.style.left = ok ? `${Math.round(r.left)}px` : '';
+  el.style.right = ok ? `${Math.round(window.innerWidth - r.right)}px` : '';
+  el.style.maxWidth = ok ? `${Math.round(Math.min(560, r.width - 32))}px` : '';
+}
 function toast(t, o = {}) {
   if (o.act) o = { ...o, undo: () => undoStep(false, o.act), quiet: true };
   const el = $('#toast');
   el.innerHTML = `<span>${esc(t)}</span>` + (o.undo ? '<button class="tundo" type="button">Undo</button>' : '');
   el.classList.toggle('hasundo', !!o.undo);
+  placeToast(el);
   el.classList.add('on'); clearTimeout(el._t);
   el._t = setTimeout(() => el.classList.remove('on'), o.ms || (o.undo ? 5000 : 1800));
   if (o.undo) el.querySelector('.tundo').onclick = async () => {
