@@ -4,12 +4,15 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.44]
+
 ### Added
 
 - **Run inline commands from a reply.** A command written in the text, not in a code block, gets a small play button that runs it in the terminal pane, like a code block's Run.
 
 ### Fixed
 
+- **A message sent into a running reply no longer stays "Sending"** when it ended in a space or a new line.
 - **An agent hears back from a command it typed into its shell tab.** When the command (a sudo prompt, say) ends after the agent moved on, the chat gets the output once the shell is back at its prompt.
 
 ### Changed
@@ -756,7 +759,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.43...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.44...HEAD
+[0.1.44]: https://github.com/roe69/prompter/compare/v0.1.43...v0.1.44
 [0.1.43]: https://github.com/roe69/prompter/compare/v0.1.42...v0.1.43
 [0.1.42]: https://github.com/roe69/prompter/compare/v0.1.41...v0.1.42
 [0.1.41]: https://github.com/roe69/prompter/compare/v0.1.40...v0.1.41
