@@ -3,6 +3,7 @@
 
 const crypto = require('crypto');
 const fs = require('fs');
+const path = require('path');
 const { spawnPty } = require('./pty');
 
 function createTerminals({ activeBySession }) {
@@ -15,7 +16,7 @@ function createTerminals({ activeBySession }) {
     const cols = Math.max(20, Math.min(400, Number(o.cols) || 100)), rows = Math.max(5, Math.min(200, Number(o.rows) || 30));
     const pty = spawnPty({ file: o.command.file, args: o.command.args, verbatim: o.command.verbatim, cwd: o.cwd, env: o.env, cols, rows });
     const id = crypto.randomUUID();
-    const t = { id, pty, chunks: [], size: 0, clients: new Set(), done: false, exitCode: null, sessionId: o.sessionId || null, kind: o.kind, cwd: o.cwd, label: o.label || null, scope: o.scope || null, title: o.title || null, startedAt: Date.now(), written: 0 };
+    const t = { id, pty, chunks: [], size: 0, clients: new Set(), done: false, exitCode: null, sessionId: o.sessionId || null, kind: o.kind, cwd: o.cwd, label: o.label || null, prog: path.basename(String(o.command.file || '')).replace(/\.exe$/i, ''), scope: o.scope || null, title: o.title || null, startedAt: Date.now(), written: 0 };
     terms.set(id, t);
     if (t.sessionId) activeBySession.set(t.sessionId, 'term:' + id);
     pty.onData(chunk => {
@@ -70,6 +71,19 @@ function createTerminals({ activeBySession }) {
     let proc = null; try { proc = t.pty.process || null; } catch {}
     return { id: t.id, pid: t.pty.pid || null, alive: !t.done, exitCode: t.exitCode, kind: t.kind || null, label: t.label, cwd, process: proc, startedAt: t.startedAt };
   }
+  /**
+   * Whether a program other than the shell holds the terminal (a typed command still runs): true,
+   * false, or null where that cannot be told (Windows). Linux: the tty's foreground process group
+   * (tpgid in /proc/<pid>/stat) against the shell's pid; macOS: node-pty's foreground program name.
+   */
+  function busy(t) {
+    if (t.done || !t.pty.pid) return false;
+    if (process.platform === 'linux') {
+      try { const s = fs.readFileSync(`/proc/${t.pty.pid}/stat`, 'utf8'); const tpgid = Number(s.slice(s.lastIndexOf(')') + 2).split(' ')[5]); return tpgid > 0 ? tpgid !== t.pty.pid : null; } catch { return null; }
+    }
+    if (process.platform === 'darwin') { try { const p = t.pty.process; return p ? p !== t.prog : null; } catch { return null; } }
+    return null;
+  }
   /** Scrollback as one Buffer, and the total bytes ever written (to find output after a point). */
   function output(t) { return { buf: Buffer.concat(t.chunks.map(c => (Buffer.isBuffer(c) ? c : Buffer.from(c)))), end: t.written }; }
   function killAll() { for (const t of terms.values()) kill(t); }
@@ -80,7 +94,7 @@ function createTerminals({ activeBySession }) {
       .map(t => ({ id: t.id, kind: t.kind, cwd: t.cwd, label: t.label, scope: t.scope, title: t.title, startedAt: t.startedAt }));
   }
 
-  return { start, get, attach, input, resize, whenDone, kill, signal, info, killAll, list, output };
+  return { start, get, attach, input, resize, whenDone, kill, signal, busy, info, killAll, list, output };
 }
 
 module.exports = { createTerminals };

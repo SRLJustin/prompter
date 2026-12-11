@@ -377,6 +377,42 @@ test('terminal_run and terminal_read only reach shells opened through MCP in the
   } finally { s.close(); fs.rmSync(root, { recursive: true, force: true }); fs.rmSync(other, { recursive: true, force: true }); }
 });
 
+test('a command typed into a shell tab that outlives the call wakes the session when the shell has the terminal again', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-mcp-'));
+  const t = { id: '00000000-0000-4000-8000-000000000009', kind: 'shell', cwd: root, done: false, label: 'sh', typed: [], fg: true, buf: '' };
+  const terms = {
+    get: id => (id === t.id ? t : null), input(x, d) { x.typed.push(d); },
+    output: x => ({ buf: Buffer.from(x.buf), end: Buffer.byteLength(x.buf) }), busy: x => x.fg, signal(x, sig) { x.sig = sig; },
+  };
+  const added = [], finished = [];
+  const wakes = { addTerminal(o) { added.push(o); return { id: 'w1', finish: r => finished.push(r) }; } };
+  const { createMcp: create } = require('../src/server/mcp');
+  const s = create({ matchesAppToken: () => false, hooks: () => ({}), terms, wakes: () => wakes, startShell: cwd => ({ termId: t.id, cwd, shell: 'sh' }), app: { name: 'P', version: 't' } });
+  s.ui.count = () => 1; s.ui.emit = () => 1;
+  const grant = { cwd: root, terms: new Set(), sessionId: 'S1' };
+  try {
+    await s.protocol.handleMessage(rpc('tools/call', { name: 'terminal_open', arguments: {} }), { grant });
+    t.buf = '$ sudo thing\n[sudo] password: ';
+    const r = await s.protocol.handleMessage(rpc('tools/call', { name: 'terminal_run', arguments: { command: 'sudo thing', id: t.id, waitMs: 0 } }), { grant });
+    assert.match(r.result.content[0].text, /gets a message when it ends \(wake-up w1/);
+    assert.strictEqual(added.length, 1);
+    assert.strictEqual(added[0].sessionId, 'S1');
+    t.buf += '\nDone.\n$ '; t.fg = false;
+    await new Promise(res => setTimeout(res, 1200));
+    assert.strictEqual(finished.length, 1);
+    assert.strictEqual(finished[0].code, null);
+    assert.match(finished[0].output, /Done\./);
+    // A command already back at the prompt sets no wake-up.
+    await s.protocol.handleMessage(rpc('tools/call', { name: 'terminal_run', arguments: { command: 'ls', id: t.id, waitMs: 0 } }), { grant });
+    assert.strictEqual(added.length, 1);
+    // Cancelling it sends Ctrl+C.
+    t.fg = true;
+    await s.protocol.handleMessage(rpc('tools/call', { name: 'terminal_run', arguments: { command: 'sleep 99', id: t.id, waitMs: 0 } }), { grant });
+    added[1].stop();
+    assert.strictEqual(t.sig, 'SIGINT');
+  } finally { s.close(); fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 test('notify fails clearly when no Prompter window is listening', async () => {
   const s = await serve();
   try {

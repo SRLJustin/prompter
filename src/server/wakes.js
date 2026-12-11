@@ -49,7 +49,7 @@ function wakeMessage(w, result) {
   const lines = [HEADER, `Reason: ${w.reason}`];
   if (w.kind === 'timer') lines.push(`The ${describeDelay(w.due - w.at)} you asked to wait ${w.late ? 'ended while Prompter was closed' : 'is over'}.`);
   else if (w.kind === 'terminal') {
-    lines.push(result.lost ? 'The command you ran in the terminal was stopped: Prompter quit before it ended.' : `The command you ran in the terminal (${w.termId}) ended with exit code ${result.code}.`);
+    lines.push(result.lost ? 'The command you ran in the terminal was stopped: Prompter quit before it ended.' : result.code == null ? `The command you ran in the terminal (${w.termId}) ended: the shell is back at its prompt.` : `The command you ran in the terminal (${w.termId}) ended with exit code ${result.code}.`);
     lines.push('', 'Command:', '```', w.command, '```');
     const out = String(result.output || '').trim();
     if (!result.lost) lines.push('', out ? `Output${result.cut ? ' (the end of it)' : ''}:` : 'It printed nothing.');

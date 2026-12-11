@@ -4,6 +4,10 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed
+
+- **An agent hears back from a command it typed into its shell tab.** When the command (a sudo prompt, say) ends after the agent moved on, the chat gets the output once the shell is back at its prompt.
+
 ### Changed
 
 - **Faster on big repositories and slow drives.** After the first look, the Git view's changes list refreshes in a fraction of a second instead of seconds (14,000 files on an NTFS drive: 4 s to 0.07 s).

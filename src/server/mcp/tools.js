@@ -197,6 +197,24 @@ function createTools({ hooks, terms, startShell, ui, permissions = () => null, w
     return `Terminal ${t.id}: still running after ${Math.round(waitMs / 1000)} s. ${note} Output so far:\n${lastLines(tail(t), 400)}`;
   }
 
+  // terminal_run with id: a command typed into a shell tab that still runs when the call returns
+  // wakes the session once the shell has the terminal again (terms.busy; not on Windows).
+  function wakeWhenIdle(t, command, start, reason, ctx) {
+    const target = wakeTarget(ctx);
+    if (!target || typeof terms.busy !== 'function' || terms.busy(t) !== true) return null;
+    let timer = null;
+    const w = wakes().addTerminal({ ...target, termId: t.id, command, reason: reason || `Terminal: ${command.slice(0, 80)}`, stop: () => { clearInterval(timer); terms.signal(t, 'SIGINT'); } });
+    timer = setInterval(() => {
+      if (!t.done && terms.busy(t) !== false) return;
+      clearInterval(timer);
+      const out = terms.output(t), raw = out.buf.subarray(Math.max(0, out.buf.length - (out.end - start))).toString('utf8');
+      const text = lastLines(screenText(raw), 200);
+      w.finish({ code: t.done ? t.exitCode : null, output: text, cut: text.length < raw.length });
+    }, 1000);
+    if (timer.unref) timer.unref();
+    return w;
+  }
+
   const tabIdProp = { type: 'string', description: 'Browser tab id from browser_open or browser_tabs. Default: the active tab.' };
 
   return [
@@ -274,7 +292,7 @@ function createTools({ hooks, terms, startShell, ui, permissions = () => null, w
     },
     {
       name: 'terminal_run',
-      description: "Run a command in Prompter's terminal pane, where the user watches it. Without id it gets a tab of its own in the session folder (the user's shell, with their rc file): the call waits up to waitMs for it to end and returns its exit code and output. If it is still running then, the call returns and this session gets a message when it ends, with its exit code and the end of its output: carry on or end your turn, do not poll. The tab closes by itself once the command ended. Use it for commands the user should see (a dev server, an install, a build); it runs without input, so nothing that asks questions. With id (from terminal_open) the command is typed into that interactive shell instead; then there is no end to wait for: read later output with terminal_read.",
+      description: "Run a command in Prompter's terminal pane, where the user watches it. Without id it gets a tab of its own in the session folder (the user's shell, with their rc file): the call waits up to waitMs for it to end and returns its exit code and output. If it is still running then, the call returns and this session gets a message when it ends, with its exit code and the end of its output: carry on or end your turn, do not poll. The tab closes by itself once the command ended. Use it for commands the user should see (a dev server, an install, a build); it runs without input, so nothing that asks questions. With id (from terminal_open) the command is typed into that interactive shell instead (use it for commands that ask the user something, such as sudo): the call returns once output goes quiet; if the command still runs then, this session gets a message when the shell is back at its prompt, with the output (no exit code); on Windows read later output with terminal_read.",
       inputSchema: {
         type: 'object',
         properties: {
@@ -306,7 +324,14 @@ function createTools({ hooks, terms, startShell, ui, permissions = () => null, w
           if (end !== last) { last = end; quietSince = Date.now(); }
           else if (end !== start && Date.now() - quietSince >= 500) break;
         }
-        return `Terminal ${t.id}${t.done ? ` (exited with code ${t.exitCode})` : ''}. Output so far:\n${lastLines(tail(t, start), 400)}`;
+        let note = '';
+        if (!t.done) {
+          try {
+            const w = wakeWhenIdle(t, command, start, str(args, 'reason', { max: 200, multiline: false }), ctx);
+            if (w) note = ` The command is still running: this session gets a message when it ends (wake-up ${w.id}; wake_cancel sends it Ctrl+C). Carry on or end your turn; do not poll.`;
+          } catch (e) { note = ` It cannot wake this session when the command ends (${e.message}): check it with terminal_read.`; }
+        }
+        return `Terminal ${t.id}${t.done ? ` (exited with code ${t.exitCode})` : ''}.${note} Output so far:\n${lastLines(tail(t, start), 400)}`;
       },
     },
     {

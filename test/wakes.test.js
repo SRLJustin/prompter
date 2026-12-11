@@ -143,6 +143,10 @@ test('a terminal wake-up fires when its command reports the end, stops it on can
   await until(() => sent.length, 'the wake-up');
   assert.match(sent[0], /ran in the terminal \(t1\) ended with exit code 2\./);
   assert.match(sent[0], /error TS1005/);
+  const s2 = w.addTerminal({ sessionId: SID, termId: 't9', command: 'sudo x', reason: 'Sudo' });
+  s2.finish({ code: null, output: 'ok' });
+  await until(() => sent.length > 1, 'the shell wake-up');
+  assert.match(sent[1], /\(t9\) ended: the shell is back at its prompt\./);
   let stopped = 0;
   const c = w.addTerminal({ sessionId: SID, termId: 't2', command: 'npm run dev', reason: 'Dev server', stop: () => stopped++ });
   assert.ok(w.cancel(c.id, SID)); assert.strictEqual(stopped, 1);
