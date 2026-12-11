@@ -249,7 +249,7 @@ if (CFG.instrSets !== 2) { delete CFG.instrNew; CFG.instrSets = 2; saveCfg(); }
 const S = {
   installInfo: {}, // tool id -> how to install it here (/api/install/<id>), for the "not installed" bar
   sessions: [], current: null, cwd: null, meta: null, view: 'chat',
-  runId: null, es: null, replaying: false, live: null, toolEls: new Map(), perms: new Map(), streamTools: [], seen: new Set(), commits: [], edited: [], touched: [],
+  runId: null, es: null, replaying: false, live: null, toolEls: new Map(), perms: new Map(), streamTools: [], cardWait: [], seen: new Set(), commits: [], edited: [], touched: [],
   catalog: null, models: null, prompts: null, flags: null, printCmds: [], liveCmds: [], limits: null, auth: null, ctx: null,
   lastArgs: null, runModel: null, replyModel: null, fallback: null, fbCount: 0, startedAt: 0, timer: null, coldArmed: 0, showAllGroups: new Set(), subOlder: new Set(), renaming: null,
   term: null, xterm: null, fit: null, slash: { items: [], sel: 0 },
@@ -2061,12 +2061,17 @@ function noteStreamTools(ev) {
   if (ev.type !== 'assistant' || !Array.isArray(ev.message?.content)) return;
   for (const b of ev.message.content) if (b && /tool_use$/.test(b.type || '') && b.id && !S.streamTools.some(t => t.id === b.id)) S.streamTools.push({ id: b.id, name: b.name, input: JSON.stringify(b.input ?? null), card: false });
 }
+// The `permission` event comes at once over MCP and nearly always before the `assistant` line with
+// its tool_use (the CLI's output is a polled file). With no call of that name yet, the card waits at
+// the end of the reply and moves beside its tool row once that is drawn (placeWaiting). In a replay
+// the latest call of any name stood in for it, which put a question beside an older step far up
+// the chat: a question never takes a stand-in (it always comes with its AskUserQuestion row).
 function placeCard(ev, card) {
   // Calls of that name before it may have needed no prompt: the one with this input, else the latest.
   const same = S.streamTools.filter(x => !x.card && x.name === ev.tool), inp = JSON.stringify(ev.input ?? null);
-  const t = same.find(x => x.input === inp) || same[same.length - 1] || (S.replaying ? S.streamTools[S.streamTools.length - 1] : null);
+  const t = same.find(x => x.input === inp) || same[same.length - 1] || (S.replaying && ev.kind !== 'question' ? S.streamTools[S.streamTools.length - 1] : null);
   const el = t && S.toolEls.get(t.id);
-  if (t) t.card = true;
+  if (t) t.card = true; else S.cardWait.push(ev);
   if (!el || !el.isConnected || !el.closest('.msg.assistant')) { lastAssistant().appendChild(card); return; }
   const sb = el.parentElement, g = sb.classList.contains('sbody') ? sb.parentElement : null;
   const after = []; if (g) for (let n = el.nextElementSibling; n; n = n.nextElementSibling) after.push(n);
@@ -2075,6 +2080,19 @@ function placeCard(ev, card) {
   if (after.length === 1) card.after(after[0]);
   else if (after.length) { const g2 = makeSteps(g.classList.contains('live')); g2.querySelector('.sbody').append(...after); card.after(g2); updateSteps(g2); }
   if (g) { const left = [...sb.children]; if (left.length === 1) g.replaceWith(left[0]); else updateSteps(g); }
+}
+// After an `assistant` event: the cards that waited for their tool row move beside it, and the
+// status line, which that row set to the tool's own label, says again that the agent waits for you.
+function placeWaiting() {
+  if (!S.cardWait.length) return;
+  const wait = S.cardWait; S.cardWait = [];
+  for (const ev of wait) {
+    const p = S.perms.get(ev.id);
+    if (!p || !p.el.isConnected || !p.el.classList.contains('permask')) continue; // answered, or the chat was left
+    if (!S.streamTools.some(x => !x.card && x.name === ev.tool)) { S.cardWait.push(ev); continue; }
+    p.el.remove(); placeCard(ev, p.el);
+    setWork('Waiting for your answer');
+  }
 }
 const permArg = ev => { const inp = ev.input || {}; return String(typeof inp.command === 'string' ? inp.command : toolInfo(ev.tool, inp).arg || '').split('\n')[0]; };
 // A question from the agent (AskUserQuestion; the event's kind is 'question'): the same event and
@@ -4881,7 +4899,7 @@ function syncRunMode(runId) {
 }
 function attachRun(runId, fromHistory) {
   closeStream(); setSuggestion(null);
-  S.runId = runId; S.replaying = !!fromHistory; S.live = null; S.settling = false; settled(false); S.perms = new Map(); S.streamTools = []; S.runMode = null;
+  S.runId = runId; S.replaying = !!fromHistory; S.live = null; S.settling = false; settled(false); S.perms = new Map(); S.streamTools = []; S.cardWait = []; S.runMode = null;
   S.bg = new Map(); S.bgCount = 0; S.sleeps = new Map(); S.turnRuns = new Map(); S.turnAt = 0; S.waiting = null; S.afterResult = false; clearTimeout(S.waitTimer);
   setBusy(true); S.verb = spinnerVerb(runId); S.phased = false; S.lastAt = 0; S.mainDone = false; S.pushing = []; showWorking();
   const es = openStream('/api/run/' + runId); S.es = es;
@@ -4945,7 +4963,7 @@ function attachRun(runId, fromHistory) {
           if (i >= 0) { S.pushing.splice(i, 1); if (!S.replaying) renderQueue(); }
         }
         if (ev.type === 'assistant') trackReplyModel(ev);
-        trackBackground(ev); endWaiting(ev); const w = $('#working'); noteStreamTools(ev); if (!above(ev)) addMessage(ev);
+        trackBackground(ev); endWaiting(ev); const w = $('#working'); noteStreamTools(ev); if (!above(ev)) addMessage(ev); placeWaiting();
         // A replay is hundreds of these at once: the status line and the scroll position are set
         // once, when it is through ('replayed'), not after each (a layout every time).
         if (!S.replaying) { if (w) thread().appendChild(w); scrollDown(); }
