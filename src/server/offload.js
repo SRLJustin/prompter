@@ -85,6 +85,7 @@ function createOffload({ dataDir, store }) {
 if (!isMainThread && workerData && workerData.dataDir) {
   const { createProviders } = require('./providers');
   const views = require('./sessionView').createViews('w');
+  const opened = new Map(); // provider|file -> { size, mtimeMs, token, text }: the last answers of ?tail=1
   // The providers read their settings from this store: its state is replaced by the copy each job
   // brings, and nothing the worker does is saved.
   const store = { state: {}, save() {} };
@@ -97,9 +98,21 @@ if (!isMainThread && workerData && workerData.dataDir) {
       providers = providers || createProviders({ dataDir: workerData.dataDir, store });
       const p = providers.get(m.provider);
       if (!p || typeof p[m.method] !== 'function') return parentPort.postMessage({ id: m.id, text: null });
+      // A chat opened again unchanged (same size and time) gets the answer built last time: a long
+      // one costs seconds to read and price (59k messages: 2.3 s). Its older part must still be kept.
+      const tail = m.tail && m.method === 'transcript';
+      let st = null;
+      if (tail && typeof m.handle === 'string') { try { st = require('fs').statSync(m.handle); } catch {} }
+      const key = st ? `${m.provider}|${m.handle}` : null, hit = key && opened.get(key);
+      if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs && (!hit.token || views.has(hit.token))) return parentPort.postMessage({ id: m.id, text: hit.text });
       let out = p[m.method](m.handle);
-      if (m.tail && m.method === 'transcript' && out) out = views.open(out);
-      parentPort.postMessage({ id: m.id, text: JSON.stringify(out === undefined ? null : out) });
+      if (tail && out) out = views.open(out);
+      const text = JSON.stringify(out === undefined ? null : out);
+      if (key && out) {
+        opened.delete(key); opened.set(key, { size: st.size, mtimeMs: st.mtimeMs, token: out.older ? out.older.token : null, text });
+        while (opened.size > 4) opened.delete(opened.keys().next().value);
+      }
+      parentPort.postMessage({ id: m.id, text });
     } catch (e) {
       parentPort.postMessage({ id: m.id, error: String((e && e.message) || e) });
     }

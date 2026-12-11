@@ -101,3 +101,16 @@ test('kept records: a file that grew is read from where it ended, a rewritten on
     assert.deepStrictEqual(cachedRecords(f, r => r.i !== 2).map(r => r.i), [1, 3]);
   } finally { forgetRecords(f); fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('the recent part stops early when its turns are big', () => {
+  const { recentStart } = require('../src/server/sessionView');
+  const big = 'x'.repeat(300000), msgs = [];
+  for (let t = 0; t < 60; t++) {
+    msgs.push({ type: 'user', message: { content: 'question ' + t } });
+    for (let j = 0; j < 4; j++) msgs.push({ type: 'assistant', message: { content: [{ type: 'text', text: t >= 50 ? big : 'ok' }] } });
+  }
+  const k = recentStart(msgs);
+  assert.ok(msgs.length - k < 6 * 5, 'fewer than six turns');
+  assert.strictEqual(msgs[k].type, 'user');
+  assert.ok(msgs.length - k >= 5, 'one turn at least');
+});

@@ -24,16 +24,25 @@ const PART_COUNT = 500;
 // The same test as the window's (src/web/app.js: isNoise): text the CLI put in, not the user.
 const isNoise = t => !t || /^\s*<(system-reminder|local-command|command-|bash-)/.test(t) || t.startsWith('Caveat:');
 
-/** Where the recent part of a chat starts: at a message of the user's, so no turn is split. */
-function recentStart(msgs, turns = 6, minRecords = 80) {
+/**
+ * Where the recent part of a chat starts: at a message of the user's, so no turn is split. It
+ * holds `turns` turns, or fewer once it passes `maxBytes` (one turn at least): a few turns of big
+ * tool output came to 4 MB and 160k elements to draw on every switch.
+ */
+function recentStart(msgs, turns = 6, minRecords = 80, maxBytes = 1 << 20) {
   if (msgs.length < 250) return 0;
   const isUserText = m => {
     if (!m || m.type !== 'user') return false;
     const c = m.message && m.message.content;
     return typeof c === 'string' ? !isNoise(c) : Array.isArray(c) && c.some(b => b && b.type === 'text' && !isNoise(b.text));
   };
-  let k = 0, n = 0;
-  for (let i = msgs.length - 1; i >= 0; i--) if (isUserText(msgs[i])) { n++; k = i; if (n >= turns && msgs.length - i >= minRecords) break; }
+  let k = 0, n = 0, bytes = 0;
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    if (bytes <= maxBytes) bytes += JSON.stringify(msgs[i]).length;
+    if (!isUserText(msgs[i])) continue;
+    n++; k = i;
+    if ((n >= turns && msgs.length - i >= minRecords) || bytes > maxBytes) break;
+  }
   return k;
 }
 
@@ -87,7 +96,7 @@ function createViews(prefix = 'v') {
     while (i < msgs.length && parts.length < PART_COUNT && bytes < PART_BYTES) { const s = JSON.stringify(msgs[i++]); parts.push(s); bytes += s.length; }
     return `{"messages":[${parts.join(',')}],"next":${i < msgs.length ? i : 'null'}}`;
   }
-  return { open, older, owns: token => String(token).startsWith(prefix) };
+  return { open, older, owns: token => String(token).startsWith(prefix), has: token => kept.has(String(token)) };
 }
 
 module.exports = { createViews, recentStart, addKeys, fallbackScan, isNoise };
