@@ -50,9 +50,18 @@ function createUpdater({ app, dialog, shell, safeStorage, dataDir, send, getWind
   // A verified update staged next to a Linux folder install or a macOS bundle, swapped in when
   // the app quits (a rename: the app is never missing or half-replaced).
   let pending = null;
+  // Which folder the update was staged for: when something else replaced the install meanwhile
+  // (another updater, `npm run use:live`, a reinstall), swapping the staged copy in would put an
+  // older version back over the newer one, so it is dropped instead.
+  const folderId = target => { try { const st = fs.statSync(target); return `${st.dev}:${st.ino}`; } catch { return null; } };
   function applyPendingSync() {
     if (!pending) return;
     const p = pending; pending = null;
+    if (folderId(p.mac ? p.bundle : p.dir) !== p.folder) {
+      console.warn('[updater] the install was replaced since the update was staged; not applying it.');
+      install.removeLater(p.mac ? [p.staged] : [p.staged.staging]);
+      return;
+    }
     if (p.mac) { install.swapMacBundleSync(p.bundle, p.staged, path.join(dir, 'old')); return; }
     install.swapLinuxDirSync(p.dir, p.staged);
     install.removeLater([p.staged.staging, p.staged.old]);
@@ -340,7 +349,7 @@ function createUpdater({ app, dialog, shell, safeStorage, dataDir, send, getWind
         // file it may still load.
         const staged = await install.stageLinuxDir(file, info.detail.dir, { exeName: path.basename(process.execPath) });
         fs.rmSync(file, { force: true });
-        pending = { dir: info.detail.dir, staged };
+        pending = { dir: info.detail.dir, staged, folder: folderId(info.detail.dir) };
         if (auto) { readyToRestart(version); return publicState(); }
         restartNow();
       } else if (info.kind === 'deb' || info.kind === 'rpm') {
@@ -358,7 +367,7 @@ function createUpdater({ app, dialog, shell, safeStorage, dataDir, send, getWind
         state.phase = 'installing'; emit();
         const { staged } = await install.stageMacBundle(file, info.detail.bundle, { stagingDir: path.join(dir, 'staging') });
         fs.rmSync(file, { force: true });
-        pending = { mac: true, bundle: info.detail.bundle, staged };
+        pending = { mac: true, bundle: info.detail.bundle, staged, folder: folderId(info.detail.bundle) };
         if (auto) { readyToRestart(version); return publicState(); }
         const ok = await confirm(`Restart Prompter ${version} now?`, 'The new version is ready. Prompter restarts in a moment; chats that are running carry on. If you restart later, it is installed when Prompter quits.', 'Restart Now');
         if (!ok) { readyToRestart(version); return publicState(); }

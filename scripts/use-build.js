@@ -199,10 +199,22 @@ function sleep(ms) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0
  * transient systemd user unit (or a detached shell), so it finishes even when this script was
  * started from inside the app that is being restarted.
  */
+/**
+ * An in-app update the running copy staged (`.Prompter-<build>.update-<pid>`) is swapped in when it
+ * quits, over the tree just installed here: an older version would come back. Without its folder
+ * the swap fails and the app quits as it is (builds before 0.1.42 do not check this themselves).
+ */
+function dropStagedUpdates() {
+  for (const name of fs.readdirSync(ROOT)) {
+    if (/^\.Prompter-(live|local)\.update-\d+$/.test(name)) fs.rmSync(path.join(ROOT, name), { recursive: true, force: true });
+  }
+}
+
 function restart() {
   // Every running copy is stopped, from either build, so exactly one window is left afterwards.
   const pids = runningPids(), pid = pids[0] || 0;
   if (!pid && !flag('start')) { log('Prompter is not running; it starts from the chosen build next time.'); return; }
+  dropStagedUpdates();
   const quote = s => `'${String(s).replace(/'/g, `'\\''`)}'`;
   const stop = pids.map(p => `kill -TERM ${p} 2>/dev/null; i=0; while kill -0 ${p} 2>/dev/null; do i=$((i+1)); [ $i -gt 100 ] && kill -KILL ${p}; sleep 0.2; done; `).join('');
   const script = `${stop}exec ${launchArgv().map(quote).join(' ')}`;

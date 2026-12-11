@@ -4,6 +4,12 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.42]
+
+### Fixed
+
+- **A newer install is no longer undone on quit.** On Linux and macOS, an update Prompter had downloaded and was waiting to apply when it quit went in even when a newer version had been installed in the meantime, putting the older one back. It is now dropped when the install has changed since.
+
 ## [0.1.41]
 
 ### Fixed
@@ -723,7 +729,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.41...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.42...HEAD
+[0.1.42]: https://github.com/roe69/prompter/compare/v0.1.41...v0.1.42
 [0.1.41]: https://github.com/roe69/prompter/compare/v0.1.40...v0.1.41
 [0.1.40]: https://github.com/roe69/prompter/compare/v0.1.39...v0.1.40
 [0.1.39]: https://github.com/roe69/prompter/compare/v0.1.38...v0.1.39
