@@ -15,6 +15,7 @@ const path = require('path');
 const { run, GitError } = require('./run');
 const P = require('./parse');
 const { watchRepo } = require('./watch');
+const { gitConfigFor } = require('./mounts');
 
 const SKIP_DIRS = new Set(['node_modules', '.git', '.cache', 'dist', 'out', 'build', 'target', 'vendor', '__pycache__']);
 const NET_TIMEOUT = 180000, LONG_TIMEOUT = 120000, CLONE_TIMEOUT = 15 * 60000;
@@ -268,7 +269,8 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
   // with an agent's or a terminal's git commands, and never rewrite the index (which would wake
   // the repository watcher for nothing).
   // gitEnv: extra variables for every git call (Prompter's commit checks, when they cover the Git view).
-  const git = (repo, args, o = {}) => run('git', ['--no-optional-locks', '-c', 'core.quotepath=false', '-c', 'color.ui=false', ...args], { cwd: repo, ...o, env: { ...(gitEnv ? gitEnv() : {}), ...(o.env || {}) } });
+  // gitConfigFor: settings for the repository's filesystem (no parallel preload on a FUSE mount).
+  const git = (repo, args, o = {}) => run('git', ['--no-optional-locks', '-c', 'core.quotepath=false', '-c', 'color.ui=false', ...gitConfigFor(repo), ...args], { cwd: repo, ...o, env: { ...(gitEnv ? gitEnv() : {}), ...(o.env || {}) } });
   const gh = (repo, args, o = {}) => run('gh', args, { cwd: repo || os.homedir(), ...o });
   const out = async (repo, args, o) => (await git(repo, args, o)).stdout;
 
