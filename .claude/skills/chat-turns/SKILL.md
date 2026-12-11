@@ -79,8 +79,9 @@ One CLI process per turn, detached, its output tailed from files; the window rep
   window is not busy: `settle`/`unsettle` in `app.js` (`S.settling`). A send then asks `POST /api/run/<id>/settle`
   (`endSuggestWait`) and dispatches at `end` (`endSettling`); a reply that goes on (`endWaiting`, `bgtasks`) unsettles.
 - A `permission` event (sent at once over MCP) nearly always reaches the window before the `assistant` line with
-  its tool_use (file poll, `POLL_MS` 80; the CLI calls approve ~6 ms after writing it): the card lands above the
-  tool row, and that row's `setWork(workLabel)` overwrites "Waiting for your answer".
+  its tool_use (file poll, `POLL_MS` 80; the CLI calls approve ~6 ms after writing it): `placeCard` parks the card
+  at the reply's end (`S.cardWait`) and `placeWaiting` moves it beside its row when that is drawn and restores
+  "Waiting for your answer". A question never takes the replay stand-in (latest call of any name): that put it far up.
 - "A restart killed my background tasks": check first whether the turn's pipe was closed. `<data dir>/runs/<id>.json`
   without `holder` (and no `prompter-keep-<id>` process) = closed. A CLI whose input has ended stops background
   agents, workflows and commands 10 minutes after a reply (`CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS`, default 600000;
