@@ -4,6 +4,10 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Changed
+
+- **The Git view opens at once.** A repository's last list of changes shows while git reads the new one (seconds on a big repository or a slow drive); Commit waits for it.
+
 ## [0.1.43]
 
 ### Added

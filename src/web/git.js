@@ -82,6 +82,25 @@ const GIT = (() => {
     while (warm.size > 4) warm.delete(warm.keys().next().value);
   }
   function takeWarm(p) { const w = warm.get(p); warm.delete(p); return w && Date.now() - w.at < 10000 ? w.status : null; }
+  // The last changes list of recent repositories, kept across restarts: a repository opened for the
+  // first time this run is drawn from it at once (marked stale, Commit off) while git status runs,
+  // which takes seconds on a big tree or a slow drive. Small lists only, a few repositories.
+  const LAST_KEY = 'prompter.git.lastStatus', LAST_FILES = 400, LAST_REPOS = 12;
+  function saveLast(repo, s, sel) {
+    const all = store.get(LAST_KEY, {}) || {};
+    delete all[repo];
+    if (s.files.length <= LAST_FILES) all[repo] = { branch: s.branch, files: s.files, state: s.state, sig: s.sig, sel };
+    const keys = Object.keys(all);
+    for (const k of keys.slice(0, Math.max(0, keys.length - LAST_REPOS))) delete all[k];
+    store.set(LAST_KEY, all);
+  }
+  function seedLast(repo) {
+    const s = (store.get(LAST_KEY, {}) || {})[repo];
+    if (!s || !Array.isArray(s.files) || !s.branch) return;
+    G.status = { branch: s.branch, files: s.files, state: s.state || null, sig: s.sig, stale: true };
+    G.sel = s.files.some(f => f.path === s.sel) ? s.sel : s.files[0]?.path || null;
+  }
+  const countHtml = () => (G.status && !G.status.stale ? esc(String(G.status.files.length || '')) : '<span class="gspin sm" aria-hidden="true"></span>');
 
   const enc = encodeURIComponent;
   const api = (name, params = {}) => getJSON(`/api/git/${name}?` + Object.entries(params).filter(([, v]) => v != null && v !== '').map(([k, v]) => `${k}=${enc(v)}`).join('&'));
@@ -478,6 +497,7 @@ const viewTogs = () => `<span class="viewtogs tgroup" role="group" aria-label="V
     if (!G.repos.some(r => r.path === p)) { await loadRepos({ refresh: true }); if (!G.repos.some(r => r.path === p)) return fail(new Error('That repository is not in the list')); }
     const switching = G.repo !== p;
     if (switching) { closePop(); swapRepo(G.repo, p); }
+    if (!G.status) seedLast(p);
     G.repo = p; store.set('prompter.git.repo', p);
     if (!gitOn()) setMode('git');
     document.title = (cur() ? cur().name + ' ' + GL.dot + ' ' : '') + 'Git ' + GL.dot + ' Prompter';
@@ -486,7 +506,7 @@ const viewTogs = () => `<span class="viewtogs tgroup" role="group" aria-label="V
     markActiveRepo(); render();
     const left = $('#gLeft'); if (left && G.leftScroll) { left.scrollTop = G.leftScroll; drawFiles(); }
     resumeLoads();
-    refreshRepo({ cached: !!G.status, warm: switching ? takeWarm(p) : null });
+    refreshRepo({ cached: !!G.status && !G.status.stale, warm: switching ? takeWarm(p) : null });
     if (switching) loadIdentity();
     syncWatch(); ws()?.sync();
   }
@@ -528,11 +548,11 @@ const viewTogs = () => `<span class="viewtogs tgroup" role="group" aria-label="V
     const t0 = performance.now();
     try {
       let s = warm ? await warm.catch(() => null) : null;
-      if (!s) s = await api('status', { repo, since: G.status?.sig });
+      if (!s) s = await api('status', { repo, since: G.status?.stale ? null : G.status?.sig });
       if (G.repo !== repo) return;
       if (!warm) statusMs = performance.now() - t0;
       if (G.fetchedAt !== s.fetchedAt) { if (G.fetchedAt != null) G.hist.stale = true; G.fetchedAt = s.fetchedAt; renderToolbar(); }
-      if (s.unchanged || (s.sig && s.sig === G.status?.sig)) { if (diff && G.tab === 'changes' && G.sel) loadDiff(true); }
+      if (s.unchanged || (s.sig && s.sig === G.status?.sig && !G.status.stale)) { if (diff && G.tab === 'changes' && G.sel) loadDiff(true); }
       else applyStatus(s);
     } catch (e) {
       if (G.repo === repo && !G.status) { const r = $('#gRight'); if (r && G.tab === 'changes') r.innerHTML = ''; }
@@ -551,6 +571,7 @@ const viewTogs = () => `<span class="viewtogs tgroup" role="group" aria-label="V
     const was = G.status && G.status.branch, b = s.branch;
     if (was && (was.oid !== b.oid || was.head !== b.head || was.ahead !== b.ahead || was.behind !== b.behind || was.upstream !== b.upstream)) { G.hist.stale = true; G.branches = null; G.prs = null; }
     G.status = s;
+    saveLast(G.repo, s, G.sel);
     const now = new Set(s.files.map(f => f.path));
     for (const p of [...G.excluded]) if (!now.has(p)) G.excluded.delete(p);
     for (const p of [...G.hunkOff.keys()]) if (!now.has(p)) G.hunkOff.delete(p);
@@ -665,7 +686,7 @@ const viewTogs = () => `<span class="viewtogs tgroup" role="group" aria-label="V
       { id: 'push', label: hasUp ? `Push${ahead ? ` (${ahead})` : ''}` : 'Publish branch', icon: 'up', run: () => remoteOp('push') },
     ]);
     $('#gSession').onclick = () => startSession(r.path);
-    const cc = $('#gChangesCount'); if (cc) { if (G.status) cc.textContent = String(G.status.files.length || ''); else cc.innerHTML = '<span class="gspin sm" aria-hidden="true"></span>'; }
+    const cc = $('#gChangesCount'); if (cc) cc.innerHTML = countHtml();
   }
   /** Redraw what shows that a repository is fetching, pulling or pushing: its row, the toolbar, the push button of a clean tree. */
   function drawBusy(repo) {
@@ -1000,7 +1021,7 @@ const viewTogs = () => `<span class="viewtogs tgroup" role="group" aria-label="V
     left.querySelector('[data-gpush]') && (left.querySelector('[data-gpush]').onclick = () => remoteOp('push'));
     left.querySelector('[data-gopen]') && (left.querySelector('[data-gopen]').onclick = () => openPath(G.repo));
     renderCommitBox();
-    const cc = $('#gChangesCount'); if (cc) cc.textContent = String(files.length || '');
+    const cc = $('#gChangesCount'); if (cc) cc.innerHTML = countHtml();
   }
   /** Selection moved: redraw the rows in view and load the diff (not the whole list). */
   function selectFile(p) {
@@ -1120,7 +1141,7 @@ const viewTogs = () => `<span class="viewtogs tgroup" role="group" aria-label="V
     const branch = esc(G.status.branch.head || 'HEAD');
     const label = chosen.length ? `Commit ${chosen.length} file${chosen.length === 1 ? '' : 's'} to <b>${branch}</b>` : `Commit to <b>${branch}</b>`;
     if (btn.innerHTML !== label) btn.innerHTML = label;
-    btn.disabled = !chosen.length || !$('#gSummary').value.trim();
+    btn.disabled = !!G.status.stale || !chosen.length || !$('#gSummary').value.trim();
     $('#gConflictNote').hidden = !chosen.some(f => f.conflicted);
   }
   async function doCommit() {
