@@ -26,6 +26,7 @@ let inUse = 0;
 const systemWatches = (() => { try { return parseInt(require('fs').readFileSync('/proc/sys/fs/inotify/max_user_watches', 'utf8'), 10) || 8192; } catch { return 8192; } })();
 const budgetLeft = () => Math.floor(systemWatches / 2) - inUse;
 const MAX_PATHS = 40;
+const JOURNAL_MAX = 2000;
 const NATIVE_RECURSIVE = process.platform === 'darwin' || process.platform === 'win32';
 
 /** What a change in the git dir means for the view. null: not interesting (locks, objects, logs). */
@@ -51,8 +52,17 @@ function watchRepo(repo, dirs, emit) {
   let closed = false, partial = false, ready = false, pending = null, timer = null;
   const gitDirReal = path.resolve(dirs.gd);
 
+  // Every working-tree path changed since the last reset, for git's fsmonitor (service.js: the
+  // Git view's status asks git to look only at these). Past JOURNAL_MAX, or on a change it cannot
+  // place (no name, the ignore rules), it only says "everything".
+  let journal = { paths: new Set(), all: false };
+  function note(rel) {
+    if (rel == null || journal.paths.size >= JOURNAL_MAX || /(^|\/)\.gitignore$/.test(rel)) { journal.all = true; return; }
+    journal.paths.add(rel);
+  }
   function queue(kind, rel) {
     if (closed) return;
+    if (kind === 'worktree') note(rel || null);
     if (!pending) pending = { kinds: new Set(), paths: new Set(), overflow: false };
     pending.kinds.add(kind);
     if (rel) { if (pending.paths.size < MAX_PATHS) pending.paths.add(rel); else pending.overflow = true; }
@@ -80,6 +90,7 @@ function watchRepo(repo, dirs, emit) {
 
   // ---- git dir
   const onGit = base => (type, name) => {
+    if (!base && (!name || String(name).startsWith('info'))) journal.all = true; // info/exclude: the ignore rules
     const k = gitDirKind(base ? base + '/' + (name || '') : name);
     if (k) queue(k);
   };
@@ -103,7 +114,8 @@ function watchRepo(repo, dirs, emit) {
       if (isIgnoredDir(path.posix.dirname(rel) === '.' ? '' : path.posix.dirname(rel)) || ignored.has(rel)) return;
       queue('worktree', rel);
       // A new folder (Linux): watch it and whatever it already holds.
-      if (!NATIVE_RECURSIVE && type === 'rename') fs.stat(abs, (err, st) => { if (!err && st.isDirectory() && !watchers.has(abs)) walk([abs]); });
+      // As a folder ("a/") it tells git to look at everything inside it, made before its watch was.
+      if (!NATIVE_RECURSIVE && type === 'rename') fs.stat(abs, (err, st) => { if (!err && st.isDirectory()) { note(rel + '/'); if (!watchers.has(abs)) walk([abs]); } });
     };
   }
   async function walk(start) {
@@ -142,6 +154,9 @@ function watchRepo(repo, dirs, emit) {
   return {
     started,
     info: () => ({ ready, partial, watches: watchers.size }),
+    /** The paths changed since the last reset ({ paths, all }); `reset` starts a new list. */
+    journal: () => journal,
+    resetJournal() { journal = { paths: new Set(), all: !ready || partial }; },
     close() {
       closed = true; clearTimeout(timer);
       for (const w of watchers.values()) { try { w.close(); } catch {} }

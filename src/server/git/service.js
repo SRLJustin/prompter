@@ -537,12 +537,73 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
    * status the caller already has: when nothing changed only { unchanged, sig, fetchedAt } comes
    * back, so polling a repository with thousands of changed files stays cheap.
    */
+  // ---- git's fsmonitor, served by the repository watcher (watch.js) of the open Git view.
+  // A status walks the whole tree (4 s for 14k files on an NTFS drive through FUSE). With an
+  // fsmonitor git only looks at the paths it is told changed, and its untracked cache skips the
+  // folder walk: 0.06 s. Only Prompter's own status uses it, on a private copy of the index
+  // (GIT_INDEX_FILE): the owner's git never sees the extensions, and nothing takes index.lock.
+  //   - The copy is made again ("primed": one full status that writes the extensions into it)
+  //     whenever the real index changed (a commit, a stage, a checkout), the watcher was restarted
+  //     or overflowed, or FSM_PRIME_MS passed. The journal is reset before that status starts, so a
+  //     change made during it is reported next time.
+  //   - Later statuses get the same token back and every path changed since the prime (the hook
+  //     never moves the token: git only saves a new one when it writes the index for another reason).
+  //   - Tracked files inside ignored folders are not watched: they are named in every answer.
+  const FSM_PRIME_MS = 5 * 60000;
+  const fsmDir = path.join(dataDir, 'git-index');
+  const fsmHook = path.join(fsmDir, 'fsmonitor.sh');
+  const fsm = new Map(); // repo -> { w, token, real: 'mtime|size|ino', at, extra: string[] }
+  let fsmSeq = 0;
+  function fsmReady() {
+    if (process.platform === 'win32') return false;
+    try {
+      fs.mkdirSync(fsmDir, { recursive: true });
+      const body = '#!/bin/sh\n# Prompter: git fsmonitor v2 hook for its own status calls (src/server/git/service.js).\nif [ "$2" = "$PFSM_TOKEN" ]; then cat "$PFSM_ANSWER"; else printf \'%s\\0/\\0\' "$PFSM_TOKEN"; fi\n';
+      if (!fs.existsSync(fsmHook) || fs.readFileSync(fsmHook, 'utf8') !== body) fs.writeFileSync(fsmHook, body, { mode: 0o755 });
+      return true;
+    } catch { return false; }
+  }
+  async function statusFsm(repo) {
+    const e = live.get(repo), info = e && e.w.info();
+    if (!info || !info.ready || info.partial || !fsmReady()) return null;
+    const dirs = await dirsOf(repo);
+    const realIndex = path.join(dirs.gd, 'index');
+    let st; try { st = await fs.promises.stat(realIndex); } catch { return null; }
+    const real = `${st.mtimeMs}|${st.size}|${st.ino}`;
+    const key = crypto.createHash('sha1').update(dirs.gd).digest('hex').slice(0, 16);
+    const priv = path.join(fsmDir, key + '.index'), answer = path.join(fsmDir, key + '.answer');
+    let f = fsm.get(repo);
+    const j = e.w.journal();
+    const prime = !f || f.w !== e.w || f.real !== real || j.all || Date.now() - f.at > FSM_PRIME_MS || !fs.existsSync(priv);
+    const cfg = ['-c', `core.fsmonitor=${fsmHook}`, '-c', 'core.fsmonitorHookVersion=2', '-c', 'core.untrackedCache=true', '-c', 'status.showUntrackedFiles=all'];
+    const args = ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all'];
+    if (prime) {
+      f = { w: e.w, token: `prompter-${process.pid}-${Date.now()}-${++fsmSeq}`, real, at: Date.now(), extra: null };
+      fsm.set(repo, f);
+      e.w.resetJournal();
+      await fs.promises.copyFile(realIndex, priv);
+      await fs.promises.writeFile(answer, f.token + '\0/\0');
+      // Tracked files under ignored folders (the watcher does not look there): a walk of its own
+      // (1.7 s), so after this status, not before it; the next one waits for it.
+      const ff = f;
+      setImmediate(() => { ff.extra = out(repo, ['ls-files', '-z', '--cached', '--ignored', '--exclude-standard'], { timeout: 60000, walk: 'low' }).then(o => o.split('\0').filter(Boolean)); ff.extra.catch(() => {}); });
+      // Without --no-optional-locks: this one writes the private index (its own lock, not the real one's).
+      const r = await run('git', ['-c', 'core.quotepath=false', '-c', 'color.ui=false', ...gitConfigFor(repo), ...cfg, ...args],
+        { cwd: repo, timeout: 60000, walk: 'high', env: { ...(gitEnv ? gitEnv() : {}), GIT_INDEX_FILE: priv, PFSM_TOKEN: f.token, PFSM_ANSWER: answer } });
+      return r.stdout;
+    }
+    let extra; try { extra = await f.extra; } catch { return null; }
+    if (!extra) return null;
+    await fs.promises.writeFile(answer, [f.token, ...j.paths, ...extra].join('\0') + '\0');
+    return out(repo, [...cfg, ...args], { timeout: 60000, walk: 'high', env: { GIT_INDEX_FILE: priv, PFSM_TOKEN: f.token, PFSM_ANSWER: answer } });
+  }
+
   // Callers asking at the same time (the view opening, a change notice, a poll) share one git status.
   const statusRuns = new Map(); // repo -> Promise<stdout>
   function statusRaw(repo) {
     let p = statusRuns.get(repo);
     if (!p) {
-      p = out(repo, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all'], { timeout: 60000, walk: 'high' });
+      p = statusFsm(repo).catch(() => null).then(raw => raw != null ? raw : out(repo, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all'], { timeout: 60000, walk: 'high' }));
       statusRuns.set(repo, p);
       p.finally(() => { if (statusRuns.get(repo) === p) statusRuns.delete(repo); }).catch(() => {});
     }
@@ -1164,6 +1225,10 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
       e = { subs: new Set() };
       e.w = watchRepo(repo, dirs, ev => { forgetSummary(repo); for (const f of e.subs) { try { f(ev); } catch {} } });
       live.set(repo, e);
+      // Once the whole tree is watched, the fsmonitor copy of the index is made in the background,
+      // so the next status (the first change) is already a quick one.
+      const w = e.w;
+      w.started.then(() => { const i = w.info(); if (live.get(repo) === e && i.ready && !i.partial) statusRaw(repo).catch(() => {}); }).catch(() => {});
     }
     e.subs.add(fn);
     let open = true;
