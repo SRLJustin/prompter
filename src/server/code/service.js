@@ -15,7 +15,7 @@ const { spawn } = require('child_process');
 const { run, childEnv } = require('../git/run');
 const { gitConfigFor } = require('../git/mounts');
 const { parseStatusV2 } = require('../git/parse');
-const { watchRepo } = require('../git/watch');
+const { watchShared: watchRepo } = require('../git/watch');
 
 const MAX_PATH = 4096;
 const MAX_TEXT = 20 * 1024 * 1024;   // larger files are not opened in the editor

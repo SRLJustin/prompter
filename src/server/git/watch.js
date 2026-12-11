@@ -166,4 +166,27 @@ function watchRepo(repo, dirs, emit) {
   };
 }
 
-module.exports = { watchRepo, gitDirKind, MAX_DIRS };
+// One watcher per repository, shared by the Git and Code views (two would walk the tree twice and
+// hold twice the inotify watches). Each caller gets its own handle; the last close stops it.
+const shared = new Map(); // repo -> { w, emits: Set }
+function watchShared(repo, dirs, emit) {
+  let s = shared.get(repo);
+  if (!s) {
+    const emits = new Set();
+    s = { emits, w: watchRepo(repo, dirs, ev => { for (const f of emits) { try { f(ev); } catch {} } }) };
+    shared.set(repo, s);
+  }
+  s.emits.add(emit);
+  const me = s;
+  let open = true;
+  return {
+    started: me.w.started, info: () => me.w.info(), journal: () => me.w.journal(), resetJournal: () => me.w.resetJournal(),
+    close() {
+      if (!open) return; open = false;
+      me.emits.delete(emit);
+      if (!me.emits.size) { me.w.close(); if (shared.get(repo) === me) shared.delete(repo); }
+    },
+  };
+}
+
+module.exports = { watchRepo, watchShared, gitDirKind, MAX_DIRS };

@@ -14,7 +14,7 @@ const os = require('os');
 const path = require('path');
 const { run, GitError } = require('./run');
 const P = require('./parse');
-const { watchRepo } = require('./watch');
+const { watchShared: watchRepo } = require('./watch');
 const { gitConfigFor } = require('./mounts');
 
 const SKIP_DIRS = new Set(['node_modules', '.git', '.cache', 'dist', 'out', 'build', 'target', 'vendor', '__pycache__']);
