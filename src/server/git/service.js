@@ -278,12 +278,22 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
   async function hasHead(repo) { return (await git(repo, ['rev-parse', '-q', '--verify', 'HEAD'], { okCodes: [0, 1, 128] })).code === 0; }
 
   // ---------------------------------------------------------------- repository list
+  /** The checked-out branch, read from HEAD (a worktree's .git is a file naming its git dir); null when detached. */
+  async function headOf(repo) {
+    try {
+      let gd = path.join(repo, '.git');
+      if (!(await fs.promises.stat(gd)).isDirectory()) { const m = /^gitdir:\s*(.+)$/m.exec(await fs.promises.readFile(gd, 'utf8')); gd = m ? path.resolve(repo, m[1].trim()) : gd; }
+      const m = /^ref: refs\/heads\/(.+)$/m.exec(await fs.promises.readFile(path.join(gd, 'HEAD'), 'utf8'));
+      return m ? m[1].trim() : null;
+    } catch { return null; }
+  }
   async function summary(repo) {
+    // The branch is read from HEAD (starting a process is a pause for the app); only the counts need git.
     const [h, ab] = await Promise.all([
-      git(repo, ['symbolic-ref', '--short', '-q', 'HEAD'], { okCodes: [0, 1, 128], timeout: 10000 }).catch(() => ({ stdout: '' })),
+      headOf(repo),
       git(repo, ['rev-list', '--left-right', '--count', 'HEAD...@{upstream}'], { okCodes: [0, 128], timeout: 10000 }).catch(() => null),
     ]);
-    const head = h.stdout.trim();
+    const head = h || '';
     let ahead = 0, behind = 0, upstream = false;
     if (ab && ab.code === 0) { const [a, b] = ab.stdout.trim().split(/\s+/).map(Number); ahead = a || 0; behind = b || 0; upstream = true; }
     return { branch: head || null, detached: !head, ahead, behind, upstream };
@@ -455,13 +465,7 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
   async function headOnly(repo) {
     const c = summaries.get(repo);
     if (c && Date.now() - c.at < SUMMARY_MS) { try { return await c.p; } catch {} }
-    let head = null;
-    try {
-      let gd = path.join(repo, '.git');
-      if (!(await fs.promises.stat(gd)).isDirectory()) { const m = /^gitdir:\s*(.+)$/m.exec(await fs.promises.readFile(gd, 'utf8')); gd = m ? path.resolve(repo, m[1].trim()) : gd; }
-      const m = /^ref: refs\/heads\/(.+)$/m.exec(await fs.promises.readFile(path.join(gd, 'HEAD'), 'utf8'));
-      head = m ? m[1].trim() : null;
-    } catch {}
+    const head = await headOf(repo);
     return { branch: head, detached: !head, ahead: 0, behind: 0, upstream: false, changes: null };
   }
   async function sessionRepos(cwd, dirs = [], edited = [], touched = null) {
