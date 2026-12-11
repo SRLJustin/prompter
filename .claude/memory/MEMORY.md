@@ -12,3 +12,4 @@
 - [Dev instance testing](dev-instance-testing.md) - test copies only via `node scripts/dev-instance.js start` / `stop <id>`; always stop, never launch Electron by hand
 - [No AI credit in commits](no-ai-credit-in-commits.md) - no co-author or generated-with lines, and no mention of leaving them out
 - [Mac Developer ID on hold](mac-developer-id-on-hold.md) - signing code stays dormant; no self-signing or key-file store
+- [Drives stay NTFS](drives-stay-ntfs.md) - data drives must stay Windows-readable; speed up within NTFS, never reformat
