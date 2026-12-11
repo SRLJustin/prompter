@@ -43,7 +43,7 @@ One CLI process per turn, detached, its output tailed from files; the window rep
   by `runEntry(.., live)` when a new call comes after it ended; sets go through `currentRuns` (`parse.js`, newest per workflow).
 - Unread in the sidebar is `isUnread` in `app.js`: the session's `mtime` against `CFG.lastSeen`. A compaction's writes
   are hidden from it by `quiet` on the list item (`quietStart`/`quietEnd` in `routes.js`, kept in `store.state.quiet`).
-  The same `quiet` keeps a compaction out of the sidebar's Active group (`isActive` in `app.js`: `replying`, `lastAsk`).
+  The same `quiet` takes a compacted chat out of the sidebar's Active group until its next reply, as if marked inactive (`isActive` in `app.js`).
 - Tests: `test/claude.test.js`, `test/queue.test.js`, `test/wakes.test.js`, `test/autocompact.test.js`,
   `test/shell-agents.test.js`, `test/permissions.test.js`. Nothing tests `src/web/app.js`.
 

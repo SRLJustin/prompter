@@ -442,8 +442,9 @@ const RECENT_MS = 3600e3;
 const replying = s => !!((s.running && !(s.quiet && s.quiet.running)) || s.external);
 const lastAsk = s => (s.quiet && s.quiet.apiAt != null && (s.quiet.running || s.lastApiAt > s.quiet.apiAt) ? s.quiet.apiAt : s.lastApiAt) || 0;
 const isRecent = s => replying(s) || (!!lastAsk(s) && Date.now() - lastAsk(s) < (knowsCache(s) ? s.cacheTtlMs : RECENT_MS));
-// Marked inactive (CFG.inactive: id -> when): back in its folder until its next reply.
-const isActive = s => replying(s) || (isRecent(s) && !((CFG.inactive[s.id] || 0) >= lastAsk(s)));
+// Marked inactive (CFG.inactive: id -> when): back in its folder until its next reply. A compacted chat
+// (s.quiet: compacting, or nothing written since) counts as marked inactive too.
+const isActive = s => replying(s) || (isRecent(s) && !s.quiet && !((CFG.inactive[s.id] || 0) >= lastAsk(s)));
 function setInactive(id, on) {
   if (on) CFG.inactive[id] = Date.now(); else delete CFG.inactive[id];
   for (const k of Object.keys(CFG.inactive)) if (Date.now() - CFG.inactive[k] > 2 * 3600e3) delete CFG.inactive[k]; // caches last an hour at most
