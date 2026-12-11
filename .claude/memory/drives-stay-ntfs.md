@@ -1,11 +1,8 @@
 ---
 name: drives-stay-ntfs
-description: "the owner's data drives stay NTFS for occasional Windows use; never propose reformatting them to a Linux filesystem"
+description: the owner's data drives stay NTFS on ntfs-3g; never propose reformatting, and ntfs3 failed on them
 metadata:
-  node_type: memory
   type: user
-  originSessionId: ebb997cc-13d4-46db-88c4-42a973d72b9c
-  modified: 2026-12-11T08:21:43.653Z
 ---
 
 The owner's data drives stay NTFS: they boot Windows now and then and it must read them. Speed-ups
