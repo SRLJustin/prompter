@@ -139,6 +139,9 @@ an **Install** button there (see [Installing tools](#installing-tools)).
   in Settings, Providers. The agent then knows the summary, not every
   detail; turn it off under **Settings, Compact before expiry**.
 - **Terminal pane** (Ctrl+J): tabs of your own shell in the session's folder.
+- **Run a command from a reply**: a shell code block has a **Run** button, and a
+  command written inline (`sudo fstrim -v /mnt/e`) a small play button after it.
+  It runs in the terminal pane and the agent gets the output.
 - **Browser pane** (Ctrl+Shift+B): open your local dev server next to the
   chat. Pages run sandboxed in their own profile.
 - **Built-in MCP server**: the agent can open, read and screenshot pages in the

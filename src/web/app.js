@@ -1197,14 +1197,44 @@ function runnable(tagged, src, before = '') {
   return cue && lines.length <= 3 && src.split('\n').filter(l => l.trim()).every(l => /^\s*[\w.~\/\\$-][^\s]*(\s|$)/.test(l) && !/[.:;,]$/.test(l.trim()) && l.trim().split(/\s+/).length <= 20 && !/^[A-Z][a-z]+ [a-z]+ [a-z]+/.test(l.trim()));
 }
 const SHELL_NAMES = /(^|[\\/])(bash|zsh|fish|sh|dash|ksh|tcsh|csh|pwsh|powershell|cmd)(\.exe)?$/i;
-async function runInTerminal(pre, src) {
+// A command written inline in the text (`sudo fstrim -v /mnt/e`) gets a small Run button after it
+// when it reads as one: a known program with arguments, or any command line the text before it
+// says to run. A lone word or path (`/mnt/e`, `git`) does not.
+function inlineRunnable(code) {
+  if (!window.Panes || code.closest('pre, a, h1, h2, h3, h4, h5, h6')) return false;
+  const src = code.textContent.trim();
+  if (!src || src.length > 300 || src.includes('\n') || commandLine(src) !== true) return false;
+  if (src.replace(/^\$\s+/, '').split(/\s+/).length >= 2) return true;
+  let before = '', n = code.previousSibling;
+  while (n && before.length < 60) { before = n.textContent + before; n = n.previousSibling; }
+  return /\b(run|execute|type|enter)\b[^.]{0,20}$/i.test(before);
+}
+function enhanceInlineCode(code) {
+  if (!inlineRunnable(code)) return;
+  const b = document.createElement('button');
+  b.className = 'irun'; b.title = "Run in a terminal in this chat's folder; the agent is told when it finishes";
+  b.innerHTML = icon('play');
+  b.onclick = e => { e.stopPropagation(); runInTerminal(code, code.textContent, true); };
+  code.after(b);
+}
+const RUNROW = new WeakMap(); // inline command -> its status line
+async function runInTerminal(pre, src, inline = false) {
   const cmd = src.replace(/^\s*\$\s+/gm, '').trim(); // "$ cmd" prompts copied from docs
   const sid = S.current, body = { ...settingsBody(), cwd: S.cwd };
-  let row = pre.nextElementSibling?.classList.contains('termrun') ? pre.nextElementSibling : null;
-  if (!row) { row = document.createElement('div'); row.className = 'termrun'; pre.after(row); }
+  let row = inline ? RUNROW.get(pre) : pre.nextElementSibling?.classList.contains('termrun') ? pre.nextElementSibling : null;
+  if (!row?.isConnected) {
+    row = document.createElement('div'); row.className = 'termrun';
+    if (!inline) pre.after(row);
+    else {
+      // Under the line the command is in: inside a list item or cell, after a paragraph.
+      RUNROW.set(pre, row);
+      const blk = pre.closest('li, td, th, p, blockquote');
+      if (!blk) pre.after(row); else if (/^(LI|TD|TH)$/.test(blk.tagName)) blk.appendChild(row); else blk.after(row);
+    }
+  }
   const st = { notify: true, done: false };
   const draw = (state, line) => {
-    row.className = 'termrun ' + state;
+    row.className = 'termrun ' + state + (inline ? ' inline' : '');
     row.innerHTML = `<span class="tr-dot"></span><span class="tr-line">${esc(line || '')}</span><span class="sp"></span>`
       + (state === 'running' && sid ? `<button class="linkbtn" data-tr="mute">${st.notify ? "Don't tell the agent" : 'Tell the agent when done'}</button>` : '')
       + `<button class="tr-open" data-tr="open" title="Show this terminal">${icon('terminal')}</button>`;
@@ -1335,6 +1365,7 @@ function md(src) {
   t.innerHTML = DOMPurify.sanitize(marked.parse(String(src || '')));
   t.querySelectorAll('a').forEach(a => { a.target = '_blank'; a.rel = 'noopener'; });
   t.querySelectorAll('pre > code').forEach(enhanceCode);
+  t.querySelectorAll(':not(pre) > code').forEach(enhanceInlineCode);
   return t;
 }
 const rel = p => { if (!p) return ''; const c = S.cwd; return c && p.startsWith(c + '/') ? p.slice(c.length + 1) : p; };

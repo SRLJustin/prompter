@@ -1380,6 +1380,10 @@ body.home #wakeRow, body.home #agentRow, body.home #queueRow { display: none !im
 .termrun .tr-open { display: grid; place-items: center; width: 26px; height: 24px; border: 1px solid var(--border2); border-radius: 6px; background: none; color: var(--text2); cursor: pointer; flex: none; }
 .termrun .tr-open:hover { background: var(--hover); color: var(--text); }
 .termrun .tr-open .i { width: 14px; height: 14px; }
+.termrun.inline { margin: 6px 0 8px; border-top: 1px solid var(--border); border-radius: var(--pr-radius-sm); }
+.md .irun { display: inline-grid; place-items: center; width: 20px; height: 20px; margin: 0 2px 0 3px; padding: 0; vertical-align: -4px; border: 1px solid var(--border2); border-radius: 5px; background: none; color: var(--text2); cursor: pointer; }
+.md .irun:hover { background: var(--hover); color: var(--accent); }
+.md .irun .i { width: 11px; height: 11px; }
 @keyframes trpulse { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .termrun.running .tr-dot { animation: none; } }
 

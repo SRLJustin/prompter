@@ -4,6 +4,10 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Added
+
+- **Run inline commands from a reply.** A command written in the text, not in a code block, gets a small play button that runs it in the terminal pane, like a code block's Run.
+
 ### Fixed
 
 - **An agent hears back from a command it typed into its shell tab.** When the command (a sudo prompt, say) ends after the agent moved on, the chat gets the output once the shell is back at its prompt.
