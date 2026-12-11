@@ -69,6 +69,11 @@ argument-hint: "[version, or which step]"
 - The release notes are GitHub's generated ones (commit titles since the last release), not the changelog: the
   commit title is public text.
 - Only the 3 newest releases keep their files (`.github/workflows/prune-releases.yml`).
+- PR Guard (`pr-guard.yml`) `startup_failure` with no jobs: the reason is only on the run page's annotation. GitHub
+  blocks `pull_request_target` in public repos unless the repo Actions policy for that file allows it
+  (`gh api -H 'X-GitHub-Api-Version: 2026-03-10' repos/roe69/prompter/actions/policies`). Its runner is house
+  `docker/github-runner` (`public-runner@.service`, docs/proxmox.md "Public runners"). A startup_failure run cannot be
+  re-run: dispatch `-f pr=<n>`, or close and reopen the PR.
 
 ## Keep this current
 If you had to search for something this skill should have told you, or found a line here wrong, fix this file

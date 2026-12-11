@@ -16,8 +16,11 @@ name: PR Guard
 #     goes through env and is checked to be numeric.
 # Runs on our own `public-runner` (house docker/github-runner: a container of this repo's own with
 # no secret, no shared volume and no route to our network), never on the build or signing runners
-# (see build-all.yml), which must not see PR-triggered work. That runner is persistent, so nothing
-# that executes pull request content may ever be added to a job on it.
+# (see build-all.yml), which must not see PR-triggered work. It runs one job per fresh container,
+# but its registration persists, so nothing that executes pull request content may be added to it.
+# GitHub blocks pull_request_target in public repos unless an Actions policy allows it: the repo
+# policy "PR Guard may use pull_request_target" (Settings > Actions > Policies) allows it, plus
+# workflow_dispatch, for this file only. Rename the file and the policy must follow.
 
 on:
   pull_request_target:
