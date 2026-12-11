@@ -392,6 +392,7 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
    * connection is gone). `rule` is the text of the rule "Always allow" would add, or null.
    * kind 'question': the call is the agent asking the user something (AskUserQuestion); the card
    * collects answers instead of a yes or no, and the result carries them: { ..., answers }.
+   * `toolUseId`: the id of the call, when the CLI gives it; the window puts the card at that call.
    *
    * In the "Bypass permissions" mode the CLI still asks about the few calls its own safety checks
    * hold back. The user chose not to be asked, so such a prompt is allowed by itself: at once, with
@@ -399,7 +400,7 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
    * long (the event's `autoAt` says when), which leaves time to deny it or to hold it (hold()).
    * Questions always wait for an answer. The promise's `waiting` is false when it was settled at once.
    */
-  function ask(runId, { tool, input, rule = null, kind = null, scope = null }, signal = null) {
+  function ask(runId, { tool, input, rule = null, kind = null, scope = null, toolUseId = null }, signal = null) {
     const run = runs.get(runId);
     if (!run || run.done || run.finishing) return Promise.resolve({ allow: false, always: false, message: DENIED.end });
     const id = crypto.randomUUID();
@@ -414,7 +415,7 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
       }
       const auto = run.permissionMode === 'bypassPermissions' && kind !== 'question';
       if (auto && autoAllowMs > 0) a.timer = setTimeout(() => settle(run, id, { allow: true, auto: true }), autoAllowMs);
-      broadcast(run, { type: 'permission', id, tool, input, rule, ...(kind ? { kind } : {}), ...(scope ? { scope } : {}), ...(auto && autoAllowMs > 0 ? { autoAt: Date.now() + autoAllowMs } : {}) });
+      broadcast(run, { type: 'permission', id, tool, input, rule, ...(kind ? { kind } : {}), ...(scope ? { scope } : {}), ...(toolUseId ? { toolUseId } : {}), ...(auto && autoAllowMs > 0 ? { autoAt: Date.now() + autoAllowMs } : {}) });
       if (auto && !(autoAllowMs > 0)) { settle(run, id, { allow: true, auto: true }); return; }
       if (signal) {
         const why = () => (signal.reason === 'cancelled' ? DENIED.cancelled : DENIED.lost);

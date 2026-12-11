@@ -4,6 +4,10 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed
+
+- **A waiting question or permission prompt shows when you open the chat.** Opening a chat whose reply was waiting for your answer could put the card in an earlier reply, far up the chat, with nothing to answer at the end.
+
 ## [0.1.44]
 
 ### Added

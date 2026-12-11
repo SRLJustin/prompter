@@ -103,6 +103,7 @@ test('approve asks in the turn and answers the CLI in its contract: allow once, 
     assert.strictEqual(ask.tool, 'Bash');
     assert.deepStrictEqual(ask.input, input);
     assert.strictEqual(ask.rule, 'Bash(curl:*)');
+    assert.strictEqual(ask.toolUseId, 'toolu_1'); // the window puts the card at that call
     assert.strictEqual(s.runs.asking(runId), 1);
     assert.deepStrictEqual(s.uiEvents.at(-1), { type: 'permission', runId, sessionId: 'sess-1', tool: 'Bash', pending: true });
     assert.strictEqual(s.runs.answer(runId, ask.id, { allow: true }), true);

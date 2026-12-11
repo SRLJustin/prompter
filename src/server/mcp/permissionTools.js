@@ -131,7 +131,7 @@ function createPermissionTools({ permissions, ui }) {
       const scope = args.scope === 'session' || args.scope === 'folder' ? args.scope : null;
       const rule = questions ? null : ruleFor(tool, input, scope);
       const note = pending => ui.emit({ type: 'permission', runId: grant.runId, sessionId: grant.sessionId || null, tool: tool.slice(0, 80), pending, ...(questions ? { kind: 'question' } : {}) });
-      const asked = runs.ask(grant.runId, { tool, input: clip(input), rule: rule ? ruleText(rule) : null, kind: questions ? 'question' : null, scope }, ctx.signal);
+      const asked = runs.ask(grant.runId, { tool, input: clip(input), rule: rule ? ruleText(rule) : null, kind: questions ? 'question' : null, scope, toolUseId: typeof args.tool_use_id === 'string' && /^[\w.:-]{1,200}$/.test(args.tool_use_id) ? args.tool_use_id : null }, ctx.signal);
       // Allowed at once (Bypass, "Allow all this turn"): no toast for a prompt nobody can answer.
       const waits = asked.waiting !== false;
       if (waits) note(true);

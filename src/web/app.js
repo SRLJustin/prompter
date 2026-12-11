@@ -2064,7 +2064,11 @@ function noteStreamTools(ev) {
 function placeCard(ev, card) {
   // Calls of that name before it may have needed no prompt: the one with this input, else the latest.
   const same = S.streamTools.filter(x => !x.card && x.name === ev.tool), inp = JSON.stringify(ev.input ?? null);
-  const t = same.find(x => x.input === inp) || same[same.length - 1] || (S.replaying ? S.streamTools[S.streamTools.length - 1] : null);
+  // The prompt names its call when the CLI says which (toolUseId). It often comes before the line
+  // with that call, but a chat opened while the turn runs has the call drawn from the transcript.
+  let own = ev.toolUseId ? S.streamTools.find(x => x.id === ev.toolUseId) : null;
+  if (!own && ev.toolUseId && S.toolEls.has(ev.toolUseId)) S.streamTools.push(own = { id: ev.toolUseId, name: ev.tool, input: inp, card: false });
+  const t = own || same.find(x => x.input === inp) || same[same.length - 1] || (S.replaying ? S.streamTools[S.streamTools.length - 1] : null);
   const el = t && S.toolEls.get(t.id);
   if (t) t.card = true;
   if (!el || !el.isConnected || !el.closest('.msg.assistant')) { lastAssistant().appendChild(card); return; }
@@ -2075,6 +2079,16 @@ function placeCard(ev, card) {
   if (after.length === 1) card.after(after[0]);
   else if (after.length) { const g2 = makeSteps(g.classList.contains('live')); g2.querySelector('.sbody').append(...after); card.after(g2); updateSteps(g2); }
   if (g) { const left = [...sb.children]; if (left.length === 1) g.replaceWith(left[0]); else updateSteps(g); }
+}
+// After a replay: a prompt still waiting for an answer must be where the chat ends. Placed by a
+// guess (its call was not known yet) it can sit in an earlier reply, far above what is on screen.
+function surfaceCards() {
+  for (const p of S.perms.values()) {
+    if (!p.el.classList.contains('permask') || !p.el.isConnected) continue;
+    let n = p.el.closest('#thread > .msg')?.nextElementSibling;
+    while (n && !n.classList.contains('msg')) n = n.nextElementSibling;
+    if (n) lastAssistant().appendChild(p.el);
+  }
 }
 const permArg = ev => { const inp = ev.input || {}; return String(typeof inp.command === 'string' ? inp.command : toolInfo(ev.tool, inp).arg || '').split('\n')[0]; };
 // A question from the agent (AskUserQuestion; the event's kind is 'question'): the same event and
@@ -4894,7 +4908,7 @@ function attachRun(runId, fromHistory) {
     switch (ev.type) {
       // The run's earlier events are through: the timer counts from when the run (or the part
       // of it after a wait) really started, not from when this page opened it.
-      case 'replayed': { bootMark('replayed'); syncRunMode(runId); S.replaying = false; const w = $('#working'); if (w && w !== thread().lastElementChild) thread().appendChild(w); } renderQueue(); if (!S.phased && ev.startedAt) S.startedAt = ev.startedAt; if (S.waiting) showWaiting(); else renderWork(); renderTasks(); settle(runId); scrollDown(); return;
+      case 'replayed': { bootMark('replayed'); syncRunMode(runId); S.replaying = false; surfaceCards(); const w = $('#working'); if (w && w !== thread().lastElementChild) thread().appendChild(w); } renderQueue(); if (!S.phased && ev.startedAt) S.startedAt = ev.startedAt; if (S.waiting) showWaiting(); else renderWork(); renderTasks(); settle(runId); scrollDown(); return;
       case 'init':
         S.runModel = ev.model; S.replyModel = null; if (ev.permissionMode) S.runMode = ev.permissionMode;
         // A turn Prompter started by itself (a queued message, a wake-up) may run in another mode
