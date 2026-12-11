@@ -4,11 +4,14 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.41]
+
 ### Fixed
 
 - **Ctrl+click and Shift+click in the sidebar start from the open chat.** Ctrl+click adds a chat to the open one; Shift+click selects every chat between them.
 - **No typing lag in a new chat while repositories sync.** The git commands run before a message no longer start in bursts that held up keystrokes.
 - **No more "asks permission" popups for prompts nobody has to answer.** In Bypass permissions, a call that Prompter allows by itself (often an agent inside a workflow) no longer shows a toast or system notification.
+- **Copy and paste in sign-in terminals.** Ctrl+V pastes in a provider's sign-in terminal, and Ctrl+C copies when terminal text is selected.
 - **Popups stay clear of the browser pane.** Notices such as "has a question for you" are centred over the chat instead of the whole window, so the open browser no longer covers them.
 
 ## [0.1.40]
@@ -720,7 +723,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.40...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.41...HEAD
+[0.1.41]: https://github.com/roe69/prompter/compare/v0.1.40...v0.1.41
 [0.1.40]: https://github.com/roe69/prompter/compare/v0.1.39...v0.1.40
 [0.1.39]: https://github.com/roe69/prompter/compare/v0.1.38...v0.1.39
 [0.1.38]: https://github.com/roe69/prompter/compare/v0.1.37...v0.1.38
