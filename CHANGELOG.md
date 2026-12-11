@@ -6,7 +6,8 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ### Added
 
-- **Pin a folder in the sidebar.** Right-click a folder and choose Pin folder: it stays at the top of the folders. Pinned folders can be dragged into any order.
+- **Pin a folder in the sidebar.** Right-click a folder and choose Pin folder: it stays on top with Active and Favourites.
+- **Active comes first.** Active is now above Favourites. Active, Favourites and the pinned folders can be dragged into any order.
 
 ### Changed
 

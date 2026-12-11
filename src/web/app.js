@@ -417,7 +417,7 @@ function groupHtml(key, name, items, opts = {}) {
   const q = $('#search').value.trim();
   const closed = !q && (opts.defaultClosed ? !CFG.closedGroups.includes('open:' + key) : CFG.closedGroups.includes(key));
   const limit = S.showAllGroups.has(key) || q ? 1000 : (opts.limit || 8);
-  let html = `<div class="group ${closed ? 'closed' : ''} ${opts.cls || ''}" data-key="${esc(key)}" data-defclosed="${opts.defaultClosed ? 1 : ''}"><div class="ghead" tabindex="0" role="button" aria-expanded="${!closed}"${S.canDrag && opts.pinned ? ' draggable="true"' : ''} title="${esc(opts.title || name)}${S.canDrag && opts.pinned ? '\nDrag (or Alt+Up/Down) to reorder' : ''}">${icon('chev', 'i chev')}${opts.icon ? icon(opts.icon, 'i') : ''}<span class="name">${esc(name)}</span>${opts.pinned ? icon('pin', 'i gpin') : ''}${opts.newIn ? `<button class="gnew" data-gnew="${esc(opts.newIn)}" title="New session in ${esc(opts.newIn === NOFOLDER ? 'a new scratch folder' : tilde(opts.newIn))}" aria-label="New session in ${esc(name)}" tabindex="-1">${icon('plus')}</button>` : ''}<span class="count">${items.length}</span></div><div class="gitems">`;
+  let html = `<div class="group ${closed ? 'closed' : ''} ${opts.cls || ''}" data-key="${esc(key)}" data-defclosed="${opts.defaultClosed ? 1 : ''}"><div class="ghead" tabindex="0" role="button" aria-expanded="${!closed}"${S.canDrag && opts.drag ? ' draggable="true"' : ''} title="${esc(opts.title || name)}${S.canDrag && opts.drag ? '\nDrag (or Alt+Up/Down) to reorder' : ''}">${icon('chev', 'i chev')}${opts.icon ? icon(opts.icon, 'i') : ''}<span class="name">${esc(name)}</span>${opts.pinned ? icon('pin', 'i gpin') : ''}${opts.newIn ? `<button class="gnew" data-gnew="${esc(opts.newIn)}" title="New session in ${esc(opts.newIn === NOFOLDER ? 'a new scratch folder' : tilde(opts.newIn))}" aria-label="New session in ${esc(name)}" tabindex="-1">${icon('plus')}</button>` : ''}<span class="count">${items.length}</span></div><div class="gitems">`;
   html += items.slice(0, limit).map(s => itemHtml(s)).join('');
   if (items.length > limit) html += `<div class="showmore" data-showall="${esc(key)}">Show ${items.length - limit} more</div>`;
   else if (!q && S.showAllGroups.has(key) && items.length > (opts.limit || 8)) html += `<div class="showmore" data-showall="${esc(key)}">Show fewer</div>`;
@@ -462,7 +462,7 @@ function activeSeq() {
   return seq;
 }
 // Groups (key -> sessions), each in its saved drag order (prefs.sessionOrder; unknown sessions
-// first by recency), and the group keys in their saved order (prefs.groupOrder).
+// first by recency), and the group keys in their order (see the end).
 function sidebarGroups(sessions) {
   const groups = new Map(), so = S.prefs?.sessionOrder || {};
   for (const s of [...sessions].sort((a, b) => b.mtime - a.mtime)) {
@@ -488,16 +488,19 @@ function sidebarGroups(sessions) {
     }
     groups.set(k, ordered);
   }
-  // Favourites, Active, the pinned folders (in their dragged order), the other folders by how many
-  // chats they show (counted over the whole list, so a search does not reorder them; ties newest first), Archived.
+  // On top, in their dragged order (prefs.topOrder): Active, Favourites and the pinned folders; by default
+  // in that order, a folder pinned later at the end. Then the other folders by how many chats they show
+  // (counted over the whole list, so a search does not reorder them; ties newest first), Archived.
   const counts = folderCounts(), folders = [...groups.keys()].filter(k => !k.startsWith('__') || k === NOFOLDER || k === '__scratch' || k === '__none');
-  const pinned = PLogic.mergeOrder(S.prefs?.groupOrder, folders.filter(isPinnedFolder));
+  const pins = folders.filter(isPinnedFolder);
+  const top = PLogic.mergeOrder(S.prefs?.topOrder, ['__active', '__pinned'].filter(k => groups.has(k)).concat(pins), pins);
   const rest = folders.filter(k => !isPinnedFolder(k)).sort((a, b) => (counts.get(b) || 0) - (counts.get(a) || 0));
-  const order = ['__pinned', '__active'].filter(k => groups.has(k)).concat(pinned, rest, groups.has('__archived') ? ['__archived'] : []);
+  const order = top.concat(rest, groups.has('__archived') ? ['__archived'] : []);
   return { groups, order };
 }
-// Pinned folders (prefs.pinnedFolders: group keys) stay at the top of the folders.
+// Pinned folders (prefs.pinnedFolders: group keys) stay on top with Active and Favourites; only those drag.
 const isPinnedFolder = key => (S.prefs?.pinnedFolders || []).includes(key);
+const isTopGroup = key => key === '__active' || key === '__pinned' || isPinnedFolder(key);
 function folderCounts() {
   const n = new Map();
   for (const s of S.sessions) if (!isSub(s)) n.set(groupKeyOf(s), (n.get(groupKeyOf(s)) || 0) + 1);
@@ -507,8 +510,6 @@ function setPinnedFolder(key, on) {
   const prev = S.prefs?.pinnedFolders || [], next = on ? [key, ...prev.filter(k => k !== key)] : prev.filter(k => k !== key);
   const put = list => { S.prefs = { ...(S.prefs || {}), pinnedFolders: list }; renderList(); return postJSON('/api/prefs', { pinnedFolders: list }).then(p => { S.prefs = p; renderList(); }).catch(err => toast(err.message)); };
   put(next);
-  // A new pin goes to the top of the pinned folders, also when they have a dragged order.
-  if (on && (S.prefs.groupOrder || []).includes(key)) putGroupOrder([key, ...S.prefs.groupOrder.filter(k => k !== key)]);
   return did(on ? 'Folder pinned' : 'Folder unpinned', () => put(prev), () => put(next));
 }
 function renderList() {
@@ -521,10 +522,10 @@ function renderList() {
   let html = '';
   for (const key of order) {
     const items = groups.get(key);
-    if (key === '__pinned') html += groupHtml(key, 'Favourites', items, { icon: 'star', limit: 50 });
-    else if (key === '__active') html += groupHtml(key, 'Active', items, { icon: 'bolt', limit: 50, title: 'Chats whose prompt cache is still warm: replying now is cheaper' });
+    if (key === '__pinned') html += groupHtml(key, 'Favourites', items, { icon: 'star', limit: 50, drag: true });
+    else if (key === '__active') html += groupHtml(key, 'Active', items, { icon: 'bolt', limit: 50, drag: true, title: 'Chats whose prompt cache is still warm: replying now is cheaper' });
     else if (key === '__archived') html += groupHtml(key, 'Archived', items, { icon: 'archive', defaultClosed: true, limit: 30 });
-    else html += groupHtml(key, groupName(key), items, { title: key.startsWith('__') ? groupName(key) : tilde(key), newIn: key === NOFOLDER || !key.startsWith('__') ? key : null, pinned: isPinnedFolder(key) });
+    else html += groupHtml(key, groupName(key), items, { title: key.startsWith('__') ? groupName(key) : tilde(key), newIn: key === NOFOLDER || !key.startsWith('__') ? key : null, pinned: isPinnedFolder(key), drag: isPinnedFolder(key) });
     // The split view's pairs come right after Active (first when nothing is active).
     if (key === '__active') html += pairsHtml;
   }
@@ -551,14 +552,14 @@ function flashTick() {
 document.addEventListener('visibilitychange', flashTick);
 
 // ---------- sidebar drag and drop: reorder groups and chats, drag onto Pinned to pin ----------
-// Orders are saved server-side (prefs.groupOrder / prefs.sessionOrder) so they survive restarts.
-function putGroupOrder(groupOrder) {
-  S.prefs = { ...(S.prefs || {}), groupOrder };
+// Orders are saved server-side (prefs.topOrder / prefs.sessionOrder) so they survive restarts.
+function putGroupOrder(topOrder) {
+  S.prefs = { ...(S.prefs || {}), topOrder };
   renderList();
-  return postJSON('/api/prefs', { groupOrder }).then(p => { S.prefs = p; }).catch(err => toast(err.message));
+  return postJSON('/api/prefs', { topOrder }).then(p => { S.prefs = p; }).catch(err => toast(err.message));
 }
 function saveGroupOrder(keys) {
-  const prev = S.prefs?.groupOrder || [], next = PLogic.nextSaved(keys, prev);
+  const prev = S.prefs?.topOrder || [], next = PLogic.nextSaved(keys, prev);
   putGroupOrder(next);
   did('Group moved', () => putGroupOrder(prev), () => putGroupOrder(next));
 }
@@ -576,7 +577,7 @@ function orderFirst(key, id) {
   if (Array.isArray(cur) && cur.includes(id)) saveSessionOrder(key, [id, ...cur.filter(x => x !== id)]);
 }
 const groupIds = key => (sidebarGroups(S.sessions).groups.get(key) || []).map(s => s.id);
-const visibleGroupKeys = () => $$('#list .group:not(.pinzone):not(.splitgroup)').map(g => g.dataset.key).filter(isPinnedFolder);
+const visibleGroupKeys = () => $$('#list .group:not(.pinzone):not(.splitgroup)').map(g => g.dataset.key).filter(isTopGroup);
 // The half of the split view a dragged chat is over (its row in the "Side by side" group).
 // Anywhere in the group counts: between the rows or on the header it is the nearest row.
 function splitRowAt(e) {
@@ -620,7 +621,7 @@ function dropTarget(e) {
   const g = e.target.closest('#list .group'); if (!g) return null;
   if (g.classList.contains('splitgroup')) return null;
   if (d.kind === 'group') {
-    if (g.classList.contains('pinzone') || !isPinnedFolder(g.dataset.key)) return null;
+    if (g.classList.contains('pinzone') || !isTopGroup(g.dataset.key)) return null;
     const r = g.getBoundingClientRect();
     return { el: g, after: e.clientY > r.top + r.height / 2 };
   }
@@ -700,7 +701,7 @@ $('#list').addEventListener('keydown', e => {
   const dir = e.key === 'ArrowUp' ? -1 : 1;
   const gh = e.target.closest('.ghead'), it = e.target.closest('.item');
   if (gh) {
-    if (!isPinnedFolder(gh.parentElement.dataset.key)) { toast('Pin the folder to reorder it'); return; }
+    if (!isTopGroup(gh.parentElement.dataset.key)) { toast('Pin the folder to reorder it'); return; }
     const keys = visibleGroupKeys(), key = gh.parentElement.dataset.key, i = keys.indexOf(key);
     if (i < 0 || i + dir < 0 || i + dir >= keys.length) return;
     saveGroupOrder(PLogic.moveTo(keys, key, i + dir));
