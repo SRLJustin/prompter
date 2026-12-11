@@ -76,7 +76,7 @@ Prompter and choose **Open**. More install help is in the [guide](docs/GUIDE.md#
   [Providers](docs/GUIDE.md#providers).
 - **Chat and terminal views** of the same session. Switch any time with Ctrl+`.
 - **Cost of every conversation**, and how much of your plan limit it used.
-- **Every session in one sidebar**, grouped by folder. Pin, search and drag to reorder.
+- **Every session in one sidebar**, grouped by folder, the fullest folders first. Pin chats and folders, search, and drag to reorder.
 - **Browser and terminal panes** next to the chat, for your dev server and shell.
 - **Built-in MCP server**, so the agent can use those panes too, and any AI
   agent can look at and drive Prompter itself (`prompter --mcp`, see [MCP](docs/MCP.md)).

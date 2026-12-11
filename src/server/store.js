@@ -20,7 +20,8 @@ const DEFAULTS = () => ({ rateLimit: null, rateLimits: {}, pins: [], pinnedAt: {
 // agentWindowControl: let session agents (per-run grants) use the app_* input tools too; off by
 // default, so only MCP clients the user connects with `prompter --mcp` can drive the window.
 // costShow: what the conversation-cost chip shows (same values as cacheWarn). groupOrder /
-// sessionOrder: the sidebar's drag-and-drop order (group keys; session ids per group key).
+// sessionOrder: the sidebar's drag-and-drop order (group keys; session ids per group key); groupOrder
+// orders only the pinned folders (pinnedFolders: group keys), the others go by their number of chats.
 // sideWidth / rightWidth: dragged sidebar widths in CSS px (absent = default). rightOpen: the
 // right sidebar's last state; rightSidebar: 'last' (restore it), 'show' or 'hide' at startup.
 // defaultProvider: the provider new sessions start with (absent = the first one that is on).
@@ -31,7 +32,7 @@ const DEFAULTS = () => ({ rateLimit: null, rateLimits: {}, pins: [], pinnedAt: {
 // autoCompact: compact an idle session shortly before its prompt cache expires (autocompact.js).
 // agentDelegation: sessions may hand work to agents of the other providers (agent_run tool).
 // statsOtherHomes: the lifetime stats also count the CLIs' chats in other user folders (statsImport.js).
-const DEFAULT_PREFS = { keepAwake: true, keepAwakeWarm: true, statsOtherHomes: true, autoCompact: true, autoTitle: true, agentDelegation: true, syncUpstream: true, mcpServer: true, unpinAfterHours: 24, autoTrust: true, theme: 'roelite', mode: 'system', cacheWarn: 'both', costShow: 'both', groupOrder: [], sessionOrder: {}, confirmAboveTokens: 50000, compactAtTokens: 0, contextWarnTokens: 400000, editorCommand: '', searchEngineUrl: 'https://duckduckgo.com/?q=', showDevItems: false, agentWindowControl: false, rightOpen: false, rightSidebar: 'last' };
+const DEFAULT_PREFS = { keepAwake: true, keepAwakeWarm: true, statsOtherHomes: true, autoCompact: true, autoTitle: true, agentDelegation: true, syncUpstream: true, mcpServer: true, unpinAfterHours: 24, autoTrust: true, theme: 'roelite', mode: 'system', cacheWarn: 'both', costShow: 'both', groupOrder: [], pinnedFolders: [], sessionOrder: {}, confirmAboveTokens: 50000, compactAtTokens: 0, contextWarnTokens: 400000, editorCommand: '', searchEngineUrl: 'https://duckduckgo.com/?q=', showDevItems: false, agentWindowControl: false, rightOpen: false, rightSidebar: 'last' };
 
 function createStore(dataDir) {
   const file = path.join(dataDir, 'state.json');

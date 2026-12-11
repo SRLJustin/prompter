@@ -951,6 +951,10 @@ function createRouter(ctx) {
         if (!okList(b.groupOrder, 1000, 4096)) return json(res, 400, { error: 'groupOrder must be a list of group keys' });
         store.state.prefs.groupOrder = [...new Set(b.groupOrder)];
       }
+      if (b.pinnedFolders != null) {
+        if (!okList(b.pinnedFolders, 1000, 4096)) return json(res, 400, { error: 'pinnedFolders must be a list of group keys' });
+        store.state.prefs.pinnedFolders = [...new Set(b.pinnedFolders)];
+      }
       if (b.sessionOrder != null) {
         const so = b.sessionOrder;
         if (typeof so !== 'object' || Array.isArray(so) || Object.keys(so).length > 50) return json(res, 400, { error: 'sessionOrder must map group keys to session ids' });

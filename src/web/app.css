@@ -63,6 +63,7 @@ body.collapsed #side { margin-left: calc(-1 * var(--sideW, 216px)); }
 .group.closed .gitems { display: none; }
 .ghead .name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ghead .count { font-size: 11px; font-weight: 400; }
+.ghead .gpin { width: 11px; height: 11px; flex: none; }
 .ghead .gnew { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 5px; background: none; color: var(--muted); cursor: pointer; opacity: 0; transition: opacity .12s; }
 .ghead:hover .gnew, .ghead:focus-within .gnew, .ghead .gnew:focus-visible { opacity: 1; }
 .ghead .gnew:hover { background: var(--hover); color: var(--text); }

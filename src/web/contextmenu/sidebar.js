@@ -208,6 +208,7 @@
     return [...head,
       { id: 'showall', label: S.showAllGroups.has(key) ? 'Show fewer' : `Show all ${all.length}`, visible: more, run: () => { if (S.showAllGroups.has(key)) S.showAllGroups.delete(key); else S.showAllGroups.add(key); renderList(); } },
       CM.sep(),
+      { id: 'pinfolder', label: isPinnedFolder(key) ? 'Unpin folder' : 'Pin folder', icon: 'pin', run: () => { const on = !isPinnedFolder(key); toast(on ? 'Folder pinned' : 'Folder unpinned', { act: setPinnedFolder(key, on) }); } },
       { id: 'new', label: 'New session in this folder', icon: 'plus', visible: real, run: () => newChat(key) },
       { id: 'shell', label: 'Open terminal here', icon: 'terminal', visible: real && !!window.Panes, run: () => Panes.dock.newShell(key) },
       { id: 'agent', label: `Open ${PROV().cliName} in terminal here`, icon: 'terminal', visible: real && caps().terminal !== false, run: () => { newChat(key); openTerminal(); } },

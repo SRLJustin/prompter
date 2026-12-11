@@ -4,6 +4,15 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Added
+
+- **Pin a folder in the sidebar.** Right-click a folder and choose Pin folder: it stays at the top of the folders. Pinned folders can be dragged into any order.
+
+### Changed
+
+- **Folders are sorted by size.** The folders that are not pinned are listed by their number of chats, the most first.
+- **A compacted chat leaves Active.** Compacting a chat marks it inactive, as if done by hand, until its next reply.
+
 ## [0.1.42]
 
 ### Fixed

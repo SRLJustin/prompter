@@ -80,7 +80,7 @@ an **Install** button there (see [Installing tools](#installing-tools)).
   plan percent used over all windows. Open it with the Stats button next to
   Settings, at the top of the sidebar. Kept as counters in `stats.json` in the data folder.
 - **Sessions sidebar**: every session of the providers you have on (each
-  CLI's own session files, and the built-in agent's), grouped by folder, with pinned and archived groups, search, drag to reorder,
+  CLI's own session files, and the built-in agent's), grouped by folder (pinned folders first, then the ones with the most chats), with pinned and archived groups, search, drag to reorder,
   rename, export and delete (to a trash folder you can restore from).
 - **Split view**: two chats side by side. Drag a chat from the sidebar onto
   the right half of the chat (or right-click it, **Open to the side**). Each
