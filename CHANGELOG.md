@@ -6,6 +6,9 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ### Changed
 
+- **Faster on big repositories and slow drives.** After the first look, the Git view's changes list refreshes in a fraction of a second instead of seconds (14,000 files on an NTFS drive: 4 s to 0.07 s).
+- **Switching chats no longer runs git in every repository.** Counts are shared and kept for a few seconds, and git starts from a helper process so typing never pauses for it.
+- **Long chats reopen at once** when nothing was added since the last look, and the part drawn first is kept to about a megabyte.
 - **The Git view opens at once.** A repository's last list of changes shows while git reads the new one (seconds on a big repository or a slow drive); Commit waits for it.
 
 ## [0.1.43]
