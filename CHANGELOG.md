@@ -4,13 +4,15 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.43]
+
 ### Added
 
 - **Pin a folder in the sidebar.** Right-click a folder and choose Pin folder: it stays on top with Active and Favourites.
-- **Active comes first.** Active is now above Favourites. Active, Favourites and the pinned folders can be dragged into any order.
 
 ### Changed
 
+- **Active comes first.** Active is now above Favourites. Active, Favourites and the pinned folders can be dragged into any order.
 - **Folders are sorted by size.** The folders that are not pinned are listed by their number of chats, the most first.
 - **A compacted chat leaves Active.** Compacting a chat marks it inactive, as if done by hand, until its next reply.
 
@@ -739,7 +741,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.42...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.43...HEAD
+[0.1.43]: https://github.com/roe69/prompter/compare/v0.1.42...v0.1.43
 [0.1.42]: https://github.com/roe69/prompter/compare/v0.1.41...v0.1.42
 [0.1.41]: https://github.com/roe69/prompter/compare/v0.1.40...v0.1.41
 [0.1.40]: https://github.com/roe69/prompter/compare/v0.1.39...v0.1.40
