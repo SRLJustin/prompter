@@ -68,6 +68,9 @@ argument-hint: "[version, or which step]"
   (`gh api -X PATCH repos/roe69/prompter/git/refs/tags/vx.y.z -f sha=<commit> -F force=true`).
 - The release notes are GitHub's generated ones (commit titles since the last release), not the changelog: the
   commit title is public text.
+- After `use:live`, check `npm run use:status` shows the new version running: a running copy older than 0.1.42 swaps
+  an in-app update it staged (`~/.local/opt/.Prompter-live.update-<pid>`) in when it quits, over the fresh install.
+  `use-build.js` deletes those folders before it restarts (`dropStagedUpdates`); a leftover one means that went wrong.
 - Only the 3 newest releases keep their files (`.github/workflows/prune-releases.yml`).
 - PR Guard (`pr-guard.yml`) `startup_failure` with no jobs: the reason is only on the run page's annotation. GitHub
   blocks `pull_request_target` in public repos unless the repo Actions policy for that file allows it
