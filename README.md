@@ -6,23 +6,16 @@
 [![Platforms: Windows, macOS, Linux](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-555)](#download)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-[![Electron](https://img.shields.io/badge/Electron-2B2E3A?logo=electron&logoColor=9FEAF9)](https://www.electronjs.org/)
-[![Node.js](https://img.shields.io/badge/Node.js-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org/)
-[![JavaScript](https://img.shields.io/badge/JavaScript-F7DF1E?logo=javascript&logoColor=black)](https://developer.mozilla.org/docs/Web/JavaScript)
-[![xterm.js](https://img.shields.io/badge/xterm.js-000000?logo=gnometerminal&logoColor=white)](https://xtermjs.org/)
-[![Model Context Protocol](https://img.shields.io/badge/MCP-000000?logo=modelcontextprotocol&logoColor=white)](https://modelcontextprotocol.io/)
-
-**Your coding agents and Git in one desktop app, with instructions you control.**
-Run Claude Code, Codex CLI, Gemini CLI and API or local models in one window.
-Pick the system prompt each session runs with: the CLI's default, one of
-Prompter's sets, or your own. Chat with the agent or drop into
-its terminal, see what every conversation costs, then press Ctrl+Shift+G to
-review, commit and push in a Git view that updates live as the agent works.
-Free and open source, for Windows, Linux and macOS.
+**One desktop app for your coding agents, your code and Git.**
+Prompter is a window onto the agent CLIs you already use: Claude Code, Codex
+CLI and Gemini CLI, plus API and local models. Chat with an agent and watch its
+edits as diffs, open the project in an editor beside the chat, then review,
+commit and push in a Git view that follows the agent's work. Free and open
+source, for Windows, Linux and macOS.
 
 Website: [roe69.github.io/prompter](https://roe69.github.io/prompter/)
 
-![Prompter's chat view: sessions sidebar, a chat with an edit diff, cost and plan usage bars](docs/screenshot.png)
+![Prompter's chat view: sessions grouped by folder, a reply with an edit shown as a diff, the conversation's cost and the plan limit bars](docs/screenshot.png)
 
 ## Download
 
@@ -35,54 +28,113 @@ Website: [roe69.github.io/prompter](https://roe69.github.io/prompter/)
 | **Linux (64-bit)** | **[AppImage](https://github.com/roe69/prompter/releases/latest/download/PrompterInstaller.AppImage)**, [.deb](https://github.com/roe69/prompter/releases/latest/download/PrompterInstaller.deb), [.rpm](https://github.com/roe69/prompter/releases/latest/download/PrompterInstaller.rpm), [.tar.gz](https://github.com/roe69/prompter/releases/latest/download/PrompterInstaller.tar.gz) |
 | Linux (ARM) | [AppImage](https://github.com/roe69/prompter/releases/latest/download/PrompterInstaller-arm64.AppImage), [.deb](https://github.com/roe69/prompter/releases/latest/download/PrompterInstaller-arm64.deb), [.rpm](https://github.com/roe69/prompter/releases/latest/download/PrompterInstaller-arm64.rpm), [.tar.gz](https://github.com/roe69/prompter/releases/latest/download/PrompterInstaller-arm64.tar.gz) |
 
-Prompter drives the agent tools you already use: Claude Code, Codex CLI (with a
-ChatGPT plan) and Gemini CLI, plus OpenAI, DeepSeek, Ollama, OpenRouter or any
-OpenAI-compatible API with your own key. Turn providers on in **Settings,
-Providers**; Prompter can install a missing CLI for you, then you sign in once. On a Mac, the first time, right-click
-Prompter and choose **Open**. More install help is in the [guide](docs/GUIDE.md#installing).
+The agent CLIs found on your computer are on from the first start. Turn on the
+others in **Settings, Providers**: Prompter can install a missing CLI for you,
+then you sign in once with the CLI's own login. On a Mac, the first time,
+right-click Prompter and choose **Open** (the app is not notarized). More
+install help is in the [guide](docs/GUIDE.md#installing).
 
-## What you get
+Prompter updates itself: it checks GitHub Releases every hour, verifies the
+download against the release's SHA-256 sums and installs it in the background.
+A .deb or .rpm install, and macOS, ask first. See [Updates](docs/GUIDE.md#updates).
 
-- **Your own instructions.** The Instructions picker under the message box
-  sets the system prompt per session. Agents of every provider start under the
-  same provider-neutral set, with eight more to pick from (autonomous,
-  collaborative, plan first, code review, debugging and others), next to the
-  CLI's own default, a prompt captured from your own sessions,
-  or one you write. Add extra
-  instructions on top of any of them, and view any captured prompt in full.
-  Works in chat and terminal, and can change mid-session.
+## What it does best
 
-  ![The Instructions menu open under the message box, listing the CLI default, captured prompts, Custom and extra instructions](docs/screenshot-instructions.png)
+### One chat window for every agent
 
-- **Prompting and Git in one app.** Ctrl+Shift+G switches to the Git view:
-  repositories with favourites, changes with per-file and per-hunk staging,
-  history, branches, pull requests and Actions runs. It updates live while an
-  agent or a terminal changes the repository, and switches GitHub accounts and
-  commit identities in a click.
+- **Your sessions, your CLIs.** Prompter runs the CLIs themselves, with their
+  own settings, project instructions, hooks and login. Every session of every
+  provider is in one sidebar, grouped by folder, with pins, favourites, search
+  and undo.
+- **You see what the agent does.** Edits show as diffs, shell commands show
+  their output while they run, subagents and workflows have rows of their own
+  above the message box.
+- **Questions and permission prompts are cards in the reply.** Answer with a
+  click: allow once, for the turn, always, or deny with a reason.
+- **Chat or terminal, same session.** Ctrl+` switches to the CLI in a real
+  terminal, so every slash command works.
+- **Any provider.** Claude Code, Codex CLI (with a ChatGPT plan), Gemini CLI,
+  and with your own key OpenAI, DeepSeek, OpenRouter, Venice, Google AI Studio,
+  xAI, Mistral, Groq, or a local model in Ollama or LM Studio, or any
+  OpenAI-compatible endpoint. Pick one per session, and let agents hand work to
+  each other ("have Codex review this"). See [Providers](docs/GUIDE.md#providers).
 
-  ![The Git view: repository list with favourites, changed files, a diff and the commit box](docs/screenshot-git.png)
+### Git in the same window
 
-- **An editor next to the chat.** Ctrl+Shift+E opens the Code view: the
-  project's files in a tree and tabs, in the editor of VS Code with an IntelliJ
-  keymap and JetBrains colours, language servers for completion and
-  navigation, Find in Files and git's changes in the margin. Select code and
-  add it to the prompt as a reference, or leave notes on lines like review
-  comments and send them in one message. Files an agent edits update in place.
+Ctrl+Shift+G opens the Git view on the session's repository: changed files
+with per-file and per-hunk staging, history, branches, pull requests and GitHub
+Actions runs. It updates live while an agent or a terminal changes the
+repository, and stays quick on repositories with thousands of changed files.
+Switch GitHub accounts and commit identities in a click.
 
-- **Your choice of provider.** Claude Code, Codex CLI, Gemini CLI,
-  or an API or local model (OpenAI, DeepSeek, Ollama, OpenRouter,
-  any OpenAI-compatible endpoint) in Settings, pick one per session, and let
-  agents hand work to each other ("have Codex review this"). See
-  [Providers](docs/GUIDE.md#providers).
-- **Chat and terminal views** of the same session. Switch any time with Ctrl+`.
-- **Cost of every conversation**, and how much of your plan limit it used.
-- **Every session in one sidebar**, grouped by folder, the fullest folders first. Pin chats and folders, search, and drag to reorder.
-- **Browser and terminal panes** next to the chat, for your dev server and shell.
-- **Built-in MCP server**, so the agent can use those panes too, and any AI
-  agent can look at and drive Prompter itself (`prompter --mcp`, see [MCP](docs/MCP.md)).
+Before each message Prompter fetches the session's repositories and
+fast-forwards them, so an agent never starts on a stale tree. Commits made by
+agents are checked, and by default one that credits an AI is refused.
+
+![The Git view: the session's repository first in the repository list, four changed files, a diff and the commit box](docs/screenshot-git.png)
+
+### An editor next to the chat
+
+Ctrl+Shift+E opens the Code view: the project's files in a tree and tabs, in
+the editor of VS Code with IntelliJ or VS Code keys, language servers for
+completion, navigation and rename, Find in Files, and git's changes in the
+margin. Select code and add it to the prompt as a reference, or leave notes on
+lines like review comments and send them in one message. Files an agent edits
+update in place. Ctrl+click a view button to put chat, editor and Git side by
+side.
+
+![The Code view beside the chat: a file tree, an open file with selected lines added to the message as a code reference](docs/screenshot-code.png)
+
+### Instructions you control
+
+**Instructions** in the model menu sets the system prompt a session runs
+with: the CLI's own (the default), one of Prompter's ten sets that work the
+same under every provider (autonomous, collaborative, plan first, code review,
+debugging and others), a prompt captured from your own sessions, or one you
+write. Add extra instructions on top of any of them, and read any of them in
+full. It works in chat and terminal, and can change mid-session. The same menu
+holds the model, effort, permission mode and advanced options.
+
+![The model menu open over a chat: effort, permission mode and the list of instruction sets](docs/screenshot-instructions.png)
+
+### What it costs
+
+Every conversation and every reply shows its cost at API prices, and how much
+of your plan limit it used. The sidebar footer has the 5-hour and weekly limits
+of your Claude or ChatGPT plan in percent, and balances or 7-day spend for API
+providers. A warning comes up before a message would re-send a whole
+conversation because the prompt cache expired, and by default an idle session
+is compacted shortly before that happens. Stats keeps lifetime spend, tokens and
+working time per day, model and provider.
+
+## Also
+
+- **Split view**: two chats side by side, each with its own model and reply.
+- **Terminal and browser panes** next to the chat, for your shell and your dev
+  server. A command in a reply has a Run button that runs it in the terminal.
+- **Agents that wait**: an agent can wait for a build, a CI run or a timer and
+  is woken when it is done. A reply keeps running when Prompter restarts.
+- **Built-in MCP server**: agents can use the browser and terminal panes, and
+  any MCP client can look at and drive Prompter itself (`prompter --mcp`, see
+  [MCP](docs/MCP.md)).
+- **On-device model** (optional): a small local model names chats and suggests
+  replies, without a request on your plan.
+- **Themes** in dark and light, see [Themes](docs/THEMES.md).
 - **One self-contained app**: no local web server and no network port.
-- **Themes**, in dark and light.
-- **Automatic updates**, from stable releases or pre-releases.
+
+## Build from source
+
+Needs Node.js 22.12 or newer. On Linux, `node-pty` is compiled during install,
+which needs `build-essential` and Python.
+
+```sh
+git clone https://github.com/roe69/prompter.git
+cd prompter
+npm install
+npm start
+```
+
+More in [Contributing](CONTRIBUTING.md) and [Building](docs/BUILDING.md).
 
 ## More
 
