@@ -75,6 +75,8 @@ One CLI process per turn, detached, its output tailed from files; the window rep
   only after the model's first output, which can take many seconds).
 
 ## Traps
+- Auto-compaction skips subchats (`skip` in `createAutoCompact`, fed by `parentOfSession` in `routes.js`): an
+  agent_run delegate is done once it answers; compacting it spent the provider's quota and kept the machine awake.
 - Between a reply's `result` and the turn's `end` (suggestion wait `suggestWaitMs`, then the CLI exiting: 1 to 5 s) the
   window is not busy: `settle`/`unsettle` in `app.js` (`S.settling`). A send then asks `POST /api/run/<id>/settle`
   (`endSuggestWait`) and dispatches at `end` (`endSettling`); a reply that goes on (`endWaiting`, `bgtasks`) unsettles.
