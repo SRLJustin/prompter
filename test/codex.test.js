@@ -834,7 +834,8 @@ test('model list: the CLI\'s own (model/list), with efforts and Fast per model; 
   assert.deepStrictEqual(l.models.map(m => m.id), ['gpt-7-nova', 'gpt-6.2-sol']);
   assert.deepStrictEqual(got().filter(m => m.method === 'model/list').map(m => m.params), [{ limit: 100 }, { limit: 100, cursor: 'p2' }]);
   const live = l.models.find(m => m.id === 'gpt-6.2-sol');
-  assert.deepStrictEqual(live.catalog, { value: 'gpt-6.2-sol', supportsEffort: true, supportedEffortLevels: ['low', 'high'], supportsFastMode: true });
+  // The description is what keeps the picker from marking it "unlisted".
+  assert.deepStrictEqual(live.catalog, { value: 'gpt-6.2-sol', description: 'Fast, go-to model.', supportsEffort: true, supportedEffortLevels: ['low', 'high'], supportsFastMode: true });
   assert.strictEqual(live.label, 'GPT-6.2-Sol');
   assert.strictEqual(live.contextWindow, 500000); // not in model/list: from the bundled catalog
   assert.strictEqual(l.models[0].catalog.supportsFastMode, false);
