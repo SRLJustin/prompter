@@ -1780,28 +1780,28 @@ async function saveImage(it) {
 // edit shows its diff), as they happen. The status line names what it is doing. A saved session
 // has the same records (from the subagent's own transcript).
 function addSubagentMessage(ev) {
-  const el = S.toolEls.get(ev.parent); if (!el) return;
+  const who = agentKey(ev.parent), el = S.toolEls.get(ev.parent) || S.toolEls.get(who); if (!el) return;
   const body = el.querySelector('.as-act .as-body') || el.querySelector('.body'); if (!body) return;
   body.querySelector(':scope > .as-empty')?.remove();
   let log = body.querySelector(':scope > .sublog');
   if (!log) { log = document.createElement('div'); log.className = 'sublog'; body.prepend(log); }
   const key = 's:' + (ev.message?.id || '') + ':', mine = ev.message?.role !== 'user';
-  if (mine && typeof ev.message?.model === 'string' && ev.message.model && !/^<.*>$/.test(ev.message.model) && S.agentModel.get(ev.parent) !== ev.message.model) { S.agentModel.set(ev.parent, ev.message.model); if (!S.replaying) renderTasks(); }
+  if (mine && typeof ev.message?.model === 'string' && ev.message.model && !/^<.*>$/.test(ev.message.model) && S.agentModel.get(who) !== ev.message.model) { S.agentModel.set(who, ev.message.model); if (!S.replaying) renderTasks(); }
   for (const b of Array.isArray(ev.message?.content) ? ev.message.content : []) {
-    if (b.type === 'tool_result') { if (!seen('r:' + b.tool_use_id)) { applyResult(b, ev); feedResult(ev.parent, b.tool_use_id, !!b.is_error); } continue; }
+    if (b.type === 'tool_result') { if (!seen('r:' + b.tool_use_id)) { applyResult(b, ev); feedResult(who, b.tool_use_id, !!b.is_error); } continue; }
     if (!mine || !['text', 'thinking', 'tool_use'].includes(b.type)) continue;
     const k = key + (b.type === 'tool_use' ? b.id : b.type === 'text' ? b.text.length + b.text.slice(0, 30) : 'h' + (b.thinking || '').length);
     if (seen(k)) continue;
-    if (b.type === 'text' && b.text.trim()) { log.appendChild(md(b.text)); feedAdd(ev.parent, { k: 'text', text: b.text }); }
-    else if (b.type === 'thinking' && b.thinking?.trim()) { const t = document.createElement('div'); t.className = 'subthink'; t.textContent = b.thinking.trim(); log.appendChild(t); feedAdd(ev.parent, { k: 'think', text: b.thinking.trim() }); }
+    if (b.type === 'text' && b.text.trim()) { log.appendChild(md(b.text)); feedAdd(who, { k: 'text', text: b.text }); }
+    else if (b.type === 'thinking' && b.thinking?.trim()) { const t = document.createElement('div'); t.className = 'subthink'; t.textContent = b.thinking.trim(); log.appendChild(t); feedAdd(who, { k: 'think', text: b.thinking.trim() }); }
     else if (b.type === 'tool_use') {
-      if (isAgentRun(b.name) && b.input?.provider) { let r = S.agentRuns.get(ev.parent); if (!r) S.agentRuns.set(ev.parent, r = new Map()); r.set(b.id, { provider: b.input.provider, model: b.input.model || '' }); if (!S.replaying) renderTasks(); }
+      if (isAgentRun(b.name) && b.input?.provider) { let r = S.agentRuns.get(who); if (!r) S.agentRuns.set(who, r = new Map()); r.set(b.id, { provider: b.input.provider, model: b.input.model || '' }); if (!S.replaying) renderTasks(); }
       const t = makeTool(b); S.toolEls.set(b.id, t); log.appendChild(t);
       const n = log.querySelectorAll(':scope > .tool').length, cnt = el.querySelector('.as-count');
       if (cnt) cnt.textContent = `${n} step${n > 1 ? 's' : ''}`;
       // An agent with a row above the message box says there what it is doing; the status line
       // keeps to the session's own agent.
-      if (!taskActivity(ev.parent, workLabel(b))) setWork('Agent: ' + workLabel(b)); feedAdd(ev.parent, { k: 'tool', id: b.id, text: workLabel(b), state: S.runId ? 'run' : 'ok' });
+      if (!taskActivity(who, workLabel(b))) setWork('Agent: ' + workLabel(b)); feedAdd(who, { k: 'tool', id: b.id, text: workLabel(b), state: S.runId ? 'run' : 'ok' });
     }
   }
 }
@@ -1926,6 +1926,7 @@ function applyResult(b, rec) {
   if (['Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'TodoWrite'].includes(name) && !b.is_error) { const td = TOOL.get(el); if (td) { td.output = resultText(b.content); noteEdit(td.input?.file_path || td.input?.notebook_path); } return; }
   let txt = resultText(b.content);
   const td = TOOL.get(el); if (td) { td.output = txt; td.isError = !!b.is_error; }
+  if ((name === 'Agent' || name === 'Task') && !b.is_error) { const m = txt.match(/\bagentId: ([\w-]{1,64})/); if (m) S.agentIds.set(m[1], b.tool_use_id); }
   if (!b.is_error) { noteCommits(el, td, txt, rec); noteCd(td?.input?.command); }
   if (txt.length > 30000) txt = txt.slice(0, 30000) + '\n... (truncated)';
   const body = el.querySelector('.body');
@@ -3018,6 +3019,15 @@ S.tasks = new Map(); S.feeds = new Map(); S.taskOpen = new Set();
 // Who runs each agent, by its Agent tool call id: the model its replies came from (S.agentModel),
 // and the agents of other providers it handed work to with agent_run (S.agentRuns: call id -> { provider, model }).
 S.agentModel = new Map(); S.agentRuns = new Map();
+// An agent continued with SendMessage (Claude) is the same agent: its task and its messages may
+// name the SendMessage call instead of the Agent call that started it, which left its row with no
+// feed and no model. S.agentIds: agent id (its task id, SendMessage's `to`) -> its Agent call id,
+// read from the Agent call's result ("agentId: ..."). agentKey maps either call to the Agent call.
+S.agentIds = new Map();
+function agentKey(toolId) {
+  const el = toolId && S.toolEls.get(toolId), to = el?.dataset.name === 'SendMessage' ? TOOL.get(el)?.input?.to : null;
+  return (to && S.agentIds.get(String(to))) || toolId;
+}
 // "Claude Opus 5.5", then "-> Codex CLI gpt-6.3-astra" per agent it started. A subagent runs in the
 // CLI of the chat that started it, so its provider is this chat's; its model is the one its replies
 // name, else the one the Agent call asked for ("sonnet"), else unknown until its first reply.
@@ -3098,7 +3108,7 @@ function onTask(ev) {
     // Shell commands in the background are tasks too: the waiting line names those.
     const wf = ev.kind === 'local_workflow';
     if (ev.kind ? !/agent/i.test(ev.kind) && !wf : !ev.agent) return;
-    t = { title: '', agent: wf ? 'Workflow' : ev.agent || '', wf, activity: '', tools: 0, tokens: 0, at: ev.at || Date.now(), tool: ev.tool || null, done: null };
+    t = { title: '', agent: wf ? 'Workflow' : ev.agent || '', wf, activity: '', tools: 0, tokens: 0, at: ev.at || Date.now(), tool: S.agentIds.get(String(ev.id)) || agentKey(ev.tool) || null, done: null };
     S.tasks.set(ev.id, t);
     if (!S.replaying && S.queueItems.length) renderQueue();
   }
@@ -3284,7 +3294,7 @@ async function openSession(id) {
   closeStream();
   S.gen = (S.gen || 0) + 1; // what is still being built for the chat left behind (renderOlder) stops
   S.tailAt = 0;
-  S.pendingProv = null; S.current = id; S.suggest = null; browserScope(id); restoreDraft(); loadRunOpts(); syncProvider(); S.toolEls.clear(); S.feeds.clear(); S.wf.clear(); S.agentModel.clear(); S.agentRuns.clear(); S.commits = []; S.edited = []; S.touched = []; S.seen.clear(); S.live = null; S.ctx = null; S.coldArmed = 0; S.fallback = null;
+  S.pendingProv = null; S.current = id; S.suggest = null; browserScope(id); restoreDraft(); loadRunOpts(); syncProvider(); S.toolEls.clear(); S.feeds.clear(); S.wf.clear(); S.agentModel.clear(); S.agentRuns.clear(); S.agentIds.clear(); S.commits = []; S.edited = []; S.touched = []; S.seen.clear(); S.live = null; S.ctx = null; S.coldArmed = 0; S.fallback = null;
   S.cost = null; S.costMap = null; renderCost(); // never show the previous session's figure while this one loads
   S.wakes = []; renderWakes(); // nor what the previous session waits for (loadQueue loads this one's)
   document.body.classList.remove('home');
@@ -3411,7 +3421,7 @@ function renderOlder(id, old) {
 function newSession(cwd) {
   saveDraft(); stashRunOpts();
   closeStream();
-  S.current = null; S.tailAt = 0; browserScope(''); S.pendingProv = null; restoreDraft(); loadRunOpts(); S.cwd = null; S.meta = null; S.fallback = null; if (!syncProvider()) sanitizeRunOpts(); startOnDefaultModel(); S.cost = null; S.costMap = null; S.toolEls.clear(); S.feeds.clear(); S.wf.clear(); S.agentModel.clear(); S.agentRuns.clear(); S.commits = []; S.edited = []; S.touched = []; S.seen.clear(); S.live = null; S.ctx = null;
+  S.current = null; S.tailAt = 0; browserScope(''); S.pendingProv = null; restoreDraft(); loadRunOpts(); S.cwd = null; S.meta = null; S.fallback = null; if (!syncProvider()) sanitizeRunOpts(); startOnDefaultModel(); S.cost = null; S.costMap = null; S.toolEls.clear(); S.feeds.clear(); S.wf.clear(); S.agentModel.clear(); S.agentRuns.clear(); S.agentIds.clear(); S.commits = []; S.edited = []; S.touched = []; S.seen.clear(); S.live = null; S.ctx = null;
   if (cwd) { CFG.newCwd = cwd; saveCfg(); }
   window.dispatchEvent(new Event('prompter-session'));
   document.body.classList.add('home');
