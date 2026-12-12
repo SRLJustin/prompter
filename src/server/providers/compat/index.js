@@ -161,7 +161,7 @@ const priceKey = id => String(id).toLowerCase().replace(/^models\//, '').replace
 // have prices of their own, and a reply is priced by the tier its response names. Prompts over
 // 272K tokens have long-context prices, which are not in this table: such a reply stays unpriced.
 const OPENAI = {
-  'gpt-6.2-astra': [[8, 0.4, 40], [16, 0.8, 80]], 'gpt-6.2-sol': [[2, 0.1, 10], [4, 0.2, 20]],
+  'gpt-6.3-astra': [[8, 0.4, 40], [16, 0.8, 80]], 'gpt-6.2-astra': [[8, 0.4, 40], [16, 0.8, 80]], 'gpt-6.2-sol': [[2, 0.1, 10], [4, 0.2, 20]],
   'gpt-6-astra': [[10, 1, 50], [20, 2, 100], [5, 0.5, 25]], 'gpt-6.1-sol': [[2, 0.1, 10], [4, 0.2, 20], [1, 0.05, 5]], 'gpt-6.1-terra': [[1, 0.05, 5], [2, 0.1, 10], [0.5, 0.025, 2.5]],
   'gpt-6-luna': [[0.1, 0.01, 0.5], [0.2, 0.02, 1], [0.05, 0.005, 0.25]], 'gpt-6-sol': [[2, 0.2, 10], [4, 0.4, 20], [1, 0.1, 5]],
   'gpt-5.6-sol': [[5, 0.5, 30], [10, 1, 60], [2.5, 0.25, 15]], 'gpt-5.6-terra': [[2, 0.2, 12], [4, 0.4, 24], [1, 0.1, 6]], 'gpt-5.6-luna': [[0.2, 0.02, 1.2], [0.4, 0.04, 2.4], [0.1, 0.01, 0.6]],

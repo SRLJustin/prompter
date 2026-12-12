@@ -4,7 +4,7 @@
 // each model's effort levels and service tiers. It is cached by the provider (index.js); until it
 // has been read, and for a CLI too old for the app-server, the list is the seed below: the CLI's
 // bundled catalog (codex-rs/models-manager/models.json, entries with visibility "list", read
-// 2026-12-08). Ids the user added in Settings > Providers are always added.
+// 2026-12-12). Ids the user added in Settings > Providers are always added.
 //
 // model/list (app-server-protocol v2/model.rs): params { cursor?, limit?, includeHidden? },
 // response { data: Model[], nextCursor }; Model { id, model, displayName, description, hidden,
@@ -20,8 +20,9 @@ const { pricing } = require('./prices');
 const ALL = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], NO_ULTRA = ALL.slice(0, 5);
 // [id, label, blurb, context window, effort levels]
 const SEED = [
+  ['gpt-6.3-astra', 'GPT-6.3 Astra', 'Our most capable and intuitive model.', 272000, ALL],
   ['gpt-6.2-sol', 'GPT-6.2 Sol', 'Fast, go-to model for coding and everyday work.', 500000, ALL],
-  ['gpt-6.2-astra', 'GPT-6.2 Astra', 'Most capable model for complex coding and professional work.', 272000, ALL],
+  ['gpt-6.2-astra', 'GPT-6.2 Astra', 'Previous generation model for complex coding and professional work.', 272000, ALL],
   ['gpt-6.1-terra', 'GPT-6.1 Terra', 'Efficient model that excels at visual understanding and computer use.', 500000, ALL],
   ['gpt-6.1-sol', 'GPT-6.1 Sol', 'Previous generation model for coding and everyday work.', 500000, ALL],
   ['gpt-6-astra', 'GPT-6 Astra', 'Previous generation model for complex coding and professional work.', 272000, ALL],
@@ -44,12 +45,14 @@ const familyOf = id => { const m = /^[a-z]+-[\d.]+-([a-z]+)/i.exec(id); return (
  * did not list.
  */
 function entry(id, { label, blurb, contextWindow, efforts, fast, listed } = {}) {
-  const levels = Array.isArray(efforts) ? efforts.filter(e => typeof e === 'string' && /^[a-z]{1,20}$/.test(e)) : null;
+  // Only levels Prompter can pass on (args.js EFFORTS): the CLI also lists modes such as
+  // "persistent" (GPT-6.3 Astra's long-running mode) that are not a reasoning effort here.
+  const levels = Array.isArray(efforts) ? efforts.filter(e => EFFORTS.includes(e)) : null;
   const price = pricing(id, !!fast);
   return {
     id, label: label || id, aliases: [], family: familyOf(id), version: versionOf(id), ...(blurb ? { blurb } : {}),
     ...(contextWindow ? { contextWindow } : {}), ...(price ? { pricing: price } : {}),
-    catalog: listed ? { value: id, supportsEffort: !levels || levels.length > 0, ...(levels && levels.length ? { supportedEffortLevels: levels } : {}), supportsFastMode: !!fast } : null,
+    catalog: listed ? { value: id, ...(blurb ? { description: blurb } : {}), supportsEffort: !levels || levels.length > 0, ...(levels && levels.length ? { supportedEffortLevels: levels } : {}), supportsFastMode: !!fast } : null,
   };
 }
 const SEED_BY_ID = new Map(SEED.map(s => [s[0], s]));

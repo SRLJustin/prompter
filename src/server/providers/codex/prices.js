@@ -7,12 +7,14 @@
 // transcripts. A ChatGPT plan is not billed by these: it is what the same use costs on the API.
 //
 // USD per million tokens: [input, cached input, output]. Standard tier, prompts up to 272k tokens.
-// From OpenAI's pricing page, https://developers.openai.com/api/docs/pricing, read on 2026-12-08.
+// From OpenAI's pricing page, https://developers.openai.com/api/docs/pricing, read on 2026-12-08
+// (gpt-6.3-astra on 2026-12-12).
 // The page is read through a tool that hands back its text: every Standard figure below was read
 // in two separate passes that day and agreed; the Fast and long-context figures in one pass (two
 // reads of the same copy). Check a figure against the page before relying on it. A model that is
 // not listed is left unpriced (shown as such), never guessed.
 const PRICES = {
+  'gpt-6.3-astra': [8, 0.4, 40],
   'gpt-6.2-astra': [8, 0.4, 40],
   'gpt-6.2-sol': [2, 0.1, 10],
   'gpt-6.1-sol': [2, 0.1, 10],
