@@ -263,13 +263,16 @@ async function loadPrompts() { if (!PROV().capabilities.capturedPrompts) { S.pro
 async function loadInstrSets() { if (!S.instrSets) { try { S.instrSets = (await getJSON('/api/instructions')).sets; } catch {} } return S.instrSets || []; }
 // The commands the provider's CLI last said it runs in a chat turn (names), and the ones it described.
 async function loadPrintCmds() { const id = provId(); try { const r = await getJSON(pq('/api/commands')); if (provId() !== id) return; S.printCmds = r.names || []; S.liveCmds = r.commands || []; } catch {} }
-async function loadLimits() { try { S.limits = (await getJSON(pq('/api/limits'))).rateLimit; } catch {} renderLimits(); loadPlan(); loadUsage(true); }
+// Both are the open chat's provider's: an answer that comes back after another provider's chat
+// was opened is dropped, or the window would show one provider's figures under another's name.
+async function loadLimits() { const id = provId(); try { const r = await getJSON(pq('/api/limits')); if (provId() === id) S.limits = r.rateLimit; } catch {} renderLimits(); loadPlan(); loadUsage(true); }
 // Every provider that is on: its plan windows or what is left on its account (the server keeps the last known figures).
 async function loadUsage(refresh) { try { S.usage = (await getJSON('/api/usage' + (refresh ? '?refresh' : ''))).providers || []; store.set('prompter.usageCache', S.usage); } catch {} renderLimits(); }
 // Plan windows with "$ per 1%" calibration (provider-computed; no model call). Cached 2 min server-side.
 async function loadPlan(refresh) {
-  if (!PROV().capabilities.planLimits) return;
-  try { S.plan = await getJSON(pq('/api/plan' + (refresh ? '?refresh' : ''))); store.set('prompter.planCache', S.plan); } catch {}
+  if (!PROV().capabilities.planLimits) { if (S.plan) { S.plan = null; renderLimits(); updateCache(); renderCost(); } return; }
+  const id = provId();
+  try { const p = await getJSON(pq('/api/plan' + (refresh ? '?refresh' : ''))); if (provId() !== id) return; S.plan = p; store.set(provCache('planCache'), p); } catch {}
   renderLimits(); updateCache(); renderCost();
 }
 // Server prefs win over this window's cached choice (theme.js), so all windows agree.
@@ -293,6 +296,7 @@ function syncProvider() {
   S.prompts = null; S.promptsLoaded = false; S.flags = null; S.auth = null; S.printCmds = []; S.liveCmds = []; S.preview = null;
   sanitizeRunOpts();
   // The live figures are per provider: the new one's are asked for.
+  S.plan = PROV().capabilities.planLimits ? store.get(provCache('planCache'), null) : null; loadPlan();
   S.limits = null; getJSON(pq('/api/limits')).then(r => { if (provId() === id) { S.limits = r.rateLimit; renderLimits(); } }).catch(() => {});
   applyProvider(); syncPills(); renderAccount(); renderLimits(); updateCache();
   loadCatalog(); loadModels(); loadAuth(); loadPrintCmds(); Promise.all([loadPrompts(), loadInstrSets()]).then(() => { syncInstr(); syncPills(); });
@@ -6030,8 +6034,8 @@ async function openTerminal({ kind = 'agent', label, then, provider, install, on
 // it was opened from comes back.
 async function afterAuth(prov, kind, code) {
   if (window.ProvidersUI) ProvidersUI.forget(prov);
-  S.plan = null; store.set('prompter.planCache', null);
-  if (prov === provId()) S.limits = null;
+  store.set(`prompter.planCache.${prov}`, null);
+  if (prov === provId()) { S.limits = null; S.plan = null; }
   S.usage = (S.usage || []).filter(u => u.id !== prov); store.set('prompter.usageCache', S.usage);
   renderLimits();
   loadAuth(); loadCatalog(true); loadModels(); loadPlan(true); loadUsage(true);
@@ -6112,7 +6116,7 @@ if (!SPLIT) setTimeout(() => console.info('[startup] ' + JSON.stringify(BOOT)), 
   // Draw with the last known model list and catalog so labels don't change once they load.
   S.models = store.get(provCache('modelsCache'), null);
   S.catalog = store.get(provCache('catalogCache'), null);
-  S.plan = store.get('prompter.planCache', null); S.usage = store.get('prompter.usageCache', []);
+  S.plan = PROV().capabilities.planLimits ? store.get(provCache('planCache'), null) : null; S.usage = store.get('prompter.usageCache', []);
   syncPills(); renderLimits(); renderAccount();
   // Ask for the last chat before the session list, so its 200ms+ scan isn't in front of it.
   // At startup the choices in memory are the last chat's: file them there, not under "__new".
