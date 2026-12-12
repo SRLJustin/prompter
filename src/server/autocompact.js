@@ -17,7 +17,10 @@
 //     transcript, documented by the service, or set by the user) and longer than the lead time (a
 //     five-minute cache would be compacted the moment each reply ends),
 //   - the conversation is large enough for a cold resume to cost something,
-//   - nothing runs or waits in the session, and it was not compacted since its last turn.
+//   - nothing runs or waits in the session, and it was not compacted since its last turn,
+//   - it is not a subchat (`skip`): an agent another chat started with agent_run has given its
+//     answer and is done. Compacting it would spend the provider's quota on a chat nobody reads,
+//     and keep the machine awake for it.
 // The lead time is a random 2 to 5 minutes, drawn once per reply, so sessions that went idle
 // together are not all compacted in the same moment.
 //
@@ -55,7 +58,7 @@ function decide(meta, lead, now) {
  * @param {(provider:Object, body:Object) => Promise<{ runId:string }>} o.start  Starts a turn.
  * @param {(ev:Object) => void} [o.started]                   Told about a compaction that was started.
  */
-function createAutoCompact({ enabled, provider, busy, start, started = () => {}, now = Date.now, random = Math.random, tickMs = TICK_MS, file = null }) {
+function createAutoCompact({ enabled, provider, busy, start, started = () => {}, skip = () => false, now = Date.now, random = Math.random, tickMs = TICK_MS, file = null }) {
   const byRun = new Map();     // runId -> { providerId, opts, cwd, auto }
   const sessions = new Map();  // sessionId -> { providerId, opts, cwd, done, at, lead }
   let timer = null, ticking = false, saved = '';
@@ -82,6 +85,7 @@ function createAutoCompact({ enabled, provider, busy, start, started = () => {},
       saved = text;
     } catch {}
   }
+  const isSkipped = (sid, runId) => { try { return !!skip(sid, runId); } catch { return false; } };
   const canCompact = id => { const p = provider(id); return !!(p && p.capabilities && p.capabilities.compact); };
 
   /** A turn started: its options are what a compaction of that session has to run with. */
@@ -103,6 +107,8 @@ function createAutoCompact({ enabled, provider, busy, start, started = () => {},
       // A provider that cannot compact has nothing to wait for (and nothing to keep the machine
       // awake for): its sessions are not watched at all.
       if (!canCompact(t.providerId)) { sessions.delete(sessionId); return; }
+      // A subchat (an agent_run delegate) is done once it has answered: never watched.
+      if (isSkipped(sessionId, runId)) { sessions.delete(sessionId); return; }
       sessions.set(sessionId, { providerId: t.providerId, opts: t.opts, cwd: t.cwd || cwd || null, done: false, at: 0, lead: 0 });
     } finally { save(); }
   }
@@ -113,6 +119,8 @@ function createAutoCompact({ enabled, provider, busy, start, started = () => {},
     try {
       for (const [sid, s] of [...sessions]) {
         if (s.done) continue;
+        // Also one that was saved before it was known to be a subchat.
+        if (isSkipped(sid)) { sessions.delete(sid); continue; }
         const p = provider(s.providerId);
         if (!p || !p.capabilities || !p.capabilities.compact) { sessions.delete(sid); continue; }
         let meta = null;

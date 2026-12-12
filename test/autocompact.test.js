@@ -101,7 +101,7 @@ function watcher(file, o = {}) {
   const ac = createAutoCompact({
     enabled: () => true, provider: id => (id === 'claude' ? prov : others[id] || null), busy: () => state.busy, file,
     start: async (p, body) => { state.started.push(body); const runId = 'auto-' + state.started.length; ac.turnStarted(runId, p, body, true); if (o.onStart) o.onStart(); return { runId }; },
-    now: () => state.now, random: () => 0.5,
+    now: () => state.now, random: () => 0.5, ...(o.skip ? { skip: o.skip } : {}),
   });
   return { ac, state, metas, prov, others, hour, lead: (LEAD_MIN_MS + LEAD_MAX_MS) / 2 };
 }
@@ -181,4 +181,30 @@ test('providers that cannot compact are never watched, before or after a restart
   assert.deepStrictEqual(b.ac.watching(), ['s1']);
   fs.writeFileSync(file, '{not json');
   assert.deepStrictEqual(watcher(file).ac.watching(), []);
+});
+
+test('a subchat (an agent started with agent_run) is done when it answers: never compacted', async () => {
+  const file = tmpFile(), subs = new Set(['s1']), seen = [];
+  const a = watcher(file, { skip: (sid, runId) => { seen.push([sid, runId]); return subs.has(sid); } });
+  a.ac.turnStarted('r1', a.prov, { text: 'review this', sessionId: 's1', cwd: '/w' });
+  a.ac.turnEnded({ runId: 'r1', sessionId: 's1' });
+  // Asked with the run id too: a new subchat's parent is known by its running first turn.
+  assert.deepStrictEqual(seen[0], ['s1', 'r1']);
+  assert.deepStrictEqual(a.ac.watching(), []);
+  a.state.now += a.hour - a.lead / 2;
+  await a.ac.tick();
+  assert.deepStrictEqual(a.state.started, []);
+  // One saved before it was known to be a subchat (an older Prompter) is let go at the next tick.
+  fs.writeFileSync(file, JSON.stringify({ sessions: { s1: { providerId: 'claude', opts: {} } }, runs: {} }));
+  const b = watcher(file, { skip: sid => subs.has(sid) });
+  assert.deepStrictEqual(b.ac.watching(), ['s1']);
+  await b.ac.tick();
+  assert.deepStrictEqual(b.ac.watching(), []);
+  assert.deepStrictEqual(b.state.started, []);
+  // A chat of its own is still compacted as before.
+  subs.clear();
+  const c = watcher(tmpFile(), { skip: sid => subs.has(sid) });
+  c.ac.turnStarted('r2', c.prov, { text: 'hi', sessionId: 's1', cwd: '/w' });
+  c.ac.turnEnded({ runId: 'r2', sessionId: 's1' });
+  assert.deepStrictEqual(c.ac.watching(), ['s1']);
 });
