@@ -4332,6 +4332,7 @@ function renderSettings() {
         <label>Compact before expiry</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="autoCompact" ${S.prefs?.autoCompact !== false ? 'checked' : ''} style="margin-top:3px"><span>Compact idle chats just before their cache expires, so resuming costs less<br><span class="note">Chats with 40k+ tokens and a known cache lifetime.</span></span></label>
         <label>Compact at</label><div style="display:flex;gap:8px;align-items:center"><input class="fi" id="compactAt" type="number" min="0" step="50000" style="width:130px" placeholder="Model's limit" value="${S.prefs?.compactAtTokens > 0 ? esc(S.prefs.compactAtTokens) : ''}"><span class="note">tokens (empty = the model's limit)</span></div>
         <label>Warn when a chat is over</label><div style="display:flex;gap:8px;align-items:center"><input class="fi" id="ctxWarn" type="number" min="0" step="50000" style="width:130px" value="${esc(ctxWarnAt())}"><span class="note">tokens (0 = never)</span></div>
+        <label>Plan usage</label><select class="fi" id="showLimits" style="max-width:340px" title="The usage bars at the bottom of the sidebar"><option value="on" ${CFG.showLimits !== false ? 'selected' : ''}>Show in the sidebar</option><option value="off" ${CFG.showLimits === false ? 'selected' : ''}>Hidden</option></select>
         <label>Conversation cost shows</label><select class="fi" id="costShow" style="max-width:340px">${[['both', '% of plan limit ($)'], ['pct', '% only'], ['usd', '$ only'], ['off', 'Hidden']].map(([v, t]) => `<option value="${v}" ${costMode() === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
         <label>Thought process</label><select class="fi" id="thinkingOpen" style="max-width:340px"><option value="open" ${CFG.thinkingOpen !== false ? 'selected' : ''}>Expanded by default</option><option value="closed" ${CFG.thinkingOpen === false ? 'selected' : ''}>Collapsed by default</option></select>
         <label>Thinking text</label><div><select class="fi" id="thinkingSummaries" style="max-width:340px"><option value="on" ${CFG.thinkingSummaries !== false ? 'selected' : ''}>Show</option><option value="off" ${CFG.thinkingSummaries === false ? 'selected' : ''}>Hide</option></select>${capNote('thinkingSummaries')}</div>
@@ -4425,6 +4426,7 @@ $('#setModal').addEventListener('change', async e => {
     if (k === 'level') renderSettings();
     return;
   }
+  if (e.target.id === 'showLimits') { CFG.showLimits = e.target.value === 'on'; saveCfg(); renderLimits(); return; }
   if (e.target.id === 'thinkingOpen') { setThinkingDefault(e.target.value === 'open'); return; }
   if (e.target.id === 'thinkingSummaries' || e.target.id === 'subagentText' || e.target.id === 'promptSuggestions') { CFG[e.target.id] = e.target.value === 'on'; saveCfg(); toast('Applies from the next reply'); return; }
   if (e.target.id === 'autoCompact') { try { S.prefs = await postJSON('/api/prefs', { autoCompact: e.target.checked }); toast(S.prefs.autoCompact ? 'Auto-compact on' : 'Auto-compact off'); } catch (err) { toast(err.message); } return; }

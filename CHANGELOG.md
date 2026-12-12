@@ -4,6 +4,10 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed
+
+- **Plan usage can be shown again after hiding it.** Settings, Prompter, Plan usage turns the sidebar's usage bars on and off; before, the only switch was in their own right-click menu, gone once they were hidden.
+
 ## [0.1.45]
 
 ### Added
