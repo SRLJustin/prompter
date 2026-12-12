@@ -36,6 +36,9 @@ lifetime counters (kept by Prompter).
   reader of `subagents/` must descend. Counting more of a chat than before: raise `r` in `stats.js` so the sweep
   counts old chats again.
 - A deleted chat keeps its figures in the totals: do not "fix" that.
+- `S.plan` and `S.limits` in `app.js` belong to the open chat's provider: every load checks `provId()` is unchanged
+  before storing, and the plan cache is per provider (`provCache('planCache')`). Without that, Codex figures show
+  under Claude's name.
 
 ## Verify
 `npm test`; for the window, the `web-ui` skill's "Look at the result".
