@@ -40,6 +40,7 @@ argument-hint: "[version, or which step]"
    the installed copy was left as it is. An owner who asks for the live build in the prompt has decided: install it then.
 
 ## Traps
+- Merging pull requests into a release: `git fetch origin pull/<n>/head:pr/<n>`, `git merge --no-ff pr/<n>` each, resolve, test, push. GitHub marks them merged only if their commits stay: with 0 behind `origin/main` skip the rebase in step 5 (it flattens the merges).
 - Never chain step 7 after a piped push (`git push ... | tail && gh workflow run`): the pipe hides a rejected push and the build starts from the old `origin/main`. Check `git status -sb` shows 0 ahead first; a run started that way is yours to cancel.
 - A deploy covers everything that ships: work that lands after a build started (same session or later in the turn) gets its own release before the task ends; never promote and stop with shipped changes left out of it.
 - A fix may live in a worktree (`git worktree list`): release from it after rebasing on `origin/main`
