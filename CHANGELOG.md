@@ -4,9 +4,23 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.45]
+
+### Added
+
+- **Agent rows say who runs them.** Each running agent above the message box shows its provider and model, and the agents of other providers it handed work to.
+- **GPT-6.3 Astra** is in the Codex model list, with its price.
+
 ### Fixed
 
 - **A waiting question or permission prompt shows when you open the chat.** Opening a chat whose reply was waiting for your answer could put the card in an earlier reply, far up the chat, with nothing to answer at the end.
+- **A question card shows beside its own Asked row.** A second question in a reply no longer lands by the first one, or by an older step.
+- **The sidebar no longer shows one provider's plan limits under another's name** after switching between their chats.
+- **Codex models the CLI lists are no longer marked "unlisted".**
+
+### Changed
+
+- **A chat an agent started is left alone once it has answered.** It is no longer compacted (which spent the provider's quota), and its sidebar row shows its age instead of a warm-cache timer.
 
 ## [0.1.44]
 
@@ -763,7 +777,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.44...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.45...HEAD
+[0.1.45]: https://github.com/roe69/prompter/compare/v0.1.44...v0.1.45
 [0.1.44]: https://github.com/roe69/prompter/compare/v0.1.43...v0.1.44
 [0.1.43]: https://github.com/roe69/prompter/compare/v0.1.42...v0.1.43
 [0.1.42]: https://github.com/roe69/prompter/compare/v0.1.41...v0.1.42

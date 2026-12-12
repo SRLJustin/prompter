@@ -325,18 +325,18 @@ test('install: a macOS update swaps whole bundles by rename, and old ones go onc
     // A staged copy whose Prompter is gone goes at once; the old bundle stays for a day (bridges
     // of chat turns run from it), then goes.
     assert.ok(!/\.app$/.test(old), 'the kept old copy is not named like an app');
-    mk(path.join(d, '.Prompter.update-999999'), 'stale');
-    mk(path.join(d, 'Prompter.app.update-999998'), 'stale, named the 0.1.16 way');
+    mk(path.join(d, '.Prompter.update-2147483646'), 'stale');
+    mk(path.join(d, 'Prompter.app.update-2147483645'), 'stale, named the 0.1.16 way');
     let gone = await install.removeOldMacBundles(oldDir, bundle);
-    assert.deepStrictEqual(gone.sort(), [path.join(d, '.Prompter.update-999999'), path.join(d, 'Prompter.app.update-999998')].sort());
+    assert.deepStrictEqual(gone.sort(), [path.join(d, '.Prompter.update-2147483646'), path.join(d, 'Prompter.app.update-2147483645')].sort());
     assert.ok(fs.existsSync(old));
     gone = await install.removeOldMacBundles(oldDir, bundle, { now: Date.now() + 25 * 3600 * 1000 });
     assert.deepStrictEqual(gone, [old]);
     assert.ok(!fs.existsSync(old) && fs.existsSync(bundle));
     // A copy staged in the updater's folder by a Prompter that is gone is removed too.
     const stagingDir = path.join(d, 'staging');
-    mk(path.join(stagingDir, 'Prompter-999997.staged'), 'stale');
-    assert.deepStrictEqual(await install.removeOldMacBundles(oldDir, bundle, { stagingDir }), [path.join(stagingDir, 'Prompter-999997.staged')]);
+    mk(path.join(stagingDir, 'Prompter-2147483644.staged'), 'stale');
+    assert.deepStrictEqual(await install.removeOldMacBundles(oldDir, bundle, { stagingDir }), [path.join(stagingDir, 'Prompter-2147483644.staged')]);
     // A failed second rename puts the old bundle back.
     assert.throws(() => install.swapMacBundleSync(bundle, path.join(d, 'missing.app'), oldDir));
     assert.strictEqual(fs.readFileSync(path.join(bundle, 'Contents', 'MacOS', 'Prompter'), 'utf8'), 'v2');
