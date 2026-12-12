@@ -626,14 +626,42 @@ function createSession({ spec, rpc, emit, ask, signal }) {
     try { await rpc.request('turn/interrupt', { threadId, turnId }); } catch {}
   }
 
+  async function initialize(connection) {
+    await connection.request('initialize', { clientInfo: { name: 'prompter', title: 'Prompter', version: String(spec.clientVersion || '') }, capabilities: { experimentalApi: true, requestAttestation: false } });
+    connection.notify('initialized');
+  }
+
   async function run() {
     signal.addEventListener('abort', () => { interrupt(); }, { once: true });
-    await rpc.request('initialize', { clientInfo: { name: 'prompter', title: 'Prompter', version: String(spec.clientVersion || '') }, capabilities: { experimentalApi: true, requestAttestation: false } });
-    rpc.notify('initialized');
+    await initialize(rpc);
     // source: ThreadStartParams / ThreadResumeParams { baseInstructions, developerInstructions }.
     const common = { cwd: spec.cwd, ...policy(), approvalsReviewer: 'user', ...(spec.model ? { model: spec.model } : {}), ...(fast ? { serviceTier: FAST_TIER } : {}), ...(spec.developerInstructions ? { developerInstructions: spec.developerInstructions } : {}), ...(spec.baseInstructions ? { baseInstructions: spec.baseInstructions } : {}) };
     resumed = !!threadId;
-    const r = threadId ? await rpc.request('thread/resume', { threadId, ...common, excludeTurns: true }) : await rpc.request('thread/start', { ...common, experimentalRawEvents: true });
+    if (!threadId) return continueThread(await rpc.request('thread/start', { ...common, experimentalRawEvents: true }));
+    let resumedThread;
+    try {
+      resumedThread = await rpc.request('thread/resume', { threadId, ...common, excludeTurns: true });
+    } catch (e) {
+      // Only recover before turn/start. Never replay a prompt after a transport failure.
+      if (!/already has an active writer/i.test(e.message) || signal.aborted) throw e;
+      if (!spec.proxyCommand) throw new Error('This chat is open in another Codex client. Close it there and retry.');
+      const belongs = id => !!id && (id === threadId || kids.has(id) || id === predicting?.tid);
+      return require('./daemon').resumeOnDaemon({
+        command: spec.proxyCommand, cwd: spec.cwd, threadId, initialize, signal,
+        onNotification(method, p) {
+          const id = method === 'thread/started' ? p?.thread?.parentThreadId : p?.threadId;
+          if (belongs(id)) onNotification(method, p);
+        },
+        onRequest(method, p, id) {
+          if (!belongs(p?.threadId)) throw new Error('Unrelated Codex thread');
+          return onRequest(method, p, id);
+        },
+      }, (connection, r) => { rpc = connection; return continueThread(r); });
+    }
+    return continueThread(resumedThread);
+  }
+
+  async function continueThread(r) {
     const th = r && r.thread;
     if (!th || !str(th.id)) throw new Error('Codex started no thread');
     threadId = th.id;

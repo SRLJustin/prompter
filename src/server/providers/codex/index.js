@@ -293,6 +293,7 @@ module.exports = {
           const fast = opts.fast === true && hasFastTier(built.turn.model || '', (saved() || {}).list || null);
           const spec = bridgeTurn(ctx.agentCommand, {
             bridge: 'codex', label: 'Codex CLI', command: cli.commandFor(built.args), cwd, text: opts.text, ...built.turn, fast,
+            ...(built.turn.sessionId ? { proxyCommand: cli.commandFor(['app-server', 'proxy']) } : {}),
             dataDir: ctx.dataDir, // where pasted files are: the bridge sends a message's images along (attachments.imagesIn)
             // Prompter's MCP server: Codex gets it in its arguments (built.args); the bridge connects
             // to it itself for the approve tool only.

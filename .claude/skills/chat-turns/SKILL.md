@@ -6,6 +6,8 @@ argument-hint: "[symptom, or a run id]"
 
 # chat-turns
 
+- Codex "already has an active writer" on thread/resume: `src/server/providers/codex/daemon.js` connects over `codex app-server proxy` (WebSocket over stdio). Check thread/read status before joining and thread/resume status before sending. Never remove the lock.
+
 One CLI process per turn, detached, its output tailed from files; the window replays those events.
 
 ## Diagnose a live chat first

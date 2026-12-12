@@ -1193,3 +1193,28 @@ test('code-mode live bridge shows the command once and ignores unrelated raw eve
     { type: 'tool_result', tool_use_id: 'raw1', content: 'a.txt', is_error: false },
   ]);
 });
+
+test('Codex rejoins an idle daemon writer once and never sends into a busy thread', async () => {
+  const proxyCommand = { file: process.execPath, args: [path.join(FIX, 'fake-codex-proxy.js')] };
+  for (const BUSY_AT of ['', 'thread/read', 'thread/resume']) {
+    const r = await runTurn({ text: 'follow up', sessionId: ID, proxyCommand }, { env: { FAKE_MODE: 'writer', BUSY_AT } });
+    const starts = r.got.filter(m => m.method === 'turn/start');
+    assert.strictEqual(starts.length, BUSY_AT ? 0 : 1, JSON.stringify(r.events) + r.err);
+    const result = r.events.find(e => e.type === 'result');
+    if (BUSY_AT) assert.match(result.result, /busy in another client/);
+    else {
+      assert.strictEqual(starts[0].params.threadId, ID);
+      assert.strictEqual(result.result, 'resumed');
+      assert.ok(!JSON.stringify(r.events).includes('unrelated'));
+    }
+  }
+});
+
+test('Codex labels terminal polls, input, and shell helper calls', () => {
+  const { execStep } = require('../src/server/providers/codex/exec');
+  const poll = 'text(await tools.write_stdin({session_id:42,chars:"",yield_time_ms:1000}))';
+  assert.deepStrictEqual(execStep(poll), { name: 'TerminalInput', input: { session: 42, chars: '' } });
+  assert.strictEqual(execStep(poll.replace('""', '"ok"')).input.chars, 'ok');
+  assert.match(execStep(poll + '\nawait eval(load("host"))("ls")').input.description, /ls .*waiting for terminal 42/);
+  assert.strictEqual(execStep('store("test","npm test"); await eval(load("host"))(load("test"))').input.command, 'npm test');
+});

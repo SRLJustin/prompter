@@ -126,6 +126,10 @@ process.stdin.on('data', d => {
       case 'initialize': experimental = !!(m.params.capabilities && m.params.capabilities.experimentalApi); out({ id: m.id, result: { userAgent: 'codex_cli_rs/0.174.0', codexHome: '/tmp/.codex', platformFamily: 'unix', platformOs: 'macos' } }); break;
       case 'initialized': break;
       case 'thread/start': case 'thread/resume': {
+        if (process.env.FAKE_MODE === 'writer') {
+          out({ id: m.id, error: { code: -32600, message: 'thread ' + m.params.threadId + ' already has an active writer' } });
+          break;
+        }
         // An ephemeral thread is never written to disk (ThreadStartParams.ephemeral).
         const id = m.params.threadId || (m.params.ephemeral ? 'th-eph' : T);
         if (m.params.ephemeral) ephemeral.add(id); else T = id;

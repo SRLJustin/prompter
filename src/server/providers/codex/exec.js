@@ -18,24 +18,29 @@ function field(node, key) {
   return value;
 }
 
-function callOf(node) {
-  if (node?.type === 'AwaitExpression') return callOf(node.argument);
-  if (node?.type === 'MemberExpression' && !node.computed && node.property.name === 'output') return callOf(node.object);
+function callOf(node, stored) {
+  if (node?.type === 'AwaitExpression') return callOf(node.argument, stored);
+  if (node?.type === 'MemberExpression' && !node.computed && node.property.name === 'output') return callOf(node.object, stored);
   if (node?.type !== 'CallExpression') return;
   const fn = node.callee, arg = node.arguments[0];
-  if (fn.type === 'Identifier' && ['text', 'image'].includes(fn.name) && node.arguments.length === 1) return callOf(arg);
+  if (fn.type === 'Identifier' && ['text', 'image'].includes(fn.name) && node.arguments.length === 1) return callOf(arg, stored);
   // Codex commonly stores a shell helper and invokes it as await eval(load("..."))(`cmd`).
   if (fn.type === 'CallExpression' && fn.callee.name === 'eval' && fn.arguments[0]?.callee?.name === 'load') {
-    const command = literal(arg);
+    const command = literal(arg) ?? (stored && arg?.callee?.name === 'load' && literal(arg.arguments[0]) === stored.key ? stored.command : undefined);
     const key = literal(fn.arguments[0].arguments[0]);
     if (command?.startsWith('*** Begin Patch')) return { name: 'apply_patch', input: { patch: command } };
-    if (command && typeof key === 'string' && /^(?:sh|shell|cmd|run|exec|bash|[a-z]?)$/i.test(key)) return { name: 'Bash', input: { command } };
+    if (command && typeof key === 'string' && /^(?:sh|shell|cmd|run|exec|bash|host|[a-z]?)$/i.test(key)) return { name: 'Bash', input: { command } };
   }
   if (fn.type !== 'MemberExpression' || fn.computed || fn.object.name !== 'tools') return;
   switch (fn.property.name) {
     case 'exec_command': {
       const command = literal(field(arg, 'cmd'));
       if (command) return { name: 'Bash', input: { command } };
+      break;
+    }
+    case 'write_stdin': {
+      const chars = literal(field(arg, 'chars')), session = field(arg, 'session_id')?.value;
+      if (chars !== undefined && Number.isInteger(session)) return { name: 'TerminalInput', input: { session, chars } };
       break;
     }
     case 'apply_patch': {
@@ -70,7 +75,20 @@ function execStep(source) {
         }
       }
     }
+    // A command may be stored and passed to a helper in the same script.
+    const first = body[0]?.expression;
+    if (body.length === 2 && first?.callee?.name === 'store') {
+      const key = literal(first.arguments[0]), command = literal(first.arguments[1]);
+      if (key && command) {
+        const step = callOf(body[1].expression, { key, command });
+        if (step?.input.command === command) return step;
+      }
+    }
     const calls = body.map(s => callOf(s.expression));
+    if (calls.length === 2 && calls[0]?.name === 'TerminalInput' && !calls[0].input.chars && calls[1]?.name === 'Bash') {
+      const { session } = calls[0].input, { command } = calls[1].input;
+      return { name: 'Bash', input: { command, description: `${command} (after waiting for terminal ${session})` } };
+    }
     if (calls.length === 1 && calls[0]) return calls[0];
     if (calls.length && calls.every(c => c?.name === 'Bash')) {
       return { name: 'Bash', input: { command: calls.map(c => c.input.command).join('\n') } };

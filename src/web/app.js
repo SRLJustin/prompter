@@ -1381,6 +1381,7 @@ function toolInfo(name, inp) {
   if (isAgentRun(name)) return { ic: 'bot', verb: `${provName(inp.provider)} agent${inp.model ? ` (${inp.model})` : ''}`, arg: inp.prompt };
   const short = name.startsWith('mcp__') ? name.split('__').slice(2).join('__') || name : name;
   switch (name) {
+    case 'TerminalInput': return { ic: 'terminal', verb: inp.chars ? 'Sent input to' : 'Waited for', arg: 'terminal ' + inp.session };
     case 'JavaScript': return { ic: 'terminal', verb: 'Ran JavaScript', arg: String(inp.script || '').split('\n').find(l => l.trim() && !l.trim().startsWith('//')) || '' };
     case 'Bash': return { ic: 'terminal', verb: 'Ran', arg: inp.description || String(inp.command || '').replace(/^cd\s+("[^"]*"|'[^']*'|\S+)\s*&&\s*/, '') };
     case 'Read': return { ic: 'file', verb: 'Read', arg: rel(inp.file_path) };
@@ -1508,6 +1509,7 @@ function toolBody(name, inp) {
     const ans = inp.answers && typeof inp.answers === 'object' ? inp.answers : {};
     return { html: `<div class="qlog">${inp.questions.map(q => `<div class="qq"><div class="qt">${esc(q?.question || '')}</div><ul>${(Array.isArray(q?.options) ? q.options : []).map(o => `<li><b>${esc(o?.label || '')}</b>${o?.description ? ` <span>${esc(o.description)}</span>` : ''}</li>`).join('')}</ul>${typeof ans[q?.question] === 'string' ? `<div class="qa">Answer: <b>${esc(ans[q.question])}</b></div>` : ''}</div>`).join('')}</div>` };
   }
+  if (name === 'TerminalInput') return { html: inp.chars ? `<pre class="term">${esc(inp.chars)}</pre>` : '' };
   if (name === 'JavaScript' && typeof inp.script === 'string') return { html: `<pre class="term"><span class="cmd">${esc(inp.script)}</span></pre>` };
   if (name === 'Bash') return { html: `<pre class="term"><span class="cmd">$ ${esc(inp.command)}</span></pre>` };
   if (name === 'Workflow') {

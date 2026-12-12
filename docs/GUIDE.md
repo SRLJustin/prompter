@@ -46,9 +46,14 @@ an **Install** button there (see [Installing tools](#installing-tools)).
   with references and notes that go into your prompt. See [Code view](#code-view).
 - **Chat view** with live streaming, tool calls with diffs, todo lists and
   highlighted code. Codex `exec` steps show recognizable commands, patches,
-  image reads and web searches in the same rows as Claude. Expand other
+  image reads and web searches in the same rows as Claude. A terminal
+  poll shows which terminal the agent waited for. Expand other
   scripts to see the JavaScript and output. Sessions use the CLI's own settings, `CLAUDE.md`, plugins,
   hooks and login.
+- If the local Codex service already has a chat open, Prompter tries to
+  reconnect through the CLI's proxy. When another client is still working
+  on a reply, wait for it to finish before retrying. A reconnected chat
+  uses the service's existing tools and startup configuration.
 - **Terminal view**: the interactive CLI in a real terminal, so every slash
   command (`/login`, `/model`, `/config`, ...) works. Switch with Ctrl+`.
 - **Slash commands in the chat** that Prompter can do itself run at once,
