@@ -37,7 +37,8 @@
 // The app-server leaves out JSON-RPC's "jsonrpc" member (app-server-protocol/src/rpc.rs). Thread ids
 // are the rollout ids `codex resume <id>` takes, so sessions.js reads these sessions as before.
 
-const { shellString, webSearchInput, itemText } = require('./tools');
+const { execResult } = require('./exec');
+const { isExec, toolUseFromCall, toolResult, shellString, webSearchInput, itemText } = require('./tools');
 const { limitsOf } = require('./limits');
 const { costOf } = require('./prices');
 const { FAST_TIER } = require('./models');
@@ -324,6 +325,22 @@ function createSession({ spec, rpc, emit, ask, signal }) {
     }
   }
 
+  // Code-mode exec has no dedicated ThreadItem. Only consume these raw pairs;
+  // ordinary commands, patches and messages already have their own item events.
+  const execIds = new Set();
+  function onRaw(item, tid) {
+    const id = str(item?.call_id);
+    if (!id) return;
+    if ((item.type === 'custom_tool_call' || item.type === 'function_call') && isExec(item)) {
+      const use = toolUseFromCall(item);
+      execIds.add(id);
+      openIn(sinkOf(tid), id, use.name, use.input);
+    } else if ((item.type === 'custom_tool_call_output' || item.type === 'function_call_output') && execIds.delete(id)) {
+      const result = execResult(toolResult(item.output));
+      resultTo(sinkOf(tid), id, result.content, result.is_error);
+    }
+  }
+
   let autoTurn = null; // a turn the CLI started by itself (a sub-agent reported back): guess, see settle()
   function onNotification(method, p) {
     p = p && typeof p === 'object' ? p : {};
@@ -336,6 +353,7 @@ function createSession({ spec, rpc, emit, ask, signal }) {
     }
     // The prediction fork (suggest()) is nobody's sub-agent: its traffic is its own.
     if (predicting && p.threadId === predicting.tid) { predicting.note(method, p); return; }
+    if (method === 'rawResponseItem/completed') { onRaw(p.item, p.threadId); return; }
     // Another thread on this connection is a sub-agent's (collab tools): the bridge has one session.
     if (p.threadId && threadId && p.threadId !== threadId) { onKid(p.threadId, method, p); return; }
     switch (method) {
@@ -615,7 +633,7 @@ function createSession({ spec, rpc, emit, ask, signal }) {
     // source: ThreadStartParams / ThreadResumeParams { baseInstructions, developerInstructions }.
     const common = { cwd: spec.cwd, ...policy(), approvalsReviewer: 'user', ...(spec.model ? { model: spec.model } : {}), ...(fast ? { serviceTier: FAST_TIER } : {}), ...(spec.developerInstructions ? { developerInstructions: spec.developerInstructions } : {}), ...(spec.baseInstructions ? { baseInstructions: spec.baseInstructions } : {}) };
     resumed = !!threadId;
-    const r = threadId ? await rpc.request('thread/resume', { threadId, ...common, excludeTurns: true }) : await rpc.request('thread/start', common);
+    const r = threadId ? await rpc.request('thread/resume', { threadId, ...common, excludeTurns: true }) : await rpc.request('thread/start', { ...common, experimentalRawEvents: true });
     const th = r && r.thread;
     if (!th || !str(th.id)) throw new Error('Codex started no thread');
     threadId = th.id;

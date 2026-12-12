@@ -19,6 +19,7 @@ A provider launches the user's own CLI (Claude Code, Codex, Gemini) or, for API 
 - `src/server/agent/`: the built-in agent the API providers run (one process per turn, its tools, the
   chat-completions client, transcripts, MCP client).
 - `src/web/providers.js`: the Providers page in Settings.
+- Codex code-mode calls: `codex/exec.js` parses literal arguments without executing scripts. `codex/tools.js` maps the calls for both saved rollouts (`sessions.js`) and live raw items (`bridge.js`). Only thread/start advertises experimentalRawEvents.
 - Tests: `test/providers.test.js`, `test/claude.test.js`, `test/codex.test.js`, `test/gemini.test.js`,
   `test/agent.test.js`, `test/modelCatalog.test.js`.
 - The model picker per chat: `src/web/app.js` (`loadRunOpts`, `selModel`, `cacheState`). `adoptSessionModel` moves

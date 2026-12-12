@@ -12,7 +12,8 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 const { sessionsDir, sessionIndexFile } = require('./paths');
-const { toolUseFromCall, webSearchInput, toolResult } = require('./tools');
+const { execResult } = require('./exec');
+const { isExec, toolUseFromCall, webSearchInput, toolResult } = require('./tools');
 const { costOf } = require('./prices');
 const { stripSync } = require('../title');
 
@@ -347,6 +348,7 @@ function loadTranscript(file, recs, o = {}) {
     lastReply = `r${pre}${++replies}`;
     out.push({ type: 'assistant', message: { role: 'assistant', id: lastReply, content: [block], ...(model ? { model } : {}) }, ts, ...(cur ? { uuid: `e-${cur}` } : {}) });
   }
+  const execIds = new Set();
   const diffs = new Map(); // call id -> the patch its file change made, until its result is written
   const resultMsg = (block, ts, detail) => ({ type: 'user', message: { role: 'user', content: [block] }, ts, toolResults: !detail, ...(cur ? { uuid: `e-${cur}` } : {}), ...(detail ? { detail, solo: true } : {}) });
   function addResult(block, ts) {
@@ -413,13 +415,17 @@ function loadTranscript(file, recs, o = {}) {
         case 'function_call': case 'custom_tool_call': case 'local_shell_call': {
           const b = toolUseFromCall(p);
           if (!b.id) b.id = `call_${++n}`;
+          if (isExec(p)) execIds.add(b.id);
           if (b.name === 'Agent') spawnCalls.push(b.id);
           addAssistant(b, ts);
           break;
         }
-        case 'function_call_output': case 'custom_tool_call_output':
-          addResult({ type: 'tool_result', tool_use_id: String(p.call_id || ''), ...toolResult(p.output) }, ts);
+        case 'function_call_output': case 'custom_tool_call_output': {
+          const id = String(p.call_id || ''), result = toolResult(p.output);
+          if (execIds.delete(id)) execResult(result);
+          addResult({ type: 'tool_result', tool_use_id: id, ...result }, ts);
           break;
+        }
         case 'web_search_call':
           addAssistant({ type: 'tool_use', id: String(p.id || `ws_${++n}`), name: 'WebSearch', input: webSearchInput(p.action) }, ts);
           break;

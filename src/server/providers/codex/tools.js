@@ -6,6 +6,12 @@
 // Codex's tool names changed over time (shell, container.exec, local_shell, shell_command,
 // exec_command), so everything here is best-effort and never throws.
 
+const { execStep } = require('./exec');
+
+function isExec(p) {
+  return (p.name === 'exec' || p.name === 'functions.exec') && !mcpName(p.name, p.namespace);
+}
+
 const SHELLS = /(^|[\\/])(ba|z|da|k)?sh(\.exe)?$/i;
 const POWERSHELL = /(^|[\\/])(pwsh|powershell)(\.exe)?$/i;
 const quoteArg = a => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(a) ? a : "'" + a.replace(/'/g, "'\\''") + "'");
@@ -45,6 +51,10 @@ function toolUseFromCall(p) {
   const id = String(p.call_id || p.id || '');
   if (p.type === 'local_shell_call') return { type: 'tool_use', id, name: 'Bash', input: { command: shellString(p.action && p.action.command) } };
   const name = String(p.name || 'tool');
+  if (isExec(p)) {
+    const input = p.input ?? parseJson(p.arguments)?.input;
+    if (typeof input === 'string') return { type: 'tool_use', id, ...execStep(input) };
+  }
   if (p.type === 'custom_tool_call') {
     const text = typeof p.input === 'string' ? p.input : JSON.stringify(p.input ?? '');
     return { type: 'tool_use', id, name: mcpName(name, p.namespace) || name, input: name === 'apply_patch' ? { patch: text } : { input: text } };
@@ -97,4 +107,4 @@ function toolResult(output) {
   return { content, is_error: isError };
 }
 
-module.exports = { shellString, todosFromPlan, toolUseFromCall, webSearchInput, toolResult, itemText };
+module.exports = { isExec, shellString, todosFromPlan, toolUseFromCall, webSearchInput, toolResult, itemText };

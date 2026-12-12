@@ -1151,3 +1151,45 @@ test('a model\'s prices for the UI carry the long-request prices, which the larg
   const p = pricing('gpt-6.2-sol', false);
   assert.deepStrictEqual(p.longPrompt, { abovePromptTokens: 272000, inputTokens: p.inputTokens * 2, promptCacheReadTokens: p.promptCacheReadTokens * 2, outputTokens: p.outputTokens * 1.5 });
 });
+
+test('code-mode exec in saved chats uses command rows and pairs interleaved output by call id', () => {
+  const id = '0199a213-81c0-7800-8aa1-bbab2a035a99';
+  const call = (call_id, input) => rec('response_item', { type: 'custom_tool_call', name: 'exec', namespace: 'functions', call_id, input });
+  const output = (call_id, text) => rec('response_item', { type: 'custom_tool_call_output', call_id, output: [{ type: 'input_text', text }] });
+  const file = rollout(id, [rec('session_meta', { id, cwd: '/w' }), userMsg('Check this'),
+    call('a', 'await eval(load(""))(`cd src; rg "a\\\\b" index.js`)\n'),
+    call('b', 'text((await tools.exec_command({cmd:"git status"})).output)'),
+    output('b', 'Script failed\nWall time 0.1 seconds\nOutput:\nfailed'),
+    output('a', 'Script completed\nWall time 0.0 seconds\nOutput:\n\nline 1\nline 2')]);
+  const blocks = provider.transcript(file).messages.flatMap(m => m.message.content);
+  assert.deepStrictEqual(blocks.filter(b => b.type === 'tool_use').map(b => [b.id, b.name, b.input.command]),
+    [['a', 'Bash', 'cd src; rg "a\\b" index.js'], ['b', 'Bash', 'git status']]);
+  assert.deepStrictEqual(blocks.filter(b => b.type === 'tool_result').map(b => [b.tool_use_id, b.content, b.is_error]),
+    [['b', 'failed', true], ['a', '\nline 1\nline 2', false]]);
+});
+
+test('code-mode literal tools use native steps and unfamiliar scripts stay intact', () => {
+  const { toolUseFromCall } = require('../src/server/providers/codex/tools');
+  const use = input => toolUseFromCall({ type: 'custom_tool_call', name: 'exec', input });
+  const patch = '*** Begin Patch\n*** Add File: test.js\n+hi\n*** End Patch';
+  assert.deepStrictEqual(use('text(await tools.apply_patch(' + JSON.stringify(patch) + '))').input, { patch });
+  assert.strictEqual(use('image(await tools.view_image({path:"a.png"}))').name, 'Read');
+  assert.strictEqual(use('text(await tools.web__run({search_query:[{q:"docs"}]}))').input.query, 'docs');
+  assert.strictEqual(use('const r = await tools.exec_command({cmd:"pwd"}); text(r.output)').input.command, 'pwd');
+  for (const script of ['await eval(load("translate"))("hello")', 'await tools.exec_command({cmd:`echo ${x}`})', 'bad(', 'throw Error("never execute")']) {
+    assert.strictEqual(use(script).name, 'JavaScript');
+    assert.strictEqual(use(script).input.script, script);
+  }
+  assert.strictEqual(toolUseFromCall({ type: 'custom_tool_call', name: 'exec', namespace: 'mcp__srv', input: 'x' }).name, 'mcp__srv__exec');
+});
+
+test('code-mode live bridge shows the command once and ignores unrelated raw events', async () => {
+  const r = await runTurn({ text: 'go' }, { env: { FAKE_MODE: 'exec' } });
+  assert.strictEqual(r.code, 0, r.err);
+  assert.strictEqual(r.got.find(m => m.method === 'thread/start').params.experimentalRawEvents, true);
+  const blocks = r.events.flatMap(e => e.message?.content || []).filter(b => /^raw/.test(b.id || b.tool_use_id));
+  assert.deepStrictEqual(blocks, [
+    { type: 'tool_use', id: 'raw1', name: 'Bash', input: { command: 'ls' } },
+    { type: 'tool_result', tool_use_id: 'raw1', content: 'a.txt', is_error: false },
+  ]);
+});

@@ -4,6 +4,10 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed
+
+- **Codex steps show what ran.** Recognized commands, edits, image reads and searches inside `exec` use the same rows as Claude. Other scripts open as readable JavaScript.
+
 ## [0.1.45]
 
 ### Added

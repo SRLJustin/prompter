@@ -36,6 +36,13 @@ async function playTurn(text) {
   note('item/reasoning/summaryTextDelta', { ...base, itemId: 'r1', delta: 'Looking ', summaryIndex: 0 });
   note('item/reasoning/summaryTextDelta', { ...base, itemId: 'r1', delta: 'around.', summaryIndex: 0 });
   note('item/completed', { ...base, item: { type: 'reasoning', id: 'r1', summary: ['Looking around.'], content: [] } });
+  if (process.env.FAKE_MODE === 'exec') {
+    const raw = item => note('rawResponseItem/completed', { ...base, item });
+    raw({ type: 'custom_tool_call', call_id: 'raw1', name: 'exec', input: 'await eval(load("sh"))("ls")' });
+    raw({ type: 'function_call', call_id: 'raw2', name: 'exec_command', arguments: '{"cmd":"pwd"}' });
+    raw({ type: 'function_call_output', call_id: 'raw2', output: '/tmp' });
+    raw({ type: 'custom_tool_call_output', call_id: 'raw1', output: 'Script completed\nWall time 0.1 seconds\nOutput:\na.txt' });
+  }
   const cmd = { type: 'commandExecution', id: 'c1', command: "/bin/zsh -lc 'ls -la'", cwd: '/tmp', processId: null, source: 'agent', status: 'inProgress', commandActions: [], aggregatedOutput: null, exitCode: null, durationMs: null };
   note('item/started', { ...base, item: cmd });
   if (process.env.FAKE_MODE === 'question') {

@@ -45,7 +45,9 @@ an **Install** button there (see [Installing tools](#installing-tools)).
 - **Code view** (Ctrl+Shift+E): an editor for the project next to the chat,
   with references and notes that go into your prompt. See [Code view](#code-view).
 - **Chat view** with live streaming, tool calls with diffs, todo lists and
-  highlighted code. Sessions use the CLI's own settings, `CLAUDE.md`, plugins,
+  highlighted code. Codex `exec` steps show recognizable commands, patches,
+  image reads and web searches in the same rows as Claude. Expand other
+  scripts to see the JavaScript and output. Sessions use the CLI's own settings, `CLAUDE.md`, plugins,
   hooks and login.
 - **Terminal view**: the interactive CLI in a real terminal, so every slash
   command (`/login`, `/model`, `/config`, ...) works. Switch with Ctrl+`.
