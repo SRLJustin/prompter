@@ -1071,6 +1071,10 @@ body.home #wakeRow, body.home #agentRow, body.home #queueRow { display: none !im
 .witem .wic, .witem .spin { width: 14px; height: 14px; flex: none; color: var(--accentText); }
 .witem .wt { flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .witem .wt b { font-weight: 600; color: var(--text2); }
+/* Who runs the agent: "Claude Opus 5.5", then "-> Codex CLI gpt-6.3-astra" for each agent of another provider it started. */
+.witem .wwho { flex: none; display: flex; gap: 4px; max-width: 34%; overflow: hidden; white-space: nowrap; }
+.witem .wwho > span { padding: 0 6px; border: 1px solid var(--border); border-radius: 999px; font-size: 11px; line-height: 17px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+.witem .wwho > span.x { color: var(--accentText); border-color: currentColor; }
 .witem .wd { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 .witem.multi { flex-wrap: wrap; row-gap: 6px; }
 .witem.multi .wd { flex-basis: 0; }
