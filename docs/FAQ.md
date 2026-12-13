@@ -31,6 +31,9 @@ used here only to name the tools that Prompter works with.
   and Hugging Face) and then runs it as a local process only Prompter can
   talk to: a private socket on macOS and Linux, a `127.0.0.1` port with a
   one-time key on Windows, and only while the model is loaded.
+- **Dictation** downloads the Whisper model you choose from Hugging Face.
+  Audio stays in memory on this computer. Prompter saves the resulting text
+  as a draft and sends it to your agent only when you send the message.
 - **What it reads and writes:** session transcripts under `~/.claude/projects`,
   `~/.claude/settings.json` (written only when you change a setting, with a
   `*.prompter-backup` copy first), and from `~/.claude.json` only the model

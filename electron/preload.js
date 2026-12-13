@@ -69,6 +69,7 @@ function plainItems(items, depth = 0) {
 
 contextBridge.exposeInMainWorld('prompter', {
   desktop: true,
+  dictation: (op, id, pcm) => invoke('prompter:dictation', op, id, pcm),
   platform: process.platform,
   /** One API call: api('GET' | 'POST', '/api/...', body?) -> { status, json } or { status, text, type }. */
   api,

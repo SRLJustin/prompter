@@ -372,6 +372,37 @@ its own session in the sidebar so you can see what it did. It uses that
 provider's quota or credit. Turn this off under **Settings, Other providers'
 agents**.
 
+## Dictation
+
+Click the microphone beside **Send**. The first time, pick a multilingual
+Whisper model and confirm the download. **Base** (148 MB) is a good starting
+point. **Tiny** (78 MB) uses less memory and runs faster. **Small** (488 MB)
+favours accuracy.
+
+![The local dictation model picker with Whisper Base selected](screenshot-dictation.png)
+
+**Right-click the microphone** to change models between recordings. The
+picker marks the current model **In use**. Select another and click **Use
+model** or **Download**. Switching back to an installed model works offline.
+You can also manage models in **Settings, Dictation**.
+
+Click the microphone again to start recording. Allow microphone access if
+asked. Click **Done** or the microphone to finish. With the cursor in the
+message box, **Ctrl+Shift+M** (**Cmd+Shift+M** on Mac) starts and finishes
+dictation. **Esc** cancels.
+
+You can minimize Prompter and keep speaking. Recording and transcription
+continue in the same draft. Restore the window to finish or cancel.
+Recording ends after five minutes. Switching chats cancels dictation in
+that message box.
+
+Whisper detects the language on your computer. Words appear at the cursor
+as you speak, replacing any selection. The latest phrase may change as
+Whisper hears more. **Done** finishes the last words and leaves the draft
+ready to edit. Typing into the live text stops dictation and keeps your
+edits. **Esc** during dictation restores the original draft. After **Done**,
+Undo removes the dictation in one step.
+
 ## On-device model
 
 A small language model that runs on your own computer and does the small jobs

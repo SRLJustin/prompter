@@ -396,12 +396,13 @@ jobs:
       - name: Install dependencies
         run: |
           set -euo pipefail
-          want=$(node scripts/lock-hash.js | tail -1)
+          # The self-hosted Mac builds both CPU targets. Whisper's native package must match the target.
+          want="$(node scripts/lock-hash.js | tail -1)-${{ matrix.arch }}"
           have=$(cat node_modules/.prompter-lock-hash 2>/dev/null || echo none)
           if [ -d node_modules ] && [ "$want" = "$have" ]; then
             echo "node_modules already matches package-lock.json - skipping npm ci"
           else
-            npm ci
+            npm ci --cpu=${{ matrix.arch }}
             echo "$want" > node_modules/.prompter-lock-hash
           fi
 

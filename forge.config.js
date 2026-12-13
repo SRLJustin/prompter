@@ -72,7 +72,7 @@ module.exports = {
     // node-pty is loaded with require() of a .node file and execs spawn-helper (macOS) or
     // conpty binaries (Windows); none of that can run from inside an asar. node-pty itself
     // rewrites app.asar -> app.asar.unpacked for the helper paths.
-    asar: { unpack: '**/node_modules/node-pty/**' },
+    asar: { unpack: '**/node_modules/{node-pty,@fugood/node-whisper-*}/**' },
     win32metadata: {
       CompanyName: 'roe69',
       FileDescription: NAME,
@@ -86,6 +86,7 @@ module.exports = {
     },
     extendInfo: {
       LSMinimumSystemVersion: '12.0',
+      NSMicrophoneUsageDescription: 'Prompter uses the microphone to dictate messages on this computer.',
       // Not LSUIElement: 0.1.12 tried that (so the `--mcp` bridges could never show in the Dock)
       // with the window's process turning itself into a regular app, but the Dock then did not
       // match that process to a pinned Prompter: a second Prompter icon appeared, and clicking the

@@ -4,6 +4,10 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Added
+
+- **Dictate a message.** Click the microphone beside Send and choose a local Whisper model. Your draft updates as you speak, even while Prompter is minimized. Right-click the microphone to change models.
+
 ### Changed
 
 - **Codex progress updates.** In Settings, Providers, Codex CLI, choose Descriptive for key findings and next steps or Detailed for more frequent updates. Default keeps Codex's usual behaviour.

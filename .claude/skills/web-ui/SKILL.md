@@ -1,6 +1,6 @@
 ---
 name: web-ui
-description: Change what Prompter's window looks like or does - "the sidebar", "the message box", "a button for", "context menu", "the settings page", "split view", "the git view", "a tooltip", "looks wrong", "change the colour", themes, icons, layout. Where each part of the UI is in a 4600-line file, the rules its source follows, and how to look at the result.
+description: Change what Prompter's window looks like or does - "the sidebar", "the message box", "a button for", "context menu", "the settings page", "split view", "the git view", "a tooltip", "looks wrong", "change the colour", themes, icons, layout. Where each part of the UI is in a large file, the rules its source follows, and how to look at the result.
 argument-hint: "[the part of the window]"
 ---
 
@@ -9,7 +9,7 @@ argument-hint: "[the part of the window]"
 Plain JS and CSS, no build step, served to the window from `src/web/`.
 
 ## Where things live
-- `src/web/app.js`: the chat, sidebar, composer, settings, queue. 4600 lines, some 1500 characters long: never
+- `src/web/app.js`: the chat, sidebar, composer, settings, queue. Some lines are 1500 characters long: never
   read it whole. `node .claude/tools/atlas.js sections [text]` lists its marked sections with lines,
   `atlas fn <name>` finds a function; then Read with an offset. State is the object `S`; `$` and `$$` query.
 - `src/web/helpers.js`: shared helpers and `GL`, the table of glyphs. `src/web/transport.js`: calls to the back
@@ -77,13 +77,9 @@ Plain JS and CSS, no build step, served to the window from `src/web/`.
 ## Look at the result
 - Unit tests cover only the helpers: `test/helpers.test.js`, `test/themes.test.js`, `test/resize.test.js`,
   `test/contextmenu-api.test.js`. `npm run check` catches syntax.
-- A second instance from this checkout, beside the installed one:
-  `PROMPTER_DATA_DIR=/tmp/prompter-dev npm start` (add `xvfb-run -a` without a display). It reads `src/web/`
-  directly: reload the window after an edit. `npm run smoke` is the scripted self-test.
-- No `xvfb-run` on this computer: `npx electron . --no-sandbox --ozone-platform=headless --disable-gpu
-  --remote-debugging-port=9333` runs it with no window; drive the page over the DevTools socket listed at
-  `http://127.0.0.1:9333/json` (`Runtime.evaluate`). `pkill -f` on that flag also kills a shell whose own
-  command line holds it: stop it from a command that does not spell the port out.
+- Start a throwaway copy with `node scripts/dev-instance.js start` (headless: append `-- --no-sandbox --ozone-platform=headless --disable-gpu`). Use its printed DevTools URL, then `node scripts/dev-instance.js stop <id>` and check `list`.
+- Dictation: `src/web/dictation.js` (picker and live draft), `dictation-audio.js` (16 kHz worklet), `dictation-stream.js` (phrase previews), `src/server/dictation/` (catalog and Whisper process). Append `--use-fake-device-for-media-stream --use-file-for-fake-audio-capture=/absolute/path.wav` to the Electron flags to test with a clip.
+- Test background dictation with the test copy's main-process inspector (`--inspect=127.0.0.1:0`). Call `BrowserWindow.minimize()` and `restore()` on that window. The draft should update while `document.hidden` is true and the meter is paused.
 - A run's log is gone when its turn ends: to draw a state that needs stream events, write the CLI lines to a file,
   put them through `createTurnParser` and call the handler (`onTask`, `addMessage`) in the page with `Runtime.evaluate`.
   Edits to `src/web/` need a page reload there.
