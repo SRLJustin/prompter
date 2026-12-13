@@ -1036,6 +1036,8 @@ body.collapsed #thread { padding-top: 52px; }
 body.home #wakeRow, body.home #agentRow, body.home #queueRow { display: none !important; }
 /* Agents running in the session: what each is doing, its tool uses, tokens and time. */
 #agentRow { display: none; flex-direction: column; gap: 4px; margin: 0 0 8px; max-height: 50vh; overflow-y: auto; }
+/* An open agent (its head, log and message box) gets the room it needs, so its log is the only thing that scrolls. */
+#agentRow:has(.arun.open) { max-height: calc(100vh - 220px); }
 /* A workflow's list of agents: with the row's head and foot, half the window before it scrolls; Show all lifts that. */
 #agentRow:has(.arun.full) { max-height: calc(100vh - 220px); }
 #agentRow .afeed.wfprog { max-height: max(120px, calc(50vh - 92px)); }
@@ -1046,20 +1048,80 @@ body.home #wakeRow, body.home #agentRow, body.home #queueRow { display: none !im
 #agentRow .witem:hover { background: var(--hover); }
 #agentRow .witem .chev { width: 13px; height: 13px; flex: none; color: var(--muted); transition: transform .15s; }
 #agentRow .arun.open .witem .chev { transform: rotate(90deg); }
-#agentRow .arun.done .witem > .spin { display: none; }
-#agentRow .witem .wn { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; padding-right: 6px; }
+/* How the agent is, before its name: a spinner while it works, else an icon (waiting on a long
+   step, quiet, finished, failed, stopped by a usage limit). `q`: nothing new for a long time. */
+#agentRow .witem .wmark { width: 14px; height: 14px; flex: none; display: inline-flex; align-items: center; justify-content: center; color: var(--accentText); }
+#agentRow .witem .wmark .i { width: 14px; height: 14px; }
+#agentRow .witem .wmark.s-done { color: var(--ok); }
+#agentRow .witem .wmark.s-failed { color: var(--err); }
+#agentRow .witem .wmark.s-stopped { color: var(--muted); }
+#agentRow .witem .wmark.q, #agentRow .witem .wmark.s-limit { color: var(--warn); }
+/* Two lines a row: who it is and its counts, then what it is doing now and when it was last heard
+   from. The second line has the row's width to itself, so the step is read whole. */
+#agentRow .witem { flex-wrap: wrap; row-gap: 1px; }
+#agentRow .witem .wt { flex: 0 1 auto; max-width: none; min-width: 0; }
+#agentRow .witem .wwho { flex: 0 2 auto; min-width: 0; }
+#agentRow .witem .wn { flex: none; margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; padding-right: 6px; white-space: pre; }
+#agentRow .witem .wbr { flex-basis: 100%; height: 0; margin: 0 0 -1px; }
+#agentRow .witem .wd { margin-left: 43px; color: var(--text2); }
+#agentRow .witem .wl { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; padding-right: 6px; }
+/* A narrow window keeps how the agent is and when it was last heard from; the model and the token count go first. */
+#agentRow { container: agents / inline-size; }
+@container agents (max-width: 700px) { #agentRow .witem .wk, #agentRow .witem .wwho { display: none; } }
+@container agents (max-width: 480px) { #agentRow .witem .wc { display: none; } }
+/* The open row's head: now, what it said last, what it has done. Two columns: what the line is, the line. */
+#agentRow .astat { display: grid; grid-template-columns: 86px minmax(0, 1fr); gap: 3px 14px; padding-bottom: 8px; margin-bottom: 8px; border-bottom: 1px solid var(--border); font-size: 12.5px; line-height: 19px; color: var(--text2); }
+#agentRow .astat .asrow { display: contents; }
+#agentRow .astat .asrow[hidden] { display: none; }
+#agentRow .astat .askey { color: var(--muted); font-size: 11.5px; white-space: nowrap; }
+#agentRow .astat .asval { min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+#agentRow .astat .asnow { color: var(--text); font-weight: 600; }
+#agentRow .astat .asmeta, #agentRow .astat .asquiet, #agentRow .astat .askept { display: block; color: var(--muted); }
+#agentRow .astat .asquiet { color: var(--text2); }
+#agentRow .astat .asquiet[hidden], #agentRow .astat .askept[hidden] { display: none; }
+#agentRow .astat .ascmd, #agentRow .afcmd { margin: 4px 0 2px; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--pr-radius-xs); background: var(--surface); font: 11.5px/1.5 var(--mono); color: var(--text2); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 104px; overflow-y: auto; }
+#agentRow .astat .assaid .asval { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; color: var(--text); }
+#agentRow .astat .asfiles .asval { display: flex; flex-wrap: wrap; gap: 0 14px; max-height: 76px; overflow-y: auto; font: 11.5px/19px var(--mono); }
+#agentRow .astat .asfiles small { margin-left: 6px; font: 11px var(--sans); color: var(--muted); }
+#agentRow .astat .ascommits .asval { max-height: 76px; overflow-y: auto; }
+#agentRow .astat .ascommits .asval > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#agentRow .astat .ascommits code { font: 11.5px var(--mono); color: var(--muted); }
 #agentRow .apanel { border-top: 1px solid var(--border); padding: 8px 12px 10px; }
-#agentRow .afeed { max-height: 260px; overflow-y: auto; display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; color: var(--text2); }
+#agentRow .afeed { max-height: clamp(120px, calc(100vh - 640px), 260px); overflow-y: auto; display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; color: var(--text2); }
 #agentRow .afeed .aftext { font-size: 13px; color: var(--text); }
 #agentRow .afeed .subthink { color: var(--muted); white-space: pre-wrap; font-size: 12px; }
 #agentRow .afeed .afempty { color: var(--muted); }
-#agentRow .afstep { display: flex; align-items: center; gap: 7px; min-width: 0; font: 12px var(--mono); color: var(--text2); }
-#agentRow .afstep > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#agentRow .afstep .afmark { width: 12px; height: 12px; flex: none; display: inline-flex; align-items: center; justify-content: center; }
+/* A tool call: an icon for its kind (a spinner while it runs), what it was, then how long it took
+   and how it ended. The agent's own words are plain text between these rows. A click opens the
+   call in full under its row. */
+#agentRow .afstep { flex: none; min-width: 0; }
+#agentRow .afrow, #agentRow .afghead { display: flex; align-items: center; gap: 7px; width: 100%; min-width: 0; padding: 0; border: 0; background: transparent; text-align: left; cursor: pointer; font: 12px/18px var(--sans); color: var(--text2); }
+#agentRow .afrow:hover, #agentRow .afghead:hover { color: var(--text); }
+#agentRow .afstep .aflabel { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#agentRow .afstep.mono .aflabel { font: 11.5px/18px var(--mono); }
+#agentRow .afstep .afout { flex: none; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+#agentRow .afstep .afmark { width: 14px; height: 14px; flex: none; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); }
+#agentRow .afstep .afmark .i { width: 13px; height: 13px; }
 #agentRow .afstep .afmark .spin { width: 11px; height: 11px; }
-#agentRow .afstep.ok .afmark::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); }
-#agentRow .afstep.err .afmark::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--err); }
-#agentRow .afstep.err { color: var(--err); }
+#agentRow .afchev { width: 11px; height: 11px; flex: none; color: var(--muted); transition: transform .15s; }
+#agentRow .afstep.open > .afrow .afchev, #agentRow .afgroup.open > .afghead .afchev { transform: rotate(90deg); }
+#agentRow .afstep.run .aflabel { color: var(--text); }
+#agentRow .afstep.run .afout { color: var(--accentText); }
+#agentRow .afstep.err .afmark, #agentRow .afstep.err .afout { color: var(--err); }
+#agentRow .afcmd { margin: 3px 0 4px 21px; }
+/* Like calls in a row, folded: closed, only a failed or running one shows, and the last two of the newest run. */
+#agentRow .afgroup { flex: none; min-width: 0; }
+#agentRow .afghead { color: var(--muted); }
+#agentRow .afghead .afchev { margin: 0 1.5px; }
+#agentRow .afgbody { display: flex; flex-direction: column; gap: 3px; padding-left: 21px; }
+#agentRow .afgroup:not(.open) > .afgbody > .afstep.ok, #agentRow .afgroup:not(.open) > .afgbody > .afstep.cut { display: none; }
+#agentRow .afeed > .afgroup:last-child:not(.open) > .afgbody > .afstep:nth-last-child(-n+2) { display: block; }
+#agentRow .afgroup:not(.open) > .afgbody:not(:has(> .afstep.err, > .afstep.run)) { display: none; }
+#agentRow .afeed > .afgroup:last-child:not(.open) > .afgbody { display: flex; }
+/* A long pause between two steps. */
+#agentRow .afgap { flex: none; display: flex; align-items: center; gap: 10px; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+#agentRow .afgap::before, #agentRow .afgap::after { content: ''; flex: 1; height: 1px; background: var(--border); }
+#agentRow .afeed .aftext.aflimit { color: var(--warn); }
 #agentRow .amsg { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
 #agentRow .amsg input { flex: 1; min-width: 0; padding: 6px 10px; border: 1px solid var(--border2); border-radius: var(--pr-radius-sm); background: var(--surface); color: var(--text); font: 13px var(--sans); }
 #agentRow .amsg input:focus { outline: none; box-shadow: var(--focus); }

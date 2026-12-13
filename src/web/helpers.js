@@ -335,4 +335,202 @@ const PLink = (() => {
   const keepLocal = html => String(html).replace(/(<a\b[^>]*?\shref=")(?:sandbox:|file:\/\/(?:localhost)?)(\/[^"]*")/gi, '$1$2');
   return { localHref, keepLocal };
 })();
-if (typeof module !== 'undefined') module.exports = Object.assign(PLogic, PDiff, PWait, PLink);
+// ---------- a subagent's row: is it alive, what is it at, what has it done ----------
+// Everything the row above the message box says about an agent is worked out here from what the
+// CLI reported: its messages and tool calls with the time of each (the feed), and how its task
+// ended. Nothing is guessed: a figure the stream does not carry is not shown.
+// A feed item: { k: 'text' | 'think', text, at, limit } or { k: 'tool', id, name, kind, verb, arg,
+// cmd, desc, file, at, end, state: 'run' | 'ok' | 'err' | 'cut', exit, mid }. `cut`: the agent
+// went on (or ended) without a result for that call, so how it ended is not known.
+const PAgent = (() => {
+  const DOT = String.fromCharCode(0xB7);
+  // A command that runs this long is the agent waiting, not working.
+  const WAIT_AFTER = 60e3;
+  // No sign of life for this long gets the calm "quiet" cue: with no tool call open (the model
+  // thinks or writes), and with one open (a command, or an agent it started, may take long).
+  const QUIET_IDLE = 3 * 60e3, QUIET_STEP = 10 * 60e3;
+  // The log marks a pause between two steps from this length on, and folds this many like steps in a row.
+  const GAP = 2 * 60e3, GROUP = 4;
+  const KIND = { Bash: 'cmd', BashOutput: 'cmd', KillShell: 'cmd', JavaScript: 'cmd', TerminalInput: 'cmd', Sleep: 'cmd', Monitor: 'cmd', Read: 'read', LS: 'read', NotebookRead: 'read', Edit: 'edit', MultiEdit: 'edit', Write: 'edit', NotebookEdit: 'edit', apply_patch: 'edit', Grep: 'search', Glob: 'search', ToolSearch: 'search', WebFetch: 'web', WebSearch: 'web', Task: 'agent', Agent: 'agent', Workflow: 'agent', SendMessage: 'agent', wait_agent: 'agent' };
+  const kindOf = name => KIND[name] || (/(^|__)agent_run$/.test(String(name)) ? 'agent' : 'other');
+  const ING = { Ran: 'Running', Read: 'Reading', Edited: 'Editing', Wrote: 'Writing', Searched: 'Searching', 'Found files': 'Finding files', Listed: 'Listing', Fetched: 'Fetching', 'Searched web': 'Searching the web', 'Updated todos': 'Updating todos', Agent: 'Running agent', Skill: 'Using skill', Waited: 'Waiting', 'Waited for': 'Waiting for', 'Waited for agents': 'Waiting for agents' };
+  /** "Ran" -> "Running": a step that is still going on. */
+  const ing = verb => ING[verb] || verb;
+  /** "45s", "6 min 12s", "1 h 6 min": how long something took or has been going on. */
+  function elapsed(ms) {
+    const s = Math.max(0, Math.round(ms / 1000));
+    return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)} min${s % 60 ? ` ${s % 60}s` : ''}` : `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
+  }
+  /** "just now", "40s ago", "6 min ago", "1 h 6 min ago": coarser, for when something last happened. */
+  function ago(ms) {
+    const s = Math.max(0, Math.round(ms / 1000));
+    return s < 5 ? 'just now' : s < 60 ? `${s}s ago` : s < 3600 ? `${Math.floor(s / 60)} min ago` : `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min ago`;
+  }
+  const baseName = p => String(p || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || String(p || '');
+  const MULTI = /^(git|gh|npm|pnpm|yarn|npx|docker|cargo|go|dotnet|kubectl|systemctl|apt|apt-get|pip|pip3|brew|gradle|gradlew|make|terraform)$/;
+  const SCRIPT = /^(node|python|python3|bash|sh|zsh|deno|bun|ruby|perl|pwsh|powershell)$/;
+  /**
+   * A shell command in a few plain words, for a line that must not be a cut-off command string:
+   * "git diff", "npm run check", "node build.js", "a polling loop" (a loop that sleeps between
+   * looks), "a shell loop", "sleep". The command itself is shown in full beside it.
+   */
+  function program(command) {
+    let c = String(command || '').trim();
+    for (let i = 0; i < 6; i++) {
+      const before = c;
+      c = c.replace(/^cd\s+("[^"]*"|'[^']*'|\S+)\s*(?:&&|;|\n)\s*/, '').replace(/^(?:[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|\S*)\s+)+/, '').replace(/^(?:sudo|nohup|time|env|setsid|exec|command)\s+/, '').replace(/^timeout\s+(?:-\S+\s+)*\S+\s+/, '').replace(/^xvfb-run\s+(?:-\S+\s+)*/, '').replace(/^[({]\s*/, '');
+      if (c === before) break;
+    }
+    const w = c.split(/\s+/).filter(Boolean); if (!w.length) return 'a command';
+    if (/^(while|until|for)$/.test(w[0])) return /(^|[\s;&|(])(sleep|Start-Sleep)\b/i.test(c) ? 'a polling loop' : 'a shell loop';
+    const prog = baseName(w[0].replace(/^["']|["';]+$/g, '')) || 'a command';
+    const plain = t => t && /^[a-z][\w:.-]*$/i.test(t);
+    if (MULTI.test(prog)) { const sub = []; for (const t of w.slice(1, 4)) { if (!plain(t) || sub.length === (/^(npm|pnpm|yarn|gh|docker)$/.test(prog) ? 2 : 1)) break; sub.push(t); } return [prog, ...sub].join(' '); }
+    if (SCRIPT.test(prog)) { const a = w.slice(1).find(t => !t.startsWith('-')); return a && /^[\w./\\-]+$/.test(a) ? `${prog} ${baseName(a)}` : prog; }
+    return prog;
+  }
+  /**
+   * A feed item for a tool call. `info` is what the chat's own step shows for it ({ verb, arg },
+   * toolInfo in app.js); `at` when the call was made (ms), `mid` the id of the message it is in.
+   */
+  function toolItem(b, info, at, mid) {
+    const inp = (b && b.input) || {}, kind = kindOf(b.name);
+    const cmd = kind === 'cmd' && typeof inp.command === 'string' ? inp.command.slice(0, 6000) : '';
+    const file = inp.file_path || inp.notebook_path || (kind === 'read' ? inp.path : '') || '';
+    return { k: 'tool', id: b.id, name: b.name, kind, verb: (info && info.verb) || b.name, arg: String((info && info.arg) || '').split('\n')[0].slice(0, 400), cmd, desc: cmd && typeof inp.description === 'string' ? inp.description.trim().split('\n')[0] : '', file: typeof file === 'string' ? file : '', at: at || 0, end: 0, state: 'run', exit: null, mid: mid || '' };
+  }
+  /** What a tool call is, in words: "Ran git diff", "Reading helpers.js". `live`: it is still going on. */
+  function words(it, live) {
+    const verb = live ? ing(it.verb) : it.verb;
+    if (it.kind === 'cmd' && it.cmd) return it.desc || `${verb} ${program(it.cmd)}`;
+    if (it.file && (it.kind === 'read' || it.kind === 'edit')) return `${verb} ${baseName(it.file)}`;
+    return `${verb}${it.arg ? ' ' + it.arg : ''}`;
+  }
+  /** The exit code a failed command's result names ("Exit code 1 ..."), else null. */
+  function exitCode(text) { const m = /^(?:Error:\s*)?Exit code (\d+)\b/.exec(String(text || '')); return m ? Number(m[1]) : null; }
+  /** The commits git says it made in a command's output: "[main 1a2b3c4] Title" lines. */
+  function commitsIn(text) {
+    const out = [];
+    for (const m of String(text || '').matchAll(/^\[([^\]\n]+?) ([0-9a-f]{7,40})\] (.+)$/gm)) out.push({ hash: m[2].slice(0, 8), title: m[3].trim().slice(0, 200) });
+    return out;
+  }
+  /** Whether a subagent's message is the CLI's notice that the plan's usage limit stopped it. */
+  function isLimit(ev) {
+    const m = (ev && ev.message) || {};
+    if (typeof ev?.error === 'string' && /limit/i.test(ev.error)) return true;
+    const text = Array.isArray(m.content) ? m.content.map(b => (b && b.type === 'text' ? b.text : '')).join(' ') : '';
+    return m.model === '<synthetic>' && /\bhit your\b.{0,40}\blimit\b|\busage limit\b/i.test(text);
+  }
+  const newStats = () => ({ n: { cmd: 0, read: 0, edit: 0, search: 0, web: 0, agent: 0, other: 0 }, failed: 0, notes: 0, files: new Map(), commits: [], cmdMs: 0, first: 0, last: 0, total: 0 });
+  const seenAt = (st, at) => { if (at > 0) { if (!st.first || at < st.first) st.first = at; if (at > st.last) st.last = at; } };
+  /** Count a new feed item. The feed keeps only its newest items; these figures cover all of them. */
+  function note(st, it) {
+    st.total++; seenAt(st, it.at);
+    if (it.k === 'text') st.notes++;
+    else if (it.k === 'tool') st.n[it.kind]++;
+  }
+  /**
+   * A tool call's result: how it ended and when, the exit code a failed command names, the files
+   * it changed and the commits it made (both only when it did not fail).
+   */
+  function result(st, it, isError, text, at) {
+    if (!it || it.k !== 'tool' || (it.state !== 'run' && it.state !== 'cut')) return;
+    it.state = isError ? 'err' : 'ok'; it.end = at && at >= it.at ? at : 0;
+    seenAt(st, at);
+    if (isError) { st.failed++; if (it.kind === 'cmd') it.exit = exitCode(text); }
+    if (it.kind === 'cmd' && it.end && it.at) st.cmdMs += it.end - it.at;
+    if (isError) return;
+    if (it.kind === 'edit' && it.file) st.files.set(it.file, (st.files.get(it.file) || 0) + 1);
+    if (it.kind === 'cmd' && /\bcommit/.test(it.cmd)) for (const c of commitsIn(text)) if (!st.commits.some(x => x.hash === c.hash)) st.commits.push(c);
+  }
+  /**
+   * Calls still marked running that cannot be: the agent wrote a new message (every result is in
+   * before the next one), or its task ended. `mid`: the new message's id; none ends them all.
+   * Returns the items that changed.
+   */
+  function cutOpen(feed, mid) {
+    const out = [];
+    for (const it of feed || []) if (it.k === 'tool' && it.state === 'run' && (!mid || (it.mid && it.mid !== mid))) { it.state = 'cut'; out.push(it); }
+    return out;
+  }
+  /** The length of the pause before an item worth a line in the log (ms), else 0. `prev`: the item before it. */
+  function gap(prev, it) {
+    if (!prev || !it || !it.at) return 0;
+    const from = prev.k === 'tool' ? prev.end || 0 : prev.at || 0;
+    return from && it.at - from >= GAP ? it.at - from : 0;
+  }
+  /**
+   * How an agent is, now. `task`: { at, last, done } (done: how the CLI says its task ended, else
+   * null). -> { key, label, quiet, step, more, stepMs, last, idleMs }:
+   * key  working | waiting (on a long command or an agent it started) | quiet (no tool call open
+   *      and nothing heard for long) | done | failed | stopped | limit
+   * quiet  true also for a step that has run unusually long (the key stays what it is doing)
+   * step   the tool call it is in (the oldest still open), `more` how many others are open
+   * last   when it last gave a sign of life (a message, a call, a result, a progress report)
+   */
+  function state(task, feed, st, now) {
+    const t = task || {}, f = feed || [];
+    const last = Math.max(t.at || 0, t.last || 0, (st && st.last) || 0), idleMs = last ? Math.max(0, now - last) : 0;
+    let lastItem = null; for (let i = f.length - 1; i >= 0 && !lastItem; i--) if (f[i].k !== 'think') lastItem = f[i];
+    const limited = !!(lastItem && lastItem.k === 'text' && lastItem.limit);
+    const base = { quiet: false, step: null, more: 0, stepMs: 0, last, idleMs };
+    if (limited) return { ...base, key: 'limit', label: 'Stopped by a usage limit' };
+    if (t.done) {
+      if (t.done === 'completed') return { ...base, key: 'done', label: 'Finished' };
+      if (/^(stopped|killed|cancell?ed)$/.test(t.done)) return { ...base, key: 'stopped', label: 'Stopped' };
+      return { ...base, key: 'failed', label: /timed_?out/.test(t.done) ? 'Timed out' : 'Failed' };
+    }
+    const open = f.filter(it => it.k === 'tool' && it.state === 'run');
+    if (open.length) {
+      const step = open[0], stepMs = step.at ? Math.max(0, now - step.at) : 0, slow = step.kind === 'cmd' || step.kind === 'agent';
+      const key = slow && stepMs >= WAIT_AFTER ? 'waiting' : 'working';
+      return { ...base, key, label: key === 'working' ? 'Working' : step.kind === 'cmd' ? 'Waiting on a command' : 'Waiting on an agent it started', quiet: stepMs >= (slow ? QUIET_STEP : QUIET_IDLE), step, more: open.length - 1, stepMs };
+    }
+    if (idleMs >= QUIET_IDLE) return { ...base, key: 'quiet', label: 'Quiet', quiet: true };
+    return { ...base, key: 'working', label: 'Working' };
+  }
+  /**
+   * One plain line for what the agent is at: "Waiting on a command for 6 min 12s (a polling loop)",
+   * "Editing app.css", "Thinking", "Finished". Never a cut-off command. `s`: state()'s answer.
+   */
+  function nowLine(s) {
+    const it = s.step, more = s.more ? `, and ${s.more} more` : '';
+    if (!it) return s.key === 'working' ? 'Thinking' : s.key === 'quiet' ? `Quiet for ${elapsed(s.idleMs)}` : s.label;
+    if (s.key === 'waiting' && it.kind === 'cmd') return `Waiting on a command for ${elapsed(s.stepMs)}${it.desc ? `: ${it.desc}` : it.cmd ? ` (${program(it.cmd)})` : ''}${more}`;
+    if (s.key === 'waiting') return `Waiting on an agent it started for ${elapsed(s.stepMs)}${it.arg ? `: ${it.arg}` : ''}${more}`;
+    return `${words(it, true)}${s.stepMs >= 3000 ? ` for ${elapsed(s.stepMs)}` : ''}${more}`;
+  }
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + 's'}`;
+  const NOUN = { cmd: ['command'], read: ['file read', 'files read'], edit: ['edit'], search: ['search', 'searches'], web: ['web request'], agent: ['agent call'], other: ['other tool call'] };
+  /**
+   * What the agent has done, for the lines above its log. -> { parts: ["112 commands", "41 files
+   * read", "18 edits to 6 files", ...], failed, files: [{ path, n }] (most edited first), commits,
+   * cmdMs (time inside commands, one still running included), kept (false when the log no longer
+   * holds every step) }.
+   */
+  function summary(st, feed, now) {
+    const parts = [];
+    for (const k of ['cmd', 'read', 'edit', 'search', 'web', 'agent', 'other']) {
+      const n = st.n[k]; if (!n) continue;
+      parts.push(plural(n, ...NOUN[k]) + (k === 'edit' && st.files.size ? ` to ${plural(st.files.size, 'file')}` : ''));
+    }
+    if (st.notes) parts.push(plural(st.notes, 'note'));
+    let cmdMs = st.cmdMs;
+    for (const it of feed || []) if (it.k === 'tool' && it.kind === 'cmd' && it.state === 'run' && it.at) cmdMs += Math.max(0, now - it.at);
+    const files = [...st.files].map(([path, n]) => ({ path, n })).sort((a, b) => b.n - a.n);
+    return { parts, failed: st.failed, files, commits: st.commits.slice(), cmdMs, kept: st.total <= (feed || []).length };
+  }
+  /** A folded run of like steps: "6 commands", with how many failed and how long they took together. */
+  function groupLabel(kind, n, failed, ms) {
+    return [plural(n, ...(NOUN[kind] || NOUN.other)), failed ? `${failed} failed` : '', ms >= 1000 ? elapsed(ms) : ''].filter(Boolean).join(` ${DOT} `);
+  }
+  /** How a finished step ended, for the end of its row: "12s", "failed, exit 1 (3s)", "no result". */
+  function outcome(it) {
+    const d = it.end && it.at ? elapsed(it.end - it.at) : '';
+    if (it.state === 'err') return `failed${it.exit != null ? `, exit ${it.exit}` : ''}${d ? ` ${DOT} ${d}` : ''}`;
+    if (it.state === 'cut') return 'no result';
+    return d;
+  }
+  return { T: { WAIT_AFTER, QUIET_IDLE, QUIET_STEP, GAP, GROUP }, kindOf, ing, elapsed, ago, program, toolItem, words, exitCode, commitsIn, isLimit, newStats, note, result, cutOpen, gap, state, nowLine, summary, groupLabel, outcome };
+})();
+if (typeof module !== 'undefined') module.exports = Object.assign(PLogic, PDiff, PWait, PLink, { PAgent });

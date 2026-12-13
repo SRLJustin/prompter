@@ -7,7 +7,7 @@ const { stripSync } = require('../title');
 const { PROJECTS_DIR } = require('./paths');
 const { isMainThread, workerData } = require('worker_threads');
 const { cachedRecords } = require('../recordCache');
-const { toolDetail, compactDivider, compactSummary, refusalNote } = require('./stream');
+const { subMeta, toolDetail, compactDivider, compactSummary, refusalNote } = require('./stream');
 
 const ID_RE = /^[0-9a-f-]{36}$/;
 
@@ -190,7 +190,7 @@ function loadTranscript(file, recs) {
         const results = s.type === 'user' && Array.isArray(s.message.content) && s.message.content.some(b => b && b.type === 'tool_result');
         if (s.type !== 'assistant' && !results) continue;
         const detail = results ? toolDetail(s.toolUseResult) : null;
-        out.push({ type: 'sub', parent: id, message: s.message, ...(detail ? { detail } : {}) });
+        out.push({ type: 'sub', parent: id, message: s.message, ...subMeta(s.timestamp, s.apiError), ...(detail ? { detail } : {}) });
         if (s.type === 'assistant') addSubagents(s, depth + 1);
       }
     }

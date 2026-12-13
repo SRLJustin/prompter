@@ -48,7 +48,8 @@ A .deb or .rpm install, and macOS, ask first. See [Updates](docs/GUIDE.md#update
   and undo.
 - **You see what the agent does.** Edits show as diffs, shell commands show
   their output while they run, subagents and workflows have rows of their own
-  above the message box. Prompter also recognizes commands and patches
+  above the message box: whether each is working, waiting on a long command
+  or quiet, the step it is in, and what it has done so far. Prompter also recognizes commands and patches
   wrapped in Codex `exec` calls, and labels waits for terminal output.
 - **Questions and permission prompts are cards in the reply.** Answer with a
   click: allow once, for the turn, always, or deny with a reason.

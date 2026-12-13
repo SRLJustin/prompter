@@ -195,6 +195,7 @@ const IC = {
   logout: '<path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9"/>', sliders: '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
   refresh: '<path d="M20 11a8 8 0 10-2.3 5.7M20 5v6h-6"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  pause: '<path d="M9 6v12M15 6v12"/>',
   help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 114 2c-.8.6-1.5 1.2-1.5 2.2M12 17h.01"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 01-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 010-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 014 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 010 4h-.1a1.7 1.7 0 00-1.5 1z"/>',
 };
@@ -1804,14 +1805,17 @@ function addSubagentMessage(ev) {
   let log = body.querySelector(':scope > .sublog');
   if (!log) { log = document.createElement('div'); log.className = 'sublog'; body.prepend(log); }
   const key = 's:' + (ev.message?.id || '') + ':', mine = ev.message?.role !== 'user';
+  // When this was written, for the agent's row (how long a step took, when it was last heard from): the
+  // line's own time, else when the event came in; unknown (0) for a record that carries neither.
+  const at = Date.parse(ev.ts || '') || ev.at || (S.replaying ? 0 : Date.now()), mid = ev.message?.id || '';
   if (mine && typeof ev.message?.model === 'string' && ev.message.model && !/^<.*>$/.test(ev.message.model) && S.agentModel.get(who) !== ev.message.model) { S.agentModel.set(who, ev.message.model); if (!S.replaying) renderTasks(); }
   for (const b of Array.isArray(ev.message?.content) ? ev.message.content : []) {
-    if (b.type === 'tool_result') { if (!seen('r:' + b.tool_use_id)) { applyResult(b, ev); feedResult(who, b.tool_use_id, !!b.is_error); } continue; }
+    if (b.type === 'tool_result') { if (!seen('r:' + b.tool_use_id)) { applyResult(b, ev); feedResult(who, b.tool_use_id, !!b.is_error, resultText(b.content), at); } continue; }
     if (!mine || !['text', 'thinking', 'tool_use'].includes(b.type)) continue;
     const k = key + (b.type === 'tool_use' ? b.id : b.type === 'text' ? b.text.length + b.text.slice(0, 30) : 'h' + (b.thinking || '').length);
     if (seen(k)) continue;
-    if (b.type === 'text' && b.text.trim()) { log.appendChild(md(b.text)); feedAdd(who, { k: 'text', text: b.text }); }
-    else if (b.type === 'thinking' && b.thinking?.trim()) { const t = document.createElement('div'); t.className = 'subthink'; t.textContent = b.thinking.trim(); log.appendChild(t); feedAdd(who, { k: 'think', text: b.thinking.trim() }); }
+    if (b.type === 'text' && b.text.trim()) { log.appendChild(md(b.text)); feedAdd(who, { k: 'text', text: b.text, at, mid, limit: PAgent.isLimit(ev) }); }
+    else if (b.type === 'thinking' && b.thinking?.trim()) { const t = document.createElement('div'); t.className = 'subthink'; t.textContent = b.thinking.trim(); log.appendChild(t); feedAdd(who, { k: 'think', text: b.thinking.trim(), at, mid }); }
     else if (b.type === 'tool_use') {
       if (isAgentRun(b.name) && b.input?.provider) { let r = S.agentRuns.get(who); if (!r) S.agentRuns.set(who, r = new Map()); r.set(b.id, { provider: b.input.provider, model: b.input.model || '' }); if (!S.replaying) renderTasks(); }
       const t = makeTool(b); S.toolEls.set(b.id, t); log.appendChild(t);
@@ -1819,7 +1823,7 @@ function addSubagentMessage(ev) {
       if (cnt) cnt.textContent = `${n} step${n > 1 ? 's' : ''}`;
       // An agent with a row above the message box says there what it is doing; the status line
       // keeps to the session's own agent.
-      if (!taskActivity(who, workLabel(b))) setWork('Agent: ' + workLabel(b)); feedAdd(who, { k: 'tool', id: b.id, text: workLabel(b), state: S.runId ? 'run' : 'ok' });
+      if (!taskActivity(who, workLabel(b))) setWork('Agent: ' + workLabel(b)); feedAdd(who, PAgent.toolItem(b, toolInfo(b.name, b.input), at, mid));
     }
   }
 }
@@ -2824,7 +2828,7 @@ function drawLive() {
 function showWorking() { hideWorking(); S.work = S.work || 'Thinking'; const w = document.createElement('div'); w.className = 'working'; w.id = 'working'; w.innerHTML = `${icon('spark')}<span id="workText"></span><span id="workRuns"></span>`; thread().appendChild(w); renderWork(); scrollDown(); }
 function workLabel(b) {
   const i = toolInfo(b.name, b.input), arg = String(i.arg || '').split('\n')[0];
-  const ing = { Ran: 'Running', Read: 'Reading', Edited: 'Editing', Wrote: 'Writing', Searched: 'Searching', 'Found files': 'Finding files', Fetched: 'Fetching', 'Searched web': 'Searching the web', 'Updated todos': 'Updating todos', Agent: 'Running agent', Skill: 'Using skill' }[i.verb] || i.verb;
+  const ing = PAgent.ing(i.verb);
   return `${ing}${arg ? ' ' + (arg.length > 60 ? arg.slice(0, 59) + GL.hdots : arg) : ''}`;
 }
 // The words shown while a reply runs (one per turn). A provider may add its own or the user's to
@@ -3033,7 +3037,8 @@ document.addEventListener('click', e => {
 // what the agent wrote and did so far, carried on as it works, and a field to send it a message.
 // S.tasks: task id -> { title, agent, activity, tools, tokens, at, tool, done }.
 // S.feeds: Agent tool call id -> what that agent wrote and did, in order (see addSubagentMessage).
-S.tasks = new Map(); S.feeds = new Map(); S.taskOpen = new Set();
+// S.feedStats: the same key -> what that agent has done in all (PAgent.newStats; the feed keeps only its newest items).
+S.tasks = new Map(); S.feeds = new Map(); S.feedStats = new Map(); S.taskOpen = new Set();
 // Who runs each agent, by its Agent tool call id: the model its replies came from (S.agentModel),
 // and the agents of other providers it handed work to with agent_run (S.agentRuns: call id -> { provider, model }).
 S.agentModel = new Map(); S.agentRuns = new Map();
@@ -3042,6 +3047,8 @@ S.agentModel = new Map(); S.agentRuns = new Map();
 // feed and no model. S.agentIds: agent id (its task id, SendMessage's `to`) -> its Agent call id,
 // read from the Agent call's result ("agentId: ..."). agentKey maps either call to the Agent call.
 S.agentIds = new Map();
+// Ended agents whose row was closed ("task id:when it ended"): a replay of the run does not list them again.
+S.taskGone = new Set();
 function agentKey(toolId) {
   const el = toolId && S.toolEls.get(toolId), to = el?.dataset.name === 'SendMessage' ? TOOL.get(el)?.input?.to : null;
   return (to && S.agentIds.get(String(to))) || toolId;
@@ -3114,8 +3121,14 @@ function onTask(ev) {
     for (const [id, x] of S.bg) if (x.task === ev.id) S.bg.delete(id);
     if (was !== S.bg.size && !S.replaying) renderWork();
     const t = S.tasks.get(ev.id); if (!t) return;
-    // One that is open stays until it is closed, so what it did can still be read.
-    if (S.taskOpen.has(ev.id)) { t.done = ev.status; t.activity = ev.status === 'completed' ? 'Finished' : `Ended: ${ev.status}`; } else S.tasks.delete(ev.id);
+    t.last = t.endAt = ev.at || Date.now();
+    // Its calls still marked running got no result: how they ended is not known.
+    for (const it of PAgent.cutOpen(S.feeds.get(t.tool))) feedRowSync(feedBox(t.tool), it);
+    // One that is open stays until it is closed, so what it did can still be read. So does one
+    // that failed or that a usage limit stopped (gone from the list at once, nobody would learn
+    // of it), until its row is opened and closed (S.taskGone).
+    const how = t.wf ? '' : PAgent.state({ ...t, done: ev.status }, S.feeds.get(t.tool), S.feedStats.get(t.tool), t.endAt).key;
+    if (S.taskOpen.has(ev.id) || ((how === 'failed' || how === 'limit') && !S.taskGone.has(`${ev.id}:${t.endAt}`))) { t.done = ev.status; t.activity = ev.status === 'completed' ? 'Finished' : `Ended: ${ev.status}`; } else S.tasks.delete(ev.id);
     if (!S.replaying) { renderTasks(); if (S.queueItems.length) renderQueue(); }
     return;
   }
@@ -3130,6 +3143,9 @@ function onTask(ev) {
     S.tasks.set(ev.id, t);
     if (!S.replaying && S.queueItems.length) renderQueue();
   }
+  // An agent that had ended and is continued (a message sent to it) is at work again, from now.
+  if (ev.status === 'started' && t.done) { t.done = null; t.endAt = 0; t.at = ev.at || Date.now(); }
+  t.last = ev.at || Date.now();
   if (ev.status === 'started') t.title = String(ev.description || ev.agent || 'Agent').split('\n')[0];
   else if (ev.description) t.activity = String(ev.description).split('\n')[0];
   if (t.wf && S.wf.has(t.tool)) t.activity = wfSummary(S.wf.get(t.tool)) || t.activity;
@@ -3145,33 +3161,134 @@ function workIsAgents() {
   if (S.waiting && $('#working')?.classList.contains('waiting')) return [...S.bg.keys()].every(id => rows.some(t => t.tool === id));
   return S.mainDone || /^(Agent: |Running agent\b)/.test(S.work || '');
 }
+// The open row's log: what the agent wrote (as text) and each tool call (a row: what it was, how
+// long it took, how it ended; a click shows the whole command). Four or more like calls in a row
+// fold into one line that says how many and how long; a failed or running one stays in sight, and
+// so do the last two of the newest run. A long pause between two steps gets a line of its own.
 const FEED_MAX = 400;
 const feedBox = toolId => { for (const [id, t] of S.tasks) if (t.tool === toolId && S.taskOpen.has(id)) return $(`#agentRow .arun[data-task="${CSS.escape(id)}"] .afeed`); return null; };
+const KIND_IC = { cmd: 'terminal', read: 'file', edit: 'edit', search: 'search', web: 'globe', agent: 'bot', other: 'tool' };
+// A tool row's text: what the agent called its command (the call's description), else the command; a file by its path.
+function feedLabel(it) {
+  if (it.kind === 'cmd' && it.cmd) return it.desc || it.cmd.replace(/^cd\s+("[^"]*"|'[^']*'|\S+)\s*(?:&&|;)\s*/, '').split('\n')[0];
+  return `${it.state === 'run' ? PAgent.ing(it.verb) : it.verb} ${it.file ? rel(it.file) : it.arg}`.trim();
+}
+function feedRowDraw(d, it) {
+  d.className = `afstep ${it.state}${it.kind === 'cmd' && it.cmd && !it.desc ? ' mono' : ''}${d.classList.contains('open') ? ' open' : ''}`;
+  const mk = d.querySelector('.afmark'), m = it.state === 'run' ? 'run' : it.kind;
+  if (mk.dataset.m !== m) { mk.dataset.m = m; mk.innerHTML = it.state === 'run' ? spinHtml() : icon(KIND_IC[it.kind] || 'tool'); }
+  const set = (sel, text) => { const n = d.querySelector(sel); if (n.textContent !== text) n.textContent = text; };
+  set('.aflabel', feedLabel(it));
+  set('.afout', it.state === 'run' ? (it.at ? PAgent.elapsed(Date.now() - it.at) : '') : PAgent.outcome(it));
+  d.dataset.ms = it.end && it.at ? it.end - it.at : 0;
+  if (it.state === 'run' && it.at) d.dataset.at = it.at; else delete d.dataset.at;
+}
 function feedItemEl(it) {
-  if (it.k === 'text') { const m = md(it.text); m.classList.add('aftext'); return m; }
+  if (it.k === 'text') { const m = md(it.text); m.classList.add('aftext'); if (it.limit) m.classList.add('aflimit'); if (it.at) m.title = `Written at ${clockTime(it.at)}`; return m; }
   const d = document.createElement('div');
   if (it.k === 'think') { d.className = 'subthink'; d.textContent = it.text; return d; }
-  d.className = 'afstep ' + it.state; d.dataset.use = it.id;
-  d.innerHTML = `<span class="afmark">${it.state === 'run' ? spinHtml() : ''}</span><span></span>`;
-  d.lastElementChild.textContent = it.text;
+  d.dataset.use = it.id; d.dataset.kind = it.kind;
+  d.innerHTML = `<button type="button" class="afrow" aria-expanded="false" title="Show it in full${it.at ? `\nStarted at ${clockTime(it.at)}` : ''}"><span class="afmark"></span><span class="aflabel"></span><span class="afout"></span>${icon('chev', 'i afchev')}</button><pre class="afcmd" hidden></pre>`;
+  d.lastElementChild.textContent = it.cmd || (it.file ? `${it.verb} ${it.file}` : `${it.verb} ${it.arg}`.trim());
+  feedRowDraw(d, it);
   return d;
+}
+function feedRowSync(box, it) {
+  const el = box?.querySelector(`.afstep[data-use="${CSS.escape(it.id)}"]`); if (!el) return;
+  feedRowDraw(el, it);
+  const g = el.closest('.afgroup'); if (g) groupSync(g);
+}
+function groupSync(g) {
+  const rows = [...g.lastElementChild.children]; let ms = 0, failed = 0;
+  for (const r of rows) { ms += Number(r.dataset.ms) || 0; if (r.classList.contains('err')) failed++; }
+  const n = g.querySelector('.afglabel'), text = PAgent.groupLabel(g.dataset.kind, rows.length, failed, ms);
+  if (n.textContent !== text) n.textContent = text;
+}
+function feedAppend(box, it, prev) {
+  const gap = PAgent.gap(prev, it);
+  if (gap) { const d = document.createElement('div'); d.className = 'afgap'; d.textContent = `${PAgent.elapsed(gap)} with no output`; box.appendChild(d); }
+  const el = feedItemEl(it);
+  if (it.k === 'tool') {
+    const last = box.lastElementChild;
+    if (last?.classList.contains('afgroup') && last.dataset.kind === it.kind) { last.lastElementChild.appendChild(el); groupSync(last); return; }
+    const run = []; for (let n = last; n && n.classList.contains('afstep') && n.dataset.kind === it.kind; n = n.previousElementSibling) run.unshift(n);
+    if (run.length >= PAgent.T.GROUP - 1) {
+      const g = document.createElement('div'); g.className = 'afgroup'; g.dataset.kind = it.kind;
+      g.innerHTML = `<button type="button" class="afghead" aria-expanded="false" title="Show every step of this run">${icon('chev', 'i afchev')}<span class="afglabel"></span></button><div class="afgbody"></div>`;
+      box.insertBefore(g, run[0]); g.lastElementChild.append(...run, el); groupSync(g); return;
+    }
+  }
+  box.appendChild(el);
+}
+function feedFill(box, items) {
+  box.textContent = '';
+  if (!items.length) { box.innerHTML = '<div class="afempty">Nothing from this agent yet.</div>'; return; }
+  let prev = null; for (const it of items) { feedAppend(box, it, prev); prev = it; }
 }
 function feedAdd(toolId, it) {
   if (!toolId) return;
   let f = S.feeds.get(toolId); if (!f) S.feeds.set(toolId, f = []);
-  f.push(it); if (f.length > FEED_MAX) f.shift();
+  let st = S.feedStats.get(toolId); if (!st) S.feedStats.set(toolId, st = PAgent.newStats());
+  PAgent.note(st, it);
+  // A chat opens from its end and the history above is drawn afterwards: an item older than the
+  // newest one goes to its place by time.
+  const last = f[f.length - 1], late = !!(it.at && last && last.at > it.at);
+  let cut = [];
+  if (late) { let i = f.length; while (i > 0 && f[i - 1].at > it.at) i--; f.splice(i, 0, it); }
+  else { if (it.mid) cut = PAgent.cutOpen(f, it.mid); f.push(it); }
+  if (f.length > FEED_MAX) f.shift();
   const box = feedBox(toolId); if (!box) return;
+  // The newest stays in sight only for a reader who is at the end: one who scrolled up is left where they are.
   const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
-  box.querySelector('.afempty')?.remove();
-  box.appendChild(feedItemEl(it));
-  while (box.children.length > FEED_MAX) box.firstElementChild.remove();
+  if (late) feedFill(box, f);
+  else {
+    for (const c of cut) feedRowSync(box, c);
+    box.querySelector('.afempty')?.remove();
+    feedAppend(box, it, last);
+    while (box.children.length > FEED_MAX) box.firstElementChild.remove();
+  }
   if (stick) box.scrollTop = box.scrollHeight;
 }
-function feedResult(toolId, useId, isError) {
-  const it = (S.feeds.get(toolId) || []).find(x => x.id === useId); if (!it) return;
-  it.state = isError ? 'err' : 'ok';
-  const el = feedBox(toolId)?.querySelector(`.afstep[data-use="${CSS.escape(useId)}"]`);
-  if (el) { el.className = 'afstep ' + it.state; el.querySelector('.afmark').innerHTML = ''; }
+function feedResult(toolId, useId, isError, text, at) {
+  const f = S.feeds.get(toolId) || []; let it = null;
+  for (let i = f.length - 1; i >= 0 && !it; i--) if (f[i].id === useId) it = f[i];
+  if (!it) return;
+  PAgent.result(S.feedStats.get(toolId) || PAgent.newStats(), it, isError, text, at);
+  feedRowSync(feedBox(toolId), it);
+}
+// The mark before an agent's name: a spinner while it works, else an icon for how it is.
+const TASK_MARK = { waiting: 'clock', quiet: 'sleep', done: 'check', failed: 'x', stopped: 'dot', limit: 'pause' };
+const TASK_TIP = { working: 'Working', waiting: 'Waiting on a step that takes long', quiet: 'Nothing heard from it for a while', done: 'Finished', failed: 'Failed', stopped: 'Stopped', limit: 'Stopped by a usage limit' };
+// The open row's head: how the agent is, the step it is in (in full), what it last said, and what it has done in all.
+function panelSync(el, t, s, feed, st, now) {
+  const p = el.querySelector('.astat'); if (!p) return;
+  const set = (sel, text) => { const n = p.querySelector(sel); if (n.textContent !== text) n.textContent = text; return n; };
+  const show = (sel, on) => { const n = p.querySelector(sel); if (n.hidden === on) n.hidden = !on; };
+  set('.asnow', !feed.length && !t.done ? t.activity || 'Starting' : PAgent.nowLine(s));
+  const live = !t.done && s.key !== 'limit';
+  set('.asmeta', [live ? `Last activity ${PAgent.ago(s.idleMs)}` : t.endAt ? `Ended ${PAgent.ago(now - t.endAt)}, at ${clockTime(t.endAt)}` : '', `Started at ${clockTime(t.at)}`].filter(Boolean).join(` ${GL.dot} `));
+  const quiet = s.key === 'limit' ? "Its last message is the CLI's notice that the plan's usage limit was reached."
+    : !live || !s.quiet ? ''
+    : s.step ? `This step has run for ${PAgent.elapsed(s.stepMs)}. The agent does nothing else until it ends.`
+    : `Nothing from it for ${PAgent.elapsed(s.idleMs)}: no message, tool call or result. It is still listed as running.`;
+  set('.asquiet', quiet).hidden = !quiet;
+  const it = live ? s.step : null, full = it ? it.cmd || (it.file ? rel(it.file) : '') : '';
+  set('.ascmd', full).hidden = !full;
+  let said = ''; for (let i = feed.length - 1; i >= 0 && !said; i--) if (feed[i].k === 'text') said = feed[i].text.replace(/\s+/g, ' ').trim().slice(0, 600);
+  set('.assaid .asval', said); show('.assaid', !!said);
+  const sum = PAgent.summary(st || PAgent.newStats(), feed, now);
+  set('.asdone', sum.parts.length ? sum.parts.join(` ${GL.dot} `) + (sum.failed ? ` ${GL.dot} ${sum.failed} call${sum.failed === 1 ? '' : 's'} failed` : '') : 'Nothing yet');
+  set('.askept', sum.kept ? '' : `The log below keeps the newest ${FEED_MAX} steps. These figures count them all.`).hidden = sum.kept;
+  set('.astime', `${PAgent.elapsed((t.done ? t.endAt || now : now) - t.at)}${sum.cmdMs >= 1000 ? `, ${PAgent.elapsed(sum.cmdMs)} of it inside commands` : ''}`);
+  const files = sum.files.slice(0, 30).map(f => `<span title="${esc(f.path)}">${esc(rel(f.path))}${f.n > 1 ? `<small>${f.n} edits</small>` : ''}</span>`).join('') + (sum.files.length > 30 ? `<span>and ${sum.files.length - 30} more</span>` : '');
+  const commits = sum.commits.slice(-12).map(c => `<span><code>${esc(c.hash)}</code> ${esc(c.title)}</span>`).join('');
+  for (const [sel, html] of [['.asfiles', files], ['.ascommits', commits]]) {
+    const n = p.querySelector(sel + ' .asval');
+    if (n.dataset.sig !== html) { n.dataset.sig = html; n.innerHTML = html; }
+    show(sel, !!html);
+  }
+  // The times on the steps still running, counted on with the rest (one timer: renderWork's).
+  for (const r of el.querySelectorAll('.afstep.run[data-at]')) { const o = r.querySelector('.afout'), text = PAgent.elapsed(now - Number(r.dataset.at)); if (o.textContent !== text) o.textContent = text; }
 }
 // Rows are kept and their text updated (this runs every second for the times): a row replaced
 // under the pointer would lose the click, and an open one what is typed in it.
@@ -3180,21 +3297,36 @@ function renderTasks() {
   const row = $('#agentRow'); if (!row) return;
   row.classList.toggle('on', S.tasks.size > 0);
   for (const el of [...row.children]) if (!S.tasks.has(el.dataset.task)) { S.taskOpen.delete(el.dataset.task); el.remove(); }
+  const now = Date.now();
   for (const [id, t] of S.tasks) {
     let el = [...row.children].find(x => x.dataset.task === id);
     if (!el) {
       el = document.createElement('div'); el.className = 'arun'; el.dataset.task = id;
-      el.innerHTML = `<button class="witem" aria-expanded="false" title="Show what this agent has done and is doing">${icon('chev', 'i chev')}${spinHtml()}<span class="wt"><b></b> <span></span></span><span class="wwho" hidden></span><span class="wd"></span><span class="wn"></span></button>`;
+      el.innerHTML = `<button class="witem" aria-expanded="false" title="Show what this agent has done and is doing">${icon('chev', 'i chev')}<span class="wmark"></span><span class="wt"><b></b> <span></span></span><span class="wwho" hidden></span><span class="wn"><span class="wq"></span><span class="wc"></span><span class="wk"></span><span class="we"></span></span><span class="wbr"></span><span class="wd"></span><span class="wl"></span></button>`;
       row.appendChild(el);
     }
     const set = (sel, text) => { const n = el.querySelector(sel); if (n.textContent !== text) n.textContent = text; };
-    set('.wt b', `${t.agent || 'Agent'}:`); set('.wt span', t.title || 'Agent'); set('.wd', t.activity || 'Starting');
+    // How it is (PAgent.state): from its feed and from when the CLI last reported on it. A
+    // workflow has no feed of its own and counts as at work until the CLI says it ended.
+    const feed = (!t.wf && S.feeds.get(t.tool)) || [], st = t.wf ? null : S.feedStats.get(t.tool);
+    const s = PAgent.state(t.wf ? { ...t, last: now } : t, feed, st, now);
+    const mark = `${s.key}${s.quiet ? ' q' : ''}`, mel = el.querySelector('.wmark');
+    if (mel.dataset.k !== mark) { mel.dataset.k = mark; mel.className = `wmark s-${mark}`; mel.innerHTML = TASK_MARK[s.key] ? icon(TASK_MARK[s.key]) : spinHtml(); mel.title = s.quiet && s.key !== 'quiet' ? `${TASK_TIP[s.key]}, for a long time` : TASK_TIP[s.key]; }
+    set('.wt b', `${t.agent || 'Agent'}:`); set('.wt span', t.title || 'Agent');
+    set('.wd', t.wf || (!feed.length && !t.done) ? t.activity || 'Starting' : PAgent.nowLine(s));
     const who = agentWho(t), wel = el.querySelector('.wwho');
     const whoHtml = who ? `<span>${esc(who.own)}</span>${who.runs.map(r => `<span class="x">${GL.right} ${esc(r)}</span>`).join('')}` : '';
     if (wel.dataset.sig !== whoHtml) { wel.dataset.sig = whoHtml; wel.innerHTML = whoHtml; wel.hidden = !who; wel.title = who ? who.title : ''; }
     const queued = [...S.pushing.map((p, i) => ({ id: 'p' + i, text: p.text, pushing: p.now ? 'now' : 'faster' })), ...S.queueItems].filter(q => agentMsg(q.text)?.id === id);
-    set('.wn', `${queued.length ? `${queued.length} queued ${GL.dot} ` : ''}${t.tools ? `${t.tools} tool use${t.tools === 1 ? '' : 's'} ${GL.dot} ` : ''}${t.tokens ? `${fmtK(t.tokens)} tokens${t.done ? '' : ` ${GL.dot} `}` : ''}${t.done ? '' : span(Date.now() - t.at)}`);
+    // The counts (each part after the first leads with the dot), and under them when it was last heard from.
+    const live = !t.done && s.key !== 'limit';
+    const nums = [['.wq', queued.length ? `${queued.length} queued` : ''], ['.wc', t.tools ? `${t.tools} tool use${t.tools === 1 ? '' : 's'}` : ''], ['.wk', t.tokens ? `${fmtK(t.tokens)} tokens` : ''], ['.we', span((t.done ? t.endAt || now : now) - t.at)]];
+    let lead = false; for (const [sel, text] of nums) { set(sel, text ? (lead ? ` ${GL.dot} ` : '') + text : ''); lead = lead || !!text; }
+    set('.wl', t.wf ? '' : live ? `active ${PAgent.ago(s.idleMs)}` : t.endAt ? `ended ${PAgent.ago(now - t.endAt)}` : '');
+    el.querySelector('.wn').title = `Started at ${clockTime(t.at)}`;
+    el.querySelector('.wl').title = t.wf || !s.last ? '' : `Last heard from at ${clockTime(s.last)}: a message, a tool call, a result or a progress report`;
     el.classList.toggle('done', !!t.done);
+    if (!t.wf && S.taskOpen.has(id)) panelSync(el, t, s, feed, st, now);
     // Its queued messages, in the open row (drawn again only when they change).
     const qbox = el.querySelector('.aqueue');
     if (qbox) {
@@ -3207,7 +3339,8 @@ function toggleTask(id) {
   const el = $(`#agentRow .arun[data-task="${CSS.escape(id)}"]`), t = S.tasks.get(id); if (!el || !t) return;
   if (S.taskOpen.has(id)) {
     S.taskOpen.delete(id); el.classList.remove('open', 'full'); el.querySelector('.apanel')?.remove(); el.querySelector('.witem').setAttribute('aria-expanded', 'false');
-    if (t.done) { S.tasks.delete(id); renderTasks(); renderQueue(); }
+    // An agent that has ended leaves the list when its row is closed, and stays out of it when the chat is opened again.
+    if (t.done) { S.taskGone.add(`${id}:${t.endAt || 0}`); S.tasks.delete(id); renderTasks(); renderQueue(); }
     return;
   }
   S.taskOpen.add(id); el.classList.add('open'); el.querySelector('.witem').setAttribute('aria-expanded', 'true');
@@ -3215,13 +3348,16 @@ function toggleTask(id) {
   // A workflow: its phases and agents (wfDraw). There is no one agent to message.
   if (t.wf) { p.innerHTML = `<div class="afeed wfprog" tabindex="0" aria-label="The workflow's phases and agents"></div><div class="amsg"><button type="button" class="linkbtn" data-afull aria-pressed="false" title="Show every agent without scrolling the list">Show all</button><button type="button" class="linkbtn" data-ashow title="Show this workflow's step in the reply, with its plan and script">Show in reply</button></div>`; el.appendChild(p); renderTasks(); return; }
   // Messaging a running agent needs the provider's main agent to be able to pass a message on (capability agentMessages).
-  const canMsg = !!PROV().capabilities?.agentMessages, showBtn = `<button type="button" class="linkbtn" data-ashow title="Show this agent's step in the reply, with its tool results and diffs">Show in reply</button>`;
-  p.innerHTML = `<div class="afeed" tabindex="0" aria-label="What this agent wrote and did"></div><div class="aqueue" aria-label="Messages queued for this agent"></div>${canMsg ? `<form class="amsg"><input type="text" maxlength="4000" placeholder="Message this agent" aria-label="Message this agent"><button type="submit" class="pill primary">Send</button>${showBtn}</form><div class="ahint">Queued like a message to the session, which passes it on to the agent: out when the session's reply ends, or sooner with Send faster or Send now. Neither stops the agents.</div>` : `<div class="amsg">${showBtn}</div>`}`;
-  const box = p.firstElementChild, items = S.feeds.get(t.tool) || [];
-  if (items.length) for (const it of items) box.appendChild(feedItemEl(it)); else box.innerHTML = '<div class="afempty">Nothing from this agent yet.</div>';
+  const canMsg = !!PROV().capabilities?.agentMessages;
+  const btns = `<button type="button" class="linkbtn" data-alatest title="Scroll the log to its newest step">Latest</button><button type="button" class="linkbtn" data-ashow title="Show this agent's step in the reply, with its tool results and diffs">Show in reply</button>`;
+  const line = (cls, key, val) => `<div class="asrow${cls ? ' ' + cls : ''}"><span class="askey">${key}</span><span class="asval">${val}</span></div>`;
+  const stat = `<div class="astat">${line('', 'Status', '<span class="asnow"></span><span class="asmeta"></span><span class="asquiet" hidden></span><pre class="ascmd" hidden></pre>')}${line('assaid', 'It said', '')}${line('', 'Done', '<span class="asdone"></span><span class="askept" hidden></span>')}${line('', 'Time', '<span class="astime"></span>')}${line('asfiles', 'Files changed', '')}${line('ascommits', 'Commits', '')}</div>`;
+  p.innerHTML = `${stat}<div class="afeed" tabindex="0" aria-label="What this agent wrote and did"></div><div class="aqueue" aria-label="Messages queued for this agent"></div>${canMsg ? `<form class="amsg"><input type="text" maxlength="4000" placeholder="Message this agent" aria-label="Message this agent"><button type="submit" class="pill primary">Send</button>${btns}</form><div class="ahint">Queued like a message to the session, which passes it on to the agent: out when the session's reply ends, or sooner with Send faster or Send now. Neither stops the agents.</div>` : `<div class="amsg">${btns}</div>`}`;
+  const box = p.querySelector('.afeed');
+  feedFill(box, S.feeds.get(t.tool) || []);
   el.appendChild(p);
-  box.scrollTop = box.scrollHeight;
   renderTasks();
+  box.scrollTop = box.scrollHeight;
 }
 // A message for one agent goes through the session: the main agent is the only one that can
 // reach it, where the provider's agent has a tool for that (capability agentMessages: Claude
@@ -3268,6 +3404,15 @@ document.addEventListener('click', e => {
     return;
   }
   // A workflow's list at its full height (the row then scrolls only when the window is too short for it).
+  const latest = e.target.closest?.('#agentRow [data-alatest]');
+  if (latest) { const box = latest.closest('.apanel').querySelector('.afeed'); box.scrollTop = box.scrollHeight; return; }
+  // A step in an agent's log: its command in full, under it. A folded run of steps: all of them.
+  const step = e.target.closest?.('#agentRow .afrow, #agentRow .afghead');
+  if (step) {
+    const on = step.parentElement.classList.toggle('open'); step.setAttribute('aria-expanded', on);
+    if (step.classList.contains('afrow')) step.nextElementSibling.hidden = !on;
+    return;
+  }
   const full = e.target.closest?.('#agentRow [data-afull]');
   if (full) { const on = full.closest('.arun').classList.toggle('full'); full.textContent = on ? 'Show less' : 'Show all'; full.setAttribute('aria-pressed', on); return; }
   const b = e.target.closest?.('#agentRow .arun > .witem'); if (b) toggleTask(b.parentElement.dataset.task);
@@ -3312,7 +3457,7 @@ async function openSession(id) {
   closeStream();
   S.gen = (S.gen || 0) + 1; // what is still being built for the chat left behind (renderOlder) stops
   S.tailAt = 0;
-  S.pendingProv = null; S.current = id; S.suggest = null; browserScope(id); restoreDraft(); loadRunOpts(); syncProvider(); S.toolEls.clear(); S.feeds.clear(); S.wf.clear(); S.agentModel.clear(); S.agentRuns.clear(); S.agentIds.clear(); S.commits = []; S.edited = []; S.touched = []; S.seen.clear(); S.live = null; S.ctx = null; S.coldArmed = 0; S.fallback = null;
+  S.pendingProv = null; S.current = id; S.suggest = null; browserScope(id); restoreDraft(); loadRunOpts(); syncProvider(); S.toolEls.clear(); S.feeds.clear(); S.feedStats.clear(); S.wf.clear(); S.agentModel.clear(); S.agentRuns.clear(); S.agentIds.clear(); S.commits = []; S.edited = []; S.touched = []; S.seen.clear(); S.live = null; S.ctx = null; S.coldArmed = 0; S.fallback = null;
   S.cost = null; S.costMap = null; renderCost(); // never show the previous session's figure while this one loads
   S.wakes = []; renderWakes(); // nor what the previous session waits for (loadQueue loads this one's)
   document.body.classList.remove('home');
@@ -3439,7 +3584,7 @@ function renderOlder(id, old) {
 function newSession(cwd) {
   saveDraft(); stashRunOpts();
   closeStream();
-  S.current = null; S.tailAt = 0; browserScope(''); S.pendingProv = null; restoreDraft(); loadRunOpts(); S.cwd = null; S.meta = null; S.fallback = null; if (!syncProvider()) sanitizeRunOpts(); startOnDefaultModel(); S.cost = null; S.costMap = null; S.toolEls.clear(); S.feeds.clear(); S.wf.clear(); S.agentModel.clear(); S.agentRuns.clear(); S.agentIds.clear(); S.commits = []; S.edited = []; S.touched = []; S.seen.clear(); S.live = null; S.ctx = null;
+  S.current = null; S.tailAt = 0; browserScope(''); S.pendingProv = null; restoreDraft(); loadRunOpts(); S.cwd = null; S.meta = null; S.fallback = null; if (!syncProvider()) sanitizeRunOpts(); startOnDefaultModel(); S.cost = null; S.costMap = null; S.toolEls.clear(); S.feeds.clear(); S.feedStats.clear(); S.wf.clear(); S.agentModel.clear(); S.agentRuns.clear(); S.agentIds.clear(); S.commits = []; S.edited = []; S.touched = []; S.seen.clear(); S.live = null; S.ctx = null;
   if (cwd) { CFG.newCwd = cwd; saveCfg(); }
   window.dispatchEvent(new Event('prompter-session'));
   document.body.classList.add('home');

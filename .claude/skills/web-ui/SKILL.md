@@ -53,6 +53,8 @@ Plain JS and CSS, no build step, served to the window from `src/web/`.
 - Sidebar plan usage (`#limits` in `.limwrap`, `renderLimits`): hidden by `CFG.showLimits === false`, set from its right-click
   menu (`contextmenu/sidebar.js`) or Settings, Prompter, Plan usage (`#showLimits`). Any hide switch needs a way back.
 - Running agents and workflows above the composer: `#agentRow` (`renderTasks`, `toggleTask` in `app.js`); an open workflow's list is `.afeed.wfprog` (`wfDraw`), heights in `app.css` (`.arun.full` = Show all).
+  An agent's state, step line, summary and log rows are worked out in `PAgent` (`helpers.js`, `test/agent-view.test.js`) from its feed (`S.feeds`, `S.feedStats`; items made in `addSubagentMessage`, timed by the `sub` event's `ts`/`at`); `panelSync` fills the open row's head, `feedAppend` folds like steps. Trap: a state class on `.wmark` needs the `s-` prefix (`.working` is the status line's).
+- To draw agent rows in a test copy without a turn: in the page call `addMessage` with an assistant message holding an `Agent` tool_use, then `onTask({ id, status: 'started', tool, kind: 'local_agent', at })`, `addSubagentMessage({ type: 'sub', parent: tool, at, message })` and `renderTasks()`. A DevTools size override (`Emulation.setDeviceMetricsOverride`) lasts only for the socket that set it.
 - A reply's footer (`.bfoot`): built in `closeAssistant` (Copy, `replyTime`), filled by `turnFootHtml`/`setTurnMeta` (models, duration, cost).
 - `src/web/app.css`, `src/web/themes.css`, `src/web/theme.js`: colours come from theme tokens (`docs/THEMES.md`).
 - `src/web/agent.js`: what the `app_*` MCP tools call in the window.

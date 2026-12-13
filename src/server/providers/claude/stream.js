@@ -15,6 +15,11 @@ const { fromRateLimitEvent, snapshot } = require('./limits');
 // The request id of a control request that takes a sent-in message back, before the message's uuid.
 const RETRACT_REQ = 'prompter-retract-';
 
+// What a subagent's line says beyond its message: when it was written (`ts`: the start of a tool
+// call, the arrival of its result; the agent's row shows from it how long each step took and when
+// the agent was last heard from) and the API error that made the CLI write it (`error`: a usage
+// limit that stopped the agent). The stream names the error `error`, a transcript `apiError`.
+const subMeta = (ts, error) => ({ ...(typeof ts === 'string' && ts ? { ts } : {}), ...(typeof error === 'string' && error ? { error } : {}) });
 const hunksOf = h => (Array.isArray(h) ? h.filter(x => x && Array.isArray(x.lines)).map(x => ({ oldStart: x.oldStart, newStart: x.newStart, lines: x.lines })) : []);
 // ---- compaction: the CLI replaces the conversation so far by a summary and carries on in the
 // same session. It marks the place with a compact_boundary record and hands the summary to the
@@ -127,7 +132,7 @@ function createTurnParser() {
       out.rateLimit = snapshot(fromRateLimitEvent(ev.rate_limit_info), 'rate_limit_event');
     } else if (ev.type === 'assistant' || ev.type === 'user') {
       // A subagent's messages, and the results of its tool calls (its prompt is the Agent step's brief).
-      if (ev.parent_tool_use_id) { if (ev.type === 'assistant' || hasToolResult(ev.message)) out.events.push({ type: 'sub', parent: ev.parent_tool_use_id, message: ev.message }); return out; }
+      if (ev.parent_tool_use_id) { if (ev.type === 'assistant' || hasToolResult(ev.message)) out.events.push({ type: 'sub', parent: ev.parent_tool_use_id, message: ev.message, ...subMeta(ev.timestamp, ev.error || ev.apiError) }); return out; }
       // Live input: the CLI repeats a message when it takes it up. The turn's prompt is already
       // shown; one sent into the running turn (`pushed`) shows from here on.
       if (ev.type === 'user' && ev.isReplay) {
@@ -168,4 +173,4 @@ function createTurnParser() {
   };
 }
 
-module.exports = { createTurnParser, RETRACT_REQ, toolDetail, compactDivider, compactSummary, refusalNote };
+module.exports = { createTurnParser, RETRACT_REQ, subMeta, toolDetail, compactDivider, compactSummary, refusalNote };

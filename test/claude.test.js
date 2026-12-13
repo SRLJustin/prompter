@@ -45,6 +45,12 @@ test('stream parser passes on what an edit changed, subagent tool results and fa
   assert.deepStrictEqual(parse(JSON.stringify({ type: 'user', parent_tool_use_id: 'agent1', message: { role: 'user', content: [{ type: 'text', text: 'the brief' }] } })).events, []);
   // A message keeps its own time.
   assert.strictEqual(parse(result('t6', { timestamp: '2026-12-03T08:00:00.000Z' })).events[0].ts, '2026-12-03T08:00:00.000Z');
+  // So does a subagent's (the start of its tool call, the arrival of the result: its row times each step by them),
+  // with the API error behind a notice the CLI wrote for it (a usage limit).
+  assert.strictEqual(parse(result('t7', { parent_tool_use_id: 'agent1', timestamp: '2026-12-03T08:00:05.000Z' })).events[0].ts, '2026-12-03T08:00:05.000Z');
+  const limited = parse(JSON.stringify({ type: 'assistant', parent_tool_use_id: 'agent1', timestamp: '2026-12-03T08:01:00.000Z', error: 'rate_limit', message: { role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: "You've hit your weekly limit" }] } })).events[0];
+  assert.deepStrictEqual([limited.type, limited.ts, limited.error], ['sub', '2026-12-03T08:01:00.000Z', 'rate_limit']);
+  assert.deepStrictEqual(Object.keys(parse(result('t8', { parent_tool_use_id: 'agent1' })).events[0]).sort(), ['message', 'parent', 'type']);
   // Tasks (subagents): started, getting on, ended.
   const task = o => parse(JSON.stringify({ type: 'system', task_id: 'a1', tool_use_id: 'agent1', ...o })).events[0];
   assert.deepStrictEqual(task({ subtype: 'task_started', description: 'Fix it', subagent_type: 'general-purpose', task_type: 'local_agent', is_backgrounded: false }),
@@ -84,8 +90,10 @@ test('a saved session carries edit patches and its subagents\' activity', () => 
     fs.mkdirSync(sub, { recursive: true });
     fs.writeFileSync(path.join(sub, 'agent-x.meta.json'), JSON.stringify({ toolUseId: 'a1' }));
     fs.writeFileSync(path.join(sub, 'agent-x.jsonl'), line({ type: 'user', isSidechain: true, message: { role: 'user', content: 'the brief' } })
-      + line({ type: 'assistant', isSidechain: true, message: use('s1', 'Edit') }) + line({ type: 'user', isSidechain: true, message: res('s1'), toolUseResult: patch }));
+      + line({ type: 'assistant', isSidechain: true, timestamp: '2026-12-03T08:00:00.000Z', message: use('s1', 'Edit') }) + line({ type: 'user', isSidechain: true, timestamp: '2026-12-03T08:00:04.000Z', apiError: 'usage_limit_reached', message: res('s1'), toolUseResult: patch }));
     const out = loadTranscript(file);
+    // Each of a subagent's records keeps its time, and the API error the CLI recorded with it.
+    assert.deepStrictEqual([out[3].ts, out[4].ts, out[3].error, out[4].error], ['2026-12-03T08:00:00.000Z', '2026-12-03T08:00:04.000Z', undefined, 'usage_limit_reached']);
     assert.deepStrictEqual(out.map(r => r.type), ['assistant', 'user', 'assistant', 'sub', 'sub', 'user']);
     assert.strictEqual(out[1].detail.files[0].path, '/p/a.js');
     assert.deepStrictEqual([out[3].parent, out[4].parent], ['a1', 'a1']);

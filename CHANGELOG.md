@@ -4,6 +4,10 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Changed
+
+- **An agent's row says whether it is alive, what it is doing and what it has done.** Each row above the message box has two lines: who the agent is with its counts, then its step in plain words ("Waiting on a command for 6 min 12s (a polling loop)", "Editing cart.js") and when it was last heard from, counted on every second. An icon tells working, waiting on a long command, quiet, finished, failed and stopped by a usage limit apart. An agent with no output for 3 minutes, or in one command for 10, is marked quiet, not failed. Open a row for the whole command it is in, its last note, a summary (commands, files read, edits, searches, failed calls, time inside commands, the files it changed, the commits it made) and a log where every step has its duration and how it ended (a failed command with its exit code). A click on a step shows its command in full, four or more like steps in a row fold into one line, a long pause is marked, and the log follows the newest step only while you are at its end. An agent that failed or hit a usage limit stays in the list until you open and close its row.
+
 ## [0.1.46]
 
 ### Added
