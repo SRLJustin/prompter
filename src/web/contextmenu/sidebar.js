@@ -310,7 +310,7 @@
       ...provLinks('usage'),
       { id: 'term', label: 'Show /usage in terminal', icon: 'terminal', visible: caps().terminal !== false && hasCommand('usage'), run: () => openTerminal({ then: '/usage' }) },
       CM.sep(),
-      { id: 'hide', type: 'checkbox', label: 'Show plan usage', checked: CFG.showLimits !== false, run: () => { CFG.showLimits = CFG.showLimits === false; saveCfg(); renderLimits(); } },
+      { id: 'hide', type: 'checkbox', label: 'Show plan usage', checked: CFG.showLimits !== false, run: () => { CFG.showLimits = CFG.showLimits === false; saveCfg(); renderLimits(); if (!CFG.showLimits) toast('Plan usage hidden. Show it again in Settings, Plan usage'); } },
     ],
   });
   // The provider's own web pages of one kind ('usage', 'site', 'docs'), as menu items.
