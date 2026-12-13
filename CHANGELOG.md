@@ -14,6 +14,8 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 - **The insert (+) button sits beside the microphone and send buttons.**
 - **More in the menu of several selected sessions.** Mark inactive, Stop replies and Copy (titles, IDs, folder paths) work on the whole selection.
 - **Files open in the Code view.** "Open in editor" is gone from every menu; "Open in Code view" takes its place, and the editor command setting with it.
+- **Favourite a repository from its menu or by dragging it.** Right-click it, or drag it onto Favourites; a click on its icon no longer does it.
+- **Dragging no longer pushes the list down.** With no favourites yet, "Add to favourites" lies over the sidebar's top row (the filter row in the Git view) while you drag.
 - **The Git view opens on the repository with the most commits to push.** A session's repositories are listed in that order too.
 
 ### Fixed

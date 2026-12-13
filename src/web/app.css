@@ -925,7 +925,6 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { box-shadow: 
 /* Category headers hover like the rows under them: same fill, same radius. */
 .group .ghead { padding: 2px 7px; margin: 0; border-radius: 8px; transition: background .1s, color .1s; }
 .group .ghead:hover { background: var(--active); color: var(--text); }
-.group.pinzone .ghead:hover { background: none; color: var(--muted); }
 .group .item:hover { background: var(--active); }
 .group .item.active { background: var(--active); }
 .group .item.sel { background: var(--accentSoft); }
@@ -941,9 +940,13 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { box-shadow: 
 .group.dropin { outline: 2px solid var(--accent); outline-offset: -1px; }
 .group.dropdeny { outline: 1px dashed var(--err); outline-offset: -1px; cursor: not-allowed; }
 .group.dropdeny * { cursor: not-allowed; }
-.group.pinzone { display: none; border-style: dashed; background: none; }
-#list.dragitem .group.pinzone { display: block; }
-.group.pinzone .ghead { cursor: default; }
+/* "Drop here to add to favourites": over the sidebar's top row while a row is dragged (favDrop in app.js). */
+.sidetop, .gside-top { position: relative; }
+.favdrop { display: none; position: absolute; inset: 10px 8px 0; z-index: 3; align-items: center; justify-content: center; gap: 6px; box-sizing: border-box; border: 1px dashed var(--border2); border-radius: var(--pr-radius-sm); background: var(--side); color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; }
+.favdrop > * { pointer-events: none; flex: none; }
+.favdrop .i { width: 13px; height: 13px; }
+.dragfav > .favdrop { display: flex; }
+.favdrop.over { border-style: solid; border-color: var(--accent); color: var(--text); }
 .ghead[draggable="true"] { cursor: grab; }
 .ghead[draggable="true"]:active { cursor: grabbing; }
 

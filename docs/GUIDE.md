@@ -583,8 +583,9 @@ prints are not taken for its own.
 ![The Git view: repository list with favourites, changed files, a diff and the commit box](screenshot-git.png)
 
 - **Repositories**: found next to the folders your sessions use, plus any you
-  add. Filter by name or `owner/repo`. Click a repository's icon (in the list
-  or the toolbar) to make it a favourite: favourites get a gold icon and are
+  add. Filter by name or `owner/repo`. Right-click a repository (or open the
+  toolbar's repository menu) to make it a favourite, or drag it onto
+  **Favourites**: favourites get a gold icon and are
   listed first under **Favourites** as `owner/repo`. The toolbar's repository
   menu has a **Switch to** section with your favourites and the repositories
   you opened last.

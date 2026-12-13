@@ -326,9 +326,7 @@ button.gid-arow:hover { background: var(--hover); }
 #gitRepoList .grepo { gap: 6px; padding-right: 8px; }
 #gitRepoList .grepo .gicon { flex: none; width: 22px; height: 22px; margin: -3px -4px -3px -4px; display: grid; place-items: center; border-radius: 6px; color: var(--muted); }
 #gitRepoList .grepo .gicon svg { grid-area: 1 / 1; width: 14px; height: 14px; color: inherit; }
-#gitRepoList .grepo .gicon:hover { background: var(--active); color: var(--gold); }
 #gitRepoList .grepo.isfav .gicon { color: var(--gold); }
-#gitRepoList .grepo.isfav .gicon:hover { color: var(--text2); }
 #gitRepoList .grepo .t { flex: 1 1 auto; min-width: 0; display: flex; align-items: baseline; gap: 6px; overflow: hidden; line-height: 20px; }
 #gitRepoList .grepo .gname { flex: 0 1 auto; min-width: min(40px, max-content); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #gitRepoList .grepo .gbranch { flex: 0 1 auto; min-width: min(56px, max-content); max-width: 50%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 11px; }
@@ -355,9 +353,7 @@ button.gid-arow:hover { background: var(--hover); }
 .gtb-repo { transition: background .1s; }
 .gtb-repo:hover { background: var(--hover); }
 .gtb-repo > .gtb:hover:not(:disabled) { background: none; }
-.gtb-repo .gtb-fav:hover { background: var(--active); color: var(--gold); }
 .gtb-repo.isfav .gtb-fav { color: var(--gold); }
-.gtb-repo.isfav .gtb-fav:hover { color: var(--text2); }
 .gtb-repo > .gtb { padding-left: 6px; }
 .gtb-split > .gtb:first-child { padding-right: 12px; }
 .gtb-split .gtb-more { flex: none; width: 30px; display: grid; place-items: center; margin: 0; align-self: stretch; color: var(--text2);

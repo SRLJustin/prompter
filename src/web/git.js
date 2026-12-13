@@ -360,6 +360,8 @@ const viewTogs = () => `<span class="viewtogs tgroup" role="group" aria-label="V
   }
   const activeSig = () => [...activeRepos()].map(([p, a]) => `${p}:${a.running}:${a.count}`).sort().join('|');
   let sideSig = '';
+  // The repository being dragged (to the favourites); the list is not redrawn under a drag.
+  let dragRepo = null, dragDirty = false;
   setInterval(() => { if (gitOn() && G.loaded && !document.hidden && activeSig() !== sideSig) renderSide(); }, 1500);
   /** owner/repo for a GitHub (or other host) remote, else the folder name. */
   const fullName = r => (r.owner ? `${r.owner}/${r.remoteName || r.name}` : r.name);
@@ -373,8 +375,9 @@ const viewTogs = () => `<span class="viewtogs tgroup" role="group" aria-label="V
   const abBadges = r => (r.ahead ? `<span class="gab" title="${r.ahead} to push">${icon('up')}${r.ahead}</span>` : '') + (r.behind ? `<span class="gab" title="${r.behind} to pull">${icon('down')}${r.behind}</span>` : '');
   function renderSide() {
     const el = $('#gitRepoList');
+    if (dragRepo) { dragDirty = true; return; }
     if (!G.loaded) { el.innerHTML = '<div class="gempty-side">Looking for repositories...</div>'; return; }
-    const gs = groups(), act = activeRepos();
+    const gs = groups(), act = activeRepos(), known = new Set(G.repos.map(r => r.path));
     sideSig = activeSig();
     const agents = r => { const a = act.get(r.path); return a ? `<span class="gagents" title="${a.running ? `${a.running} agent${a.running === 1 ? '' : 's'} running` : 'No agent running'}, ${a.count} active session${a.count === 1 ? '' : 's'}">${a.running ? spinHtml() : ''}${a.count > 1 ? a.count : ''}</span>` : ''; };
     if (!gs.length) {
@@ -383,8 +386,8 @@ const viewTogs = () => `<span class="viewtogs tgroup" role="group" aria-label="V
     }
     el.innerHTML = gs.map(g => `<div class="group${G.closed.has(g.key) && !G.query ? ' closed' : ''}" data-key="${esc(g.key)}">
       <div class="ghead" data-gtoggle="${esc(g.key)}"${g.key === '__active' ? ' title="Repositories with an agent running, or a chat whose prompt cache is still warm"' : g.key === '__session' ? ` title="Repositories of ${S.current ? 'this session' : 'this folder'}"` : ''}>${icon('chev', 'i chev')}${g.key === '__active' ? icon('bolt', 'i') : g.key === '__session' ? icon('spark', 'i') : ''}<span class="name">${g.key === '__fav' ? icon('star', 'i gstar') : ''}${esc(g.name)}</span><span class="count">${g.total || g.repos.length}</span></div>
-      <div class="gitems">${g.repos.map(r => { const fav = g.key === '__fav' || (g.key === '__active' && r.favourite); return `<div class="item grepo${r.path === G.repo ? ' active' : ''}${r.favourite ? ' isfav' : ''}" role="option" tabindex="-1" aria-selected="${r.path === G.repo}" data-path="${esc(r.path)}"${g.key === '__session' ? ' data-sess' : ''} title="${esc(tilde(r.path))}">
-        <button class="gicon" data-gfav title="${r.favourite ? 'Remove from favourites' : 'Add to favourites'}" aria-pressed="${!!r.favourite}">${icon('repo', 'i grepo-ic')}</button><span class="t"><span class="gname">${fav && r.owner ? `<span class="gown">${esc(r.owner)}/</span>${esc(r.remoteName || r.name)}` : esc(g.key === '__session' ? ws().label(r) : r.name)}</span>${g.key === '__session' ? ws().wtTag(r) : ''}${r.branch ? `<span class="gbranch" title="Branch ${esc(r.branch)}">${esc(r.branch)}</span>` : ''}</span><span class="gend"><button class="more" data-gmore title="Repository actions" aria-haspopup="menu">${icon('more')}</button>${agents(r)}${busy.has(r.path) ? `<span class="gspin sm" title="${esc(busy.get(r.path))}"></span>` : ''}${g.key === '__session' && r.changes ? `<span class="wsn" title="${r.changes} changed file${r.changes === 1 ? '' : 's'}">${r.changes}</span>` : ''}${abBadges(r)}</span></div>`; }).join('')}${g.more ? `<div class="showmore" data-gact="sessall" role="button">${G.sessAll ? 'Show fewer' : `Show ${g.more} more`}</div>` : ''}</div></div>`).join('');
+      <div class="gitems">${g.repos.map(r => { const fav = g.key === '__fav' || (g.key === '__active' && r.favourite); return `<div class="item grepo${r.path === G.repo ? ' active' : ''}${r.favourite ? ' isfav' : ''}" role="option" tabindex="-1" aria-selected="${r.path === G.repo}" data-path="${esc(r.path)}"${g.key === '__session' ? ' data-sess' : ''}${!r.favourite && known.has(r.path) ? ' draggable="true"' : ''} title="${esc(tilde(r.path))}">
+        <span class="gicon">${icon('repo', 'i grepo-ic')}</span><span class="t"><span class="gname">${fav && r.owner ? `<span class="gown">${esc(r.owner)}/</span>${esc(r.remoteName || r.name)}` : esc(g.key === '__session' ? ws().label(r) : r.name)}</span>${g.key === '__session' ? ws().wtTag(r) : ''}${r.branch ? `<span class="gbranch" title="Branch ${esc(r.branch)}">${esc(r.branch)}</span>` : ''}</span><span class="gend"><button class="more" data-gmore title="Repository actions" aria-haspopup="menu">${icon('more')}</button>${agents(r)}${busy.has(r.path) ? `<span class="gspin sm" title="${esc(busy.get(r.path))}"></span>` : ''}${g.key === '__session' && r.changes ? `<span class="wsn" title="${r.changes} changed file${r.changes === 1 ? '' : 's'}">${r.changes}</span>` : ''}${abBadges(r)}</span></div>`; }).join('')}${g.more ? `<div class="showmore" data-gact="sessall" role="button">${G.sessAll ? 'Show fewer' : `Show ${g.more} more`}</div>` : ''}</div></div>`).join('');
   }
   $('#gitRepoList').addEventListener('click', e => {
     const t = e.target.closest('[data-gtoggle]');
@@ -394,10 +397,31 @@ const viewTogs = () => `<span class="viewtogs tgroup" role="group" aria-label="V
     const it = e.target.closest('.grepo');
     if (!it) return;
     if (e.target.closest('[data-gmore]')) { e.stopPropagation(); return typeof CM !== 'undefined' && CM.openFor(it, e.target.closest('[data-gmore]')); }
-    if (e.target.closest('[data-gfav]')) { e.stopPropagation(); return toggleFavourite(it.dataset.path); }
     if (it.dataset.sess != null) openRepoAt(it.dataset.path); else selectRepo(it.dataset.path);
   });
   $('#gitSearch').addEventListener('input', e => { G.query = e.target.value; renderSide(); });
+  // A repository dragged onto the Favourites group becomes a favourite; with no such group yet the
+  // drop zone lies over the filter row (favDrop in app.js).
+  const showFavDrop = favDrop(side.querySelector('.gside-top'), () => !!dragRepo, () => { const p = dragRepo; endRepoDrag(); toggleFavourite(p); });
+  const favGroup = e => (dragRepo ? e.target.closest('#gitRepoList .group[data-key="__fav"]') : null);
+  function endRepoDrag() {
+    if (!dragRepo) return;
+    dragRepo = null; showFavDrop(false);
+    $$('#gitRepoList .dragging, #gitRepoList .dropin').forEach(x => x.classList.remove('dragging', 'dropin'));
+    if (dragDirty) { dragDirty = false; renderSide(); }
+  }
+  $('#gitRepoList').addEventListener('dragstart', e => {
+    const it = e.target.closest('.grepo[draggable]'); if (!it) return;
+    const p = dragRepo = it.dataset.path;
+    e.dataTransfer.effectAllowed = 'move';
+    try { e.dataTransfer.setData('text/plain', p); } catch {}
+    // After dragstart has returned (a row that changes during it ends the drag at once).
+    setTimeout(() => { if (dragRepo !== p) return; it.classList.add('dragging'); showFavDrop(!$('#gitRepoList .group[data-key="__fav"]')); }, 0);
+  });
+  $('#gitRepoList').addEventListener('dragover', e => { const g = favGroup(e); if (!g) return; e.preventDefault(); e.dataTransfer.dropEffect = 'move'; g.classList.add('dropin'); });
+  $('#gitRepoList').addEventListener('dragleave', e => { const g = favGroup(e); if (g && !g.contains(e.relatedTarget)) g.classList.remove('dropin'); });
+  $('#gitRepoList').addEventListener('drop', e => { if (!favGroup(e)) return; e.preventDefault(); const p = dragRepo; endRepoDrag(); toggleFavourite(p); });
+  $('#gitRepoList').addEventListener('dragend', endRepoDrag);
   { let t = 0, over = null;
     $('#gitRepoList').addEventListener('mouseover', e => {
       const it = e.target.closest('.grepo'); if (!it || it === over) return;
@@ -671,7 +695,7 @@ const viewTogs = () => `<span class="viewtogs tgroup" role="group" aria-label="V
     // replaced between the press and the release of a click never gets that click.
     const html = `
       <button class="iconbtn" id="gSideBtn" title="Show sidebar (Ctrl+B)">${icon('sidebar')}</button>
-      <div class="gtb-grp gtb-repo${r.favourite ? ' isfav' : ''}"><button class="gicon gtb-fav" id="gFavBtn" title="${r.favourite ? 'Remove from favourites' : 'Add to favourites'}" aria-pressed="${!!r.favourite}">${icon('repo', 'i grepo-ic')}</button><button class="gtb" id="gRepoBtn" aria-haspopup="menu" title="${esc(tilde(r.path))}"><span class="gtbt"><small>Current repository</small><b>${esc(r.name)}</b></span>${icon('chev', 'i chev')}</button></div>
+      <div class="gtb-grp gtb-repo${r.favourite ? ' isfav' : ''}"><span class="gicon gtb-fav">${icon('repo', 'i grepo-ic')}</span><button class="gtb" id="gRepoBtn" aria-haspopup="menu" title="${esc(tilde(r.path))}"><span class="gtbt"><small>Current repository</small><b>${esc(r.name)}</b></span>${icon('chev', 'i chev')}</button></div>
       <button class="gtb" id="gBranchBtn" aria-haspopup="dialog">${icon('branch')}<span class="gtbt"><small>Current branch</small><b>${esc(branch)}</b></span>${icon('chev', 'i chev')}</button>
       <div class="gtb-grp gtb-split"><button class="gtb${working ? ' busy' : ''}" id="gSyncBtn"${working ? ' disabled' : ''}>${icon(sync.ic)}<span class="gtbt"><small>${esc(sync.title)}</small><b>${esc(sync.sub)}</b></span>${behind ? `<span class="gab">${icon('down')}${behind}</span>` : ''}${ahead ? `<span class="gab">${icon('up')}${ahead}</span>` : ''}</button>
 <button class="gtb-more" id="gSyncMore" title="Fetch, pull or push" aria-haspopup="menu"${working ? ' disabled' : ''}>${icon('chev', 'i chev')}</button></div>
@@ -681,7 +705,6 @@ const viewTogs = () => `<span class="viewtogs tgroup" role="group" aria-label="V
     $('#gSideBtn').onclick = () => typeof setCollapsed === 'function' && setCollapsed(false);
     $('#gRepoBtn').onclick = e => menuAt(e.currentTarget, repoItems(r, { switcher: true }));
     $('#gBranchBtn').onclick = e => branchPopover(e.currentTarget);
-    $('#gFavBtn').onclick = () => toggleFavourite(r.path);
     $('#gSyncBtn').onclick = () => sync.act && remoteOp(sync.act);
     $('#gSyncMore').onclick = e => menuAt(e.currentTarget, [
       { id: 'fetch', label: 'Fetch', icon: 'sync', run: () => remoteOp('fetch') },

@@ -536,7 +536,6 @@ function renderList() {
   }
   if (!groups.has('__active')) html = pairsHtml + html;
   // While a chat is dragged and nothing is pinned yet, an empty Pinned group is the drop target.
-  if (html && S.canDrag && !groups.has('__pinned')) html = `<div class="group pinzone" data-key="__pinned"><div class="ghead">${icon('star', 'i')}<span class="name">Drop here to add to favourites</span></div><div class="gitems"></div></div>` + html;
   $('#list').innerHTML = html || `<div class="listempty">${$('#search').value.trim() ? 'No sessions match' : 'No sessions yet'}</div>`;
   if (!$('#list .item[tabindex="0"]')) $('#list .item')?.setAttribute('tabindex', '0');
   const inp = $('#list input[data-rename], #list input[data-pairrename]');
@@ -582,7 +581,7 @@ function orderFirst(key, id) {
   if (Array.isArray(cur) && cur.includes(id)) saveSessionOrder(key, [id, ...cur.filter(x => x !== id)]);
 }
 const groupIds = key => (sidebarGroups(S.sessions).groups.get(key) || []).map(s => s.id);
-const visibleGroupKeys = () => $$('#list .group:not(.pinzone):not(.splitgroup)').map(g => g.dataset.key).filter(isTopGroup);
+const visibleGroupKeys = () => $$('#list .group:not(.splitgroup)').map(g => g.dataset.key).filter(isTopGroup);
 // The half of the split view a dragged chat is over (its row in the "Side by side" group).
 // Anywhere in the group counts: between the rows or on the header it is the nearest row.
 function splitRowAt(e) {
@@ -611,6 +610,23 @@ async function moveSession(id, key, to) {
   if (moved) toast(pin ? 'Pinned' : 'Unpinned', { act });
   return done;
 }
+/**
+ * "Drop here to add to favourites", laid over a sidebar's top row (`top`) while a row is dragged and
+ * the list has no Favourites group to drop it in: nothing under it moves. can(): the dragged row may
+ * be dropped; drop(): it was. Returns show(on).
+ */
+function favDrop(top, can, drop) {
+  const el = document.createElement('div');
+  el.className = 'favdrop';
+  el.innerHTML = `${icon('star', 'i')}<span>Add to favourites</span>`;
+  el.addEventListener('dragover', e => { if (!can()) return; e.preventDefault(); e.dataTransfer.dropEffect = 'move'; el.classList.add('over'); });
+  el.addEventListener('dragleave', () => el.classList.remove('over'));
+  el.addEventListener('drop', e => { el.classList.remove('over'); if (!can()) return; e.preventDefault(); drop(); });
+  top.appendChild(el);
+  return on => top.classList.toggle('dragfav', !!on);
+}
+const showFavDrop = favDrop($('.sidetop'), () => !!S.drag && S.drag.kind === 'item' && !S.drag.pair && dropAllowed(S.drag, '__pinned'),
+  () => { const id = S.drag.id; endDrag(); moveSession(id, '__pinned', 0); });
 // What may be dropped where: a chat into its own group (reorder), into Pinned (pin), or from
 // Pinned back into its folder's group (unpin). Groups only move among groups.
 function dropAllowed(d, key) {
@@ -626,7 +642,7 @@ function dropTarget(e) {
   const g = e.target.closest('#list .group'); if (!g) return null;
   if (g.classList.contains('splitgroup')) return null;
   if (d.kind === 'group') {
-    if (g.classList.contains('pinzone') || !isTopGroup(g.dataset.key)) return null;
+    if (!isTopGroup(g.dataset.key)) return null;
     const r = g.getBoundingClientRect();
     return { el: g, after: e.clientY > r.top + r.height / 2 };
   }
@@ -646,14 +662,14 @@ $('#list').addEventListener('dragstart', e => {
   if (it && window.Split) Split.dragStart();
   e.dataTransfer.effectAllowed = 'move';
   try { e.dataTransfer.setData('text/plain', S.drag.id || S.drag.key); } catch {}
-  // After dragstart has returned: the marks change the list's layout (the "Drop here to add to
-  // favourites" zone appears above the rows), and a row that moves during dragstart makes
-  // Chromium end the drag at once.
+  // After dragstart has returned: a row that changes during dragstart makes Chromium end the drag
+  // at once.
   const el = it || gh.parentElement, d = S.drag;
   setTimeout(() => {
     if (S.drag !== d) return;
     el.classList.add('dragging');
     $('#list').classList.add('dragging', d.kind === 'item' ? 'dragitem' : 'draggroup');
+    showFavDrop(d.kind === 'item' && !d.pair && !$('#list .group[data-key="__pinned"]') && dropAllowed(d, '__pinned'));
   }, 0);
 });
 $('#list').addEventListener('dragover', e => {
@@ -695,8 +711,9 @@ function endDrag() {
   if (window.Split) Split.dragEnd();
   $$('#list .dragging').forEach(x => x.classList.remove('dragging'));
   $('#list').classList.remove('dragging', 'dragitem', 'draggroup');
+  showFavDrop(false);
 }
-$('#list').addEventListener('dragend', () => { if (S.drag) { endDrag(); renderList(); } });
+$('#list').addEventListener('dragend', () => { if (S.drag) { endDrag(); renderList(); } else showFavDrop(false); });
 // Keyboard alternative: Alt+Up/Down moves the focused chat within its group, or the focused
 // group header among the groups. (Registered before the list's own arrow-key navigation.)
 $('#list').addEventListener('keydown', e => {
