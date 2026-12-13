@@ -47,6 +47,7 @@ argument-hint: "[version, or which step]"
   (`git push origin HEAD:main`), then `git worktree remove` it and delete its branch (owner rule: never leave one). A worktree whose `node_modules` symlinks to another checkout can fail
   `test/vendor.test.js` on stale packages: `npm ci` in it.
 - CI's lint job runs the tests on git 2.43 with no global git identity: code under test that commits or merges needs the identity passed in (`gitEnv`; reproduce with `HOME=/tmp/emptyhome GIT_CONFIG_GLOBAL=/dev/null npm test`), and newer git options (`merge-tree --quiet`) fail there.
+- Lint job "failed to create directory ... electron/dist/locales: File exists": test files raced to download Electron after a `node_modules` cache miss (a changed lockfile); the job's "Download the Electron binary" step must stay before the tests.
 - Commit hooks reject non-ASCII characters and AI credit lines (no Co-Authored-By) in the message and in added
   lines. `ALLOW_UNICODE=1` relaxes the typography only.
 - Runs on the same ref are serialized, never cancelled (`concurrency` in the workflow): a run stays "pending"

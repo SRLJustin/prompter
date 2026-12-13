@@ -99,6 +99,10 @@ jobs:
       - name: Install dependencies
         if: steps.cache-nm.outputs.cache-hit != 'true'
         run: npm ci --ignore-scripts
+      # --ignore-scripts leaves Electron's binary out, and each test file that loads `electron`
+      # then downloads it by itself: several at once fail on each other's files. Fetch it once.
+      - name: Download the Electron binary
+        run: node node_modules/electron/install.js
       - name: Syntax check
         run: npm run check
       - name: Unit tests
