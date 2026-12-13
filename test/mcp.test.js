@@ -382,7 +382,7 @@ test('a command typed into a shell tab that outlives the call wakes the session 
   const t = { id: '00000000-0000-4000-8000-000000000009', kind: 'shell', cwd: root, done: false, label: 'sh', typed: [], fg: true, buf: '' };
   const terms = {
     get: id => (id === t.id ? t : null), input(x, d) { x.typed.push(d); },
-    output: x => ({ buf: Buffer.from(x.buf), end: Buffer.byteLength(x.buf) }), busy: x => x.fg, signal(x, sig) { x.sig = sig; },
+    output: x => ({ buf: Buffer.from(x.buf), end: Buffer.byteLength(x.buf) }), busy: x => x.fg, signal(x, sig) { x.sig = sig; }, kill(x) { x.killed = (x.killed || 0) + 1; },
   };
   const added = [], finished = [];
   const wakes = { addTerminal(o) { added.push(o); return { id: 'w1', finish: r => finished.push(r) }; } };
@@ -402,6 +402,7 @@ test('a command typed into a shell tab that outlives the call wakes the session 
     assert.strictEqual(finished.length, 1);
     assert.strictEqual(finished[0].code, null);
     assert.match(finished[0].output, /Done\./);
+    assert.strictEqual(t.killed, 1); // the session has the result: the shell ends, and its tab closes
     // A command already back at the prompt sets no wake-up.
     await s.protocol.handleMessage(rpc('tools/call', { name: 'terminal_run', arguments: { command: 'ls', id: t.id, waitMs: 0 } }), { grant });
     assert.strictEqual(added.length, 1);

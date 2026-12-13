@@ -117,8 +117,8 @@
         t.done = true; es.close();
         xterm.write(`\r\n\x1b[2m[${t.command ? 'command ended' : 'shell exited'}${m.exit ? ' with code ' + m.exit : ''}]\x1b[0m\r\n`);
         renderDockTabs();
-        // An agent's command tab closes by itself a little after it ended (the agent is told the result).
-        if (t.command) setTimeout(() => { if (D.tabs.includes(t)) closeDockTab(t); }, m.exit ? 15000 : 4000);
+        // An agent's tab closes by itself a little after it ended (the agent is told the result).
+        if (t.command || t.scope) setTimeout(() => { if (D.tabs.includes(t)) closeDockTab(t); }, m.exit ? 15000 : 4000);
       }
     };
     D.tabs.push(t);

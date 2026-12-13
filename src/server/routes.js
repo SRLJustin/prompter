@@ -420,6 +420,7 @@ function createRouter(ctx) {
   const wakeApi = {
     addTimer: o => wakes.addTimer({ ...o, body: turnOpts.get(o.runId) || null }),
     addCommand: o => wakes.addCommand({ ...o, body: turnOpts.get(o.runId) || null }),
+    addTerminal: o => wakes.addTerminal({ ...o, body: turnOpts.get(o.runId) || null }),
     cancel: wakes.cancel, list: wakes.list, count: wakes.count, close: wakes.close,
   };
   setImmediate(() => { try { wakes.restore(); } catch {} });

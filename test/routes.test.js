@@ -196,7 +196,9 @@ test('keep-awake counts the chats still to compact, also those saved before a re
   assert.strictEqual(route.warmSessions(), 1);
   prefs.autoCompact = false; // nothing will be compacted, so nothing to stay awake for
   assert.strictEqual(route.warmSessions(), 0);
-  if (route.wakes) route.wakes.close();
+  // What the MCP tools get as the wake-up service has every kind of wake-up (terminal_run found none for a terminal).
+  for (const k of ['addTimer', 'addCommand', 'addTerminal']) assert.strictEqual(typeof route.wakes[k], 'function', k);
+  route.wakes.close();
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
 

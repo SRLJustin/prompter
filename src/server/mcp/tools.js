@@ -210,6 +210,8 @@ function createTools({ hooks, terms, startShell, ui, permissions = () => null, w
       const out = terms.output(t), raw = out.buf.subarray(Math.max(0, out.buf.length - (out.end - start))).toString('utf8');
       const text = lastLines(screenText(raw), 200);
       w.finish({ code: t.done ? t.exitCode : null, output: text, cut: text.length < raw.length });
+      // The session has the result: the shell is not needed any more, and its tab closes with it (panes.js).
+      if (typeof terms.kill === 'function') terms.kill(t);
     }, 1000);
     if (timer.unref) timer.unref();
     return w;
@@ -292,7 +294,7 @@ function createTools({ hooks, terms, startShell, ui, permissions = () => null, w
     },
     {
       name: 'terminal_run',
-      description: "Run a command in Prompter's terminal pane, where the user watches it. Without id it gets a tab of its own in the session folder (the user's shell, with their rc file): the call waits up to waitMs for it to end and returns its exit code and output. If it is still running then, the call returns and this session gets a message when it ends, with its exit code and the end of its output: carry on or end your turn, do not poll. The tab closes by itself once the command ended. Use it for commands the user should see (a dev server, an install, a build); it runs without input, so nothing that asks questions. With id (from terminal_open) the command is typed into that interactive shell instead (use it for commands that ask the user something, such as sudo): the call returns once output goes quiet; if the command still runs then, this session gets a message when the shell is back at its prompt, with the output (no exit code); on Windows read later output with terminal_read.",
+      description: "Run a command in Prompter's terminal pane, where the user watches it. Without id it gets a tab of its own in the session folder (the user's shell, with their rc file): the call waits up to waitMs for it to end and returns its exit code and output. If it is still running then, the call returns and this session gets a message when it ends, with its exit code and the end of its output: carry on or end your turn, do not poll. The tab closes by itself once the command ended. Use it for commands the user should see (a dev server, an install, a build); it runs without input, so nothing that asks questions. With id (from terminal_open) the command is typed into that interactive shell instead (use it for commands that ask the user something, such as sudo): the call returns once output goes quiet; if the command still runs then, this session gets a message when the shell is back at its prompt, with the output (no exit code), and that tab then closes (open a new one for a further command); on Windows read later output with terminal_read.",
       inputSchema: {
         type: 'object',
         properties: {

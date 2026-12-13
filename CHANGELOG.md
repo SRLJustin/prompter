@@ -4,6 +4,11 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed
+
+- **Prompter survives a memory kill.** On Linux each chat turn runs in its own systemd scope, so when memory runs out the heavy turn is ended, not Prompter and every other chat.
+- **A terminal command that waits for you reports back.** A command an agent typed into a terminal tab (a sudo password, say) now tells the chat when it ended, and the tab closes.
+
 ## [0.1.47]
 
 ### Added
