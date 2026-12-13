@@ -111,6 +111,8 @@ async function main() {
     for (const f of files) if (/^(scripts|test|docs|out|dist)\//.test(f) || f === 'forge.config.js') fail(`build-only file in app.asar: ${f}`);
 
     const unpacked = `${asar}.unpacked`;
+    const speech = path.join(unpacked, 'node_modules', '@fugood', `node-whisper-${platform}-${arch}`, 'index.node');
+    if (!fs.existsSync(speech) || ![arch, 'universal'].includes(binaryArch(speech))) fail(`missing or wrong architecture: ${speech}`);
     const ptyDir = path.join(unpacked, 'node_modules', 'node-pty');
     if (!fs.existsSync(ptyDir)) { fail(`node-pty is not unpacked (${ptyDir})`); continue; }
     const natives = walk(ptyDir).filter(f => binaryArch(f));

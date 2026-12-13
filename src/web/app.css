@@ -1734,3 +1734,29 @@ body.gview.sidesearch #side > #gitSide, body.gview.sidesearch #side > #codeSide 
 
 /* The folder button of a session that edits elsewhere: where the edits are, after the folder. */
 #folderLabel .fwt { margin-left: 6px; padding: 0 6px; border-radius: var(--pr-radius-pill); background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accentText); font-size: 11px; line-height: 16px; }
+
+/* Local dictation */
+#dictationModal .mbox { width: min(460px, 100%); }
+#dictationModal p { margin: 8px 0 16px; color: var(--text2); }
+#dictationChoices { display: grid; gap: 8px; }
+#dictationChoices label { display: flex; align-items: center; gap: 10px; padding: 12px; border: 1px solid var(--border); border-radius: var(--pr-radius-sm); cursor: pointer; }
+#dictationChoices label:hover { background: var(--hover); }
+#dictationChoices label:has(:checked) { background: var(--accentSoft); border-color: var(--accent); }
+#dictationChoices small { color: var(--accentText); margin-left: 5px; }
+#dictationChoices input, #dictationProgress { accent-color: var(--accent); }
+#dictationProgress { width: 100%; }
+#dictationNote:not(:empty) { margin-top: 12px; font-size: 12.5px; }
+#dictationSelect, #dictationDone { background: var(--accent); color: var(--onAccent); }
+#dictationBar:not([hidden]) { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13px; padding: 4px 6px 8px; }
+#dictationBar [hidden], #dictationModal [hidden] { display: none; }
+#dictationTime { font-variant-numeric: tabular-nums; }
+#dictateBtn.listening, #dictationBar canvas { color: var(--err); }
+#dictationBar canvas { width: 72px; height: 14px; }
+#dictateBtn svg { width: 17px; height: 17px; }
+@media (max-height: 540px) {
+  #dictationModal { padding: 10px; }
+  #dictationModal .mbox { max-height: 100%; }
+  #dictationModal .mbody { padding: 0 14px 10px; }
+  #dictationModal p { margin: 8px 0; font-size: 13px; }
+  #dictationChoices label { padding: 6px 10px; }
+}

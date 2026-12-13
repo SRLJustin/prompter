@@ -4498,6 +4498,7 @@ function renderSettings() {
   $('#setBody').innerHTML = `
     ${ProvidersUI.html()}
     ${window.OnDeviceUI ? OnDeviceUI.html() : ''}
+    <section><h4>Dictation</h4><div class="acctrow"><span class="note" id="dictationModel"></span><span class="sp"></span><button class="pill" id="dictationSettings">Choose model</button></div></section>
     <section><h4>Prompter</h4>
       <div class="sgrid" style="margin-bottom:10px"><label>Theme</label>${themePicker()}
         <label>Mode</label><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><div class="seg" id="modeSeg" style="width:240px">${[['system', 'System'], ['dark', 'Dark'], ['light', 'Light']].map(([v, t]) => `<button data-modepick="${v}">${t}</button>`).join('')}</div><span class="note" id="modeNote"></span></div>
@@ -4528,6 +4529,7 @@ function renderSettings() {
   if (window.renderUpdatesSection) window.renderUpdatesSection();
   ProvidersUI.afterRender();
   if (window.OnDeviceUI) OnDeviceUI.afterRender();
+  window.Dictation?.settings();
   syncAppearanceUI();
   renderMcpInfo();
 }
@@ -5294,11 +5296,12 @@ async function checkModelError(text) {
   if (e.fellBack) toast(`${prettyModel(e.pref)} isn't available; next reply uses ${prettyModel(e.use)}`);
 }
 function validateSend() {
-  $('#sendBtn').disabled = !$('#input').value.trim() || (!S.current && !CFG.newCwd) || ATT.list.some(a => !a.path);
+  $('#sendBtn').disabled = window.Dictation?.busy() || !$('#input').value.trim() || (!S.current && !CFG.newCwd) || ATT.list.some(a => !a.path);
   $('#sendBtn').title = S.runId && !S.settling ? 'Queue: sends when the agent\'s reply ends, also while its background agents still run (Enter). Ctrl+X sends now, Ctrl+X then F sends faster' : 'Send (Enter)';
 }
 // mode: how a message typed while a reply runs goes out (sendNow), else it is queued.
 async function send(mode = null) {
+  if (window.Dictation?.busy()) return;
   if (ATT.list.some(a => !a.path)) { toast('Still adding attachments...'); return; }
   // A queued message looked at with Up is still in the queue: Enter must not queue it twice.
   const text = withAttachments($('#input').value);
@@ -5419,6 +5422,7 @@ async function sendQueued(id, mode) {
 // Send into the running reply (Ctrl+X with nothing selected; Ctrl+X, then F for Send faster):
 // what's typed, or with an empty box the next queued message.
 function sendNow(mode = 'now') {
+  if (window.Dictation?.busy()) return;
   if (!$('#input').value.trim() && !ATT.list.length) {
     const q = (S.queueItems || [])[0];
     if (q && S.current) sendQueued(q.id, mode);
@@ -5559,16 +5563,18 @@ function saveDraftSoon() { clearTimeout(draftTimer); draftTimer = setTimeout(sav
 function saveDraft() {
   clearTimeout(draftTimer);
   if (!draftReady) return;
-  const all = store.get(DRAFT_KEY, {}), k = draftKey(), text = $('#input').value;
+  const original = window.Dictation?.draft();
+  const all = store.get(DRAFT_KEY, {}), k = draftKey(), text = original?.value ?? $('#input').value;
   const att = ATT.list.filter(a => a.path).map(a => ({ kind: a.kind, label: a.label, name: a.name, path: a.path }));
   const inp = $('#input');
   // The caret (or selection) and the scroll position come back with the text.
-  if (!text.trim() && !att.length) delete all[k]; else all[k] = { text, att, at: Date.now(), sel: [inp.selectionStart, inp.selectionEnd, inp.scrollTop] };
+  if (!text.trim() && !att.length) delete all[k]; else all[k] = { text, att, at: Date.now(), sel: original ? [original.start, original.end, original.scroll] : [inp.selectionStart, inp.selectionEnd, inp.scrollTop] };
   // Old drafts go after 30 days.
   for (const [key, d] of Object.entries(all)) if (!d || Date.now() - (d.at || 0) > 30 * 864e5) delete all[key];
   store.set(DRAFT_KEY, all);
 }
 function restoreDraft() {
+  window.Dictation?.cancel();
   clearTimeout(draftTimer); draftReady = true;
   const d = store.get(DRAFT_KEY, {})[draftKey()];
   clearAttachments();

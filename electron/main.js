@@ -396,10 +396,18 @@ async function copyLegacyStorage(port) {
 
 function lockDownSession() {
   const ses = session.defaultSession;
-  // The app page only needs notifications ("reply finished") and clipboard writes (copy buttons).
   const allowed = new Set(['notifications', 'clipboard-sanitized-write']);
-  ses.setPermissionRequestHandler((wc, permission, cb, details) => cb(allowed.has(permission) && isAppUrl(details.requestingUrl || wc.getURL())));
-  ses.setPermissionCheckHandler((_wc, permission, origin) => allowed.has(permission) && isAppUrl(origin + '/'));
+  // Only Prompter's chat window (including the split chat) may capture audio. The browser
+  // pane has a separate session. Never grant a mixed camera/microphone request.
+  const chat = wc => win && !win.isDestroyed() && wc === win.webContents;
+  ses.setPermissionRequestHandler((wc, permission, cb, details) => {
+    const mic = permission === 'media' && chat(wc) && details.mediaTypes?.length === 1 && details.mediaTypes[0] === 'audio';
+    cb(!!((mic || allowed.has(permission)) && isAppUrl(details.requestingUrl || wc?.getURL())));
+  });
+  ses.setPermissionCheckHandler((wc, permission, origin, details) => {
+    const mic = permission === 'media' && chat(wc) && details.mediaType === 'audio';
+    return !!((mic || allowed.has(permission)) && isAppUrl(origin + '/'));
+  });
 }
 
 // Paint the window in the UI's own background before the page loads, so there's no flash, and
@@ -579,6 +587,7 @@ function registerIpc() {
     if (!fromApp(event)) throw new Error('forbidden');
     return fn(...args);
   };
+  ipcMain.handle('prompter:dictation', guard((op, id, pcm) => core.dictation.request(op, id, pcm)));
   ipcMain.handle('prompter:app-info', guard(() => ({
     name: app.getName(), version: app.getVersion(), electron: process.versions.electron, chrome: process.versions.chrome,
     platform: process.platform, arch: process.arch, dataDir: app.getPath('userData'), devTools: devAllowed(),

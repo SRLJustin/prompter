@@ -119,6 +119,9 @@ working time per day, model and provider.
 - **Built-in MCP server**: agents can use the browser and terminal panes, and
   any MCP client can look at and drive Prompter itself (`prompter --mcp`, see
   [MCP](docs/MCP.md)).
+- **[Dictation](docs/GUIDE.md#dictation)** with your choice of local Whisper
+  model. Your draft updates as you speak, even when Prompter is minimized.
+  Right-click the microphone to change models.
 - **On-device model** (optional): a small local model names chats and suggests
   replies, without a request on your plan.
 - **Themes** in dark and light, see [Themes](docs/THEMES.md).

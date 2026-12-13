@@ -22,6 +22,7 @@ Inside a menu: Up/Down, Home/End, Right opens a submenu, Left closes it, Enter/S
 | `actions.js` | `CMA`: shared item groups (selection, link, path), quoting into the composer, forking, opening files, the path-existence cache. Also the global link and selection overlays, the image menu (images in messages, image attachments, the image inspector: Open, Copy image, Copy path, Save image as, Show in folder) and Ctrl/Cmd+Shift+L. |
 | `sidebar.js` | Sessions (single and bulk), group headers, Show more, blank sidebar, Chat/Terminal toggle, plan usage, account. Keyboard model of the session list. |
 | `thread.js` | User messages, replies, code blocks, inline code and paths, tool rows, step groups, diffs, thinking, notices, errors, reply footers. Reply details dialog, Edit and resend. |
+| `../dictation.js` | Right-clicking the microphone opens the local model picker directly. |
 | `composer.js` | Composer extras, the pills under the composer, the cache warning, the search box, settings and advanced-options dialogs, the instructions viewer, the new-session screen. |
 | `panes.js` | Session terminal, terminal-pane tabs and shells, browser-pane tabs, URL bar and navigation buttons. |
 

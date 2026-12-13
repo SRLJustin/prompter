@@ -22,6 +22,7 @@ const { createGitService } = require('./git/service');
 const { createCodeService } = require('./code/service');
 const { createLsp } = require('./code/lsp');
 const { createCommitGuard } = require('./commitGuard');
+const { createDictation } = require('./dictation');
 const { createOnDevice } = require('./ondevice');
 const { defaultShell, shellEnv, shellOnce } = require('./shell');
 
@@ -61,6 +62,7 @@ async function start(o = {}) {
   try { commitGuard.install(); } catch (e) { console.error('[prompter] commit checks could not be set up:', (e && e.message) || e); }
   // The on-device model (./ondevice): off until the user turns it on. Names sessions for every provider.
   const onDevice = o.onDevice || createOnDevice({ dataDir, prefs: () => store.state.prefs, save: () => store.save() });
+  const dictation = createDictation({ dataDir, store });
   const runs = createRuns({ store, activeBySession, dataDir, providerFor: id => providers.get(id), gitEnv: env => commitGuard.env(env, 'agent'), namer: () => (onDevice.ready('names') ? onDevice.title : null) });
   const terms = createTerminals({ activeBySession });
   const platformHooks = o.platformHooks || {};
@@ -126,7 +128,7 @@ async function start(o = {}) {
   if (provider.catalog) Promise.resolve().then(() => provider.catalog()).catch(() => {});
 
   return {
-    request, stream, dataDir, appToken,
+    request, stream, dataDir, appToken, dictation,
     mcpSocket: socket ? socket.path : null,
     mcpStatus: () => ({ ...mcpStatus }),
     prefs: () => store.state.prefs, // read-only view for the desktop shell (window background colour)
@@ -138,7 +140,7 @@ async function start(o = {}) {
     // out (prefs.keepAwakeWarm keeps the machine up for that too).
     warm: () => !!(route && route.warmSessions && route.warmSessions() > 0),
     async close() {
-      runs.detachAll(); terms.killAll(); offload.close(); mcp.close(); lsp.closeAll(); code.closeAll(); onDevice.close(); // chat turns keep running; recovered next start
+      runs.detachAll(); terms.killAll(); offload.close(); mcp.close(); lsp.closeAll(); code.closeAll(); onDevice.close(); dictation.close(); // chat turns keep running; recovered next start
       if (route.wakes) route.wakes.close();           // wake-ups stay on disk and are set again next start
       if (socket) {
         try { const cur = JSON.parse(fs.readFileSync(endpointFile, 'utf8')); if (cur.pid === process.pid) fs.unlinkSync(endpointFile); } catch {}
