@@ -211,6 +211,11 @@ module.exports = {
       settingsFields: [
         { key: 'bin', label: 'CLI path', type: 'text', placeholder: 'codex (found on PATH)' },
         { key: 'defaultModel', label: 'Default model', type: 'model' },
+        { key: 'progressUpdates', label: 'Progress updates', type: 'select', options: [
+          { id: 'default', label: 'Default' },
+          { id: 'descriptive', label: 'Descriptive' },
+          { id: 'detailed', label: 'Detailed' },
+        ], help: 'Descriptive explains key findings and next steps. Detailed asks for more frequent updates and can use more tokens.' },
         { key: 'models', label: 'Extra model IDs', type: 'list', placeholder: 'one per line' },
       ],
 

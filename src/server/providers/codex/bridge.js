@@ -670,7 +670,14 @@ function createSession({ spec, rpc, emit, ask, signal }) {
     // /review is the CLI's own review (source: review/start { threadId, target: { type:
     // "uncommittedChanges" } | { type: "custom", instructions } }; it runs as a turn of the thread).
     const review = /^\/review(?:\s+([\s\S]*))?$/.exec(text);
-    const paramsFor = msg => ({ threadId, input: inputOf(msg), cwd: spec.cwd, approvalPolicy: policy().approvalPolicy, approvalsReviewer: 'user', sandboxPolicy: sandboxPolicy(), ...(spec.model ? { model: spec.model } : {}), ...(spec.effort ? { effort: spec.effort } : {}), ...(fast ? { serviceTier: FAST_TIER } : {}), summary: thinking ? 'auto' : 'none', ...collabParam() });
+    const paramsFor = msg => ({
+      threadId, input: inputOf(msg), cwd: spec.cwd, approvalPolicy: policy().approvalPolicy, approvalsReviewer: 'user', sandboxPolicy: sandboxPolicy(),
+      ...(spec.model ? { model: spec.model } : {}), ...(spec.effort ? { effort: spec.effort } : {}), ...(fast ? { serviceTier: FAST_TIER } : {}),
+      summary: thinking ? 'auto' : 'none', ...collabParam(),
+      // Codex 0.177.3 delivers application context as a separate developer message
+      // on both new and resumed chats. Omit the field entirely for Default.
+      ...(spec.progressNote ? { additionalContext: { prompter_progress: { kind: 'application', value: spec.progressNote } } } : {}),
+    });
     const params = compacting || review ? null : paramsFor(text);
     planDue = null;
     let r;
