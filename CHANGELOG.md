@@ -4,6 +4,8 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.46]
+
 ### Added
 
 - **Plan mode for Codex CLI.** The mode that was Read only is now Codex's own plan mode: Codex explores without changing anything and ends with a plan, shown as a card to approve. Approve it and the chat moves to Workspace and Codex implements the plan; turn it down with a reason and Codex plans again.
@@ -19,6 +21,7 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 - A permission card for a Codex command or edit shows beside its own step. Web searches show what was searched. A wait shows how long it waited.
 - **Codex chats open in the local Codex service can resume in Prompter.** Prompter reconnects when the chat is idle. Terminal waits now have their own labels.
 - **Codex steps show what ran.** Recognized commands, edits, image reads and searches inside `exec` use the same rows as Claude. Other scripts open as readable JavaScript.
+- **An agent continued with a message keeps its row.** Its row keeps its model and shows what it does, instead of "Nothing from this agent yet".
 - **Plan usage can be shown again after hiding it.** Settings, Prompter, Plan usage turns the sidebar's usage bars on and off; before, the only switch was in their own right-click menu, gone once they were hidden.
 
 ## [0.1.45]
@@ -794,7 +797,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.45...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.46...HEAD
+[0.1.46]: https://github.com/roe69/prompter/compare/v0.1.45...v0.1.46
 [0.1.45]: https://github.com/roe69/prompter/compare/v0.1.44...v0.1.45
 [0.1.44]: https://github.com/roe69/prompter/compare/v0.1.43...v0.1.44
 [0.1.43]: https://github.com/roe69/prompter/compare/v0.1.42...v0.1.43
