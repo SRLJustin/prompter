@@ -50,7 +50,8 @@
  * @typedef {Object} SettingsField
  * @property {string} key           Key in the provider's settings object.
  * @property {string} label
- * @property {'text'|'secret'|'model'|'list'} type  secret = an API key (stored apart, never sent back).
+ * @property {'text'|'secret'|'adminSecret'|'model'|'list'|'select'} type  Secrets are stored apart and never sent back.
+ * @property {{id:string,label:string}[]} [options]  For select fields. The first option is the default.
  * @property {string} [placeholder]
  * @property {string} [help]
  */

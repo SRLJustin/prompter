@@ -45,6 +45,14 @@ const DEFAULT_MODE = 'acceptEdits';
 const instructionSets = require('../../instructions');
 const MAX_INSTRUCTIONS = 200000;
 
+// Only these fixed preferences may become application context. Keep them separate
+// from the user's message, the CLI's developer instructions and reasoning summaries.
+function progressNote(mode) {
+  if (mode === 'descriptive') return 'For this task, give brief progress updates in commentary at significant milestones. Explain key findings, decisions and next steps in plain language. Avoid narrating routine tool calls. For simple questions, answer directly.';
+  if (mode === 'detailed') return 'For this task, give frequent, concise progress updates in commentary as you work. Outline your approach, then explain what you checked, what you found and what comes next at each meaningful step. Include setbacks, changes of plan and verification results. Avoid repetitive updates. For simple questions, answer directly.';
+  return null;
+}
+
 const bad = what => { throw new Error('invalid ' + what); };
 const given = v => v !== undefined && v !== null && v !== '';
 
@@ -149,6 +157,7 @@ function bridgeArgs(opts, extras, config) {
     args, displayArgs: redact(args, secrets),
     turn: {
       sessionId, model, effort: given(opts.effort) ? opts.effort : null, permissionMode: mode, developerInstructions: ins.developer, baseInstructions: ins.base, addDirs,
+      progressNote: extras?.noShell ? null : progressNote(config.progressUpdates),
       // Prompter's own settings (docs/PROVIDERS.md): Thinking text, Subagents, Suggested reply.
       // source: turn/start `summary` is a ReasoningSummary (config_types.rs: auto | concise |
       // detailed | none, "Option to disable reasoning summaries").

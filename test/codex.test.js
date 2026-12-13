@@ -1083,6 +1083,28 @@ test('Prompter\'s settings in a turn: thinking text, sub-agents\' text, base ins
   assert.deepStrictEqual(b.turn.addDirs, ['/att', '/more']);
 });
 
+test('Codex progress updates ask for commentary separately from instructions, user text and summaries', async () => {
+  const opts = { text: 'check the tests', appendSystemPrompt: 'Keep the answer short.', thinkingSummaries: false };
+  const build = (mode, extra = {}, overrides = {}) => bridgeArgs({ ...opts, ...overrides }, extra, { progressUpdates: mode }).turn;
+  for (const mode of [undefined, 'default', 'unexpected', 'constructor']) assert.strictEqual(build(mode).progressNote, null);
+  assert.strictEqual(build('detailed', { noShell: true }).progressNote, null);
+  for (const [mode, sessionId, match] of [['default', null, null], ['descriptive', null, /significant milestones/], ['detailed', ID, /frequent.*progress updates/]]) {
+    const spec = build(mode, {}, { sessionId });
+    const r = await runTurn({ ...spec, text: opts.text, suggest: false });
+    assert.strictEqual(r.code, 0, r.err);
+    const thread = r.got.find(m => m.method === (sessionId ? 'thread/resume' : 'thread/start')).params;
+    assert.strictEqual(thread.developerInstructions, opts.appendSystemPrompt);
+    const turn = r.got.find(m => m.method === 'turn/start').params;
+    assert.strictEqual(turn.summary, 'none');
+    assert.deepStrictEqual(turn.input, [{ type: 'text', text: opts.text, text_elements: [] }]);
+    if (!match) assert.ok(!('additionalContext' in turn));
+    else {
+      assert.match(spec.progressNote, match);
+      assert.deepStrictEqual(turn.additionalContext, { prompter_progress: { kind: 'application', value: spec.progressNote } });
+    }
+  }
+});
+
 test('suggested next message: a prediction fork of the thread, after a reply read from a warm cache', async () => {
   const r = await runTurn({ text: 'go', sessionId: ID, suggest: true }, { endAt: 5000, react: ev => (ev.type === 'suggestion' ? END : null) });
   assert.strictEqual(r.code, 0, r.err);

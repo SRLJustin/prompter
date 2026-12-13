@@ -86,6 +86,11 @@
   function fieldHtml(p, f) {
     const v = p.settings[f.key];
     const help = f.help ? `<div class="note">${esc(f.help)}</div>` : '';
+    if (f.type === 'select') {
+      const id = esc(`provider-${p.id}-${f.key}`);
+      const options = f.options.map(o => `<option value="${esc(o.id)}" ${o.id === v ? 'selected' : ''}>${esc(o.label)}</option>`).join('');
+      return `<label for="${id}">${esc(f.label)}</label><div><select class="fi" id="${id}" data-pf="${esc(f.key)}">${options}</select>${help}</div>`;
+    }
     if (f.type === 'secret') {
       return `<label>${esc(f.label)}</label><div><div class="pkey"><input class="fi mono" type="password" data-pkey="${esc(p.id)}" placeholder="${esc(p.key?.stored ? 'Saved. Paste a new key to replace it' : f.placeholder || '')}" autocomplete="off" spellcheck="false" aria-label="${esc(p.displayName)} API key"><button class="pill" data-pkeysave="${esc(p.id)}">Save key</button>${p.key?.stored ? `<button class="pill" data-pkeydel="${esc(p.id)}">Remove</button>` : ''}</div><div class="note">${esc(keyNote(p))}${p.keyUrl ? ` <a href="${esc(p.keyUrl)}" target="_blank" rel="noopener">Get a key</a>` : ''}</div></div>`;
     }
@@ -252,6 +257,7 @@
     if (f) {
       const key = f.dataset.pf, v = f.tagName === 'TEXTAREA' ? f.value.split('\n').map(x => x.trim()).filter(Boolean) : f.value.trim();
       if (await post(id, { settings: { [key]: v } }, 'Saved')) { p.settings = byId(id).settings; if (['bin', 'baseUrl', 'keyEnv'].includes(key)) check(id, true); }
+      else if (f.tagName === 'SELECT') f.value = byId(id).settings[key] ?? f.options[0].value;
     }
   });
   document.addEventListener('submit', async e => {

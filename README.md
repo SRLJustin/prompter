@@ -51,6 +51,8 @@ A .deb or .rpm install, and macOS, ask first. See [Updates](docs/GUIDE.md#update
   above the message box: whether each is working, waiting on a long command
   or quiet, the step it is in, and what it has done so far. Prompter also recognizes commands and patches
   wrapped in Codex `exec` calls, and labels waits for terminal output.
+- **[Codex progress updates](docs/GUIDE.md#codex-progress-updates)** can
+  highlight key decisions or explain each step as Codex works.
 - **Questions and permission prompts are cards in the reply.** Answer with a
   click: allow once, for the turn, always, or deny with a reason.
 - **Chat or terminal, same session.** Ctrl+` switches to the CLI in a real

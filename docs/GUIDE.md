@@ -278,6 +278,24 @@ what it needs, install or set that up, then turn it on.
   a proxy or another host, and **Add an OpenAI-compatible endpoint** for
   anything else.
 
+### Codex progress updates
+
+Open **Settings > Providers > Codex CLI > Progress updates**. The choice
+applies when Prompter starts the next Codex chat turn, including in an
+existing chat.
+
+- **Default** leaves updates up to Codex.
+- **Descriptive** asks for brief updates at milestones, with key findings,
+  decisions and next steps.
+- **Detailed** asks for more frequent updates, including setbacks and
+  test results. More updates can use more tokens.
+
+These are requests for visible messages. Their frequency varies by task.
+The **Thinking text** setting controls reasoning summaries separately.
+Progress updates use the Codex app-server and leave terminal sessions alone.
+
+![Codex CLI settings with Descriptive progress updates selected](screenshot-codex-progress.png)
+
 ### Installing tools
 
 A provider whose CLI or local server is missing has an **Install** button on

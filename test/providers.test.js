@@ -62,6 +62,25 @@ test('before the first start has looked for CLIs the first listed provider is on
   assert.strictEqual((await call('GET', '/api/models?provider=deepseek')).status, 404); // off
 });
 
+test('progress updates are a validated Codex preference saved in Prompter', async () => {
+  const { call, dataDir } = setup();
+  const providers = (await call('GET', '/api/providers')).json.providers;
+  const choices = p => p.fields.find(f => f.key === 'progressUpdates');
+  const codex = providers.find(p => p.id === 'codex');
+  assert.ok(providers.every(p => p === codex || !choices(p)));
+  assert.strictEqual(codex.settings.progressUpdates, undefined);
+  const field = choices(codex);
+  assert.strictEqual(field.type, 'select');
+  assert.deepStrictEqual(field.options.map(o => o.id), ['default', 'descriptive', 'detailed']);
+  const save = progressUpdates => call('POST', '/api/providers/codex', { settings: { progressUpdates } });
+  for (const mode of ['descriptive', 'detailed', 'default']) {
+    assert.strictEqual((await save(mode)).json.provider.settings.progressUpdates, mode);
+    assert.strictEqual(createStore(dataDir).state.providers.codex.progressUpdates, mode);
+  }
+  for (const bad of ['other', 'toString', ['detailed'], { id: 'detailed' }]) assert.strictEqual((await save(bad)).status, 400);
+  assert.strictEqual((await save(null)).json.provider.settings.progressUpdates, undefined);
+});
+
 test('provider settings: validated, keys never come back, at least one stays on', async () => {
   const { call, dataDir } = setup();
   let r = await call('POST', '/api/providers/deepseek', { enabled: true, settings: { baseUrl: 'http://127.0.0.1:9/v1/', models: 'my-model\nother' }, apiKey: 'sk-secret-1' });

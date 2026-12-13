@@ -512,6 +512,10 @@ function createRouter(ctx) {
     const f = (p.settingsFields || []).find(x => x.key === key && x.type !== 'secret' && x.type !== 'adminSecret');
     if (!f) throw new Error(`unknown setting ${String(key).slice(0, 40)}`);
     if (v == null || v === '') return null;
+    if (f.type === 'select') {
+      if (!f.options.some(o => o.id === v)) throw new Error(`Invalid choice for ${f.label}`);
+      return v;
+    }
     if (f.type === 'list') {
       const list = (Array.isArray(v) ? v : String(v).split('\n')).map(x => String(x).trim()).filter(Boolean);
       if (list.length > 200) throw new Error(`${f.label}: at most 200 entries`);
