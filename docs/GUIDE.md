@@ -148,10 +148,13 @@ an **Install** button there (see [Installing tools](#installing-tools)).
   sends a summary instead of the whole conversation at the full price. It
   does so once per reply, only for sessions whose last turn ran in Prompter,
   with at least 40k tokens of context and a cache lifetime that is known:
-  Claude Code's one-hour cache, 30 minutes for Codex CLI and the OpenAI API,
+  Claude Code's one-hour cache, an estimated 30 minutes for Codex CLI
+  using an API key and for the OpenAI API,
   and for any other API provider the **Cache lifetime** you set on its card
   in Settings, Providers. The agent then knows the summary, not every
-  detail; turn it off under **Settings, Compact before expiry**.
+  detail. Turn it off under **Settings, Compact before expiry**.
+  With ChatGPT sign-in, Codex chats show their age and skip idle compaction.
+  Manual compaction and the **Compact at** setting still work.
 - **Terminal pane** (Ctrl+J): tabs of your own shell in the session's folder.
 - **Run a command from a reply**: a shell code block has a **Run** button, and a
   command written inline (`sudo fstrim -v /mnt/e`) a small play button after it.

@@ -124,9 +124,8 @@ function threadNames() {
   return map;
 }
 
-// How long OpenAI keeps a prompt cached after its last use (prompt caching guide, December 2026):
-// typically around 30 minutes under the default "24h" retention, and a 30-minute lifetime by
-// default from GPT-5.6 on. Unknown for a model of another provider configured in the CLI.
+// API-key estimate only. The current login can change without a write to the rollout,
+// so index.js applies this after the per-file metadata lookup.
 const cacheTtlMs = model => (/^(gpt-|o\d|codex-|chatgpt-)/i.test(String(model || '')) ? 30 * 60e3 : null);
 
 const metaCache = new Map(); // file -> { mtimeMs, size, meta, prompt }
@@ -197,7 +196,7 @@ function baseMeta(file) {
   }
   // Such a fork has no first message of its own: it is named after the session it continues.
   if (!title && base) { try { const bf = findRolloutFile(base.thread_id); if (bf && bf !== file) title = baseMeta(bf).prompt; } catch {} }
-  const meta = { id, cwd, title: title ? title.replace(/\s+/g, ' ').trim().slice(0, 80) : '(empty session)', mtime: st.mtimeMs, model, size: st.size, contextTokens, contextWindow, lastApiAt, cacheTtlMs: cacheTtlMs(model) };
+  const meta = { id, cwd, title: title ? title.replace(/\s+/g, ' ').trim().slice(0, 80) : '(empty session)', mtime: st.mtimeMs, model, size: st.size, contextTokens, contextWindow, lastApiAt, cacheTtlMs: null };
   if (!title) meta.empty = true;
   if (subagent) meta.subagent = true;
   if (parent) meta.parent = parent;

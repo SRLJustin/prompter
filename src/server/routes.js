@@ -1098,7 +1098,7 @@ function createRouter(ctx) {
       const limit = Number(url.searchParams.get('limit') || 400);
       let list = [];
       for (const pr of enabledList()) {
-        let own = []; try { own = pr.listSessions(limit); } catch {}
+        let own = []; try { if (pr.prepareSessionMeta) await pr.prepareSessionMeta(); own = pr.listSessions(limit); } catch {}
         for (const s of own) { s.provider = pr.id; titles.apply(s, ownTitles(pr)); if (providers.noteSession) providers.noteSession(s.id, pr.id); }
         list = list.concat(own);
       }
@@ -1171,6 +1171,7 @@ function createRouter(ctx) {
       // part only: what the window draws at once (older.token leads to the rest).
       const tail = url.searchParams.get('tail') === '1';
       const state = () => ({ running: activeBySession.get(id) || null, external: !activeBySession.get(id) && !!shellAgents.running(id), provider: provider.id });
+      if (provider.prepareSessionMeta) await provider.prepareSessionMeta();
       const text = await offThread(provider, 'transcript', h, { tail });
       if (text != null && text.startsWith('{"meta":')) {
         // The session's name can be Prompter's own (titles): its metadata is read here, which is cheap.

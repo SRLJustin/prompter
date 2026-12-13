@@ -19,6 +19,7 @@ A provider launches the user's own CLI (Claude Code, Codex, Gemini) or, for API 
 - `src/server/agent/`: the built-in agent the API providers run (one process per turn, its tools, the
   chat-completions client, transcripts, MCP client).
 - `src/web/providers.js`: the Providers page in Settings.
+- Codex cache expiry depends on login. Await `prepareSessionMeta()` in `codex/index.js` before displaying session metadata or deciding idle compaction. Keep the cached rollout independent of login.
 - Codex code-mode calls: `codex/exec.js` parses literal arguments without executing scripts. `codex/tools.js` maps the calls for both saved rollouts (`sessions.js`) and live raw items (`bridge.js`). Only thread/start advertises experimentalRawEvents.
 - Codex steps: a script's tool calls are items of their own (live `item/*`, saved `event_msg item_completed`): `toolUseOf` in `codex/bridge.js` and `itemStep` in `codex/sessions.js` must give the same row for the same item id. The script's row shows only when nothing in it reported (`execs`, `covered`, `scriptStep`).
 - What a real Codex CLI sends: `codex app-server generate-ts --experimental --out <dir>` writes the protocol's types; to record a turn, point the provider's CLI path setting at a script that tees `codex app-server`'s stdio. `docs/PROVIDERS.md` (Bridge turns) lists what was tried against CLI 0.177.

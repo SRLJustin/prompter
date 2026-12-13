@@ -146,6 +146,7 @@
  * @property {Object<string,boolean>} capabilities  Feature flags the UI reads from /api/app.
  * @property {() => Promise<{installed:boolean, path?:string, version?:string, error?:string}>} detect
  * @property {(id:string) => boolean} isValidSessionId
+ * @property {() => Promise<void>} [prepareSessionMeta]      Refresh account-dependent metadata before displaying sessions or checking idle expiry.
  * @property {(limit:number) => Object[]} listSessions      Session metadata, newest first.
  * @property {(id:string) => any} findSession               Opaque handle, or null.
  * @property {(h:any) => Object} sessionMeta                { id, cwd, title, model, mtime, ... }

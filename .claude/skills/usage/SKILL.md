@@ -10,6 +10,9 @@ Three separate things: plan-limit windows (what the CLI reports), cost at API pr
 lifetime counters (kept by Prompter).
 
 ## Where things live
+- Prompt-cache countdown in `src/web/app.js` (`cacheState`, `cacheLeft`) uses `lastApiAt + cacheTtlMs - Date.now()`.
+- `src/server/providers/codex/index.js` applies the 30-minute estimate from the latest nonempty token_count only for API-key login and recognized OpenAI models. ChatGPT or unknown login has no countdown or idle compaction.
+- `src/server/providers/claude/transcripts.js` reads the latest cache write tier (5 minutes or 1 hour) and falls back to 5 minutes for untyped cache usage.
 - `src/server/stats.js`: lifetime usage, counters in `stats.json` in the data dir. Its header documents the file's
   keys. A chat is counted by difference against what was counted before, so every call can be repeated.
 - `src/server/statsImport.js`: chats of other user folders on this computer (a Windows profile seen from Linux),
