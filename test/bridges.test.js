@@ -84,7 +84,7 @@ test('codex bridge: a turn over the app-server, with live command output, diffs,
   assert.ok(got.every(m => !('jsonrpc' in m)));
   // (skills/list: the folder's skills, for the slash commands; it does not hold the turn up.)
   assert.deepStrictEqual(got.map(m => m.method), ['initialize', 'initialized', 'thread/start', 'skills/list', 'turn/start', 'account/rateLimits/read']);
-  assert.deepStrictEqual(got[2].params, { cwd: os.tmpdir(), approvalPolicy: 'never', sandbox: 'workspace-write', approvalsReviewer: 'user', model: 'gpt-5.5', developerInstructions: 'Be brief.' });
+  assert.deepStrictEqual(got[2].params, { cwd: os.tmpdir(), approvalPolicy: 'never', sandbox: 'workspace-write', approvalsReviewer: 'user', model: 'gpt-5.5', developerInstructions: 'Be brief.', experimentalRawEvents: true });
   const t = got[4].params;
   assert.deepStrictEqual(t.input, [{ type: 'text', text: 'hello', text_elements: [] }]);
   assert.strictEqual(t.effort, 'high'); assert.strictEqual(t.sandboxPolicy.type, 'workspaceWrite'); assert.strictEqual(t.approvalPolicy, 'never'); // nobody to ask
@@ -119,7 +119,7 @@ test('codex bridge: approvals go to the user (approve tool) and come back as dec
     const r = await runTurn({ bridge: 'codex', command: node('fake-codex-app-server.js'), cwd: os.tmpdir(), text: 'x', permissionMode: 'default', mcpServers: approveServer(answer), approveTool: 'mcp__fake__approve' }, { env: { FAKE_MODE: 'approve' } });
     assert.strictEqual(r.code, 0, r.err);
     const asked = r.logged.find(x => x.asked);
-    assert.deepStrictEqual(asked.asked, { tool_name: 'Bash', input: { command: 'ls -la', description: 'needs a look' }, scope: 'session' });
+    assert.deepStrictEqual(asked.asked, { tool_name: 'Bash', input: { command: 'ls -la', description: 'needs a look' }, scope: 'session', tool_use_id: 'c1' }); // the card names its step
     assert.deepStrictEqual(r.logged.find(x => x.approval).approval, { decision }, answer);
     const start = r.logged.find(x => x.got && x.got.method === 'thread/start').got.params;
     assert.strictEqual(start.approvalPolicy, 'untrusted'); // Ask

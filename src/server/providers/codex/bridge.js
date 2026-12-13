@@ -1,8 +1,10 @@
 'use strict';
 // A chat turn of the Codex CLI over its app-server protocol (`codex app-server`, JSON-RPC on
 // stdio), driven by ../../agent/bridge.js. Written from the CLI's source (codex-rs/app-server-protocol
-// v2, codex-rs/exec/src/lib.rs, the Python SDK; rust-v0.174, December 2026), without a CLI to run
-// against.
+// v2, codex-rs/exec/src/lib.rs, the Python SDK; rust-v0.174, December 2026), then run against CLI
+// 0.177 (December 2026): turns, resume, approvals, steering, stop, /compact, /review, sub-agents,
+// the prediction fork, plan mode and questions were each tried there. Comments that say "seen
+// with CLI 0.177" describe traffic that was recorded; "source" and "guess" as explained below.
 //
 // What the app-server gives over `codex exec --json` (which receives the same events in process
 // and passes only some on):
@@ -37,7 +39,8 @@
 // The app-server leaves out JSON-RPC's "jsonrpc" member (app-server-protocol/src/rpc.rs). Thread ids
 // are the rollout ids `codex resume <id>` takes, so sessions.js reads these sessions as before.
 
-const { shellString, webSearchInput, itemText } = require('./tools');
+const { execResult } = require('./exec');
+const { isExec, toolUseFromCall, toolResult, shellString, webSearchInput, itemText, asyncQuestions } = require('./tools');
 const { limitsOf } = require('./limits');
 const { costOf } = require('./prices');
 const { FAST_TIER } = require('./models');
@@ -55,12 +58,19 @@ const WARM_MAX_UNCACHED = 10000; // no suggestion when the last request was not 
 // A message for one sub-agent, as the window wraps it for the session's agent (src/web/app.js
 // messageTask): its title, its id (here: the sub-agent's thread id) and what the user wrote.
 const AGENT_MSG = /^Message from me for the agent "([^\n]*)" \(agent id ([^)\n]+)\):\n\n([\s\S]*?)\n\nPass this on to that agent now with [^\n]*$/;
+const IMPLEMENT = 'Implement the plan.'; // what the CLI's terminal sends when its plan is accepted (sessions.js reads it back)
 const QUESTION_TOOL = 'AskUserQuestion'; // the approve tool shows it as a question card (mcp/permissionTools.js)
 const ENDED = new Set(['completed', 'errored', 'shutdown', 'notFound', 'interrupted']); // CollabAgentStatus that is not running
+// CollabAgentTool -> the tool's name in the rollout (sessions.js shows a saved session's calls under these).
+const COLLAB = { wait: 'wait_agent', sendInput: 'send_input', sendMessage: 'send_message', followupTask: 'followup_task', closeAgent: 'close_agent', resumeAgent: 'resume_agent', interruptAgent: 'interrupt_agent', listAgents: 'list_agents' };
+// Items a code-mode script's own tool calls report as (they are the steps shown; see onRaw).
+const SCRIPT_ITEMS = new Set(['commandExecution', 'fileChange', 'mcpToolCall', 'dynamicToolCall', 'webSearch', 'imageView', 'imageGeneration']);
+const EXEC_HOLD_MS = 1500; // how long a script waits for its first step before it is shown itself
 
 // Prompter's permission modes -> sandbox and approval policy. Like the CLI's own presets: Read only
 // and Workspace ask (on-request) when a command needs more than the sandbox allows, Ask also asks
 // before any command not known to be safe (untrusted), Full access never asks.
+// Plan is also the CLI's own plan mode (collaborationMode "plan", see proposePlan below).
 const MODES = {
   plan: { sandbox: 'read-only', approval: 'on-request' },
   default: { sandbox: 'workspace-write', approval: 'untrusted' },
@@ -132,9 +142,9 @@ function createSession({ spec, rpc, emit, ask, signal }) {
   // ---- sub-agents: thread id -> { parent (the tool_use its work shows in), running, started (its
   // row above the message box is up), tools, tokens, model, held (what it did before its step was known) }
   const kids = new Map();
-  const kid = id => { let k = kids.get(id); if (!k) { k = { parent: null, running: false, started: false, endedAs: null, tools: 0, tokens: 0, model: null, agent: '', title: '', activity: '', held: [], n: 0, opened: new Set() }; kids.set(id, k); } return k; };
+  const kid = id => { let k = kids.get(id); if (!k) { k = { parent: null, running: false, started: false, endedAs: null, tools: 0, tokens: 0, model: null, agent: '', title: '', activity: '', held: [], n: 0, opened: new Set(), last: '' }; kids.set(id, k); } return k; };
   let bgCount = 0, kidsIdle = null;
-  function bg() { const n = [...kids.values()].filter(k => k.running).length; if (n !== bgCount) { bgCount = n; emit({ type: 'bgtasks', count: n }); } if (kidsIdle) kidsIdle(); }
+  function bg() { const n = [...kids.values()].filter(k => k.running).length + asking; if (n !== bgCount) { bgCount = n; emit({ type: 'bgtasks', count: n }); } if (kidsIdle) kidsIdle(); }
   function task(id, status, extra) { const k = kid(id); if (k.parent) emit({ type: 'task', id, status, tool: k.parent, kind: 'local_agent', agent: k.agent || 'agent', tools: k.tools, tokens: k.tokens || undefined, ...extra }); }
   const rowUp = id => { const k = kid(id); if (k.parent && !k.started) { k.started = true; k.endedAs = null; task(id, 'started', { description: k.title || k.agent || 'Sub-agent' }); } };
   function kidStart(id) { kid(id).running = true; rowUp(id); bg(); }
@@ -174,6 +184,7 @@ function createSession({ spec, rpc, emit, ask, signal }) {
     return k.sink || (k.sink = {
       tid, opened: k.opened,
       assistant(block) {
+        if (block.type === 'text') k.last = block.text; // its newest message: the answer its Agent step ends with
         if (!subText && (block.type === 'text' || block.type === 'thinking')) return;
         if (block.type === 'tool_use') { k.tools++; k.activity = block.name === 'Bash' ? str(block.input && block.input.command).slice(0, 120) : block.name; task(tid, 'progress', { description: k.activity }); }
         subEmit(tid, { role: 'assistant', id: `${tid}:${++k.n}`, ...(k.model || model ? { model: k.model || model } : {}), content: [block] });
@@ -196,10 +207,16 @@ function createSession({ spec, rpc, emit, ask, signal }) {
       case 'fileChange': { const files = filesOf(item.changes); return { name: 'apply_patch', input: { patch: patchText(files), changes: files.map(f => ({ path: f.path, kind: f.kind })) } }; }
       case 'mcpToolCall': return { name: `mcp__${str(item.server) || 'server'}__${str(item.tool) || 'tool'}`, input: item.arguments && typeof item.arguments === 'object' ? item.arguments : {} };
       case 'dynamicToolCall': return { name: `${str(item.namespace) ? item.namespace + '__' : ''}${str(item.tool) || 'tool'}`, input: item.arguments && typeof item.arguments === 'object' ? item.arguments : {} };
-      case 'webSearch': return { name: 'WebSearch', input: webSearchInput(item.action, str(item.query)) };
+      case 'webSearch': return { name: 'WebSearch', input: webSearchInput(item.action, str(item.query), item.results) };
       case 'imageView': return { name: 'Read', input: { file_path: str(item.path) } };
       case 'imageGeneration': return { name: 'ImageGeneration', input: { prompt: str(item.revisedPrompt) } };
-      case 'collabAgentToolCall': return { name: 'Agent', input: { description: str(item.prompt).split('\n')[0] || str(item.tool), prompt: str(item.prompt), subagent_type: str(item.tool), model: str(item.model) || undefined } };
+      case 'collabAgentToolCall': {
+        if (item.tool === 'spawnAgent') return { name: 'Agent', input: { description: str(item.prompt).split('\n')[0] || 'Sub-agent', prompt: str(item.prompt), subagent_type: 'agent', model: str(item.model) || undefined } };
+        // Waiting for, messaging or closing sub-agents is a step of its own, not another agent.
+        const agents = (Array.isArray(item.receiverThreadIds) ? item.receiverThreadIds : []).map(t => (kids.get(t) && (kids.get(t).agent || kids.get(t).title)) || '').filter(Boolean);
+        return { name: COLLAB[item.tool] || str(item.tool) || 'agents', input: { ...(agents.length ? { agents } : {}), ...(str(item.prompt) ? { prompt: item.prompt } : {}) } };
+      }
+      case 'sleep': return { name: 'Sleep', input: { seconds: Math.round((Number(item.durationMs) || 0) / 1000) } };
       default: return null;
     }
   }
@@ -230,7 +247,7 @@ function createSession({ spec, rpc, emit, ask, signal }) {
       }
       kidStart(t);
     } else if (item.kind === 'completed' || item.kind === 'interrupted') {
-      if (k.step) { resultTo(k.step.sink, k.step.id, item.kind === 'completed' ? 'Finished' : 'Interrupted', item.kind !== 'completed'); k.step = null; }
+      if (k.step) { resultTo(k.step.sink, k.step.id, item.kind === 'completed' ? k.last || 'Finished' : 'Interrupted', item.kind !== 'completed'); k.step = null; }
       kidStop(t, item.kind === 'completed' ? 'completed' : 'stopped');
     }
   }
@@ -247,6 +264,10 @@ function createSession({ spec, rpc, emit, ask, signal }) {
         if (!done) return;
         const text = str(item.text) || (streamed.get(id) || {}).text || '';
         streamed.delete(id);
+        // The review itself came with exitedReviewMode: the CLI then repeats it as a message.
+        if (main && reviewed && text === reviewed) { reviewed = null; return; }
+        // Questions put to the user while the work goes on (request_user_input_async).
+        if (main && Array.isArray(item.questions) && item.questions.length && askAsync(id, item.questions, text)) return;
         if (text) { if (main) lastMessage = text; sink.assistant({ type: 'text', text }); }
         return;
       }
@@ -257,16 +278,26 @@ function createSession({ spec, rpc, emit, ask, signal }) {
         if (text.trim() && thinking) sink.assistant({ type: 'thinking', thinking: text });
         return;
       }
-      case 'plan': return; // the plan itself comes with turn/plan/updated
+      // The plan the CLI's plan mode ends with (seen with CLI 0.177: item plan { text }, written
+      // through item/plan/delta): put to the user when the turn has ended (proposePlan).
+      case 'plan': if (done && main && str(item.text).trim()) { streamed.delete(id); planDue = { id, text: item.text.trim() }; } return;
       case 'contextCompaction': if (done && main) compacted(); return;
       // The review a /review turn wrote (source: ExitedReviewMode { review }).
-      case 'exitedReviewMode': if (done && str(item.review).trim()) { if (main) lastMessage = item.review; sink.assistant({ type: 'text', text: item.review }); } return;
+      // What the reviewer wrote before it (its findings as JSON) is not a message of the chat.
+      case 'enteredReviewMode': if (main) reviewing = true; return;
+      case 'exitedReviewMode':
+        if (main) { reviewing = false; for (const [k, v] of streamed) if (v.kind === 'text') streamed.delete(k); }
+        if (done && str(item.review).trim()) { if (main) { lastMessage = item.review; reviewed = item.review; } sink.assistant({ type: 'text', text: item.review }); }
+        return;
       case 'subAgentActivity': onActivity(sink, item); return;
-      case 'userMessage': case 'hookPrompt': case 'sleep': case 'enteredReviewMode': case 'functionCallOutput': return;
+      case 'userMessage': case 'hookPrompt': case 'functionCallOutput': return;
+      // A search is named when it ends: it starts without its query (seen with CLI 0.177).
+      case 'webSearch': if (!done && !str(item.query) && !item.action) { covered(sink); return; } break;
       default:
     }
     const use = toolUseOf(item);
     if (!use) return;
+    if (SCRIPT_ITEMS.has(item.type)) covered(sink);
     open(id, use.name, use.input);
     if (item.type === 'collabAgentToolCall') onCollab(item, done);
     if (!done) return;
@@ -297,9 +328,10 @@ function createSession({ spec, rpc, emit, ask, signal }) {
       case 'imageGeneration': result(id, str(item.savedPath) || str(item.failure) || '', failed || !!item.failure); return;
       case 'collabAgentToolCall': {
         const states = item.agentsStates && typeof item.agentsStates === 'object' ? Object.values(item.agentsStates).map(s => s && str(s.message)).filter(Boolean) : [];
-        result(id, states.join('\n\n') || (item.tool === 'spawnAgent' && !failed ? 'Started' : str(item.status)), failed);
+        result(id, states.join('\n\n') || (item.tool === 'spawnAgent' && !failed ? 'Started' : item.tool === 'wait' && !failed ? 'Wait completed.' : str(item.status)), failed);
         return;
       }
+      case 'sleep': result(id, 'Sleep completed.', false); return;
       default: result(id, '', failed);
     }
   }
@@ -324,6 +356,84 @@ function createSession({ spec, rpc, emit, ask, signal }) {
     }
   }
 
+  // Code-mode exec (the model's JavaScript tool) has no ThreadItem of its own, but the tool calls
+  // its script makes do (commandExecution, fileChange, mcpToolCall, webSearch: seen with CLI
+  // 0.177, in the order call, items, output). Those items are the steps the chat shows, with live
+  // output, exit code and diff. The script itself is shown only when nothing in it reported: a
+  // moment after its call (a long script must not look like nothing happens), or with its result.
+  const execs = new Map(); // call id -> { sink, use, shown, covered, timer }
+  function covered(sink) { for (const e of execs.values()) if (e.sink === sink && !e.shown) { e.covered = true; clearTimeout(e.timer); } }
+  function onRaw(item, tid) {
+    const id = str(item?.call_id);
+    if (!id) return;
+    if ((item.type === 'custom_tool_call' || item.type === 'function_call') && isExec(item)) {
+      const use = toolUseFromCall(item), sink = sinkOf(tid);
+      const e = { sink, use, shown: false, covered: false, timer: null };
+      e.timer = setTimeout(() => { if (!e.covered && !e.shown && execs.get(id) === e) { e.shown = true; openIn(sink, id, use.name, use.input); } }, EXEC_HOLD_MS);
+      e.timer.unref();
+      execs.set(id, e);
+    } else if ((item.type === 'custom_tool_call_output' || item.type === 'function_call_output') && execs.has(id)) {
+      const e = execs.get(id);
+      execs.delete(id); clearTimeout(e.timer);
+      if (e.covered && !e.shown) return;
+      openIn(e.sink, id, e.use.name, e.use.input);
+      const result = execResult(toolResult(item.output), e.use);
+      resultTo(e.sink, id, result.content, result.is_error);
+    }
+  }
+
+  // ---- questions asked while the work goes on (request_user_input_async; seen with CLI 0.177)
+  // The tool answers the model at once ("accepted") and the question arrives as an agentMessage
+  // { delivery: "async", questions: [{ title, options }] }; the model then works on or sleeps, and
+  // "any reply arrives asynchronously as a new user message" (the tool's own description). Here
+  // it is the question card the other providers show: the answer goes into the running turn
+  // (turn/steer; a sleep "ends early when new input arrives"), or starts the next one.
+  let asking = 0, reviewing = false, reviewed = null;
+  function askAsync(id, list, text) {
+    const qs = asyncQuestions(list);
+    if (!qs.length || !askable || signal.aborted) return false;
+    openIn(MAIN, id, QUESTION_TOOL, { questions: qs });
+    lastMessage = text || lastMessage;
+    asking++; bg(); // counted like a running sub-agent: the turn's input stays open for the answer
+    ask(QUESTION_TOOL, { questions: qs }).then(async d => {
+      const given = d && d.allow && d.input && d.input.answers && typeof d.input.answers === 'object' ? d.input.answers : null;
+      const got = given ? qs.map(q => ({ q: q.question, a: Object.hasOwn(given, q.question) && typeof given[q.question] === 'string' ? given[q.question].trim() : '' })).filter(x => x.a) : [];
+      if (ended) return;
+      if (!got.length) { resultTo(MAIN, id, 'Not answered', false); return; }
+      const answer = qs.length === 1 ? got[0].a : got.map(x => `${x.q}\n${x.a}`).join('\n\n');
+      resultTo(MAIN, id, answer, false);
+      if (turnDone && turnId) { try { await rpc.request('turn/steer', { threadId, input: inputOf(answer), expectedTurnId: turnId }); return; } catch {} }
+      queue.push({ text: answer, quiet: true }); // shown as the question's answer, not as a message again
+    }).catch(() => {}).finally(() => { asking--; if (!ended) bg(); if (!kidsIdle && wake) wake(); });
+    return true;
+  }
+  let ended = false; // the bridge has given its exit code: nothing more is written
+
+  // ---- Plan mode
+  // Prompter's Plan mode is the CLI's own (source: turn/start `collaborationMode: { mode: "plan" |
+  // "default", settings: { model, reasoning_effort, developer_instructions: null = the mode's
+  // built-in instructions } }`, experimental; tried against CLI 0.177): the model explores
+  // read-only, asks what it needs to know and ends its turn with a plan item. That plan is put to
+  // the user like Claude Code's ExitPlanMode. Approved, the chat moves on to Workspace and the
+  // thread is told to implement it, in the default mode, as the CLI's terminal does; rejected
+  // with a reason, the reason goes back and the model plans again. Not for an agent another
+  // agent started (spec.planMode false): that one is only read-only.
+  let collab = null, effortNow = null, planDue = null;
+  const planning = () => mode === 'plan' && spec.planMode !== false;
+  function collabParam() {
+    const want = planning() ? 'plan' : 'default', m = spec.model || model;
+    if (!m || (want === 'default' && collab !== 'plan')) return {}; // nothing to switch
+    return { collaborationMode: { mode: want, settings: { model: m, reasoning_effort: spec.effort || effortNow || null, developer_instructions: null } } };
+  }
+  const turnIds = new Set(); // the ids the running turn goes by
+  // A turn can end before the request that started it has answered with its id (a review, whose
+  // work runs under another id): its end is kept until the id is known.
+  const endedEarly = new Map();
+  function named(r) {
+    const id = r && r.turn && str(r.turn.id); if (!id) return;
+    turnIds.add(id); turnId = turnId || id;
+    if (endedEarly.has(id) && turnDone) turnDone(endedEarly.get(id));
+  }
   let autoTurn = null; // a turn the CLI started by itself (a sub-agent reported back): guess, see settle()
   function onNotification(method, p) {
     p = p && typeof p === 'object' ? p : {};
@@ -336,6 +446,7 @@ function createSession({ spec, rpc, emit, ask, signal }) {
     }
     // The prediction fork (suggest()) is nobody's sub-agent: its traffic is its own.
     if (predicting && p.threadId === predicting.tid) { predicting.note(method, p); return; }
+    if (method === 'rawResponseItem/completed') { onRaw(p.item, p.threadId); return; }
     // Another thread on this connection is a sub-agent's (collab tools): the bridge has one session.
     if (p.threadId && threadId && p.threadId !== threadId) { onKid(p.threadId, method, p); return; }
     switch (method) {
@@ -343,9 +454,17 @@ function createSession({ spec, rpc, emit, ask, signal }) {
       case 'item/completed': onItem('completed', p.item); return;
       // Tool input being written counts toward the live token counter, as Claude Code's does
       // (source: item/plan/delta { delta }, item/fileChange/outputDelta { delta }).
-      case 'item/plan/delta': case 'item/fileChange/outputDelta': if (str(p.delta)) emit({ type: 'delta', kind: 'tick', chars: p.delta.length }); return;
+      case 'item/plan/delta': if (str(p.delta)) stream(str(p.itemId), 'text', p.delta); return; // the plan as it is written
+      case 'item/fileChange/outputDelta': if (str(p.delta)) emit({ type: 'delta', kind: 'tick', chars: p.delta.length }); return;
+      // The thread's settings as the CLI holds them: its collaboration mode stays until changed.
+      case 'thread/settings/updated': {
+        const ts = p.threadSettings && typeof p.threadSettings === 'object' ? p.threadSettings : {};
+        if (ts.collaborationMode && str(ts.collaborationMode.mode)) collab = ts.collaborationMode.mode;
+        if (str(ts.effort)) effortNow = ts.effort;
+        return;
+      }
       case 'item/reasoning/textDelta': if (str(p.delta)) emit({ type: 'delta', kind: 'tick', chars: p.delta.length }); return;
-      case 'item/agentMessage/delta': if (str(p.delta)) stream(str(p.itemId), 'text', p.delta); return;
+      case 'item/agentMessage/delta': if (str(p.delta)) { if (reviewing) emit({ type: 'delta', kind: 'tick', chars: p.delta.length }); else stream(str(p.itemId), 'text', p.delta); } return;
       case 'item/reasoning/summaryTextDelta': if (str(p.delta)) { if (thinking) stream(str(p.itemId), 'thinking', p.delta); else emit({ type: 'delta', kind: 'tick', chars: p.delta.length }); } return;
       case 'item/reasoning/summaryPartAdded': { const s = streamed.get(str(p.itemId)); if (s && s.text) stream(str(p.itemId), 'thinking', '\n\n'); return; }
       case 'item/commandExecution/outputDelta': if (str(p.delta)) emit({ type: 'tooloutput', tool: str(p.itemId), append: p.delta }); return;
@@ -385,12 +504,15 @@ function createSession({ spec, rpc, emit, ask, signal }) {
       }
       case 'warning': if (str(p.message)) emit({ type: 'note', kind: 'hook', title: 'Codex', text: p.message }); return;
       case 'turn/started':
-        if (turnDone) { if (p.turn && str(p.turn.id)) turnId = p.turn.id; }
+        // A review runs as a turn of its own inside the one review/start answered with (seen with
+        // CLI 0.177: started under a new id, completed under the first): both name this turn.
+        if (turnDone) { if (p.turn && str(p.turn.id)) { turnId = p.turn.id; turnIds.add(turnId); } }
         else if (p.turn && str(p.turn.id)) autoTurn = { id: p.turn.id, started: Date.now() };
         return;
       case 'turn/completed': {
         const t = p.turn || {};
-        if (turnDone && (!turnId || !t.id || t.id === turnId)) turnDone(t);
+        if (turnDone && (!turnIds.size || !t.id || turnIds.has(t.id))) turnDone(t);
+        else if (turnDone && str(t.id)) endedEarly.set(t.id, t); // maybe this one: its start has not answered yet (named())
         else if (autoTurn && (!t.id || t.id === autoTurn.id)) { const a = autoTurn; autoTurn = null; finish(t, a.started); if (kidsIdle) kidsIdle(); }
         return;
       }
@@ -400,11 +522,12 @@ function createSession({ spec, rpc, emit, ask, signal }) {
 
   // ---- what Codex asks for
   const accepted = always => ({ decision: always ? 'acceptForSession' : 'accept' });
-  async function decide(toolName, input) {
+  async function decide(toolName, input, o) {
     if (MODES[mode].approval === 'never') return { allow: true, always: false }; // switched to Full access meanwhile
     if (signal.aborted) return null;
-    return ask(toolName, input);
+    return ask(toolName, input, o);
   }
+  const argWord = a => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(a) ? a : "'" + a.replace(/'/g, "'\\''") + "'");
   async function onRequest(method, p) {
     p = p && typeof p === 'object' ? p : {};
     // The prediction fork only writes a line of text: whatever it asks for is refused, unasked.
@@ -421,14 +544,25 @@ function createSession({ spec, rpc, emit, ask, signal }) {
         // With the experimental API a command may ask for more than its sandbox in the same
         // request (additionalPermissions): accepting grants it, so the card says so.
         const more = p.additionalPermissions && typeof p.additionalPermissions === 'object' ? [p.additionalPermissions.network && p.additionalPermissions.network.enabled ? 'network access' : '', p.additionalPermissions.fileSystem ? 'more file access' : ''].filter(Boolean).join(' and ') : '';
-        const d = await decide('Bash', { command, description: [net && `Network access to ${net}`, more && `Asks for ${more}`, str(p.reason)].filter(Boolean).join(': ') || undefined });
+        // "Always allow" is what the CLI offers to keep (availableDecisions; seen with CLI 0.177:
+        // "accept", { acceptWithExecpolicyAmendment: { execpolicy_amendment: [words] } }, "cancel").
+        // Its own rule for commands that start with those words (written to its rules, as its
+        // terminal's "don't ask again" does) is sent back exactly as offered; without one, the
+        // session-long accept where that is offered. acceptForSession alone was asked again for
+        // the next command of the same kind.
+        const avail = Array.isArray(p.availableDecisions) ? p.availableDecisions : null;
+        const amend = avail ? avail.find(x => x && typeof x === 'object' && x.acceptWithExecpolicyAmendment && Array.isArray(x.acceptWithExecpolicyAmendment.execpolicy_amendment) && x.acceptWithExecpolicyAmendment.execpolicy_amendment.length && x.acceptWithExecpolicyAmendment.execpolicy_amendment.every(w => typeof w === 'string')) : null;
+        const session = !avail || avail.includes('acceptForSession'), human = p.kind === 'humanCommand';
+        const keep = human ? { noAlways: true } : amend ? { scope: 'provider', rule: amend.acceptWithExecpolicyAmendment.execpolicy_amendment.map(argWord).join(' ') } : session ? {} : { noAlways: true };
+        const d = await decide('Bash', { command, description: [net && `Network access to ${net}`, more && `Asks for ${more}`, str(p.reason)].filter(Boolean).join(': ') || undefined }, { ...keep, toolUseId: str(p.itemId) });
         if (!d) return { decision: 'cancel' };
         if (!d.allow) return { decision: 'decline' };
-        return p.kind === 'humanCommand' ? { decision: 'accept' } : accepted(d.always);
+        if (!d.always || human) return { decision: 'accept' };
+        return amend ? { decision: { acceptWithExecpolicyAmendment: { execpolicy_amendment: amend.acceptWithExecpolicyAmendment.execpolicy_amendment } } } : { decision: session ? 'acceptForSession' : 'accept' };
       }
       case 'item/fileChange/requestApproval': {
         const it = items.get(str(p.itemId)), files = filesOf(it && it.changes);
-        const d = await decide('apply_patch', { patch: patchText(files), changes: files.map(f => ({ path: f.path, kind: f.kind })), ...(str(p.reason) ? { description: p.reason } : {}) });
+        const d = await decide('apply_patch', { patch: patchText(files), changes: files.map(f => ({ path: f.path, kind: f.kind })), ...(str(p.reason) ? { description: p.reason } : {}) }, { toolUseId: str(p.itemId) });
         return !d ? { decision: 'cancel' } : !d.allow ? { decision: 'decline' } : accepted(d.always);
       }
       case 'item/permissions/requestApproval': {
@@ -527,7 +661,7 @@ function createSession({ spec, rpc, emit, ask, signal }) {
 
   async function turn(text) {
     const started = Date.now();
-    lastMessage = ''; fatal = null; turnId = null; compactSeen = false; summaryFrom = started;
+    lastMessage = ''; fatal = null; turnId = null; turnIds.clear(); endedEarly.clear(); compactSeen = false; summaryFrom = started; reviewing = false; reviewed = null;
     const done = new Promise(res => { turnDone = res; });
     // /compact is the CLI's own compaction (thread/compact/start; it answers {} at once and
     // reports through the usual turn/* and item/* notifications), not a message to the model.
@@ -536,7 +670,9 @@ function createSession({ spec, rpc, emit, ask, signal }) {
     // /review is the CLI's own review (source: review/start { threadId, target: { type:
     // "uncommittedChanges" } | { type: "custom", instructions } }; it runs as a turn of the thread).
     const review = /^\/review(?:\s+([\s\S]*))?$/.exec(text);
-    const params = { threadId, input: inputOf(text), cwd: spec.cwd, approvalPolicy: policy().approvalPolicy, approvalsReviewer: 'user', sandboxPolicy: sandboxPolicy(), ...(spec.model ? { model: spec.model } : {}), ...(spec.effort ? { effort: spec.effort } : {}), ...(fast ? { serviceTier: FAST_TIER } : {}), summary: thinking ? 'auto' : 'none' };
+    const paramsFor = msg => ({ threadId, input: inputOf(msg), cwd: spec.cwd, approvalPolicy: policy().approvalPolicy, approvalsReviewer: 'user', sandboxPolicy: sandboxPolicy(), ...(spec.model ? { model: spec.model } : {}), ...(spec.effort ? { effort: spec.effort } : {}), ...(fast ? { serviceTier: FAST_TIER } : {}), summary: thinking ? 'auto' : 'none', ...collabParam() });
+    const params = compacting || review ? null : paramsFor(text);
+    planDue = null;
     let r;
     try {
       r = compacting ? await rpc.request('thread/compact/start', { threadId })
@@ -547,11 +683,22 @@ function createSession({ spec, rpc, emit, ask, signal }) {
       if (compacting) compactDone = () => { compactDone = null; setTimeout(() => turnDone && turnDone({ status: 'completed' }), 3000).unref(); };
     }
     catch (e) { turnDone = null; emit({ type: 'result', isError: true, result: String(e.message || e), durationMs: Date.now() - started, usage: { ...total }, sessionId: threadId }); return 1; }
-    if (r && r.turn && str(r.turn.id)) turnId = r.turn.id;
+    named(r);
     // Stopped: the CLI ends the turn as interrupted; one that does not say so in time is taken as ended.
     const onAbort = () => setTimeout(() => turnDone && turnDone({ status: 'interrupted' }), 8000).unref();
     signal.addEventListener('abort', onAbort, { once: true });
-    const t = await done; turnDone = null; compactDone = null;
+    let t = await done; turnDone = null; compactDone = null;
+    // A plan to approve: its answer starts the thread's next turn inside this same reply.
+    while (planDue && !signal.aborted && str(t.status) !== 'failed' && str(t.status) !== 'interrupted') {
+      const next = await proposePlan();
+      if (!next) break;
+      emit({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: next }] } });
+      const again = new Promise(res => { turnDone = res; });
+      turnId = null; turnIds.clear(); endedEarly.clear();
+      try { named(await rpc.request('turn/start', paramsFor(next))); }
+      catch (e) { turnDone = null; fatal = String(e.message || e); t = { status: 'failed' }; break; }
+      t = await again; turnDone = null;
+    }
     signal.removeEventListener('abort', onAbort);
     if (compacting && !lastMessage && compactSeen) lastMessage = 'Conversation compacted';
     for (const [id, s] of streamed) { streamed.delete(id); if (s.kind === 'text' && s.text) { lastMessage = s.text; assistant({ type: 'text', text: s.text }); } }
@@ -560,13 +707,30 @@ function createSession({ spec, rpc, emit, ask, signal }) {
     return finish(t, started);
   }
 
+  /** Puts the plan to the user; returns the message the thread gets next, or null when the reply ends here. */
+  async function proposePlan() {
+    const plan = planDue; planDue = null;
+    openIn(MAIN, plan.id, 'ExitPlanMode', { plan: plan.text });
+    lastMessage = plan.text;
+    const d = askable ? await ask('ExitPlanMode', { plan: plan.text }, { toolUseId: plan.id, noAlways: true }) : null;
+    if (!d || signal.aborted) { resultTo(MAIN, plan.id, 'Plan ready', false); return null; } // nobody to ask: the plan is the reply
+    if (!d.allow) {
+      const why = (/\bsaid: ([\s\S]+)$/.exec(str(d.message)) || [])[1];
+      resultTo(MAIN, plan.id, why ? `Not approved: ${why.trim()}` : 'Plan not approved', true);
+      return why && why.trim() ? why.trim() : null; // with a reason the model plans again
+    }
+    resultTo(MAIN, plan.id, 'Plan approved', false);
+    if (mode === 'plan') mode = 'acceptEdits'; // the window moves the chat there as well (docs/PROVIDERS.md)
+    return IMPLEMENT;
+  }
+
   // Sub-agents that still run when the reply ends: the bridge stays (ending it would end the CLI
   // and them with it) until they are done, the user stops the turn, or sends the next message.
   // guess: when one reports back, the CLI may start a turn of the session by itself; that turn's
   // items show as they come and its end is a result of its own (autoTurn in onNotification).
   // One that says nothing for 15 minutes is taken as gone.
   async function settle() {
-    const running = () => autoTurn || [...kids.values()].some(k => k.running);
+    const running = () => autoTurn || asking > 0 || [...kids.values()].some(k => k.running); // a question card still up counts: its answer starts the next turn
     while (running() && !signal.aborted && !queue.length) {
       await new Promise(res => {
         const t = setTimeout(() => { kidsIdle = null; for (const [id, k] of kids) if (k.running) kidStop(id, 'stopped'); autoTurn = null; res(); }, 15 * 60e3); t.unref();
@@ -608,14 +772,42 @@ function createSession({ spec, rpc, emit, ask, signal }) {
     try { await rpc.request('turn/interrupt', { threadId, turnId }); } catch {}
   }
 
+  async function initialize(connection) {
+    await connection.request('initialize', { clientInfo: { name: 'prompter', title: 'Prompter', version: String(spec.clientVersion || '') }, capabilities: { experimentalApi: true, requestAttestation: false } });
+    connection.notify('initialized');
+  }
+
   async function run() {
     signal.addEventListener('abort', () => { interrupt(); }, { once: true });
-    await rpc.request('initialize', { clientInfo: { name: 'prompter', title: 'Prompter', version: String(spec.clientVersion || '') }, capabilities: { experimentalApi: true, requestAttestation: false } });
-    rpc.notify('initialized');
+    await initialize(rpc);
     // source: ThreadStartParams / ThreadResumeParams { baseInstructions, developerInstructions }.
     const common = { cwd: spec.cwd, ...policy(), approvalsReviewer: 'user', ...(spec.model ? { model: spec.model } : {}), ...(fast ? { serviceTier: FAST_TIER } : {}), ...(spec.developerInstructions ? { developerInstructions: spec.developerInstructions } : {}), ...(spec.baseInstructions ? { baseInstructions: spec.baseInstructions } : {}) };
     resumed = !!threadId;
-    const r = threadId ? await rpc.request('thread/resume', { threadId, ...common, excludeTurns: true }) : await rpc.request('thread/start', common);
+    if (!threadId) return continueThread(await rpc.request('thread/start', { ...common, experimentalRawEvents: true }));
+    let resumedThread;
+    try {
+      resumedThread = await rpc.request('thread/resume', { threadId, ...common, excludeTurns: true });
+    } catch (e) {
+      // Only recover before turn/start. Never replay a prompt after a transport failure.
+      if (!/already has an active writer/i.test(e.message) || signal.aborted) throw e;
+      if (!spec.proxyCommand) throw new Error('This chat is open in another Codex client. Close it there and retry.');
+      const belongs = id => !!id && (id === threadId || kids.has(id) || id === predicting?.tid);
+      return require('./daemon').resumeOnDaemon({
+        command: spec.proxyCommand, cwd: spec.cwd, threadId, initialize, signal,
+        onNotification(method, p) {
+          const id = method === 'thread/started' ? p?.thread?.parentThreadId : p?.threadId;
+          if (belongs(id)) onNotification(method, p);
+        },
+        onRequest(method, p, id) {
+          if (!belongs(p?.threadId)) throw new Error('Unrelated Codex thread');
+          return onRequest(method, p, id);
+        },
+      }, (connection, r) => { rpc = connection; return continueThread(r); });
+    }
+    return continueThread(resumedThread);
+  }
+
+  async function continueThread(r) {
     const th = r && r.thread;
     if (!th || !str(th.id)) throw new Error('Codex started no thread');
     threadId = th.id;
@@ -639,7 +831,7 @@ function createSession({ spec, rpc, emit, ask, signal }) {
         continue;
       }
       const next = queue.shift();
-      emit({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: next.text }] }, pushed: true });
+      if (!next.quiet) emit({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: next.text }] }, pushed: true });
       // It went to the sub-agent itself: the session's agent has nothing to answer, so this
       // "turn" ends at once (runs.js waits for a result after every message it sent in), and
       // the sub-agent is waited for like any other that runs after a reply.
@@ -723,7 +915,8 @@ function createSession({ spec, rpc, emit, ask, signal }) {
   }
 
   return {
-    run, onNotification, onRequest,
+    run: async () => { try { return await run(); } finally { ended = true; for (const e of execs.values()) clearTimeout(e.timer); } },
+    onNotification, onRequest,
     id: () => threadId,
     async push(text, now, id) {
       // For one sub-agent, while the session's own turn runs: straight to its thread when that
@@ -749,4 +942,4 @@ function createSession({ spec, rpc, emit, ask, signal }) {
   };
 }
 
-module.exports = { createSession, jsonrpcVersion: false, hunksOf, filesOf, patchText, MODES, COMMANDS };
+module.exports = { createSession, jsonrpcVersion: false, hunksOf, filesOf, patchText, MODES, COMMANDS, IMPLEMENT };

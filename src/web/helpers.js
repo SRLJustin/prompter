@@ -311,4 +311,28 @@ const PWait = (() => {
   }
   return { sleepSeconds, duration, ghRun, ghRunInput };
 })();
-if (typeof module !== 'undefined') module.exports = Object.assign(PLogic, PDiff, PWait);
+// ---------- links to files on this computer ----------
+// A reply's Markdown link may name a local file instead of a web page: `[notes](docs/notes.md)`,
+// `[a.js](/p/a.js#L12)`, `file:///p/a.js`, and `sandbox:/p/a.patch` (Codex CLI, as ChatGPT writes
+// a file it made). The window opens those itself; a web link goes the usual way.
+const PLink = (() => {
+  const LOCAL = /^(?:sandbox:|file:\/\/(?:localhost)?)(?=\/)/i;
+  /** A link's href -> { path, line } when it names a local file, else null. */
+  function localHref(href) {
+    let h = String(href == null ? '' : href).trim();
+    if (!h || h[0] === '#') return null;
+    const m = LOCAL.exec(h);
+    if (m) h = h.slice(m[0].length);
+    else if (h.startsWith('//') || (/^[a-z][a-z0-9+.-]+:/i.test(h) && !/^[a-z]:[\\/]/i.test(h))) return null; // a web address, mailto: ...
+    if (/^\/[a-z]:[\\/]/i.test(h)) h = h.slice(1); // file:///C:/x
+    let line = null;
+    const f = /#L(\d+)(?:C\d+)?(?:-L?\d+)?$/i.exec(h) || /:(\d+)(?::\d+)?$/.exec(h);
+    if (f) { line = Number(f[1]); h = h.slice(0, f.index); }
+    try { h = decodeURIComponent(h); } catch {}
+    return h ? { path: h, line } : null;
+  }
+  /** Rendered Markdown, before it is sanitized: file: and sandbox: links become plain paths, which the sanitizer keeps. */
+  const keepLocal = html => String(html).replace(/(<a\b[^>]*?\shref=")(?:sandbox:|file:\/\/(?:localhost)?)(\/[^"]*")/gi, '$1$2');
+  return { localHref, keepLocal };
+})();
+if (typeof module !== 'undefined') module.exports = Object.assign(PLogic, PDiff, PWait, PLink);

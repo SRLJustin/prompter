@@ -1366,21 +1366,37 @@ function enhanceCode(code) {
 function md(src) {
   const t = document.createElement('div'); t.className = 'md';
   MDSRC.set(t, String(src || ''));
-  t.innerHTML = DOMPurify.sanitize(marked.parse(String(src || '')));
-  t.querySelectorAll('a').forEach(a => { a.target = '_blank'; a.rel = 'noopener'; });
+  t.innerHTML = DOMPurify.sanitize(PLink.keepLocal(marked.parse(String(src || ''))));
+  // A link to a local file is opened by the window (the click handler below); the rest are web links.
+  t.querySelectorAll('a').forEach(a => { const l = PLink.localHref(a.getAttribute('href')); if (l) { a.classList.add('flink'); if (!a.title) a.title = l.path; } else { a.target = '_blank'; a.rel = 'noopener'; } });
   t.querySelectorAll('pre > code').forEach(enhanceCode);
   t.querySelectorAll(':not(pre) > code').forEach(enhanceInlineCode);
   return t;
 }
+// A reply's link to a file on this computer (helpers.js PLink) opens it, at its line when it names one.
+document.addEventListener('click', e => {
+  const a = e.button === 0 && e.target.closest ? e.target.closest('.md a[href]') : null, l = a ? PLink.localHref(a.getAttribute('href')) : null;
+  if (!l) return;
+  e.preventDefault();
+  CMA.openPath(l.path, 'default', { line: l.line }).catch(err => toast((err && err.message) || 'Could not open the file'));
+});
 const rel = p => { if (!p) return ''; const c = S.cwd; return c && p.startsWith(c + '/') ? p.slice(c.length + 1) : p; };
 // agent_run (the built-in MCP server): an agent of another provider, whose session is a subchat of this one.
 const isAgentRun = name => /(^|__)agent_run$/.test(String(name || ''));
 const provName = id => APP?.providers.find(p => p.id === id)?.displayName || id || 'Agent';
+const fmtWait = s => { s = Math.max(0, Math.round(Number(s) || 0)); return s >= 60 ? `${Math.floor(s / 60)} min${s % 60 ? ` ${s % 60} s` : ''}` : `${s} s`; };
 function toolInfo(name, inp) {
   inp = inp || {};
   if (isAgentRun(name)) return { ic: 'bot', verb: `${provName(inp.provider)} agent${inp.model ? ` (${inp.model})` : ''}`, arg: inp.prompt };
   const short = name.startsWith('mcp__') ? name.split('__').slice(2).join('__') || name : name;
   switch (name) {
+    case 'TerminalInput': return { ic: 'terminal', verb: inp.chars ? 'Sent input to' : 'Waited for', arg: 'terminal ' + inp.session };
+    // Codex CLI: a wait (for an answer, a sub-agent, a command), and its steps about sub-agents.
+    case 'Sleep': return { ic: 'clock', verb: 'Waited', arg: fmtWait(inp.seconds) };
+    case 'wait_agent': return { ic: 'bot', verb: 'Waited for agents', arg: (inp.agents || []).join(', ') };
+    case 'send_message': case 'followup_task': case 'send_input': return { ic: 'bot', verb: 'Messaged agent', arg: inp.target || (inp.agents || []).join(', ') || inp.prompt || '' };
+    case 'close_agent': case 'interrupt_agent': case 'resume_agent': return { ic: 'bot', verb: name === 'close_agent' ? 'Closed agent' : name === 'resume_agent' ? 'Resumed agent' : 'Interrupted agent', arg: inp.target || (inp.agents || []).join(', ') || '' };
+    case 'JavaScript': return { ic: 'terminal', verb: 'Ran JavaScript', arg: String(inp.script || '').split('\n').find(l => l.trim() && !l.trim().startsWith('//')) || '' };
     case 'Bash': return { ic: 'terminal', verb: 'Ran', arg: inp.description || String(inp.command || '').replace(/^cd\s+("[^"]*"|'[^']*'|\S+)\s*&&\s*/, '') };
     case 'Read': return { ic: 'file', verb: 'Read', arg: rel(inp.file_path) };
     case 'Edit': case 'MultiEdit': return { ic: 'edit', verb: 'Edited', arg: rel(inp.file_path) };
@@ -1470,7 +1486,7 @@ function filesDiff(files, headers = files.length > 1) {
 // every agent (CFG.agentSplit / CFG.agentFold).
 function agentSplitHtml(inp) {
   const f = CFG.agentFold || {};
-  const brief = DOMPurify.sanitize(marked.parse(String(inp.prompt || '')));
+  const brief = DOMPurify.sanitize(PLink.keepLocal(marked.parse(String(inp.prompt || ''))));
   const meta = [inp.subagent_type, inp.model].filter(Boolean).map(esc).join(` ${GL.dot} `);
   return `<div class="agentsplit ${f.brief ? 'fold-brief' : ''} ${f.act ? 'fold-act' : ''}" style="--split:${Number(CFG.agentSplit) || 42}%">
     <section class="as-side as-brief"><button class="as-head" data-as="brief" title="Fold or unfold the brief">${icon('chev', 'i chev')}<b>Brief</b>${meta ? `<small>${meta}</small>` : ''}</button><div class="as-body md">${brief}</div></section>
@@ -1501,12 +1517,14 @@ function toolBody(name, inp) {
     return { html: `<div class="todos">${todos.map(t => `<div class="todo ${esc(t.status)}"><span class="box"></span><span>${esc(t.status === 'in_progress' && t.activeForm ? t.activeForm : t.content)}</span></div>`).join('')}</div>`, stat: `${todos.filter(t => t.status === 'completed').length}/${todos.length}`, open: true };
   }
   // A plan put up for approval, as it was written (Markdown).
-  if (name === 'ExitPlanMode' && typeof inp.plan === 'string') return { html: `<div class="md">${DOMPurify.sanitize(marked.parse(inp.plan))}</div>`, open: true };
+  if (name === 'ExitPlanMode' && typeof inp.plan === 'string') return { html: `<div class="md">${DOMPurify.sanitize(PLink.keepLocal(marked.parse(inp.plan)))}</div>`, open: true };
   if (name === 'AskUserQuestion' && Array.isArray(inp.questions)) {
     // The questions as text, with the answers once they are in (the CLI adds them to the input).
     const ans = inp.answers && typeof inp.answers === 'object' ? inp.answers : {};
     return { html: `<div class="qlog">${inp.questions.map(q => `<div class="qq"><div class="qt">${esc(q?.question || '')}</div><ul>${(Array.isArray(q?.options) ? q.options : []).map(o => `<li><b>${esc(o?.label || '')}</b>${o?.description ? ` <span>${esc(o.description)}</span>` : ''}</li>`).join('')}</ul>${typeof ans[q?.question] === 'string' ? `<div class="qa">Answer: <b>${esc(ans[q.question])}</b></div>` : ''}</div>`).join('')}</div>` };
   }
+  if (name === 'TerminalInput') return { html: inp.chars ? `<pre class="term">${esc(inp.chars)}</pre>` : '' };
+  if (name === 'JavaScript' && typeof inp.script === 'string') return { html: `<pre class="term"><span class="cmd">${esc(inp.script)}</span></pre>` };
   if (name === 'Bash') return { html: `<pre class="term"><span class="cmd">$ ${esc(inp.command)}</span></pre>` };
   if (name === 'Workflow') {
     // What it is for and its plan; the agents of each phase come in as it runs (wfDraw). The
@@ -2241,7 +2259,7 @@ function addPermission(ev, runId) {
   const body = tool !== 'Bash' && typeof inp.command === 'string' ? `<pre class="term"><span class="cmd">${esc(inp.command)}</span></pre>` : toolBody(tool, inp).html;
   d.innerHTML = `<div class="tool open"><div class="head" tabindex="0">${icon(toolInfo(tool, inp).ic, 'i ico')}<span class="verb">${tool === 'ExitPlanMode' ? 'Approve this plan?' : `Allow ${esc(tool)}?`}</span><span class="arg">${esc(permArg(ev))}</span>${icon('chev', 'i chev')}</div><div class="body">${body}</div></div>`
     + `<div class="permacts"><button class="pill primary" data-pa="once">Allow once</button><button class="pill" data-pa="turn" title="Allow this and every other tool call the agent asks about until this reply ends (questions still wait for you)">Allow all this turn</button>${!ev.rule ? '' : ev.scope === 'session' ? '<button class="pill" data-pa="always" title="Calls this rule matches are not asked about again in this session">Always allow in this session</button>' : ev.scope === 'folder' ? '<button class="pill" data-pa="always" title="Calls this rule matches are not asked about again in this folder">Always allow in this folder</button>' : `<button class="pill" data-pa="always" title="${ev.scope === 'folder' ? 'Calls this rule matches are not asked about again in this folder' : `Adds this rule${PROV().permissionRuleFile ? ' to ' + esc(PROV().permissionRuleFile) : ''} in the session folder, so the CLI stops asking for calls it matches`}">Always allow in this folder</button>`}<input class="fi" maxlength="500" placeholder="Reason for denying (optional)" aria-label="Reason for denying (optional)"><button class="pill danger" data-pa="deny">Deny</button></div>`
-    + (!ev.rule ? '' : ev.scope === 'session' ? `<div class="note">Always allow stops asking about <code>${esc(ev.rule)}</code> for the rest of this session.</div>` : ev.scope === 'folder' ? `<div class="note">Always allow stops asking about <code>${esc(ev.rule)}</code> in this folder.</div>` : ev.scope === 'folder' ? `<div class="note">Always allow stops asking about <code>${esc(ev.rule)}</code> in this folder.</div>` : `<div class="note">Always allow adds the rule <code>${esc(ev.rule)}</code> ${PROV().permissionRuleFile ? `to this folder's ${esc(PROV().permissionRuleFile)}` : 'for this folder'}.</div>`);
+    + (!ev.rule ? '' : ev.scope === 'session' ? `<div class="note">Always allow stops asking about <code>${esc(ev.rule)}</code> for the rest of this session.</div>` : ev.scope === 'provider' ? `<div class="note">Always allow makes <code>${esc(ev.rule)}</code> a rule of ${esc(PROV().displayName || 'the agent')}: commands that start with it run without asking, in every folder.</div>` : ev.scope === 'folder' ? `<div class="note">Always allow stops asking about <code>${esc(ev.rule)}</code> in this folder.</div>` : ev.scope === 'folder' ? `<div class="note">Always allow stops asking about <code>${esc(ev.rule)}</code> in this folder.</div>` : `<div class="note">Always allow adds the rule <code>${esc(ev.rule)}</code> ${PROV().permissionRuleFile ? `to this folder's ${esc(PROV().permissionRuleFile)}` : 'for this folder'}.</div>`);
   const head = d.querySelector('.head'); head.onclick = () => head.parentElement.classList.toggle('open');
   const reason = d.querySelector('input');
   // Bypass permissions: the server allows it by itself at ev.autoAt unless you deny or hold it.

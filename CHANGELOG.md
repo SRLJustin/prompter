@@ -4,8 +4,21 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Added
+
+- **Plan mode for Codex CLI.** The mode that was Read only is now Codex's own plan mode: Codex explores without changing anything and ends with a plan, shown as a card to approve. Approve it and the chat moves to Workspace and Codex implements the plan; turn it down with a reason and Codex plans again.
+- **Codex's questions are question cards.** When Codex asks something while it works, the reply shows the question with its options, as for Claude Code. Your answer goes into the running reply.
+
 ### Fixed
 
+- **A Codex command, edit or search shows once.** With the CLI installed, each step inside a script appeared twice, and the saved chat showed the script with raw JSON instead. Live and reopened chats now show the same rows: the command with its output and exit code, the edit with its diff, the search with its results.
+- **`/review` in a Codex chat ends.** The review ran but the reply never finished. A chat that starts with `/review` is no longer listed as empty, and reopening it shows the request and the reviewer's steps.
+- **"Always allow" for a Codex command stays allowed.** It is now Codex's own rule for commands that start the same way, as in its terminal, and the card says so. Before, Codex asked again for the next command.
+- **Codex sub-agents read properly.** An agent's row is named after its task and ends with its answer, instead of encrypted text. A sub-agent no longer repeats the main conversation, and waiting for agents is a step of its own.
+- **A link to a file in a reply opens the file.** Links such as `[notes](docs/notes.md)`, `file:///...` and the `sandbox:/...` links Codex writes for files it made did nothing when clicked. They now open the file, at its line when the link names one.
+- A permission card for a Codex command or edit shows beside its own step. Web searches show what was searched. A wait shows how long it waited.
+- **Codex chats open in the local Codex service can resume in Prompter.** Prompter reconnects when the chat is idle. Terminal waits now have their own labels.
+- **Codex steps show what ran.** Recognized commands, edits, image reads and searches inside `exec` use the same rows as Claude. Other scripts open as readable JavaScript.
 - **Plan usage can be shown again after hiding it.** Settings, Prompter, Plan usage turns the sidebar's usage bars on and off; before, the only switch was in their own right-click menu, gone once they were hidden.
 
 ## [0.1.45]

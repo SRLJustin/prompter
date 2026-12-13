@@ -12,6 +12,11 @@ if (process.env.NODE_TEST_CONTEXT) process.exit(0);
 // (thread/fork experimentalPredictionMode, then a turn on it: the suggested next message) and
 // input for a sub-agent's own thread (turn/steer, turn/start; FAKE_KID_INPUT=refuse: the v2
 // multi-agent runtime's refusal). Experimental fields are refused without the opt-in, as the CLI does.
+// As recorded from CLI 0.177: FAKE_MODE=script (a code-mode script around the command: the raw
+// exec call, the command's own item, the raw output), asyncq (a question asked without waiting:
+// an agentMessage with `questions`), a plan-mode turn (turn/start collaborationMode "plan": a plan
+// item and nothing else), FAKE_AMEND (an approval that offers the CLI's own rule for the command),
+// and a review that starts under another turn id than it ends with and repeats itself as a message.
 // Every message it received is logged as JSON lines to the file FAKE_LOG names, for the test to check.
 const log = x => { if (process.env.FAKE_LOG) require('fs').appendFileSync(process.env.FAKE_LOG, JSON.stringify(x) + '\n'); };
 
@@ -24,7 +29,7 @@ const ephemeral = new Set();
 const PRED = 'th-pred';
 let experimental = false;
 const thread = (id, extra) => ({ id, sessionId: id, forkedFromId: null, parentThreadId: null, preview: '', ephemeral: false, modelProvider: 'openai', model: null, createdAt: 0, updatedAt: 0, status: { type: 'idle' }, path: null, cwd: '/tmp', cliVersion: '0.174.0', source: 'appServer', agentNickname: null, agentRole: null, name: null, turns: [], ...extra });
-let reqId = 1000, active = false, stopped = false;
+let reqId = 1000, active = false, stopped = false, planned = 0;
 const answers = new Map();
 function ask(method, params) { const id = reqId++; out({ id, method, params }); return new Promise(r => answers.set(id, r)); }
 
@@ -36,6 +41,15 @@ async function playTurn(text) {
   note('item/reasoning/summaryTextDelta', { ...base, itemId: 'r1', delta: 'Looking ', summaryIndex: 0 });
   note('item/reasoning/summaryTextDelta', { ...base, itemId: 'r1', delta: 'around.', summaryIndex: 0 });
   note('item/completed', { ...base, item: { type: 'reasoning', id: 'r1', summary: ['Looking around.'], content: [] } });
+  if (process.env.FAKE_MODE === 'exec') {
+    const raw = item => note('rawResponseItem/completed', { ...base, item });
+    raw({ type: 'custom_tool_call', call_id: 'raw1', name: 'exec', input: 'await eval(load("sh"))("ls")' });
+    raw({ type: 'function_call', call_id: 'raw2', name: 'exec_command', arguments: '{"cmd":"pwd"}' });
+    raw({ type: 'function_call_output', call_id: 'raw2', output: '/tmp' });
+    raw({ type: 'custom_tool_call_output', call_id: 'raw1', output: 'Script completed\nWall time 0.1 seconds\nOutput:\na.txt' });
+  }
+  const script = process.env.FAKE_MODE === 'script';
+  if (script) note('rawResponseItem/completed', { ...base, item: { type: 'custom_tool_call', call_id: 'scr1', name: 'exec', input: 'text(await tools.exec_command({cmd:"ls -la"}))\n' } });
   const cmd = { type: 'commandExecution', id: 'c1', command: "/bin/zsh -lc 'ls -la'", cwd: '/tmp', processId: null, source: 'agent', status: 'inProgress', commandActions: [], aggregatedOutput: null, exitCode: null, durationMs: null };
   note('item/started', { ...base, item: cmd });
   if (process.env.FAKE_MODE === 'question') {
@@ -68,8 +82,10 @@ async function playTurn(text) {
     note('item/started', { ...base, item: waitItem });
     note('item/completed', { ...base, item: { ...waitItem, status: 'completed', agentsStates: { [KID]: { status: 'completed', message: 'All tests pass.' } } } });
   }
+  if (process.env.FAKE_MODE === 'asyncq') note('item/completed', { ...base, item: { type: 'agentMessage', id: 'aq1', text: 'Which colour?\n- Red\n- Blue', phase: 'final_answer', delivery: 'async', questions: [{ title: 'Which colour?', options: ['Red', 'Blue'] }] } });
   if (process.env.FAKE_MODE === 'approve') {
-    const r = await ask('item/commandExecution/requestApproval', { kind: 'command', ...base, itemId: 'c1', startedAtMs: Date.now(), command: "/bin/zsh -lc 'ls -la'", cwd: '/tmp', reason: 'needs a look' });
+    const amend = process.env.FAKE_AMEND ? { proposedExecpolicyAmendment: ['ls', '-la'], availableDecisions: ['accept', { acceptWithExecpolicyAmendment: { execpolicy_amendment: ['ls', '-la'] } }, 'cancel'] } : {};
+    const r = await ask('item/commandExecution/requestApproval', { kind: 'command', ...base, itemId: 'c1', startedAtMs: Date.now(), command: "/bin/zsh -lc 'ls -la'", cwd: '/tmp', reason: 'needs a look', ...amend });
     log({ approval: r });
   }
   await wait(60);
@@ -79,6 +95,7 @@ async function playTurn(text) {
   await wait(Number(process.env.FAKE_LONG) || 150); // room for a message sent into the turn (turn/steer), or a stop
   if (stopped) return;
   note('item/completed', { ...base, item: { ...cmd, status: 'completed', aggregatedOutput: 'a.txt\nb.txt\n', exitCode: 0, durationMs: 120 } });
+  if (script) note('rawResponseItem/completed', { ...base, item: { type: 'custom_tool_call_output', call_id: 'scr1', output: [{ type: 'input_text', text: 'Script completed\nWall time 0.1 seconds\nOutput:\n' }, { type: 'input_text', text: '{"chunk_id":"1","exit_code":0,"output":"a.txt\\nb.txt\\n"}' }] } });
   const change = { type: 'fileChange', id: 'f1', changes: [{ path: '/tmp/a.txt', kind: { type: 'update', move_path: null }, diff: '@@ -1,2 +1,2 @@\n keep\n-old\n+new\n' }], status: 'inProgress' };
   note('item/started', { ...base, item: change });
   note('item/completed', { ...base, item: { ...change, status: 'completed' } });
@@ -119,6 +136,10 @@ process.stdin.on('data', d => {
       case 'initialize': experimental = !!(m.params.capabilities && m.params.capabilities.experimentalApi); out({ id: m.id, result: { userAgent: 'codex_cli_rs/0.174.0', codexHome: '/tmp/.codex', platformFamily: 'unix', platformOs: 'macos' } }); break;
       case 'initialized': break;
       case 'thread/start': case 'thread/resume': {
+        if (process.env.FAKE_MODE === 'writer') {
+          out({ id: m.id, error: { code: -32600, message: 'thread ' + m.params.threadId + ' already has an active writer' } });
+          break;
+        }
         // An ephemeral thread is never written to disk (ThreadStartParams.ephemeral).
         const id = m.params.threadId || (m.params.ephemeral ? 'th-eph' : T);
         if (m.params.ephemeral) ephemeral.add(id); else T = id;
@@ -145,15 +166,33 @@ process.stdin.on('data', d => {
           note('turn/started', { threadId: m.params.threadId, turn: { id: TURN, status: 'inProgress', items: [] } });
           note('item/completed', { threadId: m.params.threadId, turnId: TURN, item: { type: 'agentMessage', id: 'm1', text: process.env.FAKE_TITLE || '**Title: "Fix Utils Test".**', phase: 'final_answer' } });
           note('turn/completed', { threadId: m.params.threadId, turn: { id: TURN, status: 'completed', items: [], error: null, durationMs: 5 } });
-        } else playTurn(m.params.input[0].text);
+        } else if (m.params.collaborationMode && m.params.collaborationMode.mode === 'plan') {
+          // Plan mode: the thread's settings say so, and the turn ends with a plan item.
+          note('thread/settings/updated', { threadId: T, threadSettings: { collaborationMode: { mode: 'plan', settings: m.params.collaborationMode.settings }, effort: 'high' } });
+          note('turn/started', { threadId: T, turn: { id: TURN, status: 'inProgress', items: [] } });
+          if (planned++) note('item/completed', { threadId: T, turnId: TURN, item: { type: 'agentMessage', id: 'pm2', text: 'Understood.', phase: 'final_answer' } }); // the second time it only answers
+          else {
+            note('item/started', { threadId: T, turnId: TURN, item: { type: 'plan', id: 'pl1', text: '' } });
+            note('item/plan/delta', { threadId: T, turnId: TURN, itemId: 'pl1', delta: '1. Look' });
+            note('item/completed', { threadId: T, turnId: TURN, item: { type: 'plan', id: 'pl1', text: '1. Look\n2. Fix\n' } });
+          }
+          note('turn/completed', { threadId: T, turn: { id: TURN, status: 'completed', items: [], error: null, durationMs: 5 } });
+        } else {
+          if (m.params.collaborationMode) note('thread/settings/updated', { threadId: T, threadSettings: { collaborationMode: { mode: m.params.collaborationMode.mode, settings: m.params.collaborationMode.settings } } });
+          playTurn(m.params.input[0].text);
+        }
         break;
       case 'review/start':
         // Runs as a turn of the thread; the review itself is the exitedReviewMode item (v2/review.rs, item.rs).
         out({ id: m.id, result: { turn: { id: 'turn-r', status: 'inProgress', items: [] }, reviewThreadId: m.params.threadId } });
-        note('turn/started', { threadId: T, turn: { id: 'turn-r', status: 'inProgress', items: [] } });
         note('item/started', { threadId: T, turnId: 'turn-r', item: { type: 'enteredReviewMode', id: 'rv1', review: 'current changes' } });
+        // The reviewer's own turn: another id, the first as its root; its findings are written as JSON.
+        note('turn/started', { threadId: T, turn: { id: 'turn-r2', rootTurnId: 'turn-r', status: 'inProgress', items: [] } });
+        note('item/started', { threadId: T, turnId: 'turn-r', item: { type: 'agentMessage', id: 'rv-json', text: '', phase: 'final_answer' } });
+        note('item/agentMessage/delta', { threadId: T, turnId: 'turn-r', itemId: 'rv-json', delta: '{"findings":[]}' });
         note('item/completed', { threadId: T, turnId: 'turn-r', item: { type: 'exitedReviewMode', id: 'rv2', review: 'No issues found.' } });
-        note('turn/completed', { threadId: T, turn: { id: 'turn-r', status: 'completed', items: [], error: null, durationMs: 9 } });
+        note('item/completed', { threadId: T, turnId: 'turn-r', item: { type: 'agentMessage', id: 'rv-msg', text: 'No issues found.', phase: null } });
+        note('turn/completed', { threadId: T, turn: { id: 'turn-r', rootTurnId: 'turn-r', status: 'completed', items: [], error: null, durationMs: 9 } });
         break;
       case 'model/list':
         // Two pages (v2/model.rs ModelListResponse { data, nextCursor }); a hidden model is not for the picker.

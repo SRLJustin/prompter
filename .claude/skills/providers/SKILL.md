@@ -19,6 +19,10 @@ A provider launches the user's own CLI (Claude Code, Codex, Gemini) or, for API 
 - `src/server/agent/`: the built-in agent the API providers run (one process per turn, its tools, the
   chat-completions client, transcripts, MCP client).
 - `src/web/providers.js`: the Providers page in Settings.
+- Codex code-mode calls: `codex/exec.js` parses literal arguments without executing scripts. `codex/tools.js` maps the calls for both saved rollouts (`sessions.js`) and live raw items (`bridge.js`). Only thread/start advertises experimentalRawEvents.
+- Codex steps: a script's tool calls are items of their own (live `item/*`, saved `event_msg item_completed`): `toolUseOf` in `codex/bridge.js` and `itemStep` in `codex/sessions.js` must give the same row for the same item id. The script's row shows only when nothing in it reported (`execs`, `covered`, `scriptStep`).
+- What a real Codex CLI sends: `codex app-server generate-ts --experimental --out <dir>` writes the protocol's types; to record a turn, point the provider's CLI path setting at a script that tees `codex app-server`'s stdio. `docs/PROVIDERS.md` (Bridge turns) lists what was tried against CLI 0.177.
+- Codex Plan mode, questions, "Always allow": `proposePlan`, `askAsync` and the `availableDecisions` branch in `codex/bridge.js`.
 - Tests: `test/providers.test.js`, `test/claude.test.js`, `test/codex.test.js`, `test/gemini.test.js`,
   `test/agent.test.js`, `test/modelCatalog.test.js`.
 - The model picker per chat: `src/web/app.js` (`loadRunOpts`, `selModel`, `cacheState`). `adoptSessionModel` moves
@@ -36,7 +40,8 @@ A provider launches the user's own CLI (Claude Code, Codex, Gemini) or, for API 
 - Never read, copy, store or send a CLI's credentials: sign-in and sign-out are the CLI's own commands, run in a
   terminal. An API key lives only in `secrets.json` in the data dir and goes only to that provider's base URL.
 - A changed interface member changes `docs/PROVIDERS.md` in the same commit.
-- Codex and Gemini are marked unconfirmed: say what was really tested against the CLI.
+- Gemini is marked unconfirmed; Codex was tried against CLI 0.177. Say what was really tested against the CLI.
+- A live Codex test writes to the user's own Codex home: sessions in `~/.codex/sessions`, "Always allow" rules in `~/.codex/rules/default.rules`, trusted folders in `config.toml`. Back the rules file up first and remove what the test left.
 
 ## Keep this current
 If you had to search for something this skill should have told you, or found a line here wrong, fix this file

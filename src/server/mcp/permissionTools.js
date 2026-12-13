@@ -112,7 +112,9 @@ function createPermissionTools({ permissions, ui }) {
         tool_name: { type: 'string', description: 'The tool that wants to run.' },
         input: { type: 'object', description: 'Its input.' },
         tool_use_id: { type: 'string' },
-        scope: { type: 'string', description: '"session" or "folder": the caller keeps an "Always allow" answer itself, for its session or for the folder, instead of the CLI writing a rule to the folder\'s settings.' },
+        scope: { type: 'string', description: '"session", "folder" or "provider": the caller keeps an "Always allow" answer itself, for its session, for the folder, or as a rule of its own CLI, instead of the CLI writing a rule to the folder\'s settings.' },
+        rule: { type: 'string', description: 'With a scope: what "Always allow" will cover, in the caller\'s own words (a command prefix).' },
+        always: { type: 'boolean', description: 'With a scope: false when the caller cannot keep an "Always allow" answer, so it is not offered.' },
       },
       required: ['tool_name', 'input'],
     },
@@ -128,10 +130,13 @@ function createPermissionTools({ permissions, ui }) {
       if (typeof tool !== 'string' || !tool || tool.length > 200 || /[\0-\x1f]/.test(tool)) throw new ToolError('tool_name must be a tool name');
       const input = args.input && typeof args.input === 'object' && !Array.isArray(args.input) ? args.input : {};
       const questions = questionsOf(tool, input);
-      const scope = args.scope === 'session' || args.scope === 'folder' ? args.scope : null;
-      const rule = questions ? null : ruleFor(tool, input, scope);
+      const scope = args.scope === 'session' || args.scope === 'folder' || args.scope === 'provider' ? args.scope : null;
+      // A caller that keeps the answer itself may word what it will keep (a CLI's own rule for
+      // the command), or say that it can keep nothing (always: false): then no "Always allow".
+      const own = scope && typeof args.rule === 'string' ? args.rule.replace(/[\0-\x1f\x7f]+/g, ' ').trim().slice(0, 300) : '';
+      const rule = questions || (scope && args.always === false) ? null : own ? { toolName: tool, ruleContent: own, own: true } : ruleFor(tool, input, scope);
       const note = pending => ui.emit({ type: 'permission', runId: grant.runId, sessionId: grant.sessionId || null, tool: tool.slice(0, 80), pending, ...(questions ? { kind: 'question' } : {}) });
-      const asked = runs.ask(grant.runId, { tool, input: clip(input), rule: rule ? ruleText(rule) : null, kind: questions ? 'question' : null, scope, toolUseId: typeof args.tool_use_id === 'string' && /^[\w.:-]{1,200}$/.test(args.tool_use_id) ? args.tool_use_id : null }, ctx.signal);
+      const asked = runs.ask(grant.runId, { tool, input: clip(input), rule: rule ? (rule.own ? rule.ruleContent : ruleText(rule)) : null, kind: questions ? 'question' : null, scope, toolUseId: typeof args.tool_use_id === 'string' && /^[\w.:-]{1,200}$/.test(args.tool_use_id) ? args.tool_use_id : null }, ctx.signal);
       // Allowed at once (Bypass, "Allow all this turn"): no toast for a prompt nobody can answer.
       const waits = asked.waiting !== false;
       if (waits) note(true);
@@ -142,7 +147,7 @@ function createPermissionTools({ permissions, ui }) {
       return JSON.stringify({
         behavior: 'allow', updatedInput: input,
         // For a CLI that keeps its own rules: one in its local settings of the folder, so it stops asking for matching calls there.
-        ...(d.always && rule ? { updatedPermissions: [{ type: 'addRules', rules: [rule], behavior: 'allow', destination: 'localSettings' }] } : {}),
+        ...(d.always && rule ? { updatedPermissions: [{ type: 'addRules', rules: [{ toolName: rule.toolName, ...(rule.ruleContent ? { ruleContent: rule.ruleContent } : {}) }], behavior: 'allow', destination: 'localSettings' }] } : {}),
       });
     },
   }];
