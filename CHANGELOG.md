@@ -4,6 +4,10 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Added
+
+- **A record of crashes.** When the window crashes or hangs, or Prompter ends without quitting, `crash.log` in the data folder says when and how much memory was in use.
+
 ### Changed
 
 - **The send button greys out where Enter will not send.** In a list, with the "/" or "@" list open, or after a backslash, Enter adds a line or picks an item; the button shows it. A click still sends.

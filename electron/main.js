@@ -22,6 +22,7 @@ const { createAppControl, captureMainLog } = require('./appControl');
 const { resolveAsset } = require('../src/server/assets');
 const { createUpdater } = require('./updater');
 const { createTray } = require('./tray');
+const { createCrashLog } = require('./crashLog');
 const { isExecutable } = require('../src/server/files');
 const attachments = require('../src/server/attachments');
 const themes = require('../src/web/theme');
@@ -64,6 +65,7 @@ let appMenus = null;   // native edit menus for the app window (contextMenu.atta
 let tray = null;       // status-area icon (electron/tray.js)
 let updater = null;    // self-updater (electron/updater, docs/UPDATES.md)
 let quitting = false;
+let crashLog = null;   // how a run ended, for the next one to read (./crashLog.js)
 let control = null;    // app_* MCP tools (./appControl.js)
 const mainLog = HEADLESS ? null : captureMainLog();
 
@@ -480,6 +482,7 @@ function createWindow(state) {
   if (control) control.watch(win);
 
   const wc = win.webContents;
+  if (crashLog) crashLog.watchWindow(win);
   wc.setWindowOpenHandler(({ url, disposition }) => { routeLink(url, disposition); return { action: 'deny' }; });
   wc.on('will-navigate', (e, url) => { if (!isAppUrl(url)) { e.preventDefault(); routeLink(url, 'foreground-tab'); } });
   wc.on('will-frame-navigate', e => { if (!e.isMainFrame && !isAppUrl(e.url)) e.preventDefault(); });
@@ -703,6 +706,9 @@ function main() {
 
   app.whenReady().then(async () => {
     mark('ready');
+    crashLog = createCrashLog({ dataDir: app.getPath('userData'), version: app.getVersion(), metrics: () => app.getAppMetrics() });
+    crashLog.start(); crashLog.watchApp(app);
+    app.on('will-quit', () => crashLog.stop());
     if (!SMOKE) registerLinuxDesktopEntry();
     await importLoginPath().catch(() => false);
     mark('loginPath');
