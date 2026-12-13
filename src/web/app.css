@@ -293,6 +293,8 @@ body.busy #stopBtn, body.extbusy #stopBtn { display: grid; }
 /* While a reply runs, Send queues the message (it stays next to Stop). */
 body.busy #sendBtn { background: var(--surface); color: var(--text); border: 1px solid var(--border2); }
 body.busy #sendBtn:hover:not(:disabled) { background: var(--hover); }
+#sendBtn.noenter, body.busy #sendBtn.noenter { background: var(--surface); color: var(--muted); border: 1px solid var(--border2); }
+#sendBtn.noenter:hover { background: var(--hover); color: var(--text); }
 #cacheBar { font-size: 12px; line-height: 1.45; color: var(--muted); }
 #cacheBar:empty { display: none; }
 #ctxBar { font-size: 12px; line-height: 1.45; color: var(--warn); margin: 0 0 4px 2px; }

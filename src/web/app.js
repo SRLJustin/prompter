@@ -5295,9 +5295,25 @@ async function checkModelError(text) {
   const e = effectiveModel();
   if (e.fellBack) toast(`${prettyModel(e.pref)} isn't available; next reply uses ${prettyModel(e.use)}`);
 }
+// False where Enter does something else in the message box than send: it continues a list, picks
+// from the "/" or "@" list, or turns a backslash into a new line. Mirrors the keydown handler.
+const LIST_RE = new RegExp(`^(\\s*)(?:(\\d{1,4})([.)])|([a-zA-Z])([.)])|([-*${GL.bullet}]))(\\s+)`);
+function enterSends() {
+  const inp = $('#input'), v = inp.value, a = inp.selectionStart;
+  if (a !== inp.selectionEnd) return true;
+  if (a > 0 && v[a - 1] === '\\') return false;
+  if ($('#atMenu').classList.contains('on') && S.at.token && S.at.items.length) return false;
+  if ($('#slash').classList.contains('on')) { const it = S.slash.items[S.slash.sel]; if (!it || v.trim() !== '/' + it.name) return false; }
+  const ls = v.lastIndexOf('\n', a - 1) + 1, le = v.indexOf('\n', a);
+  return !LIST_RE.test(v.slice(ls, le < 0 ? v.length : le));
+}
 function validateSend() {
-  $('#sendBtn').disabled = window.Dictation?.busy() || !$('#input').value.trim() || (!S.current && !CFG.newCwd) || ATT.list.some(a => !a.path);
-  $('#sendBtn').title = S.runId && !S.settling ? 'Queue: sends when the agent\'s reply ends, also while its background agents still run (Enter). Ctrl+X sends now, Ctrl+X then F sends faster' : 'Send (Enter)';
+  const b = $('#sendBtn');
+  b.disabled = window.Dictation?.busy() || !$('#input').value.trim() || (!S.current && !CFG.newCwd) || ATT.list.some(a => !a.path);
+  const held = !b.disabled && !enterSends();
+  b.classList.toggle('noenter', held);
+  b.title = held ? 'Enter does not send here. Click to send'
+    : S.runId && !S.settling ? 'Queue: sends when the agent\'s reply ends, also while its background agents still run (Enter). Ctrl+X sends now, Ctrl+X then F sends faster' : 'Send (Enter)';
 }
 // mode: how a message typed while a reply runs goes out (sendNow), else it is queued.
 async function send(mode = null) {
@@ -5788,7 +5804,6 @@ function noteCleared() {
 // On a line that starts a list ("1. ", "2) ", "a. ", "- ", "* ", or a bullet), Enter continues it with
 // the next marker instead of sending; Enter on an empty item ends the list (the next Enter
 // sends). Tab / Shift+Tab indent and outdent the item. Ctrl+Enter always sends.
-const LIST_RE = new RegExp(`^(\\s*)(?:(\\d{1,4})([.)])|([a-zA-Z])([.)])|([-*${GL.bullet}]))(\\s+)`);
 function nextMarker(m) {
   if (m[2]) return `${Number(m[2]) + 1}${m[3]}`;
   if (m[4]) return `${String.fromCharCode(m[4].charCodeAt(0) + 1)}${m[5]}`;
@@ -5977,6 +5992,9 @@ function warmSync() {
 }
 $('#input').addEventListener('input', () => { warmSync(); noteCleared(); syncAttachments(); autosize(); validateSend(); updateSlash(true); updateAt(); saveDraftSoon(); });
 $('#input').addEventListener('click', () => updateAt());
+// The send button greys where Enter will not send: follow the caret and the two lists.
+for (const ev of ['keyup', 'mouseup', 'focus', 'selectionchange']) $('#input').addEventListener(ev, () => validateSend());
+for (const m of ['#slash', '#atMenu']) new MutationObserver(() => validateSend()).observe($(m), { attributes: true, attributeFilter: ['class'], childList: true, subtree: true });
 $('#input').addEventListener('blur', () => setTimeout(() => { if (!$('#atMenu').matches(':hover')) closeAt(); }, 150));
 
 // ---------- composer attachments: paste or drop images, videos, any file ----------

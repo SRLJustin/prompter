@@ -46,6 +46,7 @@ Plain JS and CSS, no build step, served to the window from `src/web/`.
 - Menus (`src/web/contextmenu/menu.js`) close on a scroll only around the element they were opened from: the chat
   scrolls with every line an agent writes.
 - Links in replies: `md` in `app.js`; a link to a local file (`PLink.localHref` in `helpers.js`: paths, `file:`, Codex's `sandbox:`) is opened by the click handler above `rel` through `CMA.openPath`, a web link by `routeLink` in `electron/main.js`. `PLink.keepLocal` runs before DOMPurify, which drops those schemes.
+- The send button is grey (`.noenter`) where Enter will not send: `enterSends` in `app.js` mirrors the `#input` keydown handler. Trap: a new key path that takes Enter there must be added to it.
 - Chat tool rows in `app.js`: `toolInfo` names the step, `toolBody` draws its input, `updateSteps` groups by the displayed verb.
 - Run a command from a reply: `runnable` (code blocks, Run in the bar) and `inlineRunnable`/`enhanceInlineCode` (inline code, `.irun` play button) in `app.js`, both into `runInTerminal` (status line `.termrun`; inline ones under their `li`/`p`, `RUNROW`).
 - Background-task notices: `sysNotice`/`addNotice` in `app.js`; inside an open reply as `.sysnote.inreply`, after a closed one a `.sysnote.tasknote` line of its own (never reopen a closed reply: that drops its footer).

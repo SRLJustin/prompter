@@ -4,6 +4,11 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Changed
+
+- **The send button greys out where Enter will not send.** In a list, with the "/" or "@" list open, or after a backslash, Enter adds a line or picks an item; the button shows it. A click still sends.
+- **The insert (+) button sits beside the microphone and send buttons.**
+
 ## [0.1.48]
 
 ### Fixed
