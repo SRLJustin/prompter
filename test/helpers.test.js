@@ -182,3 +182,14 @@ test('duration: seconds as the status line writes them', () => {
   assert.strictEqual(H.duration(7500), '2h 5m');
   assert.strictEqual(H.duration(-3), '0s');
 });
+
+test('links to local files: which hrefs name one, with its line; file: and sandbox: survive as paths', () => {
+  const H = require('../src/web/helpers.js'), l = H.localHref;
+  assert.deepStrictEqual(l('sandbox:/mnt/data/a.patch'), { path: '/mnt/data/a.patch', line: null });
+  assert.deepStrictEqual(l('file:///p/my%20file.js#L12'), { path: '/p/my file.js', line: 12 });
+  assert.deepStrictEqual(l('docs/GUIDE.md:40:3'), { path: 'docs/GUIDE.md', line: 40 });
+  assert.deepStrictEqual(l('file:///C:/x/a.txt'), { path: 'C:/x/a.txt', line: null });
+  assert.deepStrictEqual(l('C:\\x\\a.txt'), { path: 'C:\\x\\a.txt', line: null });
+  for (const web of ['https://example.com/a', 'mailto:a@b.c', '//example.com/x', '#top', '', null]) assert.strictEqual(l(web), null, String(web));
+  assert.strictEqual(H.keepLocal('<a href="sandbox:/p/a.patch">a</a> <a href="file:///p/b">b</a> <a href="https://x.y/">c</a>'), '<a href="/p/a.patch">a</a> <a href="/p/b">b</a> <a href="https://x.y/">c</a>');
+});

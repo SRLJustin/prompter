@@ -1366,12 +1366,20 @@ function enhanceCode(code) {
 function md(src) {
   const t = document.createElement('div'); t.className = 'md';
   MDSRC.set(t, String(src || ''));
-  t.innerHTML = DOMPurify.sanitize(marked.parse(String(src || '')));
-  t.querySelectorAll('a').forEach(a => { a.target = '_blank'; a.rel = 'noopener'; });
+  t.innerHTML = DOMPurify.sanitize(PLink.keepLocal(marked.parse(String(src || ''))));
+  // A link to a local file is opened by the window (the click handler below); the rest are web links.
+  t.querySelectorAll('a').forEach(a => { const l = PLink.localHref(a.getAttribute('href')); if (l) { a.classList.add('flink'); if (!a.title) a.title = l.path; } else { a.target = '_blank'; a.rel = 'noopener'; } });
   t.querySelectorAll('pre > code').forEach(enhanceCode);
   t.querySelectorAll(':not(pre) > code').forEach(enhanceInlineCode);
   return t;
 }
+// A reply's link to a file on this computer (helpers.js PLink) opens it, at its line when it names one.
+document.addEventListener('click', e => {
+  const a = e.button === 0 && e.target.closest ? e.target.closest('.md a[href]') : null, l = a ? PLink.localHref(a.getAttribute('href')) : null;
+  if (!l) return;
+  e.preventDefault();
+  CMA.openPath(l.path, 'default', { line: l.line }).catch(err => toast((err && err.message) || 'Could not open the file'));
+});
 const rel = p => { if (!p) return ''; const c = S.cwd; return c && p.startsWith(c + '/') ? p.slice(c.length + 1) : p; };
 // agent_run (the built-in MCP server): an agent of another provider, whose session is a subchat of this one.
 const isAgentRun = name => /(^|__)agent_run$/.test(String(name || ''));
@@ -1478,7 +1486,7 @@ function filesDiff(files, headers = files.length > 1) {
 // every agent (CFG.agentSplit / CFG.agentFold).
 function agentSplitHtml(inp) {
   const f = CFG.agentFold || {};
-  const brief = DOMPurify.sanitize(marked.parse(String(inp.prompt || '')));
+  const brief = DOMPurify.sanitize(PLink.keepLocal(marked.parse(String(inp.prompt || ''))));
   const meta = [inp.subagent_type, inp.model].filter(Boolean).map(esc).join(` ${GL.dot} `);
   return `<div class="agentsplit ${f.brief ? 'fold-brief' : ''} ${f.act ? 'fold-act' : ''}" style="--split:${Number(CFG.agentSplit) || 42}%">
     <section class="as-side as-brief"><button class="as-head" data-as="brief" title="Fold or unfold the brief">${icon('chev', 'i chev')}<b>Brief</b>${meta ? `<small>${meta}</small>` : ''}</button><div class="as-body md">${brief}</div></section>
@@ -1509,7 +1517,7 @@ function toolBody(name, inp) {
     return { html: `<div class="todos">${todos.map(t => `<div class="todo ${esc(t.status)}"><span class="box"></span><span>${esc(t.status === 'in_progress' && t.activeForm ? t.activeForm : t.content)}</span></div>`).join('')}</div>`, stat: `${todos.filter(t => t.status === 'completed').length}/${todos.length}`, open: true };
   }
   // A plan put up for approval, as it was written (Markdown).
-  if (name === 'ExitPlanMode' && typeof inp.plan === 'string') return { html: `<div class="md">${DOMPurify.sanitize(marked.parse(inp.plan))}</div>`, open: true };
+  if (name === 'ExitPlanMode' && typeof inp.plan === 'string') return { html: `<div class="md">${DOMPurify.sanitize(PLink.keepLocal(marked.parse(inp.plan)))}</div>`, open: true };
   if (name === 'AskUserQuestion' && Array.isArray(inp.questions)) {
     // The questions as text, with the answers once they are in (the CLI adds them to the input).
     const ans = inp.answers && typeof inp.answers === 'object' ? inp.answers : {};
