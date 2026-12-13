@@ -97,11 +97,21 @@ function execStep(source) {
   return { name: 'JavaScript', input: { script: source } };
 }
 
-function execResult(result) {
+function execResult(result, step) {
   const header = /^Script (completed|failed)\r?\nWall time [\d.]+ seconds?\r?\nOutput:\r?\n/.exec(result.content);
   if (header) {
     result.content = result.content.slice(header[0].length);
     if (header[1] === 'failed') result.is_error = true;
+  }
+  // A lone shell command prints the tool's own answer: { output, exit_code, ... } (seen with CLI 0.177).
+  if (step && step.name === 'Bash' && /^\s*\{/.test(result.content)) {
+    try {
+      const j = JSON.parse(result.content);
+      if (j && typeof j.output === 'string') {
+        result.content = j.output;
+        if (typeof j.exit_code === 'number' && j.exit_code !== 0) result.is_error = true;
+      }
+    } catch { /* not that answer: shown as printed */ }
   }
   return result;
 }

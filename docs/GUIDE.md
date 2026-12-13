@@ -45,10 +45,11 @@ an **Install** button there (see [Installing tools](#installing-tools)).
 - **Code view** (Ctrl+Shift+E): an editor for the project next to the chat,
   with references and notes that go into your prompt. See [Code view](#code-view).
 - **Chat view** with live streaming, tool calls with diffs, todo lists and
-  highlighted code. Codex `exec` steps show recognizable commands, patches,
-  image reads and web searches in the same rows as Claude. A terminal
-  poll shows which terminal the agent waited for. Expand other
-  scripts to see the JavaScript and output. Sessions use the CLI's own settings, `CLAUDE.md`, plugins,
+  highlighted code. Codex CLI's commands, edits, tool calls and web searches
+  show in the same rows as Claude Code's, with live output, exit code and
+  diff, whether Codex ran them directly or from one of its scripts. A script
+  that only computes something shows as JavaScript with its output; a wait
+  shows how long it lasted. Sessions use the CLI's own settings, `CLAUDE.md`, plugins,
   hooks and login.
 - If the local Codex service already has a chat open, Prompter tries to
   reconnect through the CLI's proxy. When another client is still working
@@ -109,7 +110,11 @@ an **Install** button there (see [Installing tools](#installing-tools)).
   extra request fields (JSON such as `{"temperature": 0.2}`).
 - **Questions**: when an agent asks you something (Claude Code's
   `AskUserQuestion` tool, Codex CLI's questions, the built-in agent's), the reply shows the question with its options to
-  click and a field for your own answer. A single question is answered by the
+  click and a field for your own answer. Codex CLI keeps working, or waits, while its question is open; your answer
+  goes into the running reply.
+- **Plan mode**: in Plan (Claude Code, Codex CLI) and in Read only (API and local models) the agent changes
+  nothing and ends with a plan, shown as a card. **Approve** moves the chat to the mode that edits files
+  and the agent implements the plan; a rejection with a reason sends it back to planning. A single question is answered by the
   click. Several questions come one at a time, with **Previous** and **Next**
   and **Send** on the last one. An option's preview, when it has one, shows
   beside the options while you point at it or have it picked. **Skip** tells the model to carry on without an answer.
@@ -120,6 +125,8 @@ an **Install** button there (see [Installing tools](#installing-tools)).
   until the reply ends go through without asking; questions still wait),
   **Always allow** (in this folder, where the CLI keeps such rules in the
   folder's settings, as Claude Code does in `.claude/settings.local.json`;
+  for a Codex CLI command, Codex's own rule for commands that start the same
+  way, in every folder, as its terminal's "don't ask again" does;
   else in this session) and **Deny**, with
   an optional reason for the model. The turn waits for your answer; a session
   that is not in view gets a toast and a dot in the sidebar. Needs Built-in

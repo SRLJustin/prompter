@@ -119,7 +119,7 @@ test('codex bridge: approvals go to the user (approve tool) and come back as dec
     const r = await runTurn({ bridge: 'codex', command: node('fake-codex-app-server.js'), cwd: os.tmpdir(), text: 'x', permissionMode: 'default', mcpServers: approveServer(answer), approveTool: 'mcp__fake__approve' }, { env: { FAKE_MODE: 'approve' } });
     assert.strictEqual(r.code, 0, r.err);
     const asked = r.logged.find(x => x.asked);
-    assert.deepStrictEqual(asked.asked, { tool_name: 'Bash', input: { command: 'ls -la', description: 'needs a look' }, scope: 'session' });
+    assert.deepStrictEqual(asked.asked, { tool_name: 'Bash', input: { command: 'ls -la', description: 'needs a look' }, scope: 'session', tool_use_id: 'c1' }); // the card names its step
     assert.deepStrictEqual(r.logged.find(x => x.approval).approval, { decision }, answer);
     const start = r.logged.find(x => x.got && x.got.method === 'thread/start').got.params;
     assert.strictEqual(start.approvalPolicy, 'untrusted'); // Ask

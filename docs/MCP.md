@@ -84,7 +84,7 @@ This holds in every permission mode (a mode that never prompts, like Bypass or F
 
 | | |
 | --- | --- |
-| The caller sends | `{ "tool_name": "Bash", "input": { "command": "...", "description": "..." }, "tool_use_id": "toolu_..." }`, with `"scope": "session"` (or `"folder"`) when it keeps an "Always allow" answer itself |
+| The caller sends | `{ "tool_name": "Bash", "input": { "command": "...", "description": "..." }, "tool_use_id": "toolu_..." }`, with `"scope": "session"` (or `"folder"`, or `"provider"` for a rule of the caller's own CLI) when it keeps an "Always allow" answer itself; then also `"rule"` (what the answer will cover, in the caller's words) or `"always": false` (it can keep none, so the button is not offered) |
 | The tool answers | One text content holding JSON: `{ "behavior": "allow", "updatedInput": <the input, unchanged> }`, the same with `"updatedPermissions": [{ "type": "addRules", "rules": [{ "toolName": "Bash", "ruleContent": "curl:*" }], "behavior": "allow", "destination": "localSettings" }]` for Always allow, or `{ "behavior": "deny", "message": "..." }` |
 
 While the tool waits, the reply shows a card with the tool, what it wants to do (the command, the diff, the URL, else the raw input) and **Allow once**, **Allow all this turn**, **Always allow** (in this folder or in this session, see below) and **Deny** with an optional reason for the model. The turn waits as long as the answer takes, and other tool calls of the turn are not held back. A window that opens the session later shows the card (or, once answered, its outcome); a session that is not in view gets a toast, a dot in the sidebar and, when the window is not focused, a system notification.

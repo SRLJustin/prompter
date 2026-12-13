@@ -1376,12 +1376,18 @@ const rel = p => { if (!p) return ''; const c = S.cwd; return c && p.startsWith(
 // agent_run (the built-in MCP server): an agent of another provider, whose session is a subchat of this one.
 const isAgentRun = name => /(^|__)agent_run$/.test(String(name || ''));
 const provName = id => APP?.providers.find(p => p.id === id)?.displayName || id || 'Agent';
+const fmtWait = s => { s = Math.max(0, Math.round(Number(s) || 0)); return s >= 60 ? `${Math.floor(s / 60)} min${s % 60 ? ` ${s % 60} s` : ''}` : `${s} s`; };
 function toolInfo(name, inp) {
   inp = inp || {};
   if (isAgentRun(name)) return { ic: 'bot', verb: `${provName(inp.provider)} agent${inp.model ? ` (${inp.model})` : ''}`, arg: inp.prompt };
   const short = name.startsWith('mcp__') ? name.split('__').slice(2).join('__') || name : name;
   switch (name) {
     case 'TerminalInput': return { ic: 'terminal', verb: inp.chars ? 'Sent input to' : 'Waited for', arg: 'terminal ' + inp.session };
+    // Codex CLI: a wait (for an answer, a sub-agent, a command), and its steps about sub-agents.
+    case 'Sleep': return { ic: 'clock', verb: 'Waited', arg: fmtWait(inp.seconds) };
+    case 'wait_agent': return { ic: 'bot', verb: 'Waited for agents', arg: (inp.agents || []).join(', ') };
+    case 'send_message': case 'followup_task': case 'send_input': return { ic: 'bot', verb: 'Messaged agent', arg: inp.target || (inp.agents || []).join(', ') || inp.prompt || '' };
+    case 'close_agent': case 'interrupt_agent': case 'resume_agent': return { ic: 'bot', verb: name === 'close_agent' ? 'Closed agent' : name === 'resume_agent' ? 'Resumed agent' : 'Interrupted agent', arg: inp.target || (inp.agents || []).join(', ') || '' };
     case 'JavaScript': return { ic: 'terminal', verb: 'Ran JavaScript', arg: String(inp.script || '').split('\n').find(l => l.trim() && !l.trim().startsWith('//')) || '' };
     case 'Bash': return { ic: 'terminal', verb: 'Ran', arg: inp.description || String(inp.command || '').replace(/^cd\s+("[^"]*"|'[^']*'|\S+)\s*&&\s*/, '') };
     case 'Read': return { ic: 'file', verb: 'Read', arg: rel(inp.file_path) };
@@ -2244,7 +2250,7 @@ function addPermission(ev, runId) {
   const body = tool !== 'Bash' && typeof inp.command === 'string' ? `<pre class="term"><span class="cmd">${esc(inp.command)}</span></pre>` : toolBody(tool, inp).html;
   d.innerHTML = `<div class="tool open"><div class="head" tabindex="0">${icon(toolInfo(tool, inp).ic, 'i ico')}<span class="verb">${tool === 'ExitPlanMode' ? 'Approve this plan?' : `Allow ${esc(tool)}?`}</span><span class="arg">${esc(permArg(ev))}</span>${icon('chev', 'i chev')}</div><div class="body">${body}</div></div>`
     + `<div class="permacts"><button class="pill primary" data-pa="once">Allow once</button><button class="pill" data-pa="turn" title="Allow this and every other tool call the agent asks about until this reply ends (questions still wait for you)">Allow all this turn</button>${!ev.rule ? '' : ev.scope === 'session' ? '<button class="pill" data-pa="always" title="Calls this rule matches are not asked about again in this session">Always allow in this session</button>' : ev.scope === 'folder' ? '<button class="pill" data-pa="always" title="Calls this rule matches are not asked about again in this folder">Always allow in this folder</button>' : `<button class="pill" data-pa="always" title="${ev.scope === 'folder' ? 'Calls this rule matches are not asked about again in this folder' : `Adds this rule${PROV().permissionRuleFile ? ' to ' + esc(PROV().permissionRuleFile) : ''} in the session folder, so the CLI stops asking for calls it matches`}">Always allow in this folder</button>`}<input class="fi" maxlength="500" placeholder="Reason for denying (optional)" aria-label="Reason for denying (optional)"><button class="pill danger" data-pa="deny">Deny</button></div>`
-    + (!ev.rule ? '' : ev.scope === 'session' ? `<div class="note">Always allow stops asking about <code>${esc(ev.rule)}</code> for the rest of this session.</div>` : ev.scope === 'folder' ? `<div class="note">Always allow stops asking about <code>${esc(ev.rule)}</code> in this folder.</div>` : ev.scope === 'folder' ? `<div class="note">Always allow stops asking about <code>${esc(ev.rule)}</code> in this folder.</div>` : `<div class="note">Always allow adds the rule <code>${esc(ev.rule)}</code> ${PROV().permissionRuleFile ? `to this folder's ${esc(PROV().permissionRuleFile)}` : 'for this folder'}.</div>`);
+    + (!ev.rule ? '' : ev.scope === 'session' ? `<div class="note">Always allow stops asking about <code>${esc(ev.rule)}</code> for the rest of this session.</div>` : ev.scope === 'provider' ? `<div class="note">Always allow makes <code>${esc(ev.rule)}</code> a rule of ${esc(PROV().displayName || 'the agent')}: commands that start with it run without asking, in every folder.</div>` : ev.scope === 'folder' ? `<div class="note">Always allow stops asking about <code>${esc(ev.rule)}</code> in this folder.</div>` : ev.scope === 'folder' ? `<div class="note">Always allow stops asking about <code>${esc(ev.rule)}</code> in this folder.</div>` : `<div class="note">Always allow adds the rule <code>${esc(ev.rule)}</code> ${PROV().permissionRuleFile ? `to this folder's ${esc(PROV().permissionRuleFile)}` : 'for this folder'}.</div>`);
   const head = d.querySelector('.head'); head.onclick = () => head.parentElement.classList.toggle('open');
   const reason = d.querySelector('input');
   // Bypass permissions: the server allows it by itself at ev.autoAt unless you deny or hold it.

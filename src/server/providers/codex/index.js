@@ -8,8 +8,8 @@
 // v2 API with streamed items (0.59) runs `codex exec --json` instead (args.js, stream.js), which
 // shows each step when it ends and can't ask. Sessions are the CLI's rollout files (sessions.js). Sign-in and sign-out are the CLI's own `codex login` / `codex logout`, run in a
 // terminal; the credential store (auth.json / keychain) is never read.
-// Written against the CLI's source, without a local install to try it on: see the "unverified"
-// notes in each file.
+// Written against the CLI's source and then tried against CLI 0.177 (see bridge.js's header);
+// what was never tried says "unverified" where it stands.
 
 const fs = require('fs');
 const os = require('os');

@@ -13,9 +13,10 @@ const path = require('path');
 const zlib = require('zlib');
 const { sessionsDir, sessionIndexFile } = require('./paths');
 const { execResult } = require('./exec');
-const { isExec, toolUseFromCall, webSearchInput, toolResult } = require('./tools');
+const { isExec, toolUseFromCall, webSearchInput, toolResult, shellString, itemText } = require('./tools');
 const { costOf } = require('./prices');
 const { stripSync } = require('../title');
+const IMPLEMENT = 'Implement the plan.'; // bridge.js sends it when a plan is approved (the same constant there)
 
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
@@ -87,12 +88,20 @@ function withImagePaths(text, paths) {
   return `${text}\n\n<attachments>\nAttached files:\n${paths.map((p, i) => `[image-${i + 1}]: ${p}`).join('\n')}\n</attachments>`;
 }
 
+/** A review the user started (item EnteredReviewMode { target }) as the message that starts one in the chat. */
+function reviewCommand(it) {
+  const t = it && it.target && typeof it.target === 'object' ? it.target : {};
+  const what = t.type === 'custom' && typeof t.instructions === 'string' ? t.instructions : t.type && t.type !== 'uncommittedChanges' && typeof it.user_facing_hint === 'string' ? it.user_facing_hint : '';
+  return what.trim() ? `/review ${what.trim()}` : '/review';
+}
+
 /** The user's own prompt in a record, or null. */
 function userPrompt(r) {
   const p = r.payload;
   if (!p || typeof p !== 'object') return null;
   let t = null;
   if (r.type === 'event_msg' && p.type === 'user_message' && typeof p.message === 'string') t = p.message;
+  else if (r.type === 'event_msg' && p.type === 'item_completed' && p.item && p.item.type === 'EnteredReviewMode') return reviewCommand(p.item);
   else if (r.type === 'response_item' && p.type === 'message' && p.role === 'user') t = userContent(p.content).text;
   t = stripSync(t);
   return t && !isNoise(t) ? t : null;
@@ -180,6 +189,8 @@ function baseMeta(file) {
       if (Number(p.info.model_context_window) > 0) contextWindow = Number(p.info.model_context_window);
       continue;
     }
+    // A session that only ran a review has no turn context of its own: its settings name the model.
+    if (r.type === 'event_msg' && p.type === 'thread_settings_applied' && !model && p.thread_settings && typeof p.thread_settings.model === 'string') { model = p.thread_settings.model; continue; }
     if (r.type !== 'turn_context') continue;
     if (typeof p.model === 'string') model = p.model;
     if (!cwd && typeof p.cwd === 'string') cwd = p.cwd;
@@ -313,6 +324,36 @@ function changeFiles(changes) {
 }
 
 /**
+ * A turn item a paginated thread keeps (event_msg item_completed; protocol/src/items.rs TurnItem,
+ * shapes seen with CLI 0.177) -> the step the live turn showed for it (bridge.js toolUseOf):
+ * { name, input, content, isError, detail?, files? }, or null for an item that is not a tool step.
+ */
+function itemStep(it) {
+  const failed = it.status === 'failed' || it.status === 'declined' || it.status === 'interrupted';
+  switch (it.type) {
+    case 'CommandExecution': {
+      const code = typeof it.exit_code === 'number' ? it.exit_code : null, out = typeof it.aggregated_output === 'string' ? it.aggregated_output : '';
+      return { name: 'Bash', input: { command: shellString(it.command) }, content: it.status === 'declined' ? (out || 'The command was not approved.') : out, isError: failed || (code != null && code !== 0), detail: code != null && code !== 0 ? { exitNote: `Exit code ${code}` } : null };
+    }
+    case 'FileChange': {
+      const { patchText } = require('./bridge'); // required late, as in changeFiles
+      const files = changeFiles(it.changes), named = Object.entries(it.changes && typeof it.changes === 'object' ? it.changes : {}).map(([path, c]) => ({ path, kind: c && c.type === 'add' ? 'add' : c && c.type === 'delete' ? 'delete' : 'update' }));
+      return { name: 'apply_patch', input: { patch: patchText(files), changes: named }, content: it.status === 'declined' ? 'The change was not approved.' : failed ? 'Patch failed' : 'Patch applied', isError: failed, files: failed ? null : files };
+    }
+    case 'McpToolCall': {
+      const r = it.result && typeof it.result === 'object' ? it.result : null, err = it.error && typeof it.error === 'object' && typeof it.error.message === 'string' ? it.error.message : typeof it.error === 'string' ? it.error : '';
+      return { name: `mcp__${it.server || 'server'}__${it.tool || 'tool'}`, input: it.arguments && typeof it.arguments === 'object' ? it.arguments : {}, content: err || (r ? itemText(r.content) || (r.structuredContent != null ? JSON.stringify(r.structuredContent) : '') : ''), isError: failed || !!err };
+    }
+    case 'Extension':
+      if (it.kind !== 'web.search') return null;
+      return { name: 'WebSearch', input: webSearchInput(it.action, typeof it.query === 'string' ? it.query : '', it.results), content: Array.isArray(it.results) ? it.results.map(r => (r && typeof r === 'object' ? [r.title, r.url].filter(Boolean).join('\n') : String(r))).join('\n\n') : '', isError: false };
+    case 'WebSearch': return { name: 'WebSearch', input: webSearchInput(it.action, typeof it.query === 'string' ? it.query : ''), content: '', isError: false };
+    case 'ImageView': return typeof it.path === 'string' ? { name: 'Read', input: { file_path: it.path }, content: '', isError: false } : null;
+    default: return null;
+  }
+}
+
+/**
  * Rollout records -> Anthropic-style messages for the chat view.
  * `o.owners` (a Map) is filled with token_count record -> the id of the reply it paid for, for
  * the cost of each reply (sessionCost). `o.children`: () => the session's sub-agent rollouts.
@@ -327,6 +368,8 @@ function loadTranscript(file, recs, o = {}) {
   const results = new Map(); // tool_use id -> its tool_result block, for details that come later
   const spawned = new Map(); // sub-agent thread id -> the tool_use that started it
   const spawnCalls = [];     // Agent tool_use ids, in order
+  let reviewing = false; // between a review's EnteredReviewMode and ExitedReviewMode items
+  const said = new Set(), asked = new Set(); // call ids of messages to the user, and of questions
   function tagUser(m) {
     if (!cur) { waiting.push(m); return; }
     usersInTurn++;
@@ -348,14 +391,17 @@ function loadTranscript(file, recs, o = {}) {
     lastReply = `r${pre}${++replies}`;
     out.push({ type: 'assistant', message: { role: 'assistant', id: lastReply, content: [block], ...(model ? { model } : {}) }, ts, ...(cur ? { uuid: `e-${cur}` } : {}) });
   }
-  const execIds = new Set();
+  // Code-mode scripts still running: call id -> { block, msg, step, covered }. The tool calls a
+  // script makes are items of their own (itemStep); once one is seen, the script's own row goes.
+  const execs = new Map(), callIds = new Set();
   const diffs = new Map(); // call id -> the patch its file change made, until its result is written
   const resultMsg = (block, ts, detail) => ({ type: 'user', message: { role: 'user', content: [block] }, ts, toolResults: !detail, ...(cur ? { uuid: `e-${cur}` } : {}), ...(detail ? { detail, solo: true } : {}) });
-  function addResult(block, ts) {
+  function addResult(block, ts, detail) {
     results.set(block.tool_use_id, block);
     // A result with a patch is a message of its own: a message's detail is about its one result.
     const files = diffs.get(block.tool_use_id);
     if (files) { diffs.delete(block.tool_use_id); out.push(resultMsg(block, ts, { files })); return; }
+    if (detail) { out.push(resultMsg(block, ts, detail)); return; }
     const l = last();
     if (l && l.type === 'user' && l.toolResults) { l.message.content.push(block); return; }
     out.push(resultMsg(block, ts));
@@ -370,6 +416,29 @@ function loadTranscript(file, recs, o = {}) {
     if (m.message.content.length === 1) { m.detail = { files }; m.solo = true; delete m.toolResults; return; }
     m.message.content = m.message.content.filter(b => b !== block);
     out.splice(i + 1, 0, { ...resultMsg(block, m.ts, { files }), ...(m.uuid ? { uuid: m.uuid } : {}) });
+  }
+  /** A step a script's tool call reported (see `execs`); false when the item is some call's own. */
+  function scriptStep(it, ts) {
+    const id = String(it.id || '');
+    if (!id || callIds.has(id) || (!execs.size && !reviewing)) return false; // a reviewer's steps come without a script around them
+    const step = itemStep(it); if (!step) return false;
+    for (const e of execs.values()) {
+      if (e.covered) continue;
+      e.covered = true;
+      e.msg.message.content = e.msg.message.content.filter(b => b !== e.block);
+      if (!e.msg.message.content.length && last() !== e.msg) { const i = out.indexOf(e.msg); if (i >= 0) out.splice(i, 1); }
+    }
+    callIds.add(id);
+    addAssistant({ type: 'tool_use', id, name: step.name, input: step.input }, ts);
+    if (step.files && step.files.length) diffs.set(id, step.files);
+    addResult({ type: 'tool_result', tool_use_id: id, content: step.content, is_error: step.isError }, ts, step.detail);
+    return true;
+  }
+  // A plan put to the user (plan mode's Plan item): the step the live turn shows for it.
+  let planOpen = null, planText = null;
+  function proposed(id, text, ts) {
+    callIds.add(id); planOpen = id; planText = text;
+    addAssistant({ type: 'tool_use', id, name: 'ExitPlanMode', input: { plan: text } }, ts);
   }
   function compacted(p) {
     out.push({ type: 'divider', text: 'Conversation compacted' });
@@ -391,7 +460,11 @@ function loadTranscript(file, recs, o = {}) {
         else if (p.type === 'item_completed' && p.item && typeof p.item === 'object') {
           // Paginated threads keep the turn's items (protocol/src/items.rs TurnItem, tagged by "type").
           const it = p.item;
-          if (it.type === 'FileChange' && it.status !== 'failed' && it.status !== 'declined') addDiff(String(it.id || ''), it.changes);
+          if (it.type === 'EnteredReviewMode') { reviewing = true; const m = { type: 'user', message: { role: 'user', content: reviewCommand(it) }, ts }; tagUser(m); out.push(m); }
+          else if (it.type === 'ExitedReviewMode') reviewing = false;
+          else if (it.type === 'Plan' && typeof it.text === 'string' && it.text.trim()) proposed(String(it.id || `plan_${++n}`), it.text.trim(), ts);
+          else if (scriptStep(it, ts)) { /* shown as a step of its own */ }
+          else if (it.type === 'FileChange' && it.status !== 'failed' && it.status !== 'declined') addDiff(String(it.id || ''), it.changes);
           else if (it.type === 'CollabAgentToolCall' && it.tool === 'spawn_agent') for (const t of Array.isArray(it.receiver_thread_ids) ? it.receiver_thread_ids : []) if (typeof t === 'string' && !spawned.has(t)) spawned.set(t, String(it.id || ''));
         }
         continue;
@@ -403,9 +476,17 @@ function loadTranscript(file, recs, o = {}) {
             const u = userContent(p.content);
             if (isNoise(u.text) && !u.paths.length && !u.images.length) break;
             const text = withImagePaths(isNoise(u.text) ? '' : u.text, u.paths);
+            // The message after a plan is its answer (bridge.js proposePlan): approval, or the reason it was turned down.
+            if (planOpen) { const ok = text.trim() === IMPLEMENT; addResult({ type: 'tool_result', tool_use_id: planOpen, content: ok ? 'Plan approved' : `Not approved: ${text.trim().slice(0, 500)}`, is_error: !ok }, ts); planOpen = null; }
             const m = { type: 'user', message: { role: 'user', content: u.images.length ? [{ type: 'text', text }, ...u.images] : text }, ts };
             tagUser(m); out.push(m);
-          } else if (p.role === 'assistant') { const t = textOf(p.content, 'output_text'); if (t) addAssistant({ type: 'text', text: t }, ts); }
+          } else if (p.role === 'assistant') {
+            const t = textOf(p.content, 'output_text');
+            // A plan mode's plan is also written as a message, in <proposed_plan> tags: the item is what is shown.
+            const pl = /^\s*<proposed_plan>\s*([\s\S]*?)\s*<\/proposed_plan>\s*$/.exec(t);
+            if (pl) { if (pl[1] !== planText) proposed(`plan_${++n}`, pl[1], ts); }
+            else if (t) addAssistant({ type: 'text', text: t }, ts);
+          }
           break; // developer / system messages are instructions, not conversation
         case 'reasoning': {
           const t = textOf(p.summary, 'summary_text') || textOf(p.content, 'reasoning_text') || textOf(p.content, 'text');
@@ -413,16 +494,28 @@ function loadTranscript(file, recs, o = {}) {
           break;
         }
         case 'function_call': case 'custom_tool_call': case 'local_shell_call': {
+          // A message for the user sent while the work goes on (send_message_to_user_async { message }):
+          // the live turn shows it as the agent's message, and so does this.
+          if (p.name === 'send_message_to_user_async') {
+            let text = ''; try { text = String(JSON.parse(p.arguments).message || ''); } catch {}
+            if (text) { said.add(String(p.call_id || '')); addAssistant({ type: 'text', text }, ts); break; }
+          }
           const b = toolUseFromCall(p);
           if (!b.id) b.id = `call_${++n}`;
-          if (isExec(p)) execIds.add(b.id);
+          callIds.add(b.id);
           if (b.name === 'Agent') spawnCalls.push(b.id);
+          if (b.name === 'AskUserQuestion') asked.add(b.id);
           addAssistant(b, ts);
+          if (isExec(p)) execs.set(b.id, { block: b, msg: last(), step: b, covered: false });
           break;
         }
         case 'function_call_output': case 'custom_tool_call_output': {
           const id = String(p.call_id || ''), result = toolResult(p.output);
-          if (execIds.delete(id)) execResult(result);
+          if (said.delete(id)) break;
+          const e = execs.get(id);
+          if (e) { execs.delete(id); if (e.covered) break; execResult(result, e.step); }
+          // The tool only says the question was taken ("accepted"); the answer is the user's next message.
+          if (asked.delete(id)) result.content = 'Asked';
           addResult({ type: 'tool_result', tool_use_id: id, ...result }, ts);
           break;
         }
@@ -467,7 +560,11 @@ function withSubagents(out, children, spawned, spawnCalls, results, depth) {
     if (m.type !== 'assistant') continue;
     for (const b of m.message.content) {
       const c = b.type === 'tool_use' ? byCall.get(b.id) : null; if (!c) continue;
-      let msgs; try { msgs = loadTranscript(c.file, null, { depth: depth + 1, prefix: `${String(c.id).slice(-8)}_`, children: () => childFiles(c.id) }); } catch { continue; }
+      let msgs; try { msgs = loadTranscript(c.file, ownRecords(c.file), { depth: depth + 1, prefix: `${String(c.id).slice(-8)}_`, children: () => childFiles(c.id) }); } catch { continue; }
+      // The step ends with the sub-agent's answer, as it does live (the call's own result only names the task).
+      const answer = [...msgs].reverse().find(s => s.type === 'assistant' && s.message.content.some(x => x.type === 'text'));
+      const res0 = results.get(b.id);
+      if (answer && res0 && !res0.is_error) res0.content = answer.message.content.filter(x => x.type === 'text').map(x => x.text).join('\n\n');
       for (const s of msgs) {
         if (s.type === 'sub') { res.push(s); continue; } // a sub-agent's own sub-agents: inside their step in its log
         const isResult = s.type === 'user' && Array.isArray(s.message.content) && s.message.content.some(x => x && x.type === 'tool_result');
@@ -477,6 +574,17 @@ function withSubagents(out, children, spawned, spawnCalls, results, depth) {
     }
   }
   return res;
+}
+
+/**
+ * A sub-agent's own records: one that inherited its parent's conversation starts with a copy of
+ * it (session_meta.subagent_history_start_ordinal: the index of its first own record; seen with
+ * CLI 0.177), which is the parent's to show.
+ */
+function ownRecords(file) {
+  const recs = readRecords(file), sm = recs[0] && recs[0].type === 'session_meta' && recs[0].payload && typeof recs[0].payload === 'object' ? recs[0].payload : null;
+  const start = sm ? Number(sm.subagent_history_start_ordinal) : NaN;
+  return Number.isInteger(start) && start > 0 && start < recs.length ? [recs[0], ...recs.slice(start)] : recs;
 }
 
 const inside = (child, parent) => { const r = path.relative(parent, child); return !!r && !r.startsWith('..') && !path.isAbsolute(r); };

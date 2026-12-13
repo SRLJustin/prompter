@@ -449,7 +449,7 @@ test('sub-agents, live: a spawned thread\'s steps show inside its Agent step, wi
   const ev = r.events;
   // The spawn is an Agent step of the reply.
   const agent = ev.filter(e => e.type === 'assistant').flatMap(e => e.message.content).find(b => b.type === 'tool_use' && b.id === 'col1');
-  assert.deepStrictEqual(agent, { type: 'tool_use', id: 'col1', name: 'Agent', input: { description: 'Check the tests', prompt: 'Check the tests\nAll of them', subagent_type: 'spawnAgent', model: 'gpt-6-luna' } });
+  assert.deepStrictEqual(agent, { type: 'tool_use', id: 'col1', name: 'Agent', input: { description: 'Check the tests', prompt: 'Check the tests\nAll of them', subagent_type: 'agent', model: 'gpt-6-luna' } });
   // What the sub-agent did goes into it: also the step that came before the spawn named its thread.
   const subs = ev.filter(e => e.type === 'sub');
   assert.ok(subs.length === 3 && subs.every(s => s.parent === 'col1'), JSON.stringify(subs));
@@ -491,7 +491,7 @@ test('sub-agents, live: one announced by its activity gets a step of its own, an
   assert.ok(at(e => e.type === 'result') < at(e => e.type === 'sub'));
   assert.deepStrictEqual(ev.filter(e => e.type === 'bgtasks').map(e => e.count), [1, 0]);
   assert.deepStrictEqual(ev.filter(e => e.type === 'task').map(t => [t.status, t.agent]), [['started', 'checker'], ['completed', 'checker']]);
-  assert.ok(ev.some(e => e.type === 'user' && e.message.content[0].tool_use_id === 'act1' && e.message.content[0].content === 'Finished'));
+  assert.ok(ev.some(e => e.type === 'user' && e.message.content[0].tool_use_id === 'act1' && e.message.content[0].content === 'Checked.'));
   assert.strictEqual(ev.filter(e => e.type === 'result').length, 1);
 });
 
@@ -676,7 +676,10 @@ test('slash commands: compact, review and the folder\'s skills; a skill and /rev
   assert.deepStrictEqual(rev.got.find(m => m.method === 'review/start').params, { threadId: 'th-0199', target: { type: 'uncommittedChanges' } });
   assert.ok(!rev.got.some(m => m.method === 'turn/start'));
   assert.strictEqual(rev.events.find(e => e.type === 'result').result, 'No issues found.');
-  assert.ok(rev.events.some(e => e.type === 'assistant' && e.message.content[0].text === 'No issues found.'));
+  // Once: the CLI repeats the review as a message, and what the reviewer wrote before it is not shown.
+  assert.deepStrictEqual(rev.events.filter(e => e.type === 'assistant').map(e => e.message.content[0].text), ['No issues found.']);
+  assert.ok(!rev.events.some(e => e.type === 'delta' && e.kind === 'text'));
+  assert.strictEqual(rev.code, 0);
   const custom = await runTurn({ text: '/review the error handling' });
   assert.deepStrictEqual(custom.got.find(m => m.method === 'review/start').params.target, { type: 'custom', instructions: 'the error handling' });
   // The provider's parser hands the list to the back end.
@@ -1217,4 +1220,119 @@ test('Codex labels terminal polls, input, and shell helper calls', () => {
   assert.strictEqual(execStep(poll.replace('""', '"ok"')).input.chars, 'ok');
   assert.match(execStep(poll + '\nawait eval(load("host"))("ls")').input.description, /ls .*waiting for terminal 42/);
   assert.strictEqual(execStep('store("test","npm test"); await eval(load("host"))(load("test"))').input.command, 'npm test');
+});
+
+// ---- behaviour recorded from a real CLI (0.177): the stand-in plays the same traffic
+const sessions = require('../src/server/providers/codex/sessions');
+const { bridgeArgs } = require('../src/server/providers/codex/args');
+
+const APPROVE = answer => ({ mcpServers: { fake: { command: process.execPath, args: [path.join(__dirname, 'fixtures', 'fake-approve-mcp.js')], env: { FAKE_ANSWER: answer } } }, approveTool: 'mcp__fake__approve' });
+const blocksOf = (evs, type) => evs.filter(e => e.type === (type === 'tool_result' ? 'user' : 'assistant')).flatMap(e => e.message.content).filter(b => b.type === type);
+
+test('code mode, live: a script whose command reports as its own item shows that command once, not the script', async () => {
+  const r = await runTurn({ text: 'hi' }, { env: { FAKE_MODE: 'script' } });
+  assert.strictEqual(r.code, 0, r.err);
+  assert.deepStrictEqual(blocksOf(r.events, 'tool_use').filter(b => b.name === 'Bash').map(b => b.id), ['c1']);
+  assert.ok(!blocksOf(r.events, 'tool_result').some(b => b.tool_use_id === 'scr1'));
+});
+
+test('questions asked while the work goes on are a question card; the answer goes into the running turn', async () => {
+  const spec = APPROVE('allow');
+  spec.mcpServers.fake.env.FAKE_ANSWERS = JSON.stringify({ 'Which colour?': 'Blue' });
+  const r = await runTurn({ text: 'hi', ...spec }, { env: { FAKE_MODE: 'asyncq', FAKE_LONG: '600' } });
+  assert.strictEqual(r.code, 0, r.err);
+  assert.deepStrictEqual(blocksOf(r.events, 'tool_use').find(b => b.id === 'aq1'), { type: 'tool_use', id: 'aq1', name: 'AskUserQuestion', input: { questions: [{ question: 'Which colour?', header: '', options: [{ label: 'Red', description: '' }, { label: 'Blue', description: '' }], multiSelect: false }] } });
+  assert.strictEqual(blocksOf(r.events, 'tool_result').find(b => b.tool_use_id === 'aq1').content, 'Blue');
+  assert.ok(!r.events.some(e => e.type === 'assistant' && e.message.content[0].type === 'text' && /Which colour/.test(e.message.content[0].text))); // not as a message too
+  assert.deepStrictEqual(r.got.find(m => m.method === 'turn/steer').params.input[0].text, 'Blue');
+  assert.deepStrictEqual(r.events.filter(e => e.type === 'bgtasks').map(e => e.count), [1, 0]); // the turn's input stays open for the answer
+});
+
+test('Plan mode is the CLI\'s own: the plan is put to the user, and approved it is implemented in Workspace', async () => {
+  const r = await runTurn({ text: 'add a file', model: 'gpt-6.2-sol', permissionMode: 'plan', ...APPROVE('allow') });
+  assert.strictEqual(r.code, 0, r.err);
+  const turns = r.got.filter(m => m.method === 'turn/start').map(m => m.params);
+  assert.deepStrictEqual(turns[0].collaborationMode, { mode: 'plan', settings: { model: 'gpt-6.2-sol', reasoning_effort: null, developer_instructions: null } });
+  assert.strictEqual(turns[0].sandboxPolicy.type, 'readOnly');
+  assert.deepStrictEqual(blocksOf(r.events, 'tool_use').find(b => b.name === 'ExitPlanMode'), { type: 'tool_use', id: 'pl1', name: 'ExitPlanMode', input: { plan: '1. Look\n2. Fix' } });
+  assert.deepStrictEqual(r.logged.find(x => x.asked).asked, { tool_name: 'ExitPlanMode', input: { plan: '1. Look\n2. Fix' }, scope: 'session', always: false, tool_use_id: 'pl1' });
+  assert.strictEqual(blocksOf(r.events, 'tool_result').find(b => b.tool_use_id === 'pl1').content, 'Plan approved');
+  // The thread is told to implement it, out of plan mode and out of the read-only sandbox.
+  assert.strictEqual(turns[1].input[0].text, 'Implement the plan.');
+  assert.strictEqual(turns[1].collaborationMode.mode, 'default');
+  assert.strictEqual(turns[1].sandboxPolicy.type, 'workspaceWrite');
+  assert.strictEqual(r.events.filter(e => e.type === 'result').length, 1); // one reply
+  // Turned down with a reason: the reason goes back and the thread stays in plan mode.
+  const no = APPROVE('deny'); no.mcpServers.fake.env.FAKE_DENY = 'The user denied this action and said: smaller steps';
+  const d = await runTurn({ text: 'add a file', model: 'gpt-6.2-sol', permissionMode: 'plan', ...no }, { endAt: 1500 });
+  const again = d.got.filter(m => m.method === 'turn/start').map(m => m.params);
+  assert.deepStrictEqual([again[1].input[0].text, again[1].collaborationMode.mode], ['smaller steps', 'plan']);
+  // An agent another agent started is only read-only: no plan mode.
+  const sub = await runTurn({ text: 'look', model: 'gpt-6.2-sol', permissionMode: 'plan', planMode: false });
+  assert.strictEqual(sub.got.find(m => m.method === 'turn/start').params.collaborationMode, undefined);
+  assert.strictEqual(bridgeArgs({ text: 'x' }, { noShell: true }, {}).turn.planMode, false);
+  assert.strictEqual(bridgeArgs({ text: 'x' }, {}, {}).turn.planMode, true);
+});
+
+test('"Always allow" for a command is the rule the CLI offers to keep, sent back as offered', async () => {
+  const r = await runTurn({ text: 'x', permissionMode: 'default', ...APPROVE('always') }, { env: { FAKE_MODE: 'approve', FAKE_AMEND: '1' } });
+  assert.strictEqual(r.code, 0, r.err);
+  assert.deepStrictEqual(r.logged.find(x => x.asked).asked, { tool_name: 'Bash', input: { command: 'ls -la', description: 'needs a look' }, scope: 'provider', rule: 'ls -la', tool_use_id: 'c1' });
+  assert.deepStrictEqual(r.logged.find(x => x.approval).approval, { decision: { acceptWithExecpolicyAmendment: { execpolicy_amendment: ['ls', '-la'] } } });
+  const once = await runTurn({ text: 'x', permissionMode: 'default', ...APPROVE('allow') }, { env: { FAKE_MODE: 'approve', FAKE_AMEND: '1' } });
+  assert.deepStrictEqual(once.logged.find(x => x.approval).approval, { decision: 'accept' });
+});
+
+test('saved sessions show what the live turn showed (records as CLI 0.177 writes them)', () => {
+  const rec = (type, payload) => ({ timestamp: '2026-12-13T03:00:00.000Z', type, payload });
+  const item = it => rec('event_msg', { type: 'item_completed', item: it });
+  const call = (id, name, args) => rec('response_item', { type: 'function_call', call_id: id, name, arguments: JSON.stringify(args) });
+  const outp = (id, output) => rec('response_item', { type: 'function_call_output', call_id: id, output });
+  const msgs = sessions.loadTranscript(null, [
+    rec('event_msg', { type: 'task_started', turn_id: 't1' }),
+    rec('response_item', { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'do it' }] }),
+    // A script around one command and one patch: the items are the steps.
+    rec('response_item', { type: 'custom_tool_call', call_id: 'scr1', name: 'exec', input: 'text(await tools.exec_command({cmd:"ls"}))' }),
+    item({ type: 'CommandExecution', id: 'exec-1', command: ['/bin/bash', '-lc', 'ls'], status: 'completed', aggregated_output: 'a.txt\n', exit_code: 2 }),
+    item({ type: 'FileChange', id: 'exec-2', status: 'completed', changes: { '/p/a.txt': { type: 'update', unified_diff: '@@ -1 +1 @@\n-old\n+new\n', move_path: null } } }),
+    item({ type: 'McpToolCall', id: 'exec-3', server: 'prompter', tool: 'git_repos', arguments: {}, status: 'completed', result: { content: [{ type: 'text', text: '[]' }] } }),
+    item({ type: 'Extension', kind: 'web.search', id: 'exec-4', query: '', action: { type: 'other' }, results: [{ title: 'Node.js', url: 'https://nodejs.org/en/' }] }),
+    rec('response_item', { type: 'custom_tool_call_output', call_id: 'scr1', output: [{ type: 'input_text', text: 'Script completed\nWall time 0.0 seconds\nOutput:\n' }, { type: 'input_text', text: '{}' }] }),
+    // A script nothing reported for keeps its own row; a lone command's answer is unwrapped.
+    rec('response_item', { type: 'custom_tool_call', call_id: 'scr2', name: 'exec', input: 'text(await tools.exec_command({cmd:"pwd"}))' }),
+    rec('response_item', { type: 'custom_tool_call_output', call_id: 'scr2', output: 'Script completed\nWall time 0.0 seconds\nOutput:\n{"chunk_id":"1","exit_code":1,"output":"/p\\n"}' }),
+    // A sub-agent whose brief is encrypted, a wait, a question, a message, a sleep, a plan.
+    call('sp1', 'spawn_agent', { task_name: 'count', message: 'gAAAAABrHgywpx8PXnXZQI_4aXbRbMcrDPf1yJwvHjprt38TyX4gpNGfspwu6BC2R_72bbvyY7xg==' }), outp('sp1', '{"task_name":"/root/count"}'),
+    call('q1', 'request_user_input_async', { questions: [{ title: 'Which?', options: ['A', 'B'] }] }), outp('q1', '{"accepted":true}'),
+    call('m1', 'send_message_to_user_async', { message: 'Heads up.' }), outp('m1', '{"accepted":true}'),
+    call('s1', 'sleep', { duration_ms: 60000 }), outp('s1', 'Wall time: 60.0 seconds\nSleep completed.'),
+    item({ type: 'Plan', id: 'pl1', text: '1. Look\n' }),
+    rec('response_item', { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '<proposed_plan>\n1. Look\n</proposed_plan>' }] }),
+    rec('response_item', { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Implement the plan.' }] }),
+  ]);
+  const uses = msgs.filter(m => m.type === 'assistant').flatMap(m => m.message.content).filter(b => b.type === 'tool_use');
+  assert.deepStrictEqual(uses.map(b => [b.id, b.name]), [['exec-1', 'Bash'], ['exec-2', 'apply_patch'], ['exec-3', 'mcp__prompter__git_repos'], ['exec-4', 'WebSearch'], ['scr2', 'Bash'], ['sp1', 'Agent'], ['q1', 'AskUserQuestion'], ['s1', 'Sleep'], ['pl1', 'ExitPlanMode']]);
+  assert.deepStrictEqual(uses[0].input, { command: 'ls' });
+  assert.deepStrictEqual(uses[3].input, { query: 'https://nodejs.org/en/' }); // a page opened by reference is named by what it found
+  assert.deepStrictEqual(uses[5].input, { description: 'count', prompt: '', subagent_type: 'count' });
+  assert.deepStrictEqual(uses[6].input.questions[0].options, [{ label: 'A', description: '' }, { label: 'B', description: '' }]);
+  assert.deepStrictEqual(uses[7].input, { seconds: 60 });
+  const res = Object.fromEntries(msgs.filter(m => m.type === 'user' && Array.isArray(m.message.content)).flatMap(m => m.message.content.filter(b => b.type === 'tool_result').map(b => [b.tool_use_id, { content: b.content, err: b.is_error, detail: m.detail }])));
+  assert.deepStrictEqual(res['exec-1'], { content: 'a.txt\n', err: true, detail: { exitNote: 'Exit code 2' } });
+  assert.deepStrictEqual(res['exec-2'].detail.files[0].hunks[0].lines, ['-old', '+new']);
+  assert.strictEqual(res.scr1, undefined);
+  assert.deepStrictEqual([res.scr2.content, res.scr2.err], ['/p\n', true]);
+  assert.strictEqual(res.q1.content, 'Asked');
+  assert.strictEqual(res.pl1.content, 'Plan approved');
+  assert.ok(msgs.some(m => m.type === 'assistant' && m.message.content.some(b => b.type === 'text' && b.text === 'Heads up.')));
+  assert.ok(!msgs.some(m => m.type === 'assistant' && m.message.content.some(b => b.type === 'text' && /proposed_plan/.test(b.text))));
+  // A review the user started: the request, and the reviewer's steps (no script around them).
+  const rev = sessions.loadTranscript(null, [
+    item({ type: 'EnteredReviewMode', id: 'r1', target: { type: 'custom', instructions: 'the error handling' }, user_facing_hint: 'the error handling' }),
+    item({ type: 'CommandExecution', id: 'exec-9', command: ['/bin/bash', '-lc', 'git diff'], status: 'completed', aggregated_output: '', exit_code: 0 }),
+    item({ type: 'ExitedReviewMode', id: 'r2' }),
+    rec('response_item', { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Fine.' }] }),
+  ]);
+  assert.strictEqual(rev[0].message.content, '/review the error handling');
+  assert.strictEqual(rev[1].message.content[0].name, 'Bash');
 });

@@ -36,7 +36,7 @@ const SANDBOX = { plan: 'read-only', default: 'workspace-write', acceptEdits: 'w
 // Chat turns of a CLI older than the app-server (exec) can't ask: there every mode is `never`.
 const APPROVAL = { plan: 'on-request', default: 'untrusted', acceptEdits: 'on-request', bypassPermissions: 'never' };
 const PERMISSION_MODES = [
-  { id: 'plan', label: 'Read only', tiny: 'Read', description: 'Reads only. Asks for more.' },
+  { id: 'plan', label: 'Plan', tiny: 'Plan', description: 'Reads only and shows a plan to approve.' },
   { id: 'default', label: 'Ask', tiny: 'Ask', description: 'Works in the folder. Asks before unknown commands.' },
   { id: 'acceptEdits', label: 'Workspace', tiny: 'Work', description: 'Works in the folder, no network. Asks for more.' },
   { id: 'bypassPermissions', label: 'Full access', tiny: 'Full', description: 'No sandbox. Never asks.', danger: true },
@@ -154,6 +154,9 @@ function bridgeArgs(opts, extras, config) {
       // detailed | none, "Option to disable reasoning summaries").
       summary: opts.thinkingSummaries === false ? 'none' : 'auto', subagentText: opts.subagentText !== false,
       suggest: opts.promptSuggestions !== false && !!sessionId, // not before a chat's second reply, as with the other providers
+      // Plan mode is the CLI's own plan mode, except for an agent another agent started
+      // (extras.noShell marks those: docs/PROVIDERS.md), which only has to stay read-only.
+      planMode: !(extras && extras.noShell),
     },
   };
 }

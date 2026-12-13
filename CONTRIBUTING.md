@@ -159,7 +159,7 @@ The repository is public, so a memory holds no names, paths or anything else pri
 | `src/server/vendor.js` | Front-end libraries from `node_modules` for `app://prompter/vendor/` (no CDNs). |
 | `src/server/providers/index.js` | Provider registry and interface (JSDoc, the source of truth). |
 | `src/server/providers/claude/` | The Claude Code provider, the reference implementation. |
-| `src/server/providers/codex/`, `gemini/` | Codex CLI and Gemini CLI providers (unconfirmed). `cli.js` finds and launches a CLI for them. |
+| `src/server/providers/codex/`, `gemini/` | Codex CLI (tried against CLI 0.177) and Gemini CLI (unconfirmed) providers. `cli.js` finds and launches a CLI for them. |
 | `src/server/providers/compat/`, `config.js` | API providers (OpenAI-compatible presets and user-added endpoints); provider settings and API key storage. |
 | `src/server/agent/` | The built-in agent the API providers run: one process per turn (`turn.js`), its tools, chat-completions client, transcripts and MCP client. |
 | `src/web/` | The UI, plain JS: `transport.js` (IPC to the back end), `app.js`, `panes.js` (terminal and browser panes), `git.js`, `agent.js` (hooks for the `app_*` tools), `contextmenu/`, `theme.js` and `themes.css`, `helpers.js`. |

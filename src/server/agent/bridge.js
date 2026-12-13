@@ -18,10 +18,15 @@ const { connectAll } = require('./mcpClient');
 
 const BRIDGES = { codex: () => require('../providers/codex/bridge'), gemini: () => require('../providers/gemini/bridge') };
 
-/** The approve tool's answer for a tool call: { allow, always, message } or null when nobody can be asked. */
-async function askVia(mcp, tool, toolName, input) {
+/**
+ * The approve tool's answer for a tool call: { allow, always, message } or null when nobody can be asked.
+ * `o`: { scope ('session' unless the agent keeps the answer longer: 'provider'), rule (the agent's
+ * own wording of what "Always allow" will cover), noAlways (it cannot keep one), toolUseId (the
+ * step the card belongs to) }.
+ */
+async function askVia(mcp, tool, toolName, input, o = {}) {
   if (!mcp || !tool || !mcp.has(tool)) return null;
-  const r = await mcp.run(tool, { tool_name: toolName, input, scope: 'session' });
+  const r = await mcp.run(tool, { tool_name: toolName, input, scope: o.scope || 'session', ...(o.rule ? { rule: String(o.rule) } : {}), ...(o.noAlways ? { always: false } : {}), ...(o.toolUseId ? { tool_use_id: String(o.toolUseId) } : {}) });
   let d = null; try { d = JSON.parse(r.text); } catch {}
   if (r.isError || !d || typeof d !== 'object') return null;
   if (d.behavior !== 'allow') return { allow: false, always: false, message: typeof d.message === 'string' && d.message ? d.message : 'The user denied this action.' };
@@ -52,7 +57,7 @@ async function runBridge(spec, { emit, lines, signal }) {
   child.stdin.on('error', () => {});
 
   const mcp = spec.approveTool && spec.mcpServers ? await connectAll(spec.mcpServers).catch(() => null) : null;
-  const ask = (toolName, input) => askVia(mcp, spec.approveTool, toolName, input).catch(() => null);
+  const ask = (toolName, input, o) => askVia(mcp, spec.approveTool, toolName, input, o).catch(() => null);
 
   let session = null;
   const rpc = createRpc({ write: s => child.stdin.write(s) }, {

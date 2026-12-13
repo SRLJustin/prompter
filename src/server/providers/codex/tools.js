@@ -46,6 +46,22 @@ function mcpName(name, namespace) {
   return null;
 }
 
+// Text the service encrypted (a sub-agent's brief): a Fernet token, never something to show.
+const plain = v => (typeof v === 'string' && !/^gAAAA[\w-]{40,}={0,2}$/.test(v.trim()) ? v : '');
+/** AsyncUserInputQuestion[] ({ title, options: [label] | null }) -> the question card's questions; same titles are told apart. */
+function asyncQuestions(list) {
+  const seen = new Set(), out = [];
+  for (const q of Array.isArray(list) ? list : []) {
+    if (!q || typeof q.title !== 'string' || !q.title.trim()) continue;
+    let text = q.title.trim();
+    for (let i = 2; seen.has(text); i++) text = `${q.title.trim()} (${i})`;
+    seen.add(text);
+    out.push({ question: text, header: '', options: (Array.isArray(q.options) ? q.options : []).filter(o => typeof o === 'string' && o.trim()).map(o => ({ label: o, description: '' })), multiSelect: false });
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
 /** A function_call / custom_tool_call / local_shell_call rollout payload -> a tool_use block. */
 function toolUseFromCall(p) {
   const id = String(p.call_id || p.id || '');
@@ -72,16 +88,24 @@ function toolUseFromCall(p) {
   // attaches its rollout). The argument names are the collab tool's as far as they are known
   // (prompt / message, agent_type, model): unverified, anything else is shown as given.
   if (name === 'spawn_agent') {
-    const prompt = String(a.prompt ?? a.message ?? a.task ?? a.input ?? '');
-    return { type: 'tool_use', id, name: 'Agent', input: { description: prompt.split('\n')[0].slice(0, 120) || 'Sub-agent', prompt, subagent_type: String(a.agent_type ?? a.agent_role ?? a.role ?? 'agent'), ...(typeof a.model === 'string' && a.model ? { model: a.model } : {}) } };
+    // The multi-agent runtime (seen with CLI 0.177) names the task and encrypts its brief:
+    // { task_name, message: "gAAAA..." }. An encrypted brief is not shown.
+    const prompt = plain(a.prompt ?? a.message ?? a.task ?? a.input ?? ''), task = typeof a.task_name === 'string' ? a.task_name : '';
+    return { type: 'tool_use', id, name: 'Agent', input: { description: task || prompt.split('\n')[0].slice(0, 120) || 'Sub-agent', prompt, subagent_type: String(a.agent_type ?? a.agent_role ?? a.role ?? (task || 'agent')), ...(typeof a.model === 'string' && a.model ? { model: a.model } : {}) } };
   }
+  // A question put to the user without waiting for the answer, which comes as their next message
+  // (request_user_input_async { questions: [{ title, options: [label] }] }): the chat's question row.
+  if (name === 'request_user_input_async') return { type: 'tool_use', id, name: 'AskUserQuestion', input: { questions: asyncQuestions(a.questions) } };
+  // clock.sleep { duration_ms }: the agent waits (for an answer, a sub-agent, a running command).
+  if (name === 'sleep' && Number(a.duration_ms) >= 0) return { type: 'tool_use', id, name: 'Sleep', input: { seconds: Math.round(Number(a.duration_ms) / 1000) } };
   return { type: 'tool_use', id, name: mcpName(name, p.namespace) || name, input: args || (p.arguments ? { arguments: String(p.arguments) } : {}) };
 }
 
-/** A web_search_call payload's action -> WebSearch input. */
-function webSearchInput(action, query) {
+/** A web search's action -> WebSearch input; one that names nothing (a page opened by reference) is named by what it found. */
+function webSearchInput(action, query, results) {
   const a = action && typeof action === 'object' ? action : {};
-  const q = query || a.query || (Array.isArray(a.queries) ? a.queries.join(' | ') : '') || a.url || a.pattern || '';
+  const first = Array.isArray(results) ? results.find(r => r && typeof r === 'object' && (r.url || r.title)) : null;
+  const q = query || a.query || (Array.isArray(a.queries) ? a.queries.join(' | ') : '') || a.url || a.pattern || (first && (first.url || first.title)) || '';
   return { query: String(q) };
 }
 
@@ -107,4 +131,4 @@ function toolResult(output) {
   return { content, is_error: isError };
 }
 
-module.exports = { isExec, shellString, todosFromPlan, toolUseFromCall, webSearchInput, toolResult, itemText };
+module.exports = { isExec, plain, asyncQuestions, shellString, todosFromPlan, toolUseFromCall, webSearchInput, toolResult, itemText };
