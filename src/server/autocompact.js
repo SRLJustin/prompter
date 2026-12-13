@@ -123,6 +123,10 @@ function createAutoCompact({ enabled, provider, busy, start, started = () => {},
         if (isSkipped(sid)) { sessions.delete(sid); continue; }
         const p = provider(s.providerId);
         if (!p || !p.capabilities || !p.capabilities.compact) { sessions.delete(sid); continue; }
+        if (p.prepareSessionMeta) {
+          await p.prepareSessionMeta();
+          if (sessions.get(sid) !== s || s.done || !enabled()) continue;
+        }
         let meta = null;
         try { const h = p.findSession(sid); meta = h ? p.sessionMeta(h) : null; } catch {}
         if (!meta) { sessions.delete(sid); continue; }

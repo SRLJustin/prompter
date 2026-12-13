@@ -4,6 +4,10 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed
+
+- **Codex chats signed in with ChatGPT no longer show a cache countdown or expiry warning.** Prompter leaves idle chats alone. You can still compact manually or let Codex compact when the context fills.
+
 ## [0.1.46]
 
 ### Added

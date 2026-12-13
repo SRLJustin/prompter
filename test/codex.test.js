@@ -378,7 +378,7 @@ test('session meta: the context and the time of the last model call, for the cac
   let m = sessions.sessionMeta(file);
   assert.strictEqual(m.contextTokens, 61900); assert.strictEqual(m.contextWindow, 272000);
   assert.strictEqual(m.lastApiAt, Date.parse('2026-12-02T09:01:00.000Z'));
-  assert.strictEqual(m.cacheTtlMs, 30 * 60e3);
+  assert.strictEqual(m.cacheTtlMs, null); // the rollout alone cannot identify the login
   // After a compaction nobody has counted the context yet: nothing to compact again.
   fs.appendFileSync(file, JSON.stringify({ timestamp: '2026-12-02T09:30:00.000Z', type: 'compacted', payload: { message: 'summary' } }) + '\n');
   m = sessions.sessionMeta(file);
@@ -442,6 +442,29 @@ function rollout(id, recs, day = '02') {
 }
 const userMsg = text => rec('response_item', { type: 'message', role: 'user', content: [{ type: 'input_text', text }] });
 const tokens = (input, cached, output, ts) => rec('event_msg', { type: 'token_count', info: { total_token_usage: { input_tokens: input, cached_input_tokens: cached, output_tokens: output }, last_token_usage: { input_tokens: input, cached_input_tokens: cached, output_tokens: output }, model_context_window: 272000 } }, ts);
+
+test('Codex cache expiry follows login changes even for an unchanged rollout', UNIX, async t => {
+  const { decide } = require('../src/server/autocompact');
+  const id = '0199aaaa-bbbb-7ccc-8ddd-eeeeeeeeeeef';
+  const file = rollout(id, [rec('session_meta', { id }), rec('turn_context', { model: 'gpt-5.6' }), userMsg('hello'), tokens(60000, 0, 500)]);
+  t.after(() => fs.rmSync(file));
+  const bin = path.join(tmp, 'login-status');
+  const p = codex.create({ dataDir, config: () => ({ bin }) });
+  for (const [status, ttl] of [['API key configured', 1800000], ['Logged in using ChatGPT', null], ['Unknown', null], ['API key configured', 1800000]]) {
+    fs.writeFileSync(bin, `#!/bin/sh
+[ "$*" = "login status" ] || exit 1
+echo "${status}" >&2
+`, { mode: 0o755 });
+    p.onAuthChanged();
+    await p.prepareSessionMeta();
+    const meta = p.sessionMeta(file);
+    assert.strictEqual(meta.cacheTtlMs, ttl);
+    assert.strictEqual(p.listSessions(50).find(s => s.id === id).cacheTtlMs, ttl);
+    assert.strictEqual(p.transcript(file).meta.cacheTtlMs, ttl);
+    assert.strictEqual(meta.contextTokens, 60500);
+    assert.strictEqual(decide(meta, 180000, meta.lastApiAt + 28 * 60000), ttl ? 'now' : 'never');
+  }
+});
 
 test('sub-agents, live: a spawned thread\'s steps show inside its Agent step, with a task row', async () => {
   const r = await runTurn({ text: 'go', model: 'gpt-6.2-sol' }, { env: { FAKE_MODE: 'subagent' } });

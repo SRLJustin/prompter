@@ -105,6 +105,27 @@ module.exports = {
     const cli = createCli({ name: 'codex', label: 'Codex CLI', envVar: 'CODEX_BIN', installHint: 'Install it in Settings > Providers.', configured: () => config().bin });
     const trashRoot = path.join(ctx.dataDir, 'trash');
     let catalogCache = null, versionLine = null, usageCache = null;
+    // ChatGPT sign-in has no idle expiry. Only a confirmed API key warrants an
+    // expiry warning or a background /compact. Share one status check across
+    // sidebar refreshes, transcript reads and the idle watcher.
+    let login = null;
+    function authStatus() {
+      if (login?.pending) return login.pending;
+      const check = { bin: config().bin, until: 0, apiKey: false, pending: null };
+      login = check;
+      check.pending = cli.run(AUTH_COMMANDS.status, { env: cleanEnv(), timeout: 5000 }).then(r => {
+        const result = parseAuthStatus(r);
+        check.apiKey = result.json.authMethod === 'apiKey';
+        check.until = Date.now() + 60000;
+        return result;
+      }).finally(() => { check.pending = null; });
+      return check.pending;
+    }
+    async function prepareSessionMeta() {
+      if (login && login.bin !== config().bin) login = null;
+      if (!login || Date.now() >= login.until) await authStatus();
+    }
+    const withCache = meta => login?.apiKey ? { ...meta, cacheTtlMs: sessions.cacheTtlMs(meta.model) } : meta;
     const titleTries = new Map(); // session id -> title requests made
     const userEnv = opts => { try { return checkEnv(opts && opts.env, BLOCKED_ENV) || {}; } catch (e) { throw new Error('invalid env (' + e.message + ')'); } };
     // A short-lived app-server (./appServer.js) for what is not a chat turn. Needs a CLI with the
@@ -198,16 +219,17 @@ module.exports = {
 
       // ---- sessions
       isValidSessionId: id => typeof id === 'string' && sessions.ID_RE.test(id),
-      listSessions: limit => sessions.listSessions(limit),
+      prepareSessionMeta,
+      listSessions: limit => sessions.listSessions(limit).map(withCache),
       findSession: id => sessions.findSessionFile(id),
-      sessionMeta: h => sessions.sessionMeta(h),
+      sessionMeta: h => withCache(sessions.sessionMeta(h)),
       sessionStats: h => sessions.sessionUsage(h), // { byModel, byDay } for the lifetime stats (src/server/stats.js)
       transcript(h) {
         // One read for the messages and for what each reply cost; the history a fork continues
         // (another rollout's records) is shown but paid for by the session it came from.
         const own = sessions.readRecords(h), owners = new Map(), id = sessions.idOf(h);
         const messages = sessions.loadTranscript(h, sessions.historyRecords(h, own), { owners, children: () => sessions.childFiles(id) });
-        return { meta: sessions.sessionMeta(h), messages, cost: sessions.sessionCost(h, own, owners) };
+        return { meta: withCache(sessions.sessionMeta(h)), messages, cost: sessions.sessionCost(h, own, owners) };
       },
       sessionCost: h => sessions.sessionCost(h),
       sessionPrompt: h => prompts.sessionPrompt(h),
@@ -351,7 +373,7 @@ module.exports = {
         fs.renameSync(tmp, file);
         return true;
       },
-      onAuthChanged() { catalogCache = null; versionLine = null; usageCache = null; plan.reset(); if (ctx.store && ctx.store.state && ctx.store.state.codex) delete ctx.store.state.codex.models; },
+      onAuthChanged() { login = null; catalogCache = null; versionLine = null; usageCache = null; plan.reset(); if (ctx.store && ctx.store.state && ctx.store.state.codex) delete ctx.store.state.codex.models; },
 
       // ---- plan usage
       // The ChatGPT plan's five-hour and weekly windows and its credits (limits.js): asked of a
@@ -371,7 +393,7 @@ module.exports = {
       plan: force => plan.plan(force),
 
       // ---- account
-      async authStatus() { return parseAuthStatus(await cli.run(AUTH_COMMANDS.status, { env: cleanEnv() })); },
+      authStatus,
 
       // ---- catalog, models
       async catalog(force) {
