@@ -4,6 +4,8 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.49]
+
 ### Added
 
 - **A record of crashes.** When the window crashes or hangs, or Prompter ends without quitting, `crash.log` in the data folder says when and how much memory was in use.
@@ -837,7 +839,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.48...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.49...HEAD
+[0.1.49]: https://github.com/roe69/prompter/compare/v0.1.48...v0.1.49
 [0.1.48]: https://github.com/roe69/prompter/compare/v0.1.47...v0.1.48
 [0.1.47]: https://github.com/roe69/prompter/compare/v0.1.46...v0.1.47
 [0.1.46]: https://github.com/roe69/prompter/compare/v0.1.45...v0.1.46
