@@ -16,6 +16,10 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 - **Files open in the Code view.** "Open in editor" is gone from every menu; "Open in Code view" takes its place, and the editor command setting with it.
 - **The Git view opens on the repository with the most commits to push.** A session's repositories are listed in that order too.
 
+### Fixed
+
+- **The Git view's Push button takes every click.** It was redrawn with each file an agent changed, and a click that landed on a redraw was lost.
+
 ## [0.1.48]
 
 ### Fixed

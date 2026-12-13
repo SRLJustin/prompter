@@ -667,7 +667,9 @@ const viewTogs = () => `<span class="viewtogs tgroup" role="group" aria-label="V
     else if (behind) sync = { act: 'pull', ic: 'down', title: 'Pull origin', sub: G.fetchedAt ? 'Last fetched ' + relTime(G.fetchedAt) : '' };
     else if (ahead) sync = { act: 'push', ic: 'up', title: 'Push origin', sub: G.fetchedAt ? 'Last fetched ' + relTime(G.fetchedAt) : '' };
     else sync = { act: 'fetch', ic: 'sync', title: 'Fetch origin', sub: G.fetchedAt ? 'Last fetched ' + relTime(G.fetchedAt) : G.status ? 'Never fetched' : '...' };
-    tb.innerHTML = `
+    // Redrawn only when it changed: a status arrives with every file an agent writes, and a button
+    // replaced between the press and the release of a click never gets that click.
+    const html = `
       <button class="iconbtn" id="gSideBtn" title="Show sidebar (Ctrl+B)">${icon('sidebar')}</button>
       <div class="gtb-grp gtb-repo${r.favourite ? ' isfav' : ''}"><button class="gicon gtb-fav" id="gFavBtn" title="${r.favourite ? 'Remove from favourites' : 'Add to favourites'}" aria-pressed="${!!r.favourite}">${icon('repo', 'i grepo-ic')}</button><button class="gtb" id="gRepoBtn" aria-haspopup="menu" title="${esc(tilde(r.path))}"><span class="gtbt"><small>Current repository</small><b>${esc(r.name)}</b></span>${icon('chev', 'i chev')}</button></div>
       <button class="gtb" id="gBranchBtn" aria-haspopup="dialog">${icon('branch')}<span class="gtbt"><small>Current branch</small><b>${esc(branch)}</b></span>${icon('chev', 'i chev')}</button>
@@ -675,6 +677,7 @@ const viewTogs = () => `<span class="viewtogs tgroup" role="group" aria-label="V
 <button class="gtb-more" id="gSyncMore" title="Fetch, pull or push" aria-haspopup="menu"${working ? ' disabled' : ''}>${icon('chev', 'i chev')}</button></div>
       <span class="sp"></span>
       <button class="chip" id="gSession" title="Start a Prompter session in this repository">${icon('spark')}<span class="lbl">Start session here</span></button>`;
+    if (tb._html !== html) tb.innerHTML = tb._html = html;
     $('#gSideBtn').onclick = () => typeof setCollapsed === 'function' && setCollapsed(false);
     $('#gRepoBtn').onclick = e => menuAt(e.currentTarget, repoItems(r, { switcher: true }));
     $('#gBranchBtn').onclick = e => branchPopover(e.currentTarget);
@@ -1012,6 +1015,10 @@ const viewTogs = () => `<span class="viewtogs tgroup" role="group" aria-label="V
     if (!G.status) { left.innerHTML = spinner('Reading changes...'); renderCommitBox(); return; }
     const files = G.status.files;
     const nOn = files.filter(f => fileState(f) !== 'off').length;
+    // A clean tree is drawn once per state, so its Push button is not replaced under a click (see renderToolbar).
+    const clean = files.length ? null : [G.repo, G.status.state, G.status.branch.head, G.status.branch.ahead, busy.get(G.repo)].join('|');
+    if (clean && left._clean === clean && left.querySelector('.gclean')) { renderCommitBox(); const c = $('#gChangesCount'); if (c) c.innerHTML = countHtml(); return; }
+    left._clean = clean;
     left.innerHTML = `${G.status.state ? `<div class="gbanner">${icon('merge')}<span>${esc(G.status.state[0].toUpperCase() + G.status.state.slice(1))} in progress${files.some(f => f.conflicted) ? ': resolve the conflicted files, then commit' : ''}.</span></div>` : ''}
       <div class="ghdr"><label class="gcb"><input type="checkbox" id="gAll"${nOn === files.length && files.length ? ' checked' : ''}${files.length ? '' : ' disabled'}></label><span>${files.length ? `${files.length} changed file${files.length === 1 ? '' : 's'}` : 'No local changes'}</span><span class="sp"></span>${files.length ? `<button class="iconbtn sm" id="gDiscardAll" title="Discard all changes...">${icon('undo')}</button>` : ''}</div>
       <div class="gfiles" role="listbox" aria-label="Changed files" style="height:${files.length * ROW_H}px"><div class="gfwin"></div></div>`;
