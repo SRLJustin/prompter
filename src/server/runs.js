@@ -12,6 +12,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn, spawnSync } = require('child_process');
 const { stopProcess } = require('./proc');
+const { inScope } = require('./turnScope');
 const { createTaskTails } = require('./taskOutput');
 const { setRateLimit } = require('./limitsStore');
 const { createTitles } = require('./titles');
@@ -566,7 +567,9 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
       // such (see makeFifo). Opened for reading and writing first, so that neither that nor the
       // reading end's open waits for the other side. Output still goes to files.
       if (spec.liveInput && makeFifo(f.fifo)) { wfd = fs.openSync(f.fifo, 'r+'); fds.push(fs.openSync(f.fifo, 'r')); }
-      child = spawn(spec.command.file, spec.command.args, { cwd: spec.cwd, env: withGit(runEnv(spec.env, runId)), stdio: spec.liveInput ? [wfd == null ? 'pipe' : fds[3], fds[1], fds[2]] : fds, detached: true, windowsHide: true, windowsVerbatimArguments: !!spec.command.verbatim });
+      // In a cgroup of its own where there are such, so a memory kill ends this turn and not Prompter (./turnScope.js).
+      const cmd = inScope(spec.command.file, spec.command.args, runId);
+      child = spawn(cmd.file, cmd.args, { cwd: spec.cwd, env: withGit(runEnv(spec.env, runId)), stdio: spec.liveInput ? [wfd == null ? 'pipe' : fds[3], fds[1], fds[2]] : fds, detached: true, windowsHide: true, windowsVerbatimArguments: !!spec.command.verbatim });
       if (wfd != null) {
         const k = spawn('/bin/sh', ['-c', KEEPER, `prompter-keep-${runId}`, String(child.pid)], { stdio: ['ignore', wfd, 'ignore'], detached: true });
         k.on('error', () => {}); k.unref(); holder = k.pid || null;

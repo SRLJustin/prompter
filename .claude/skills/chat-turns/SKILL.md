@@ -46,6 +46,9 @@ One CLI process per turn, detached, its output tailed from files; the window rep
 - Unread in the sidebar is `isUnread` in `app.js`: the session's `mtime` against `CFG.lastSeen`. A compaction's writes
   are hidden from it by `quiet` on the list item (`quietStart`/`quietEnd` in `routes.js`, kept in `store.state.quiet`).
   The same `quiet` takes a compacted chat out of the sidebar's Active group until its next reply, as if marked inactive (`isActive` in `app.js`).
+- `src/server/turnScope.js`: on Linux each turn starts through `systemd-run --user --scope` (unit `prompter-turn-<run id>`, same pid), so
+  systemd-oomd ends the turn that uses the memory, not Prompter's scope with every chat in it. "Prompter crashed": read
+  `journalctl --user | grep -i oomd` first, then `df -h /tmp` (a tmpfs /tmp is RAM, charged to the cgroup that wrote it).
 - Tests: `test/claude.test.js`, `test/queue.test.js`, `test/wakes.test.js`, `test/autocompact.test.js`,
   `test/shell-agents.test.js`, `test/permissions.test.js`. Nothing tests `src/web/app.js`.
 
