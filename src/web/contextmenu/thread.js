@@ -184,7 +184,7 @@
   const edits = d => (d.name === 'MultiEdit' ? d.input.edits || [] : d.name === 'Edit' ? [d.input] : []);
   function fileItems(d, p) {
     const line = d.name === 'Read' && d.input.offset ? Number(d.input.offset) : null;
-    return CMA.pathItems(p, { line }).filter(x => x.type === 'separator' || ['path-edit', 'path-open', 'path-reveal', 'path-copy', 'path-rel', 'path-at', 'path-insert'].includes(x.id));
+    return CMA.pathItems(p, { line }).filter(x => x.type === 'separator' || ['path-code', 'path-open', 'path-reveal', 'path-copy', 'path-rel', 'path-at', 'path-insert'].includes(x.id));
   }
   function toolSpecific(t, d) {
     const i = d.input || {}, out = d.output || '', p = CMA.toolPath(t);
@@ -214,7 +214,7 @@
         return [
           { id: 'pattern', label: 'Copy pattern', icon: 'copy', run: () => copyText(i.pattern || '') },
           { id: 'results', label: 'Copy results', icon: 'copy', visible: !!out, run: () => copyText(out) },
-          { id: 'first', label: 'Open first match', icon: 'edit', visible: !!first, run: () => CMA.openPath(first.replace(/:(\d+):.*$/, ':$1'), 'editor', { cwd: S.cwd }) },
+          { id: 'first', label: 'Open first match', icon: 'edit', visible: !!first, run: () => CMA.openCode(first.replace(/:(\d+):.*$/, ':$1'), { cwd: S.cwd }) },
         ];
       }
       case 'WebFetch': return [
@@ -281,7 +281,7 @@
         CM.sep(),
         { id: 'ctx', label: t.dataset.full ? 'Show changes only' : 'Show full context', visible: isEdit, run: () => rerenderDiff(t, !t.dataset.full) },
         CM.sep(),
-        { id: 'edit', label: 'Open file in editor', icon: 'edit', visible: !!p, enabled: exists, hint: 'File not found', run: () => CMA.openPath(p, 'editor') },
+        { id: 'edit', label: 'Open in Code view', icon: 'code', visible: !!p, enabled: exists, hint: 'File not found', run: () => CMA.openCode(p) },
         { id: 'reveal', label: 'Reveal in folder', icon: 'folder', visible: !!p, enabled: exists, hint: 'File not found', run: () => CMA.openPath(p, 'reveal') },
       ];
     },

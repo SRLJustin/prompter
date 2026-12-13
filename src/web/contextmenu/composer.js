@@ -171,7 +171,6 @@
       { id: 'revert', label: 'Revert', run: () => box.querySelector('#setRevert').click() },
       { id: 'save', label: 'Save file', accel: 'Mod+S', run: () => box.querySelector('#setSave').click() },
       CM.sep(),
-      { id: 'editor', label: 'Open in editor', icon: 'edit', run: () => CMA.openSpecial('settings', 'editor', id) },
       { id: 'backup', label: 'Show backup file', icon: 'folder', electronOnly: true, visible: !!pp.settingsBackup, run: () => CMA.openSpecial('settingsBackup', 'reveal', id) },
     ];
   });

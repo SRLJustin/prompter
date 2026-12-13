@@ -1349,7 +1349,6 @@ const viewTogs = () => `<span class="viewtogs tgroup" role="group" aria-label="V
     items.push(
       { id: 'code', label: 'Open in Code view', icon: 'code', visible: !!ws(), run: () => ws().openCode(r.path) },
       { id: 'term', label: 'Open in terminal', icon: 'terminal', visible: !!window.Panes, run: () => Panes.dock.newShell(r.path) },
-      { id: 'editor', label: 'Open in editor', icon: 'edit', run: () => openPath(r.path, 'editor') },
       { id: 'folder', label: 'Show in folder', icon: 'folder', run: () => openPath(r.path) },
       { id: 'github', label: 'View on GitHub', icon: 'globe', visible: !!url, run: () => openUrl(url) },
       { id: 'copy', label: 'Copy repository path', icon: 'copy', run: () => copyText(r.path, 'path') },
@@ -1378,7 +1377,6 @@ const viewTogs = () => `<span class="viewtogs tgroup" role="group" aria-label="V
       CM.sep(),
       { id: 'code', label: 'Open in Code view', icon: 'code', visible: f?.kind !== 'deleted' && !!ws(), run: () => openInCode(p) },
       { id: 'open', label: 'Open with default program', icon: 'open', visible: f?.kind !== 'deleted', run: () => openPath(abs) },
-      { id: 'editor', label: 'Open in editor', icon: 'edit', visible: f?.kind !== 'deleted', run: () => openPath(abs, 'editor') },
       { id: 'reveal', label: 'Show in folder', icon: 'folder', visible: f?.kind !== 'deleted', run: () => openPath(abs, 'reveal') },
       { id: 'github', label: 'View on GitHub', icon: 'globe', visible: !!(pushed && !f?.untracked && f?.kind !== 'added'), run: () => openUrl(blobUrl(cur(), pushed, p)) },
     ];
@@ -1396,7 +1394,6 @@ const viewTogs = () => `<span class="viewtogs tgroup" role="group" aria-label="V
     };
     return [
       { id: 'code', label: 'Open in Code view', icon: 'code', visible: !gone && !!ws(), run: () => openInCode(p) },
-      { id: 'editor', label: 'Open in editor', icon: 'edit', visible: !gone, run: () => openPath(abs, 'editor') },
       { id: 'open', label: 'Open with default program', icon: 'open', visible: !gone, run: () => openPath(abs) },
       { id: 'reveal', label: 'Show in folder', icon: 'folder', visible: !gone, run: () => openPath(abs, 'reveal') },
       CM.sep(),

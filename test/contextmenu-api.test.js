@@ -23,7 +23,7 @@ function setup(extra = {}) {
     listSessions: () => [], transcript: () => ({ messages: [] }),
     ...extra,
   };
-  const state = { pins: [], archived: [], prefs: { editorCommand: '' }, trash: {} };
+  const state = { pins: [], archived: [], prefs: {}, trash: {} };
   const store = {
     state, setListFlag(key, id, on) { state[key] = state[key].filter(x => x !== id); if (on) state[key].unshift(id); }, expirePins() {}, save() {},
     rememberTrash(id, from, to) { state.trash[id] = { from, to }; }, forgetTrash(id) { delete state.trash[id]; },
@@ -100,13 +100,11 @@ test('bulk actions validate input and apply per id', async () => {
   assert.strictEqual(r.json.results[1].error, 'bad id');
 });
 
-test('restore refuses ids with no trash record; prefs validate editor and search URLs', async () => {
+test('restore refuses ids with no trash record; prefs validate search URLs', async () => {
   const { call } = setup({ restoreSession() { throw new Error('should not run'); } });
   assert.strictEqual((await call('POST', '/api/session/abcdefgh-1/restore')).status, 404);
-  assert.strictEqual((await call('POST', '/api/prefs', { editorCommand: 'code -g' })).status, 400);
-  assert.strictEqual((await call('POST', '/api/prefs', { editorCommand: 'code\n-g {path}' })).status, 400);
   assert.strictEqual((await call('POST', '/api/prefs', { searchEngineUrl: 'javascript:alert(1)' })).status, 400);
-  const ok = await call('POST', '/api/prefs', { editorCommand: 'subl {path}:{line}', searchEngineUrl: 'https://www.google.com/search?q=' });
+  const ok = await call('POST', '/api/prefs', { searchEngineUrl: 'https://www.google.com/search?q=' });
   assert.strictEqual(ok.status, 200);
 });
 
@@ -144,9 +142,7 @@ test('fork copies the parent chain up to a message, stops at compact boundaries,
   assert.match(exportMarkdown(msgs, { id, title: 'T' }), /## You\n\nhello/);
 });
 
-test('editor command templates split like a shell, without a shell', () => {
-  assert.deepStrictEqual(files.splitArgs(`code -g "{path}:{line}"`), ['code', '-g', '{path}:{line}']);
-  assert.deepStrictEqual(files.splitArgs(`'/Applications/My Editor' {path}`), ['/Applications/My Editor', '{path}']);
+test('a path splits into file, line and column', () => {
   assert.deepStrictEqual(files.splitLineCol('C:\\x\\a.js:4'), { file: 'C:\\x\\a.js', line: 4, col: null });
   assert.deepStrictEqual(files.splitLineCol('C:'), { file: 'C:', line: null, col: null });
 });

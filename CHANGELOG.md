@@ -12,6 +12,9 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 - **The send button greys out where Enter will not send.** In a list, with the "/" or "@" list open, or after a backslash, Enter adds a line or picks an item; the button shows it. A click still sends.
 - **The insert (+) button sits beside the microphone and send buttons.**
+- **More in the menu of several selected sessions.** Mark inactive, Stop replies and Copy (titles, IDs, folder paths) work on the whole selection.
+- **Files open in the Code view.** "Open in editor" is gone from every menu; "Open in Code view" takes its place, and the editor command setting with it.
+- **The Git view opens on the repository with the most commits to push.** A session's repositories are listed in that order too.
 
 ## [0.1.48]
 

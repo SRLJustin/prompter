@@ -63,9 +63,10 @@
       async () => { await postJSON('/api/sessions/bulk', { action: 'restore', ids: done }); await loadSessions(); },
       () => trashRaw(done)) } : {});
   }
-  function markInactive(id) {
-    setInactive(id, true);
-    toast('Marked inactive', { act: did('Marked inactive', () => setInactive(id, false), () => setInactive(id, true)) });
+  function markInactive(ids) {
+    const set = on => ids.forEach(id => setInactive(id, on));
+    set(true);
+    toast('Marked inactive', { act: did('Marked inactive', () => set(false), () => set(true)) });
   }
   // Read and unread marks of `ids`, as they are now; fn changes them.
   const seenNow = ids => ({ ids, unread: ids.filter(id => CFG.unread.includes(id)), seen: ids.map(id => CFG.lastSeen[id]) });
@@ -111,7 +112,7 @@
       CM.sep(),
       { id: 'fav', label: s.pinned ? 'Remove from favourites' : 'Add to favourites', icon: 'star', visible: !s.archived, run: () => setPin([s.id], !s.pinned) },
       { id: 'pin', label: s.top ? 'Unpin' : 'Pin to top of folder', icon: 'pin', accel: 'Mod+Shift+P', visible: !s.archived && !s.pinned, run: () => setTop([s.id], !s.top) },
-      { id: 'idle', label: 'Mark inactive', icon: 'sleep', visible: !s.running && groupKeyOf(s) === '__active', run: () => markInactive(s.id) },
+      { id: 'idle', label: 'Mark inactive', icon: 'sleep', visible: !s.running && groupKeyOf(s) === '__active', run: () => markInactive([s.id]) },
       { id: 'unread', label: unread ? 'Mark as read' : 'Mark as unread', icon: 'dot', accel: 'Mod+Shift+U', visible: !isCur, run: () => toggleUnread(s) },
       { id: 'archive', label: s.archived ? 'Unarchive' : 'Archive', icon: 'archive', accel: 'Mod+Shift+A', run: () => setArchived([s.id], !s.archived) },
       CM.sep(),
@@ -142,16 +143,27 @@
   function bulkItems(ids) {
     const list = ids.map(sess).filter(Boolean);
     const any = f => list.some(f);
+    // What one session's menu offers, for all of them: an item shows when it applies to at least one.
+    const idle = list.filter(s => !s.running && groupKeyOf(s) === '__active').map(s => s.id), busy = list.filter(chatRun);
     return [
       { type: 'header', label: `${list.length} sessions` },
+      { id: 'stop', label: busy.length > 1 ? 'Stop replies' : 'Stop reply', icon: 'dot', visible: busy.length > 0, run: () => { busy.forEach(s => postJSON('/api/stop/' + s.running).catch(() => {})); toast('Stopping...'); } },
+      CM.sep(),
       { id: 'fav', label: 'Add to favourites', icon: 'star', visible: any(s => !s.pinned && !s.archived), run: () => setPin(ids, true) },
       { id: 'unfav', label: 'Remove from favourites', icon: 'star', visible: any(s => s.pinned), run: () => setPin(ids, false) },
       { id: 'pin', label: 'Pin to top of folder', icon: 'pin', visible: any(s => !s.top && !s.pinned && !s.archived), run: () => setTop(ids, true) },
       { id: 'unpin', label: 'Unpin', icon: 'pin', visible: any(s => s.top), run: () => setTop(ids, false) },
+      { id: 'idle', label: 'Mark inactive', icon: 'sleep', visible: idle.length > 0, run: () => markInactive(idle) },
       { id: 'read', label: 'Mark as read', icon: 'dot', visible: any(isUnread), run: () => seenMark('Marked as read', ids, () => ids.forEach(markSeen)) },
       { id: 'unread', label: 'Mark as unread', icon: 'dot', run: () => seenMark('Marked as unread', ids, () => setUnread(ids)) },
       { id: 'archive', label: 'Archive', icon: 'archive', visible: any(s => !s.archived), run: () => setArchived(ids, true) },
       { id: 'unarchive', label: 'Unarchive', icon: 'archive', visible: any(s => s.archived), run: () => setArchived(ids, false) },
+      CM.sep(),
+      { id: 'copy', label: 'Copy', icon: 'copy', submenu: [
+        { id: 'title', label: 'Titles', run: () => copyText(list.map(s => s.title).join('\n'), 'titles') },
+        { id: 'id', label: 'Session IDs', run: () => copyText(list.map(s => s.id).join('\n'), 'session IDs') },
+        { id: 'path', label: 'Folder paths', visible: any(s => !!s.cwd), run: () => copyText([...new Set(list.map(s => s.cwd).filter(Boolean))].join('\n'), 'paths') },
+      ] },
       CM.sep(),
       { id: 'clear', label: 'Clear selection', run: () => clearBulk() },
       { id: 'trash', label: `Delete ${list.length}...`, icon: 'trash', danger: true, enabled: !any(s => s.running), hint: 'A session is busy', confirm: trashConfirm(ids), run: async () => { await trash(ids); clearBulk(); } },

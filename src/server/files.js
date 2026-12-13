@@ -104,31 +104,6 @@ function detached(file, args) {
   });
 }
 
-function onPath(name) {
-  const exts = process.platform === 'win32' ? String(process.env.PATHEXT || '.EXE;.CMD;.BAT').split(';').map(x => x.toLowerCase()) : [''];
-  for (const dir of String(process.env.PATH || process.env.Path || '').split(path.delimiter)) {
-    if (!dir) continue;
-    for (const ext of exts) {
-      const f = path.join(dir, name + ext);
-      try { if (fs.statSync(f).isFile()) return f; } catch {}
-    }
-  }
-  return null;
-}
-
-/** Split an editor command template into argv, honouring "double" and 'single' quotes. */
-function splitArgs(s) {
-  const out = []; let cur = '', q = null, any = false;
-  for (const ch of String(s)) {
-    if (q) { if (ch === q) q = null; else cur += ch; continue; }
-    if (ch === '"' || ch === "'") { q = ch; any = true; continue; }
-    if (/\s/.test(ch)) { if (cur || any) out.push(cur); cur = ''; any = false; continue; }
-    cur += ch;
-  }
-  if (cur || any) out.push(cur);
-  return out;
-}
-
 /** Default openers, for when no platform hooks are passed (unit tests); the app passes its own. */
 const native = {
   open(p) {
@@ -143,29 +118,4 @@ const native = {
   },
 };
 
-/**
- * Open a file in the user's editor. `template` is the editorCommand pref, e.g.
- * `code -g {path}:{line}`. Without one, VS Code is used when `code` is on PATH.
- * Returns false when no editor is configured or found.
- */
-async function openInEditor(abs, line, col, template) {
-  let argv = template ? splitArgs(template) : null;
-  if (!argv || !argv.length) {
-    if (!onPath('code')) return false;
-    argv = ['code', '-g', '{path}:{line}:{col}'];
-  }
-  const sub = a => a.replace(/\{path\}/g, abs).replace(/\{line\}/g, String(line || 1)).replace(/\{col\}/g, String(col || 1));
-  const [cmd, ...rest] = argv;
-  const file = path.isAbsolute(cmd) ? cmd : onPath(cmd);
-  if (!file) throw new Error(`Editor not found: ${cmd}`);
-  // Windows .cmd/.bat shims need cmd.exe, which re-parses the line; only allow plain paths there.
-  if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(file)) {
-    if (!/^[\w\s.:\\/()-]+$/.test(abs)) throw new Error('This path needs an editor .exe; set the editor command in settings');
-    await detached(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', [file, ...rest.map(sub)].map(a => `"${a}"`).join(' ')]);
-    return true;
-  }
-  await detached(file, rest.map(sub));
-  return true;
-}
-
-module.exports = { EXEC_EXT, expandHome, splitLineCol, resolveUserPath, isExecutable, within, statPaths, openInEditor, splitArgs, native, isDirSync };
+module.exports = { EXEC_EXT, expandHome, splitLineCol, resolveUserPath, isExecutable, within, statPaths, native, isDirSync };

@@ -47,17 +47,19 @@ const WS = (() => {
   const wtTag = r => (r.worktreeOf ? `<span class="gwt" title="A worktree of ${esc(tilde(r.worktreeOf))}: a separate checkout of the same repository, on its own branch">worktree</span>` : '');
 
   // ================================================================ loading
+  /** The lists' order: most commits to push first, the rest as the server gave them (the sort is stable). */
+  const byAhead = (a, b) => (b.ahead || 0) - (a.ahead || 0);
   async function load() {
     const cwd = ctxCwd(), seq = ++W.seq;
     let list = [];
     if (cwd) { try { list = (await postJSON('/api/git/session-repos', { cwd, dirs: commitDirs(), edited: editDirs(), touched: S.current ? touchDirs() : null })).repos || []; } catch { if (cwd === W.cwd) return; } }
     if (seq !== W.seq) return;
-    W.cwd = cwd; W.repos = list;
+    W.cwd = cwd; W.repos = list.sort(byAhead);
     render();
     if (typeof syncFolder === 'function') syncFolder();
   }
   /** New counts for one repository, known before the next load (a push or fetch just ended). */
-  function patch(p, f) { const r = W.repos.find(x => norm(x.path) === norm(p)); if (r) Object.assign(r, f); }
+  function patch(p, f) { const r = W.repos.find(x => norm(x.path) === norm(p)); if (r) { Object.assign(r, f); W.repos.sort(byAhead); } }
   let loadT = 0;
   /** Ask again soon (something changed: a commit, a file, the branch). */
   function refresh() { clearTimeout(loadT); loadT = setTimeout(load, 300); }
@@ -88,7 +90,10 @@ const WS = (() => {
     await code().showFolder(p, { file });
     render();
   }
-  /** Where the Git view goes when it is switched to: the repository in front in the Code view, else the session's. */
+  /**
+   * Where the Git view goes when it is switched to: the repository in front in the Code view, else the
+   * session's with the most commits to push (the first of the list), else the one last open, else the first.
+   */
   function gitTarget() {
     const c = code();
     if (GIT.has('code') && c && c.state.root) {
@@ -98,7 +103,7 @@ const WS = (() => {
     const rs = repos();
     if (!rs.length) return null;
     const f = S.current && W.focus.get(S.current);
-    return (f && rs.find(r => norm(r.path) === f) || rs[0]).path;
+    return (rs[0].ahead ? rs[0] : f && rs.find(r => norm(r.path) === f) || rs[0]).path;
   }
   /** The repository in front in the open view. */
   function activePath() {

@@ -595,7 +595,7 @@ prints are not taken for its own.
   commits marked, create, switch, merge and delete branches, and check out a
   pull request. Fetch, Pull and Push share one split button; one that is running
   goes on when you switch repository, with a spinner on its row.
-  Right-click a file of a commit to open it in the Code view, your editor or
+  Right-click a file of a commit to open it in the Code view or
   the system's file manager, or on GitHub: the file at that commit, its change
   on the commit page, or its history.
 - **Actions**: GitHub Actions runs with their jobs and logs; re-run or cancel.

@@ -92,10 +92,10 @@ Items cross the bridge as plain data and are validated in the main process (type
 | `GET /api/session/<id>/export?format=md\|jsonl` | Transcript as Markdown or the raw JSON lines. |
 | `GET /api/session/<id>/file` | Transcript path (Show transcript file, desktop). |
 | `POST /api/sessions/bulk { ids, action }` | pin, unpin, archive, unarchive, trash, restore for up to 500 sessions. |
-| `POST /api/open { path \| special, cwd?, mode, line?, col? }` | `default`, `reveal` or `editor`. `special`: `trash`, `settings`, `settingsBackup`, `dataDir`. Relative paths need a `cwd`. |
+| `POST /api/open { path \| special, cwd?, mode, line?, col? }` | `default` or `reveal`. `special`: `trash`, `settings`, `settingsBackup`, `dataDir`. Relative paths need a `cwd`. |
 | `POST /api/paths/stat { cwd, paths }` | Metadata for up to 200 paths (exists, directory, executable, under the folder); no contents. |
 | `GET /api/term/<id>/info`, `POST /api/term/<id>/signal { signal }` | Terminal tab details (pid, foreground program, folder); SIGINT (sent as Ctrl+C), SIGTERM, SIGKILL. |
-| `POST /api/prefs` | Adds `editorCommand` (argv template with `{path}`, `{line}`, `{col}`; default VS Code when installed), `searchEngineUrl` (http(s)), `showDevItems`. |
+| `POST /api/prefs` | Adds `searchEngineUrl` (http(s)), `showDevItems`. |
 
 ## Not done yet
 

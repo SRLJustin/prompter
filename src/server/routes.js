@@ -147,7 +147,6 @@ function createRouter(ctx) {
     const hooks = platformHooks || {};
     const reveal = () => (hooks.showItemInFolder ? hooks.showItemInFolder(abs) : files.native.reveal(abs));
     if (mode === 'reveal') { await reveal(); return { ok: true, mode: 'reveal' }; }
-    if (mode === 'editor' && await files.openInEditor(abs, line, col, store.state.prefs.editorCommand)) return { ok: true, mode: 'editor' };
     if (files.isExecutable(abs, st)) { await reveal(); return { ok: true, mode: 'reveal', reason: 'executable files are never opened, only shown in their folder' }; }
     if (st.isDirectory()) { await openFolder(abs); return { ok: true, mode: 'default' }; }
     await (hooks.openFile ? hooks.openFile(abs) : files.native.open(abs));
@@ -913,7 +912,7 @@ function createRouter(ctx) {
     if (req.method === 'POST' && p === '/api/open') {
       const b = await readBody(req);
       const mode = b.mode || 'default';
-      if (!['default', 'reveal', 'editor'].includes(mode)) return json(res, 400, { error: 'mode must be default, reveal or editor' });
+      if (!['default', 'reveal'].includes(mode)) return json(res, 400, { error: 'mode must be default or reveal' });
       let abs = null;
       if (b.special != null) {
         if (!['trash', 'settings', 'settingsBackup', 'dataDir'].includes(b.special)) return json(res, 400, { error: 'unknown special path' });
@@ -988,12 +987,6 @@ function createRouter(ctx) {
         const n = Number(b.contextWarnTokens);
         if (!(Number.isFinite(n) && n >= 0 && n <= 1e8)) return json(res, 400, { error: 'token threshold must be 0 or more' });
         store.state.prefs.contextWarnTokens = Math.round(n);
-      }
-      if (b.editorCommand != null) {
-        const v = String(b.editorCommand).trim();
-        if (v.length > 500 || /[\r\n\0]/.test(v)) return json(res, 400, { error: 'editor command must be one line' });
-        if (v && !v.includes('{path}')) return json(res, 400, { error: 'editor command must contain {path}' });
-        store.state.prefs.editorCommand = v;
       }
       if (b.searchEngineUrl != null) {
         const v = String(b.searchEngineUrl).trim();

@@ -121,7 +121,7 @@ const CMA = (() => {
       { id: 'sel-ask', label: `Ask ${PROV().assistantName} about selection`, icon: 'spark', accel: 'Mod+Shift+L', visible: o.ask !== false, run: () => quoteIntoComposer(t, o.kind === 'code' || o.kind === 'terminal' ? 'code' : 'quote', o.lang || '') },
       { id: 'sel-url', label: `Open "${short(url, 40)}"`, icon: 'open', visible: !!url, run: () => openUrl(url) },
       { id: 'sel-code', label: `Open "${short(pathCand, 40)}" in Code view`, icon: 'code', visible: !!pathCand && (!pi || (pi.exists && !pi.isDir)) && typeof CodeView !== 'undefined' && !!CodeView, run: () => CodeView.openLocation(pathCand) },
-      { id: 'sel-file', label: `Open file "${short(pathCand, 40)}"`, icon: 'file', visible: !!pathCand && (!pi || pi.exists), run: () => openPath(pathCand, 'editor') },
+      { id: 'sel-file', label: `Open "${short(pathCand, 40)}"`, icon: 'file', visible: !!pathCand && (!pi || pi.exists) && (!!pi?.isDir || !hasCode()), run: () => openPath(pathCand, 'default') },
     ];
   }
 
@@ -155,7 +155,13 @@ const CMA = (() => {
     if (line) body.line = line; if (col) body.col = col;
     const r = await postJSON('/api/open', body);
     if (r.reason) toast(r.reason);
-    else if (mode === 'editor' && r.mode !== 'editor') toast('No editor configured; opened with the default app');
+  }
+  const hasCode = () => typeof CodeView !== 'undefined' && !!CodeView;
+  /** A file in the Code view, at its line; with the default app where there is no Code view (a split view's second chat). */
+  function openCode(raw, o = {}) {
+    if (!hasCode()) return openPath(raw, 'default', o);
+    const cwd = o.cwd ?? S.cwd, info = pathInfo(raw, cwd), line = o.line || info?.line;
+    return CodeView.openLocation(info?.abs ? info.abs + (line ? ':' + line : '') : raw, cwd);
   }
   // `provider`: whose file (a provider's settings file); the default provider's otherwise.
   const openSpecial = (special, mode = 'reveal', provider = null) => postJSON('/api/open' + (provider ? '?provider=' + encodeURIComponent(provider) : ''), { special, mode });
@@ -177,9 +183,8 @@ const CMA = (() => {
     const rel = info?.underCwd ? info.rel : null;
     return [
       // Prompter's own editor: the file opens in the Code view, at the line when the path names one.
-      { id: 'path-code', label: 'Open in Code view', icon: 'code', visible: !isDir && typeof CodeView !== 'undefined' && !!CodeView, enabled: exists, hint: notFound, run: () => CodeView.openLocation(info?.abs ? info.abs + (info.line ? ':' + info.line : '') : p, o.cwd) },
+      { id: 'path-code', label: 'Open in Code view', icon: 'code', visible: !isDir && hasCode(), enabled: exists, hint: notFound, run: () => openCode(p, o) },
       { id: 'path-codedir', label: 'Open folder in Code view', icon: 'code', visible: isDir && typeof CodeView !== 'undefined' && !!CodeView, run: () => CodeView.enter({ project: info?.abs || p }) },
-      { id: 'path-edit', label: 'Open in editor', icon: 'edit', visible: !isDir, enabled: exists, hint: notFound, run: () => openPath(p, 'editor', o) },
       { id: 'path-open', label: 'Open with default app', icon: 'open', visible: !isDir, enabled: exists && !info?.isExec, hint: notFound || (info?.isExec ? 'Executable files are never opened' : ''), run: () => openPath(p, 'default', o) },
       { id: 'path-folder', label: 'Open folder', icon: 'folder', visible: isDir, run: () => openPath(p, 'default', o) },
       { id: 'path-reveal', label: 'Reveal in folder', icon: 'folder', enabled: exists, hint: notFound, run: () => openPath(p, 'reveal', o) },
@@ -267,7 +272,7 @@ const CMA = (() => {
 
   return {
     short, fence, quoteLines, SHELL_LANGS, RISKY, stripPrompts, toMd, selectionMarkdown, quoteIntoComposer, insertAtCaret, composerVisible,
-    isWeb, openUrl, searchUrl, linkItems, selectionItems, isPathLike, pathInfo, statPaths, openPath, openSpecial, toolPath, pathItems,
+    isWeb, openUrl, searchUrl, linkItems, selectionItems, isPathLike, pathInfo, statPaths, openPath, openCode, openSpecial, toolPath, pathItems,
     turnIds, idsForUser, lastUuidOfReply, fork, resendFrom, exportSession, sessionTitle, pasteToShell, runConfirm,
   };
 })();
