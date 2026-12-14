@@ -271,7 +271,19 @@ body.home #composer .wrap { max-width: 900px; margin: 0 auto; }
 .brow > .anchor:has(#folderBtn), .brow > .anchor:has(#modelBtn) { flex: 0 1 auto; min-width: 72px; }
 #folderBtn, #instrBtn { max-width: 100%; min-width: 0; }
 #folderLabel, #instrLabel { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@media (max-width: 620px) { .brow { flex-wrap: wrap; } }
+/* A narrow box (classes set from its own width in app.js, so a sidebar, a pane or the split view count
+   as much as the window): first the cost goes (it is in the context menu), then the folder's name, and
+   only then may the row wrap. Nothing leaves the box. */
+.box.narrow #ctxBtn .dot, .box.narrow #ctxBtn .cc { display: none; }
+.box.narrow .brow > .anchor:has(#folderBtn) { min-width: 56px; flex-shrink: 6; } /* the folder gives way before the model */
+.box.narrow .brow > .anchor:has(#modelBtn) { min-width: 56px; }
+.box.tight .brow { flex-wrap: wrap; row-gap: 6px; justify-content: flex-end; }
+.box.tight #folderLabel, .box.tight #folderBtn .chev, .box.tight #modelBtn .chev { display: none; }
+.box.tight .brow > .anchor:has(#folderBtn) { flex: none; min-width: 0; }
+/* The model's name counts as 56px when the row decides whether to wrap, and takes the room that is left. */
+.box.tight .brow > .sp { display: none; }
+.box.tight .brow > .anchor:has(#ctxBtn) { margin-left: auto; }
+.box.tight .brow > .anchor:has(#modelBtn) { flex: 1 1 56px; max-width: max-content; }
 .anchor { position: relative; min-width: 0; }
 .pill { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 9px; border-radius: var(--pr-radius-sm); border: 1px solid var(--border); font-size: 12.5px; color: var(--text2); max-width: 420px; }
 .pill:hover, .pill.open { background: var(--hover); color: var(--text); }
@@ -1547,8 +1559,6 @@ body.home #wakeRow, body.home #agentRow, body.home #queueRow { display: none !im
 #splitPane { display: none; flex: var(--splitSide, 1) 1 0; min-width: 0; position: relative; border-left: 1px solid var(--border); z-index: 6; }
 body.splitopen #splitPane { display: block; }
 body.splitopen #center { flex: var(--splitMain, 1) 1 0; }
-/* Half the width: the composer's row wraps as it does in a narrow window (the frame's own does by its width). */
-body.splitopen .brow { flex-wrap: wrap; }
 #splitFrame { display: block; width: 100%; height: 100%; border: 0; background: transparent; }
 #splitSizer { left: -4px; }
 #splitBtns { position: absolute; top: 10px; right: 12px; z-index: 5; display: flex; gap: 2px; }

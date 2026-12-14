@@ -5523,12 +5523,19 @@ function followRun(started) {
   attachRun(started.runId, false);
   loadQueue();
 }
+// The hint in the empty message box. A narrow box (`.box.narrow`, set by its ResizeObserver) has
+// room for the name only: the hints would wrap or be cut off.
+function setPlaceholder() {
+  const name = `Message ${PROV().assistantName}...`;
+  const base = name + '  ( / for commands )';
+  const sug = suggestion();
+  const busy = (S.queueItems || []).length || (S.pushing || []).length;
+  $('#input').placeholder = sug ? `${sug}   ${GL.dot}  Tab to use` : $('#composer .box').classList.contains('narrow') ? name : busy ? `${GL.up} edit the queued message  ${GL.dot}  ` + base : `${GL.up} prompt history  ${GL.dot}  ` + base;
+  $('#input').classList.toggle('suggesting', !!sug);
+}
 function renderQueue() {
   const row = $('#queueRow');
-  const base = `Message ${PROV().assistantName}...  ( / for commands )`;
-  const sug = suggestion();
-  $('#input').placeholder = sug ? `${sug}   ${GL.dot}  Tab to use` : S.queueItems.length || S.pushing.length ? `${GL.up} edit the queued message  ${GL.dot}  ` + base : `${GL.up} prompt history  ${GL.dot}  ` + base;
-  $('#input').classList.toggle('suggesting', !!sug);
+  setPlaceholder();
   const mine = [...S.pushing.map((p, i) => ({ id: 'p' + i, text: p.text, pushing: p.now ? 'now' : 'faster' })), ...S.queueItems.map(q => ({ id: q.id, text: q.text })), ...S.earlyQueue.map((b, i) => ({ id: 'e' + i, text: b.text, early: true }))];
   // A message for an agent shows in that agent's row while the agent has one; here it says who it is for.
   row.innerHTML = mine.map(q => {
@@ -6002,6 +6009,10 @@ function autosize() {
 // (In the next frame: changing the box's height inside the observer's own callback makes the
 // browser report a "ResizeObserver loop".)
 { let w = 0; new ResizeObserver(() => { const n = $('#input').clientWidth; if (n !== w) { w = n; requestAnimationFrame(autosize); } }).observe($('#input')); }
+// The row under the text gives way by the box's own width, not the window's (a sidebar, a pane or
+// the split view narrows the box in a wide window): `narrow` drops the cost and the hints, `tight`
+// the folder's name, and lets the row wrap. Rules in app.css ("composer").
+{ const box = $('#composer .box'); let k = ''; new ResizeObserver(() => { const w = box.offsetWidth; if (!w) return; const n = w < 560 ? (w < 400 ? 'tight' : 'narrow') : ''; if (n === k) return; k = n; box.classList.toggle('narrow', !!n); box.classList.toggle('tight', n === 'tight'); setPlaceholder(); }).observe(box); }
 // The chat's repositories start syncing while the message is typed, so Send does not wait for it
 // (the back end's warmSync; at most once a minute per folder).
 const warmed = new Map();
@@ -6325,7 +6336,7 @@ $('#termKill').onclick = async () => { const c = window.CMEndConfirm && CMEndCon
 // Provider-specific labels, so the UI doesn't hardcode one agent.
 function applyProvider() {
   const p = PROV();
-  $('#input').placeholder = `Message ${p.assistantName}...  ( / for commands )`;
+  setPlaceholder();
   const sub = $('#heroSub'); if (sub) sub.innerHTML = p.kind === 'api' ? `New session ${GL.dot} ${esc(p.displayName)} with your API key, through Prompter's built-in agent` : `New session ${GL.dot} runs your own <code>${esc(p.cliName)}</code> CLI (${esc(p.displayName)})`;
   const tb = $('#termViewBtn'); if (tb) tb.hidden = p.capabilities.terminal === false;
   // The native menus (the browser pane's "Ask ... about", Help's documentation links) name providers from this.
