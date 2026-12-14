@@ -4,6 +4,8 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.52]
+
 ### Changed
 
 - **The message box fits a narrow window.** Its bottom row now follows the box's own width, so a sidebar, a side pane or the split view count as much as the window. As it narrows, the cost beside the context ring goes first (it stays in the context menu), then the hints in the empty box, then the folder's name; the model's name keeps its room longest. A very narrow box has two tidy rows, never three: folder, context and model above; the insert and dictate buttons below, with Send and Stop on the right. Send and Stop no longer slide out of the box.
@@ -863,7 +865,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.51...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.52...HEAD
+[0.1.52]: https://github.com/roe69/prompter/compare/v0.1.51...v0.1.52
 [0.1.51]: https://github.com/roe69/prompter/compare/v0.1.50...v0.1.51
 [0.1.50]: https://github.com/roe69/prompter/compare/v0.1.49...v0.1.50
 [0.1.49]: https://github.com/roe69/prompter/compare/v0.1.48...v0.1.49
