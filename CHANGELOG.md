@@ -4,6 +4,10 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Changed
+
+- Closing the last tab of the browser pane closes the pane.
+
 ## [0.1.51]
 
 ### Added

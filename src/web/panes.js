@@ -412,10 +412,12 @@
 
   if (bridge) {
     bridge.browser.onState(state => {
+      const had = B.tabs.length;
       B.tabs = state.tabs || [];
       B.activeId = state.activeId || null;
       if (state.reveal && !browserOpen()) showBrowser();
-      renderBrowser();
+      // The last tab was closed: the pane closes with it.
+      if (had && !B.tabs.length && browserOpen()) hideBrowser(true); else renderBrowser();
       if (state.reveal) syncBrowserView();
     });
     $('#browserPane').addEventListener('keydown', e => {
