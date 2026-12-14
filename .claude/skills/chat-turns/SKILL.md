@@ -123,6 +123,7 @@ One CLI process per turn, detached, its output tailed from files; the window rep
 - A queued message left in an idle session is retried by `retryQueued` (`routes.js`, every 15 s): `queue.drain` starts one turn at a time per session, drops a refused message and goes on to the next, and keeps a 409 one. Not a session whose reply was stopped (`held`, until its next turn).
 - A pushed message is matched by its uuid, then its text (`trackLive`; the CLI repeats both unchanged, measured 2.1.335; the window's `S.pushing` by text only): one left in `L.pending` keeps the turn from settling and the whole queue behind it.
 - The CLI trims a pushed message it repeats: queued text is trimmed in `queue.js` (`clean`) and `push()`, or a trailing space leaves it "Sending" forever.
+- A click on a queue button redraws the row under the pointer (Send now becomes Stop and send): `queueAct` ignores the second click of a double click (`e.detail > 1`, `S.queueSentAt`).
 - Server changes need an app restart, and the restart re-reads every live run's log (`recover`): parsing must
   be repeatable.
 

@@ -5544,6 +5544,11 @@ function renderQueue() {
 $('#queueRow').addEventListener('click', e => queueAct(e));
 async function queueAct(e) {
   const b = e.target.closest('[data-qa]'); if (!b || !S.current) return;
+  // A double click acts once: after Send now the row is redrawn with Stop and send (or the next
+  // message's buttons) under the pointer, and the second click stopped the reply.
+  const sends = /^(now|faster|stop)$/.test(b.dataset.qa);
+  if (e.detail > 1 || (sends && Date.now() - (S.queueSentAt || 0) < 600)) return;
+  if (sends) S.queueSentAt = Date.now();
   if (b.dataset.qa === 'stop') { sendQueued(null, 'stop'); return; } // a message on its way has no queue id
   const prow = b.closest('.qitem.pushing');
   if (prow) {
