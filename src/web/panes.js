@@ -172,10 +172,21 @@
   }
   const toggleDock = () => (document.body.classList.contains('dockopen') ? closeDock() : openDock());
 
-  $('#dockTabs').addEventListener('click', e => {
-    const el = e.target.closest('.ptab'); if (!el) return;
-    const t = D.tabs.find(x => x.key === el.dataset.id); if (!t) return;
-    if (e.target.closest('[data-x]')) closeDockTab(t); else selectDockTab(t);
+  // A tab strip is redrawn whenever its state changes (a page's title, a load, a command's end): a
+  // click whose press and release fall on either side of a redraw never fires. So a press and a
+  // release on the same part of the same tab count as the click.
+  function tabClicks(strip, act) {
+    let down = null;
+    const at = e => { const el = e.target.closest('.ptab'); return el ? { id: el.dataset.id, x: !!e.target.closest('[data-x]') } : null; };
+    strip.addEventListener('mousedown', e => { down = e.button === 0 ? at(e) : null; });
+    strip.addEventListener('mouseup', e => {
+      const d = down, u = e.button === 0 ? at(e) : null; down = null;
+      if (d && u && d.id === u.id && d.x === u.x) act(u.id, u.x);
+    });
+  }
+  tabClicks($('#dockTabs'), (id, x) => {
+    const t = D.tabs.find(k => k.key === id); if (!t) return;
+    if (x) closeDockTab(t); else selectDockTab(t);
   });
   $('#dockTabs').addEventListener('auxclick', e => {
     const el = e.target.closest('.ptab');
@@ -339,11 +350,12 @@
   function activeBrowserTab() { return B.tabs.find(t => t.id === B.activeId) || null; }
 
   function renderBrowser() {
-    $('#browserTabs').innerHTML = B.tabs.map(t => {
+    const html = B.tabs.map(t => {
       let label = t.title || '';
       if (!label) { try { label = new URL(t.url).host || t.url; } catch { label = t.url || 'New tab'; } }
       return `<div class="ptab ${t.id === B.activeId ? 'on' : ''}" data-id="${t.id}" title="${esc(t.url || '')}">${t.loading ? spinHtml() : ''}<span class="pt">${esc(label || 'New tab')}</span><span class="px" data-x="1" title="Close tab">${GL.cross}</span></div>`;
     }).join('');
+    if (html !== B.html) $('#browserTabs').innerHTML = B.html = html;
     const a = activeBrowserTab();
     $('#browserBack').disabled = !a || !a.canGoBack;
     $('#browserFwd').disabled = !a || !a.canGoForward;
@@ -428,10 +440,7 @@
     $('#browserNew').onclick = () => bridge.browser.open('about:blank').then(() => $('#browserUrl').focus());
     $('#browserClose').onclick = () => hideBrowser();
     $('#browserToggle').onclick = toggleBrowser;
-    $('#browserTabs').addEventListener('click', e => {
-      const el = e.target.closest('.ptab'); if (!el) return;
-      if (e.target.closest('[data-x]')) bridge.browser.close(el.dataset.id); else bridge.browser.select(el.dataset.id);
-    });
+    tabClicks($('#browserTabs'), (id, x) => { if (x) bridge.browser.close(id); else bridge.browser.select(id); });
     $('#browserTabs').addEventListener('auxclick', e => { const el = e.target.closest('.ptab'); if (el && e.button === 1) bridge.browser.close(el.dataset.id); });
 
     new ResizeObserver(() => syncBrowserView()).observe(browserHost);

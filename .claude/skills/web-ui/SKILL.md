@@ -18,6 +18,7 @@ Plain JS and CSS, no build step, served to the window from `src/web/`.
   `src/web/providers.js` (provider settings), `src/web/resize.js`, `src/web/updates.js`,
   `src/web/contextmenu/` (`docs/CONTEXT-MENUS.md`).
 - Terminal copy/paste keys (all xterms): `window.CMTermKey` in `src/web/contextmenu/panes.js`; plain Ctrl+V stays off in agent and shell terminals (the CLI reads it for image paste).
+- Tab strips (`#browserTabs`, `#dockTabs`) are redrawn on every state push, so they take clicks through `tabClicks` in `panes.js` (press and release matched by tab id), never a `click` listener. Test with `Input.dispatchMouseEvent` press, wait, release on a page that changes its title on a timer.
 - The browser pane must not take the keyboard on a load: `giveBack` in `electron/browserPane.js` hands focus back to the window's page (deferred: a refocus from inside the `focus` event is lost). To test it the copy's window must hold OS focus (`win.isFocused()` in its main process).
 - The Git view's back end: `src/server/git/` (`routes.js` for `/api/git/*`, `service.js` for every git and gh call,
   `parse.js` for their output; `test/git-parse.test.js`).
