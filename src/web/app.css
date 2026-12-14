@@ -788,7 +788,9 @@ body.collapsed #sideSizer { display: none; }
 .item:focus-visible, .ghead:focus-visible, .msg:focus-visible, pre.codeblock:focus-visible, .tool > .head:focus-visible { outline: none; box-shadow: var(--focus); border-radius: 8px; }
 .msg:focus { outline: none; }
 
-#toast.hasundo { pointer-events: auto; display: flex; align-items: center; gap: 12px; padding-right: 9px; text-align: left; }
+#toast.hasundo { display: flex; align-items: center; gap: 12px; padding-right: 9px; text-align: left; }
+/* Only while shown: a faded toast is still there, and its Undo would take clicks meant for what lies under it. */
+#toast.hasundo.on { pointer-events: auto; }
 #toast .tundo { color: var(--toastFg); background: var(--toastHover); font-weight: 600; flex: none; padding: 3px 10px; border-radius: var(--pr-radius-xs); }
 #toast .tundo:hover, #toast .tundo:focus-visible { background: color-mix(in srgb, var(--toastFg) 22%, transparent); }
 

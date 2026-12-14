@@ -4,6 +4,10 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed
+
+- **A faded notice no longer takes clicks.** After a notice with an Undo button had gone, a click on the spot where it was (the Git view's Push button, for one) pressed Undo and showed "Undone: Marked inactive".
+
 ## [0.1.49]
 
 ### Added
