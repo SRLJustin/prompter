@@ -4,6 +4,10 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Added
+
+- Press F5 in the browser pane to reload the active tab.
+
 ## [0.1.50]
 
 ### Fixed

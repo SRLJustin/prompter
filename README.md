@@ -115,7 +115,8 @@ working time per day, model and provider.
 
 - **Split view**: two chats side by side, each with its own model and reply.
 - **Terminal and browser panes** next to the chat, for your shell and your dev
-  server. A command in a reply has a Run button that runs it in the terminal.
+  server. Press F5 in the browser to reload the active tab. A command in a
+  reply has a Run button that runs it in the terminal.
 - **Agents that wait**: an agent can wait for a build, a CI run or a timer and
   is woken when it is done. A reply keeps running when Prompter restarts.
 - **Built-in MCP server**: agents can use the browser and terminal panes, and

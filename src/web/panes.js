@@ -348,7 +348,7 @@
     $('#browserBack').disabled = !a || !a.canGoBack;
     $('#browserFwd').disabled = !a || !a.canGoForward;
     $('#browserExternal').disabled = !a || !/^https?:/.test(a.url || '');
-    $('#browserReload').title = a && a.loading ? 'Stop' : 'Reload';
+    $('#browserReload').title = a && a.loading ? 'Stop' : 'Reload (F5)';
     const input = $('#browserUrl');
     if (document.activeElement !== input) input.value = a && a.url !== 'about:blank' ? a.url : '';
     $('#browserEmpty').style.display = a ? 'none' : '';
@@ -405,6 +405,12 @@
       if (state.reveal && !browserOpen()) showBrowser();
       renderBrowser();
       if (state.reveal) syncBrowserView();
+    });
+    $('#browserPane').addEventListener('keydown', e => {
+      if (e.key !== 'F5' || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      e.preventDefault();
+      const a = activeBrowserTab();
+      if (a && !e.repeat) bridge.browser.reload(a.id);
     });
     $('#browserForm').addEventListener('submit', e => {
       e.preventDefault();
