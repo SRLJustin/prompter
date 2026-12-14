@@ -7,6 +7,7 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 ### Changed
 
 - Closing the last tab of the browser pane closes the pane.
+- The new tab and close tab buttons of the browser and terminal panes are bigger and easier to click.
 
 ## [0.1.51]
 
