@@ -142,6 +142,26 @@ test('live input: the pipe stays open when a background task ends and the agent 
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
 
+test('live input: a task that ends during a reply still gets the reply to its result', async () => {
+  const fs = require('fs'), os = require('os'), path = require('path');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-owed-'));
+  const store = { state: { pins: [] }, setListFlag() {}, save() {} };
+  // A stand-in CLI: the last background task ends while a reply is written, so nothing runs at
+  // that reply's result; the reply to the task's result starts only after it (an init), and is
+  // lost if its input closes first (it exits at once then, like a CLI ended for sitting idle).
+  const script = "const o=(l,t)=>setTimeout(()=>console.log(l),t);let b='';process.stdin.on('data',d=>{b+=d;if(b.includes('\\n')&&!b.includes('!')){b+='!';o('bg:1',0);o('bg:0',30);o('result:one',60);o('init:',90);o('result:two',400)}}).on('end',()=>process.exit(0))";
+  const provider = { id: 'p', createTurnParser: () => line => {
+    const [k, v] = line.split(/:(.*)/s);
+    return { events: k === 'bg' ? [{ type: 'bgtasks', count: Number(v) }] : k === 'init' ? [{ type: 'init' }] : k === 'result' ? [{ type: 'result', result: v }] : [{ type: 'line', text: line }] };
+  } };
+  const runs = createRuns({ store, activeBySession: new Map(), dataDir, providerFor: () => provider, bgGraceMs: 150, eofExitMs: 1000 });
+  const id = runs.start(provider, { sessionId: 'sid-owed', cwd: process.cwd() }, { command: { file: process.execPath, args: ['-e', script] }, cwd: process.cwd(), env: process.env, input: 'first', liveInput: { line: t => JSON.stringify({ text: t }) + '\n' } });
+  const seen = [];
+  await new Promise(resolve => runs.attach(id, { on() {} }, { writeHead() {}, write(d) { seen.push(JSON.parse(d.slice(6))); }, end() { resolve(); } }));
+  assert.deepStrictEqual(seen.filter(e => e.type === 'result').map(e => e.result), ['one', 'two']);
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
 test('live input: a finished turn ends even when the CLI never sees its input close', async () => {
   const fs = require('fs'), os = require('os'), path = require('path');
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-bgend-'));

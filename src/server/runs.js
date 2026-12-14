@@ -204,12 +204,16 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
   // The last background task ending is not the end: the CLI wakes the agent with its result
   // (an init, then a reply that may start more background work). So the pipe is closed at a
   // result with nothing running, and after a task's end only when no reply follows (bgGraceMs).
+  // The same wait follows a result when a task ended during that reply.
   function trackLive(run, ev) {
     const L = run.live; if (!L || L.closed) return;
     if (ev.type !== 'bgtasks') L.act = (L.act || 0) + 1;
-    if (ev.type === 'bgtasks') L.bg = ev.count;
+    let owed = false;
+    // A task that ends while a reply is still being written: the CLI holds its result back and
+    // answers it after that reply's result, so that result is not the end either (`owed`).
+    if (ev.type === 'bgtasks') { if (!L.idle && ev.count < (L.bg || 0)) L.owed = true; L.bg = ev.count; }
     else if (ev.type === 'init') { L.idle = false; L.suggestDone = false; clearTimeout(L.timer); }
-    else if (ev.type === 'result') { L.idle = true; L.suggestDone = L.suggestDone || !!ev.isError; } // no suggestion after a failed reply
+    else if (ev.type === 'result') { L.idle = true; L.suggestDone = L.suggestDone || !!ev.isError; owed = !!L.owed; L.owed = false; } // no suggestion after a failed reply
     else if (ev.type === 'suggestion') L.suggestDone = true;
     else if (ev.type === 'user' && ev.pushed) {
       const c = ev.message && ev.message.content, said = typeof c === 'string' ? c : Array.isArray(c) ? c.map(b => (b && b.type === 'text' ? b.text : '')).join('') : '';
@@ -223,13 +227,14 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
       L.idle = false;
       if (ev.type === 'assistant' && ev.message && ev.message.usage) L.lastUsage = ev.message.usage;
     } else return;
-    settleLive(run, ev.type === 'bgtasks');
+    settleLive(run, ev.type === 'bgtasks' || owed);
   }
   // The CLI skips the suggestion when the reply's last request was not mostly read from the prompt
   // cache (over 10k tokens sent or written to it uncached): nothing to wait for then.
   const coldCache = u => !!u && (Number(u.input_tokens) || 0) + (Number(u.output_tokens) || 0) + (Number(u.cache_creation_input_tokens) || 0) > 10000;
   // Not while a recovered run's output is read again from the start: only its last state counts.
-  // `grace`: a background task just ended; the reply to its result has yet to start.
+  // `grace`: a background task just ended (or ended during the reply that just did); the reply
+  // to its result has yet to start.
   function settleLive(run, grace) {
     const L = run.live; if (!L || L.closed || run.replaying || !L.idle || L.pending.length) return;
     if (!L.bg) {

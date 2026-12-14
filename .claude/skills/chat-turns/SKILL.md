@@ -102,6 +102,10 @@ One CLI process per turn, detached, its output tailed from files; the window rep
   finish before the previous session ended". A restart itself keeps keeper and pipe (`recover`).
 - After the last background task ends the CLI sends `background_tasks_changed []`, then `init` and a reply to the
   result, which may start new background work: the pipe must stay open over that gap.
+- A task that ends while a reply is written is answered only after that reply's `result` (nothing runs at it):
+  `L.owed` in `trackLive` gives that result the same `bgGraceMs` wait, or the turn is ended under the follow-up reply.
+- A turn that is gone from `atlas runs`: `journalctl --user -o short-precise | grep prompter-turn-` has each turn's
+  start (with its command line) and end; the session's transcript (`~/.claude/projects/<cwd>/<sid>.jsonl`) has the rest.
 - The window gets a run's events twice over its life: live, and replayed from the start when the chat is opened
   again (`S.replaying`). A handler must give the same state both ways and must not render during a replay.
 - A chat opened while its turn runs has the transcript drawn first, so the replay's tool calls are already
