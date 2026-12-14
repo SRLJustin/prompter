@@ -4,6 +4,8 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.50]
+
 ### Fixed
 
 - **A faded notice no longer takes clicks.** After a notice with an Undo button had gone, a click on the spot where it was (the Git view's Push button, for one) pressed Undo and showed "Undone: Marked inactive".
@@ -843,7 +845,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.49...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.50...HEAD
+[0.1.50]: https://github.com/roe69/prompter/compare/v0.1.49...v0.1.50
 [0.1.49]: https://github.com/roe69/prompter/compare/v0.1.48...v0.1.49
 [0.1.48]: https://github.com/roe69/prompter/compare/v0.1.47...v0.1.48
 [0.1.47]: https://github.com/roe69/prompter/compare/v0.1.46...v0.1.47
