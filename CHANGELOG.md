@@ -8,6 +8,10 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 - Press F5 in the browser pane to reload the active tab.
 
+### Fixed
+
+- **A wake-up no longer stays in the queued messages of a chat that has nothing running.** A queued message whose turn could not start when its moment came (two wake-ups firing together, a chat busy with an agent started from a shell command, a message before it that was refused) had nothing left to send it; the queue is now looked at again every few seconds. A message sent into a waiting reply is recognised by its id when the agent takes it up, so a difference in its text cannot hold back the messages behind it. A chat whose reply you stopped still keeps its queue for you.
+
 ## [0.1.50]
 
 ### Fixed

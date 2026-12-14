@@ -47,24 +47,35 @@ function createQueue({ startTurn, file = null }) {
     return true;
   }
   /** Start the session's next queued message: { runId, text, id } or null. A refused one is dropped. */
+  // One at a time per session: starting a turn takes a while (the upstream sync), and two wake-ups
+  // firing together would each start one. A refused message is dropped and the next one goes:
+  // stopping there left the messages behind it in an idle session, with nothing to send them.
+  const draining = new Set();
   async function drain(sid) {
-    const item = get(sid)[0];
-    if (!item) return null;
-    take(sid, item.id);
+    if (draining.has(sid)) return null;
+    draining.add(sid);
     try {
-      const r = await startTurn({ ...item.body, sessionId: sid });
-      return { runId: r.runId, text: item.body.text, id: item.id, ...(r.sync ? { sync: r.sync } : {}) };
-    } catch (e) {
-      // Busy (a terminal took the session meanwhile): keep it for the next turn end.
-      if (e.status === 409) set(sid, [item, ...get(sid)]);
-      return null;
-    }
+      for (;;) {
+        const item = get(sid)[0];
+        if (!item) return null;
+        take(sid, item.id);
+        try {
+          const r = await startTurn({ ...item.body, sessionId: sid });
+          return { runId: r.runId, text: item.body.text, id: item.id, ...(r.sync ? { sync: r.sync } : {}) };
+        } catch (e) {
+          // Busy (a terminal took the session meanwhile): keep it for the next turn end, or retry().
+          if (e.status === 409) { set(sid, [item, ...get(sid)]); return null; }
+        }
+      }
+    } finally { draining.delete(sid); }
   }
   /** Startup: send the next message of every session that has nothing running. */
   function resumeIdle(isIdle) { for (const sid of [...queues.keys()]) if (isIdle(sid)) drain(sid); }
+  /** Sessions with a message waiting and no turn being started for it. */
+  const waitingSessions = () => [...queues.keys()].filter(sid => !draining.has(sid));
   /** Replace one queued message's text (edited in place). */
   function edit(sid, id, text) { const q = get(sid).find(x => x.id === id); if (!q) return false; q.body = clean({ ...q.body, text }); save(); return true; }
-  return { add, take, front, drain, view, resumeIdle, edit, list: sid => get(sid).map(view) };
+  return { add, take, front, drain, view, resumeIdle, waitingSessions, edit, list: sid => get(sid).map(view) };
 }
 
 module.exports = { createQueue };

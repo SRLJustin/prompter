@@ -214,6 +214,7 @@ function createRouter(ctx) {
     // firstText: a new session is named from its first message at once (runs.js earlyTitle); not a command.
     const firstText = !body.sessionId && typeof firstText0 === 'string' && !/^\s*\//.test(firstText0) ? firstText0 : null;
     const runId = runs.start(provider, { sessionId: body.sessionId, cwd: body.cwd, noPin, firstText }, withRevoke(spec, g.revoke));
+    if (body.sessionId) held.delete(body.sessionId);
     if (asks) g.bind(runId); // the approve tool only works for this turn's own grant
     if (g.attach) g.attach(runId);
     rememberOpts(runId, body);
@@ -384,8 +385,21 @@ function createRouter(ctx) {
     const items = queue.list(sid);
     return { items, queued: items.some(q => q.id === item.id) ? item.id : null, started };
   }
+  // A queued message (a wake-up's too) whose turn could not start when its moment came, because
+  // the session was busy in a way that ends without a turn end (an agent started from a shell
+  // command, a start that lost a race), had nothing left to send it: looked at again here. Not a
+  // session whose reply the user stopped (`held`, until its next turn): that queue waits for them.
+  const held = new Set();
+  function retryQueued() {
+    for (const sid of queue.waitingSessions()) {
+      if (activeBySession.has(sid)) { if (!String(activeBySession.get(sid)).startsWith('term:')) sendWhileWaiting(sid); continue; }
+      if (held.has(sid) || shellAgents.running(sid)) continue;
+      queue.drain(sid).then(started => { if (started && mcp && mcp.ui) mcp.ui.emit({ type: 'wake', sessionId: sid, delivered: true, started: { runId: started.runId, text: started.text, ...(started.sync ? { sync: started.sync } : {}) } }); }).catch(() => {});
+    }
+  }
+  if (dataDir) setInterval(() => { try { retryQueued(); } catch {} }, 15e3).unref();
   if (typeof runs.onEnd === 'function') {
-    runs.onEnd(ev => { if (ev.sessionId) ownEnd.set(ev.sessionId, Date.now()); try { requeueUnsent(ev); } catch {} autoCompact.turnEnded(ev); try { quietEnd(ev); } catch {} try { countTurn(ev); } catch {} if (mcp && mcp.revokeTurn) mcp.revokeTurn(ev.runId); return ev.stopped ? null : queue.drain(ev.sessionId); });
+    runs.onEnd(ev => { if (ev.sessionId) { ownEnd.set(ev.sessionId, Date.now()); if (ev.stopped) held.add(ev.sessionId); } try { requeueUnsent(ev); } catch {} autoCompact.turnEnded(ev); try { quietEnd(ev); } catch {} try { countTurn(ev); } catch {} if (mcp && mcp.revokeTurn) mcp.revokeTurn(ev.runId); return ev.stopped ? null : queue.drain(ev.sessionId); });
     // Turns left running (or finished) while Prompter was closed, then queues that can go on.
     if (typeof runs.recover === 'function') setImmediate(() => { let found = []; try { found = runs.recover() || []; } catch {} if (mcp && mcp.keepTurns) mcp.keepTurns(found); queue.resumeIdle(sid => !activeBySession.has(sid)); });
   }

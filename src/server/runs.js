@@ -212,7 +212,10 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
     else if (ev.type === 'result') { L.idle = true; L.suggestDone = L.suggestDone || !!ev.isError; } // no suggestion after a failed reply
     else if (ev.type === 'suggestion') L.suggestDone = true;
     else if (ev.type === 'user' && ev.pushed) {
-      const c = ev.message && ev.message.content, text = typeof c === 'string' ? c : Array.isArray(c) ? c.map(b => (b && b.type === 'text' ? b.text : '')).join('') : '';
+      const c = ev.message && ev.message.content, said = typeof c === 'string' ? c : Array.isArray(c) ? c.map(b => (b && b.type === 'text' ? b.text : '')).join('') : '';
+      // By the id it went in with (the CLI repeats it), else by its text: a message left in
+      // `pending` keeps the turn from ever settling, and the session's queue behind it.
+      const byId = ev.uuid && L.sent.find(s => s.id === ev.uuid), text = byId ? byId.text : said;
       const i = L.pending.indexOf(text); if (i >= 0) L.pending.splice(i, 1);
       const j = L.sent.findIndex(s => s.text === text); if (j >= 0) { const s = L.sent.splice(j, 1)[0]; if (s.done) s.done(false); }
       L.idle = false; L.suggestDone = false; clearTimeout(L.timer);

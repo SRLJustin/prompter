@@ -304,3 +304,42 @@ test('live input: a turn that cannot take messages back says no', async () => {
   assert.strictEqual(runs.unsent(id, 'x'), true);
   runs.stop(id);
 });
+
+test('queue: a refused message does not strand the ones behind it, and two drains at once start one turn', async () => {
+  const started = [];
+  let gate; const open = new Promise(r => { gate = r; });
+  const q = createQueue({ startTurn: async b => { if (b.text === 'bad') throw Object.assign(new Error('refused'), { status: 400 }); await open; started.push(b.text); return { runId: 'r' + started.length }; } });
+  q.add('s', { text: 'bad' }); q.add('s', { text: 'one' }); q.add('s', { text: 'two' });
+  assert.deepStrictEqual(q.waitingSessions(), ['s']);
+  const first = q.drain('s'), second = q.drain('s');
+  assert.strictEqual(await second, null, 'a turn is already being started for the session');
+  await new Promise(r => setImmediate(r));
+  assert.deepStrictEqual(q.waitingSessions(), [], 'not offered for a retry while its turn starts');
+  gate();
+  assert.strictEqual((await first).text, 'one', 'the refused one is dropped, the next one goes');
+  assert.deepStrictEqual(started, ['one']);
+  assert.deepStrictEqual(q.list('s').map(x => x.text), ['two']);
+  assert.deepStrictEqual(q.waitingSessions(), ['s']);
+});
+
+test('live input: a message the CLI repeats with other text is known by its id, so the turn still settles', async () => {
+  const fs = require('fs'), os = require('os'), path = require('path');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompter-live-'));
+  const store = { state: { pins: [] }, setListFlag() {}, save() {} };
+  // The stand-in starts a "background task" with its first line and repeats the second by its id only.
+  const script = "let n=0,b='';process.stdin.on('data',d=>{b+=d;let i;while((i=b.indexOf('\\n'))>=0){const m=JSON.parse(b.slice(0,i));b=b.slice(i+1);if(n++===0)console.log('bg:1');else{console.log('took:'+m.id);setTimeout(()=>console.log('bg:0'),100)}console.log('result:'+m.text)}}).on('end',()=>process.exit(0))";
+  const provider = { id: 'p', createTurnParser: () => line => {
+    const [k, v] = line.split(/:(.*)/s);
+    return { events: k === 'bg' ? [{ type: 'bgtasks', count: Number(v) }] : k === 'took' ? [{ type: 'user', pushed: true, uuid: v, message: { content: 'not the text that went in' } }] : k === 'result' ? [{ type: 'result', result: v }] : [] };
+  } };
+  const liveInput = { line: (text, priority, id) => JSON.stringify({ text, id }) + '\n' };
+  const runs = createRuns({ store, activeBySession: new Map(), dataDir, providerFor: () => provider, bgGraceMs: 100, eofExitMs: 1000 });
+  const id = runs.start(provider, { sessionId: 'sid', cwd: process.cwd() }, { command: { file: process.execPath, args: ['-e', script] }, cwd: process.cwd(), env: process.env, input: 'first', liveInput });
+  const done = new Promise(resolve => { runs.attach(id, { on() {} }, { writeHead() {}, write() {}, end() { resolve(true); } }); });
+  for (let i = 0; i < 100 && !runs.waiting(id); i++) await new Promise(r => setTimeout(r, 20));
+  assert.strictEqual(runs.push(id, 'second'), true);
+  for (let i = 0; i < 100 && runs.unsent(id, 'second'); i++) await new Promise(r => setTimeout(r, 20));
+  assert.strictEqual(runs.unsent(id, 'second'), false, 'taken up');
+  assert.strictEqual(await Promise.race([done, new Promise(r => setTimeout(() => r(false), 5000))]), true, 'the turn ended');
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
