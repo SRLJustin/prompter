@@ -6011,8 +6011,8 @@ function autosize() {
 { let w = 0; new ResizeObserver(() => { const n = $('#input').clientWidth; if (n !== w) { w = n; requestAnimationFrame(autosize); } }).observe($('#input')); }
 // The row under the text gives way by the box's own width, not the window's (a sidebar, a pane or
 // the split view narrows the box in a wide window): `narrow` drops the cost and the hints, `tight`
-// the folder's name, and lets the row wrap. Rules in app.css ("composer").
-{ const box = $('#composer .box'); let k = ''; new ResizeObserver(() => { const w = box.offsetWidth; if (!w) return; const n = w < 560 ? (w < 400 ? 'tight' : 'narrow') : ''; if (n === k) return; k = n; box.classList.toggle('narrow', !!n); box.classList.toggle('tight', n === 'tight'); setPlaceholder(); }).observe(box); }
+// the folder's name, `tworow` makes two rows of it. Rules in app.css ("composer").
+{ const box = $('#composer .box'); let k = ''; new ResizeObserver(() => { const w = box.offsetWidth; if (!w) return; const n = w < 560 ? (w < 400 ? (w < 375 ? 'tworow' : 'tight') : 'narrow') : ''; if (n === k) return; k = n; box.classList.toggle('narrow', !!n); box.classList.toggle('tight', n === 'tight' || n === 'tworow'); box.classList.toggle('tworow', n === 'tworow'); setPlaceholder(); }).observe(box); }
 // The chat's repositories start syncing while the message is typed, so Send does not wait for it
 // (the back end's warmSync; at most once a minute per folder).
 const warmed = new Map();

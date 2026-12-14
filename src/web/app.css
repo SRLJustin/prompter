@@ -277,13 +277,22 @@ body.home #composer .wrap { max-width: 900px; margin: 0 auto; }
 .box.narrow #ctxBtn .dot, .box.narrow #ctxBtn .cc { display: none; }
 .box.narrow .brow > .anchor:has(#folderBtn) { min-width: 56px; flex-shrink: 6; } /* the folder gives way before the model */
 .box.narrow .brow > .anchor:has(#modelBtn) { min-width: 56px; }
-.box.tight .brow { flex-wrap: wrap; row-gap: 6px; justify-content: flex-end; }
 .box.tight #folderLabel, .box.tight #folderBtn .chev, .box.tight #modelBtn .chev { display: none; }
 .box.tight .brow > .anchor:has(#folderBtn) { flex: none; min-width: 0; }
-/* The model's name counts as 56px when the row decides whether to wrap, and takes the room that is left. */
-.box.tight .brow > .sp { display: none; }
-.box.tight .brow > .anchor:has(#ctxBtn) { margin-left: auto; }
-.box.tight .brow > .anchor:has(#modelBtn) { flex: 1 1 56px; max-width: max-content; }
+/* Too narrow for one row (`tworow`): two rows laid out on purpose, never whatever happens to wrap. Above:
+   the folder, then context and model on the right. Below: the insert buttons, then Send and Stop on the
+   right. The spacer becomes the break between them. */
+.box.tworow .brow { flex-wrap: wrap; row-gap: 0; }
+.box.tworow .brow > * { order: 3; margin-top: 6px; }
+.box.tworow .brow > .anchor:has(#folderBtn), .box.tworow .brow > .anchor:has(#costBtn), .box.tworow .brow > .anchor:has(#ctxBtn), .box.tworow .brow > .anchor:has(#modelBtn) { order: 1; margin-top: 0; }
+.box.tworow .brow > .anchor:has(#costBtn) { display: none; }
+.box.tworow .brow > .anchor:has(#modelBtn) { flex: 0 1 auto; min-width: 0; max-width: 40%; }
+.box.tworow .brow > .sp { order: 2; flex: 0 0 100%; height: 0; margin: 0; }
+.box.tworow #sendBtn { margin-left: auto; }
+.box.tworow #folderLabel { display: block; }
+.box.tworow #modelBtn .chev { display: block; }
+/* The folder counts as 34px and the model as at most 40% when the row measures itself, so the upper row never breaks in two. */
+.box.tworow .brow > .anchor:has(#folderBtn) { flex: 1 1 0; min-width: 34px; }
 .anchor { position: relative; min-width: 0; }
 .pill { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 9px; border-radius: var(--pr-radius-sm); border: 1px solid var(--border); font-size: 12.5px; color: var(--text2); max-width: 420px; }
 .pill:hover, .pill.open { background: var(--hover); color: var(--text); }

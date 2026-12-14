@@ -6,7 +6,7 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ### Changed
 
-- **The message box fits a narrow window.** Its bottom row now follows the box's own width, so a sidebar, a side pane or the split view count as much as the window. As it narrows, the cost beside the context ring goes first (it stays in the context menu), then the hints in the empty box, then the folder's name; the model's name keeps its room longest. Only a very narrow box puts the buttons on a second line, and Send and Stop no longer slide out of the box.
+- **The message box fits a narrow window.** Its bottom row now follows the box's own width, so a sidebar, a side pane or the split view count as much as the window. As it narrows, the cost beside the context ring goes first (it stays in the context menu), then the hints in the empty box, then the folder's name; the model's name keeps its room longest. A very narrow box has two tidy rows, never three: folder, context and model above; the insert and dictate buttons below, with Send and Stop on the right. Send and Stop no longer slide out of the box.
 - Closing the last tab of the browser pane closes the pane.
 - The new tab and close tab buttons of the browser and terminal panes are bigger and easier to click.
 
