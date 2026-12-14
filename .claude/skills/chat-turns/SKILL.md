@@ -20,7 +20,8 @@ One CLI process per turn, detached, its output tailed from files; the window rep
 ## Where things live
 - Before a turn: `startTurn` (`routes.js`) awaits `syncNote` -> `git.syncUpstream(cwd)` (service.js; ff or clean
   merge only, 3-min throttle per repo, 5 s wait; repos still fetching go on and are reported next turn via `lateSync`; typing in the composer starts it early, `warmSync` in `app.js` -> `POST /api/sync/warm` -> `warmSync` in `routes.js`, whose result `syncNote` takes) and prepends a `<prompter-sync>` block to the message; the window
-  shows it as a line (`SYNC_RE`/`syncLine` in `app.js`), the send response and `queue.drain` return it as `sync`.
+  shows it as a line (`SYNC_RE`/`syncLine` in `app.js`, text from `PSync.summary` in `helpers.js`, which parses the block's lines: change their wording in both), the send response and `queue.drain` return it as `sync`.
+  A `blocked`/`conflict` repo leads the block under a "Before the request below" instruction, with the files in the way (`inTheWay`, from git's stderr).
   Every session name taken from a first prompt goes through `stripSync` (`providers/title.js`), or the sidebar shows "<prompter-sync> ...".
 - `src/server/runs.js`: start, tail, live input (the pipe that keeps the CLI alive; `settleLive` closes it at a
   `result` with nothing pending and no background task; after a task's end only when no reply follows, `bgGraceMs`), permission asks, `finish`, `recover`

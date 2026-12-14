@@ -264,6 +264,13 @@ test('a turn starts after the chat folder is synced; what moved is told to the a
   assert.strictEqual(synced, os.tmpdir());
   assert.match(sent[0], /^<prompter-sync>\napp \(main\): pulled 2 new commit\(s\) from upstream\.\n<\/prompter-sync>\n\nfix it$/);
   assert.strictEqual(r.json.sync + 'fix it', sent[0]);
+  // A repository that could not be updated comes first, under an instruction to deal with it before the request.
+  list = [{ repo: '/x/app', name: 'app', branch: 'main', ahead: 0, behind: 2, result: 'pulled' }, { repo: '/x/srv', name: 'srv', branch: 'main', ahead: 0, behind: 46, result: 'blocked', files: ['a.js', 'b.js'] }];
+  const stale = (await call({ text: 'go on', cwd: os.tmpdir() })).json.sync.split('\n');
+  assert.match(stale[1], /^Before the request below, bring srv up to date with upstream: .*wip\/ branch.*Only then do the request/);
+  assert.strictEqual(stale[2], 'srv (main): 46 commit(s) behind upstream and NOT updated (uncommitted edits in the way: a.js, b.js). In /x/srv.');
+  assert.match(stale[3], /^app \(main\): pulled 2/);
+  sent.length = 1;
   // Nothing moved: the message goes as typed. Slash commands and a setting that is off: no sync.
   list = [];
   assert.strictEqual((await call({ text: 'again', cwd: os.tmpdir() })).json.sync, undefined);

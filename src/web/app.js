@@ -2424,9 +2424,9 @@ function termRunHtml(text) {
 // (routes.js syncNote): one line above the message, not part of it.
 const SYNC_RE = /^<prompter-sync>\n([\s\S]*?)\n<\/prompter-sync>\n\n/;
 function syncLine(lines) {
-  const bad = lines.some(l => /NOT updated|CONFLICTS|could not be synced/.test(l));
+  const y = PSync.summary(lines);
   const n = document.createElement('div'); n.className = 'sysnote';
-  n.innerHTML = `<span class="dot ${bad ? 'bad' : 'ok'}"></span><span class="st">${bad ? 'Not in sync with upstream' : 'Synced with upstream'}</span><span class="sm" title="${esc(lines.join('\n'))}">${esc(lines.join(' ').slice(0, 220))}</span>`;
+  n.innerHTML = `<span class="dot ${y.bad ? 'bad' : 'ok'}"></span><span class="st">${y.bad ? 'Not in sync with upstream' : 'Synced with upstream'}</span><span class="sm" title="${esc(y.tip)}">${esc(y.text)}</span>`;
   return n;
 }
 function userBubble(text, rec) {

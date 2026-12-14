@@ -533,4 +533,28 @@ const PAgent = (() => {
   }
   return { T: { WAIT_AFTER, QUIET_IDLE, QUIET_STEP, GAP, GROUP }, kindOf, ing, elapsed, ago, program, toolItem, words, exitCode, commitsIn, isLimit, newStats, note, result, cutOpen, gap, state, nowLine, summary, groupLabel, outcome };
 })();
-if (typeof module !== 'undefined') module.exports = Object.assign(PLogic, PDiff, PWait, PLink, { PAgent });
+// The <prompter-sync> block ahead of a message (routes.js syncNote), as the one short line the chat
+// shows: what could not be updated by name, the rest as a count; `tip` has a short line per repository.
+const PSync = (() => {
+  const n = (c, one, many) => `${c} ${+c === 1 ? one : many}`;
+  function line(l) {
+    const m = /^(.+?)(?: \([^()]*\))?: (.*)$/.exec(l); if (!m) return null;
+    const name = m[1], t = m[2]; let k;
+    if ((k = /^pulled (\d+)/.exec(t))) return { name, ok: true, text: n(k[1], 'new commit', 'new commits') };
+    if ((k = /^merged (\d+)/.exec(t))) return { name, ok: true, text: `merged ${n(k[1], 'upstream commit', 'upstream commits')}` };
+    if ((k = /^(\d+) commit\(s\) behind upstream and NOT updated/.exec(t))) return { name, text: `${k[1]} behind, uncommitted edits in the way` };
+    if (/CONFLICTS/.test(t)) return { name, text: 'conflicts with upstream' };
+    if (/^could not be synced/.test(t)) return { name, text: 'sync failed' };
+    return null;
+  }
+  function summary(lines) {
+    const rows = (lines || []).map(line).filter(Boolean), bad = rows.filter(r => !r.ok), ok = rows.length - bad.length;
+    const one = r => `${r.name}: ${r.text}`;
+    const parts = bad.slice(0, 2).map(one);
+    if (bad.length > 2) parts.push(`${bad.length - 2} more not updated`);
+    if (ok) parts.push(bad.length ? `${ok} updated` : ok === 1 ? one(rows[0]) : `${ok} repositories updated`);
+    return { bad: bad.length > 0, text: parts.join(', '), tip: rows.map(one).join('\n') };
+  }
+  return { summary };
+})();
+if (typeof module !== 'undefined') module.exports = Object.assign(PLogic, PDiff, PWait, PLink, { PAgent, PSync });

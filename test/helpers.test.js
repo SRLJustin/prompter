@@ -193,3 +193,17 @@ test('links to local files: which hrefs name one, with its line; file: and sandb
   for (const web of ['https://example.com/a', 'mailto:a@b.c', '//example.com/x', '#top', '', null]) assert.strictEqual(l(web), null, String(web));
   assert.strictEqual(H.keepLocal('<a href="sandbox:/p/a.patch">a</a> <a href="file:///p/b">b</a> <a href="https://x.y/">c</a>'), '<a href="/p/a.patch">a</a> <a href="/p/b">b</a> <a href="https://x.y/">c</a>');
 });
+
+test('the sync line names what was not updated and counts the rest', () => {
+  const { summary } = H.PSync;
+  const y = summary([
+    'Before the request below, bring tm-server up to date with upstream: park them. Only then do the request.',
+    'tm-server (main): 46 commit(s) behind upstream and NOT updated (uncommitted edits in the way: a.js). In /x/tm-server.',
+    'TeeMob (main): pulled 62 new commit(s) from upstream.',
+    'tm-client (main): pulled 1 new commit(s) from upstream.',
+  ]);
+  assert.deepStrictEqual(y, { bad: true, text: 'tm-server: 46 behind, uncommitted edits in the way, 2 updated', tip: 'tm-server: 46 behind, uncommitted edits in the way\nTeeMob: 62 new commits\ntm-client: 1 new commit' });
+  assert.deepStrictEqual(summary(['app (main): pulled 2 new commit(s) from upstream.']), { bad: false, text: 'app: 2 new commits', tip: 'app: 2 new commits' });
+  assert.strictEqual(summary(['a (main): pulled 2 new commit(s) from upstream.', 'b: merged 1 upstream commit(s) into 3 local one(s); the merge goes out with the next push.']).text, '2 repositories updated');
+  assert.strictEqual(summary(['a (x): diverged from upstream with CONFLICTS (1 local, 2 upstream). In /x/a.', 'b: could not be synced with upstream (timeout).']).text, 'a: conflicts with upstream, b: sync failed');
+});

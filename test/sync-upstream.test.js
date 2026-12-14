@@ -47,6 +47,7 @@ test('uncommitted edits an incoming change touches are kept and reported', { ski
   fs.writeFileSync(path.join(mine, 'a.txt'), 'my edit\n');
   const r = await svc.syncUpstream(mine);
   assert.strictEqual(r[0].result, 'blocked');
+  assert.deepStrictEqual(r[0].files, ['a.txt']);
   assert.strictEqual(fs.readFileSync(path.join(mine, 'a.txt'), 'utf8'), 'my edit\n');
 });
 

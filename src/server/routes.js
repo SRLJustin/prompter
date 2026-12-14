@@ -115,14 +115,26 @@ function createRouter(ctx) {
     if (!syncOn(cwd)) return '';
     const w = warm.get(cwd); warm.delete(cwd);
     let list; try { const early = w && Date.now() - w.at < 300000 ? await w.p : []; const now = await gitSvc.syncUpstream(cwd); list = [...early.filter(e => !now.some(n => n.repo === e.repo)), ...now]; } catch { return ''; }
+    // What needs the agent comes first, under an instruction to deal with it before the request:
+    // told as one line among the pulled ones it was read as news and the work went on, on a stale tree.
+    const rank = r => (r.result === 'blocked' || r.result === 'conflict' ? 0 : r.result === 'failed' ? 1 : 2);
+    list.sort((a, b) => rank(a) - rank(b));
     const said = list.map(r => {
       const at = r.branch ? `${r.name} (${r.branch})` : r.name;
       if (r.result === 'pulled') return `${at}: pulled ${r.behind} new commit(s) from upstream.`;
       if (r.result === 'merged') return `${at}: merged ${r.behind} upstream commit(s) into ${r.ahead} local one(s); the merge goes out with the next push.`;
-      if (r.result === 'blocked') return `${at}: ${r.behind} commit(s) behind upstream and NOT updated (an incoming change touches a file with uncommitted edits). Do not build on the stale tree: park those edits (a wip/ branch), update, then re-apply them.`;
-      if (r.result === 'conflict') return `${at}: diverged from upstream with CONFLICTS (${r.ahead} local, ${r.behind} upstream). Merge upstream and resolve the conflicts before other work.`;
+      if (r.result === 'blocked') {
+        const f = r.files || [], shown = f.slice(0, 8).join(', ') + (f.length > 8 ? ` and ${f.length - 8} more` : '');
+        return `${at}: ${r.behind} commit(s) behind upstream and NOT updated (${f.length ? `uncommitted edits in the way: ${shown}` : 'an incoming change touches a file with uncommitted edits'}). In ${r.repo}.`;
+      }
+      if (r.result === 'conflict') return `${at}: diverged from upstream with CONFLICTS (${r.ahead} local, ${r.behind} upstream). In ${r.repo}.`;
       return `${at}: could not be synced with upstream (${r.error || 'unknown error'}).`;
     });
+    const stale = list.filter(r => rank(r) === 0);
+    if (stale.length) {
+      const todo = [stale.some(r => r.result === 'blocked') && 'where uncommitted edits are in the way, park them on a wip/ branch, update, then re-apply them', stale.some(r => r.result === 'conflict') && 'where it diverged, merge upstream and resolve the conflicts'].filter(Boolean).join('; ');
+      said.unshift(`Before the request below, bring ${stale.map(r => r.name).join(', ')} up to date with upstream: ${todo}. Never discard the edits. Only then do the request; do not work on a stale tree.`);
+    }
     return said.length ? `<prompter-sync>\n${said.join('\n')}\n</prompter-sync>\n\n` : '';
   }
   // Code view (src/server/code): the project's files and its language servers.

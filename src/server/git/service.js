@@ -868,6 +868,8 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
   // that `git merge-tree` predicts clean. Never a rebase, stash, reset or push (other chats'
   // uncommitted edits live in the same checkouts); anything else is reported, not forced.
   const lastSync = new Map(); // repo -> ms of its last fetch here
+  // The files git names when it refuses a merge ("would be overwritten by merge:", one per tab-indented line).
+  const inTheWay = err => String(err || '').split('\n').filter(l => l.startsWith('\t')).map(l => l.trim()).filter(Boolean).slice(0, 50);
   async function syncRepo(repo, { every = 180000, timeout = 20000 } = {}) {
     if (Date.now() - (lastSync.get(repo) || 0) < every) return null;
     lastSync.set(repo, Date.now());
@@ -883,21 +885,21 @@ function createGitService({ dataDir, sessionFolders = () => [], gitEnv = null })
       const base = { repo, name: path.basename(repo), branch: s.branch, ahead: s.ahead, behind: s.behind };
       if (!s.ahead) {
         const ff = await git(repo, ['merge', '--ff-only', '-q', '@{upstream}'], { okCodes: [0, 1, 128], timeout: 60000 });
-        return { ...base, result: ff.code === 0 ? 'pulled' : 'blocked' };
+        return ff.code === 0 ? { ...base, result: 'pulled' } : { ...base, result: 'blocked', files: inTheWay(ff.stderr) };
       }
       const pred = await git(repo, ['merge-tree', '--write-tree', 'HEAD', '@{upstream}'], { okCodes: [0, 1, 128], timeout: 60000 });
       if (pred.code !== 0) return { ...base, result: 'conflict' };
       const m = await git(repo, ['merge', '--no-edit', '-q', '@{upstream}'], { okCodes: [0, 1, 128], timeout: 60000 });
       if (m.code === 0) return { ...base, result: 'merged' };
       await git(repo, ['merge', '--abort'], { okCodes: [0, 1, 128] }).catch(() => {});
-      return { ...base, result: 'blocked' };
+      return { ...base, result: 'blocked', files: inTheWay(m.stderr) };
     });
   }
   /**
    * Sync the repository a folder is in and the ones under it (at most `max`, `concurrency` at a
    * time). Resolves within `waitMs` with what has finished by then; the rest go on in the background
    * and are returned with the same folder's next call.
-   * @returns {Promise<Array<{repo, name, branch, ahead, behind, result: 'pulled'|'merged'|'blocked'|'conflict'|'failed'}>>}
+   * @returns {Promise<Array<{repo, name, branch, ahead, behind, result: 'pulled'|'merged'|'blocked'|'conflict'|'failed', files?: string[]}>>}
    */
   // What finished after a turn had stopped waiting: told with the folder's next turn.
   const lateSync = new Map(); // folder -> results
