@@ -160,7 +160,8 @@ an **Install** button there (see [Installing tools](#installing-tools)).
   command written inline (`sudo fstrim -v /mnt/e`) a small play button after it.
   It runs in the terminal pane and the agent gets the output.
 - **Browser pane** (Ctrl+Shift+B): open your local dev server next to the
-  chat. Pages run sandboxed in their own profile.
+  chat. Press **F5** in the page or address bar to reload the active tab.
+  Pages run sandboxed in their own profile.
 - **Built-in MCP server**: the agent can open, read and screenshot pages in the
   browser pane, run commands in a terminal you can watch and send you a
   notification. Turn it off in Settings. See [docs/MCP.md](MCP.md).

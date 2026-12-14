@@ -105,6 +105,7 @@ Plain JS and CSS, no build step, served to the window from `src/web/`.
 - The Git view's repository scan (`scanSteps` in `src/server/git/service.js`) asks each folder once and a rescan runs in 5 ms slices; `scan()` (whole, sync) is for the first list and explicit refreshes only.
 - A test copy with real state: `node scripts/dev-instance.js start --seed <dir>` copies `<dir>` into its data dir first. A running reply to replay: `<dir>/runs/<id>.json` and `.out` copied from `~/.config/Prompter/runs/`, with `pid` of a placeholder process (`sleep`) and `startedAt` now.
 - DevTools targets: pick the one whose url starts `app://`; the browser pane's pages are listed too.
+- For browser shortcuts in headless Electron, enlarge the window with BrowserWindow.setSize(1500, 900) first. At 640px the sidebar is hidden and the page view is detached. Send keys to the page webContents for page focus and the host for the address bar.
 - Whole transcripts on the main process are read with `eachRecord` (`providers/claude/transcripts.js`, in slices) or
   through `usageOf`/`offThread` in `routes.js`; starting a process (`execFile`) is itself a ~5 ms pause, so few at a time.
 - Measure, do not guess: in a test copy (`scripts/dev-instance.js`) over DevTools, `Tracing.start` with

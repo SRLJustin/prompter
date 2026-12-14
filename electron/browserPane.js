@@ -147,6 +147,12 @@ function createBrowserPane({ window, isAppUrl, prefs = () => ({}), devAllowed = 
       guard = false; owed = false;
       if (!wc.isDestroyed() && !wc.isFocused() && window.isFocused()) wc.focus();
     });
+    wc.on('before-input-event', (e, input) => {
+      if (attached !== view || input.type !== 'keyDown' || input.key !== 'F5' ||
+          input.control || input.meta || input.alt || input.shift) return;
+      e.preventDefault();
+      if (!input.isAutoRepeat) wc.reload();
+    });
     wc.on('render-process-gone', () => push());
     wc.on('audio-state-changed', () => push());
     wc.on('context-menu', (_e, p) => pageMenu(t, p));
