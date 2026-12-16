@@ -4535,6 +4535,7 @@ function renderSettings() {
       <div class="sgrid" style="margin-bottom:10px"><label>Session names</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="autoTitle" ${S.prefs?.autoTitle !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Let the model name new chats<br><span class="note">One small extra request per chat.</span>${provNote(p => !!p.autoTitle)}</span></label></div>
       <div class="sgrid" style="margin-bottom:10px"><label>Built-in tools</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="mcpServer" ${S.prefs?.mcpServer !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Give chats Prompter's tools: browser, terminal, notifications</span></label></div>
       <div class="sgrid" style="margin-bottom:10px"><label>Other providers' agents</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="agentDelegation" ${S.prefs?.agentDelegation !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Let chats hand work to other providers' agents<br><span class="note">Like "have Codex review this". Needs Built-in tools.</span></span></label></div>
+      <div class="sgrid" style="margin-bottom:10px"><label></label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="agentFullAccess" ${S.prefs?.agentFullAccess === true ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Give them full access when they edit<br><span class="note">No sandbox and no permission prompts, so they never wait for an answer. Read-only work stays read-only.</span></span></label></div>
       <div class="sgrid" style="margin-bottom:10px"><label>Window control</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="agentWindowControl" ${S.prefs?.agentWindowControl === true ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Let agents click and type in this window<br><span class="note">Each action shows a notice.</span></span></label></div>
       <div class="sgrid" style="margin-bottom:10px"><label>Keep awake</label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="keepAwake" ${S.prefs?.keepAwake !== false ? 'checked' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Keep the computer awake while Prompter works<br><span class="note">The display can still sleep.</span></span></label></div>
       <div class="sgrid" style="margin-bottom:10px"><label></label><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input type="checkbox" id="keepAwakeWarm" ${S.prefs?.keepAwakeWarm !== false ? 'checked' : ''} ${S.prefs?.keepAwake === false ? 'disabled' : ''} style="margin-top:3px;accent-color:var(--accent)"><span>Also until idle chats are compacted</span></label></div>
@@ -4645,6 +4646,11 @@ $('#setModal').addEventListener('change', async e => {
   }
   if (e.target.id === 'autoTitle') {
     try { S.prefs = await postJSON('/api/prefs', { autoTitle: e.target.checked }); toast(S.prefs.autoTitle ? 'Auto names on' : 'Auto names off'); }
+    catch (err) { toast(err.message); }
+    return;
+  }
+  if (e.target.id === 'agentFullAccess') {
+    try { S.prefs = await postJSON('/api/prefs', { agentFullAccess: e.target.checked }); toast(S.prefs.agentFullAccess ? 'Other agents get full access when they edit' : 'Other agents ask before going past their sandbox'); }
     catch (err) { toast(err.message); }
     return;
   }
