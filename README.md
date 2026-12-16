@@ -45,7 +45,8 @@ A .deb or .rpm install, and macOS, ask first. See [Updates](docs/GUIDE.md#update
 - **Your sessions, your CLIs.** Prompter runs the CLIs themselves, with their
   own settings, project instructions, hooks and login. Every session of every
   provider is in one sidebar, grouped by folder, with pins, favourites, search
-  and undo.
+  and undo. When starting a chat, search recent folders by name or path
+  and remove old entries from the picker.
 - **You see what the agent does.** Edits show as diffs, shell commands show
   their output while they run, subagents and workflows have rows of their own
   above the message box: whether each is working, waiting on a long command

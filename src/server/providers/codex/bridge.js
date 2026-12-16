@@ -268,14 +268,14 @@ function createSession({ spec, rpc, emit, ask, signal }) {
         if (main && reviewed && text === reviewed) { reviewed = null; return; }
         // Questions put to the user while the work goes on (request_user_input_async).
         if (main && Array.isArray(item.questions) && item.questions.length && askAsync(id, item.questions, text)) return;
-        if (text) { if (main) lastMessage = text; sink.assistant({ type: 'text', text }); }
+        if (text) { if (main) lastMessage = text; sink.assistant({ type: 'text', text, itemId: id }); }
         return;
       }
       case 'reasoning': {
         if (!done) return;
         const text = (Array.isArray(item.summary) && item.summary.length ? item.summary : Array.isArray(item.content) ? item.content : []).filter(t => typeof t === 'string' && t.trim()).join('\n\n') || (streamed.get(id) || {}).text || '';
         streamed.delete(id);
-        if (text.trim() && thinking) sink.assistant({ type: 'thinking', thinking: text });
+        if (text.trim() && thinking) sink.assistant({ type: 'thinking', thinking: text, itemId: id });
         return;
       }
       // The plan the CLI's plan mode ends with (seen with CLI 0.177: item plan { text }, written
@@ -708,7 +708,7 @@ function createSession({ spec, rpc, emit, ask, signal }) {
     }
     signal.removeEventListener('abort', onAbort);
     if (compacting && !lastMessage && compactSeen) lastMessage = 'Conversation compacted';
-    for (const [id, s] of streamed) { streamed.delete(id); if (s.kind === 'text' && s.text) { lastMessage = s.text; assistant({ type: 'text', text: s.text }); } }
+    for (const [id, s] of streamed) { streamed.delete(id); if (s.kind === 'text' && s.text) { lastMessage = s.text; assistant({ type: 'text', text: s.text, itemId: id }); } }
     compactSummary();
     await reportLimits();
     return finish(t, started);

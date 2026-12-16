@@ -359,6 +359,12 @@ body.busy #sendBtn:hover:not(:disabled) { background: var(--hover); }
 #modelMenu { width: 340px; }
 #instrMenu { width: 380px; }
 #folderMenu { width: 420px; }
+#folderMenu.on:has(#folderList) { display: flex; flex-direction: column; }
+#folderList { overflow-y: auto; overscroll-behavior: contain; }
+.folderitem { display: flex; align-items: center; gap: 2px; }
+.folderitem .mi { flex: 1; min-width: 0; }
+.folderitem b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.folderitem .eye svg { width: 14px; height: 14px; }
 #permMenu { width: 290px; }
 #ctxMenu { width: 380px; padding: 12px; }
 #slash { width: 600px; max-width: calc(100vw - 60px); left: 0; bottom: calc(100% + 8px); max-height: 340px; }

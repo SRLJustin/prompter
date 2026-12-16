@@ -212,7 +212,7 @@ const icon = (n, cls = 'i') => `<svg class="${cls}" viewBox="0 0 24 24">${IC[n] 
 const DEFAULT_CFG = {
   provider: '', optsFor: '', model: '', sentModel: '', defaultModel: null, ctx1m: false, favModels: [], customModel: '', effort: '', fast: '', perm: '', outputStyle: '', agent: '', fallback: [], budget: '', env: '', flags: {},
   instrModel: {}, instrSets: 0, instrSess: {}, instrApplied: {}, customText: '', append: '',
-  closedGroups: [], lastSeen: {}, unread: [], inactive: {}, activeOrder: [], newCwd: '', collapsed: false, lastSession: null,
+  closedGroups: [], lastSeen: {}, unread: [], inactive: {}, activeOrder: [], newCwd: '', hiddenFolders: [], collapsed: false, lastSession: null,
 };
 const CFG = Object.assign(JSON.parse(JSON.stringify(DEFAULT_CFG)), store.get('prompter.v4', {}));
 // Split view (split.js): the second chat is this same page in a frame (?split). Both pages keep
@@ -1821,7 +1821,7 @@ function addSubagentMessage(ev) {
   body.querySelector(':scope > .as-empty')?.remove();
   let log = body.querySelector(':scope > .sublog');
   if (!log) { log = document.createElement('div'); log.className = 'sublog'; body.prepend(log); }
-  const key = 's:' + (ev.message?.id || '') + ':', mine = ev.message?.role !== 'user';
+  const mine = ev.message?.role !== 'user';
   // When this was written, for the agent's row (how long a step took, when it was last heard from): the
   // line's own time, else when the event came in; unknown (0) for a record that carries neither.
   const at = Date.parse(ev.ts || '') || ev.at || (S.replaying ? 0 : Date.now()), mid = ev.message?.id || '';
@@ -1829,7 +1829,7 @@ function addSubagentMessage(ev) {
   for (const b of Array.isArray(ev.message?.content) ? ev.message.content : []) {
     if (b.type === 'tool_result') { if (!seen('r:' + b.tool_use_id)) { applyResult(b, ev); feedResult(who, b.tool_use_id, !!b.is_error, resultText(b.content), at); } continue; }
     if (!mine || !['text', 'thinking', 'tool_use'].includes(b.type)) continue;
-    const k = key + (b.type === 'tool_use' ? b.id : b.type === 'text' ? b.text.length + b.text.slice(0, 30) : 'h' + (b.thinking || '').length);
+    const k = 's:' + PLogic.blockKey(b, mid);
     if (seen(k)) continue;
     if (b.type === 'text' && b.text.trim()) { log.appendChild(md(b.text)); feedAdd(who, { k: 'text', text: b.text, at, mid, limit: PAgent.isLimit(ev) }); }
     else if (b.type === 'thinking' && b.thinking?.trim()) { const t = document.createElement('div'); t.className = 'subthink'; t.textContent = b.thinking.trim(); log.appendChild(t); feedAdd(who, { k: 'think', text: b.thinking.trim(), at, mid }); }
@@ -2677,7 +2677,7 @@ function addMessage(rec) {
       if (b.type === 'server_tool_use' || b.type === 'mcp_tool_use') b = { ...b, type: 'tool_use' };
       else if (b.tool_use_id && /_tool_result$/.test(b.type || '')) { if (!seen('r:' + b.tool_use_id)) applyResult({ tool_use_id: b.tool_use_id, content: b.content, is_error: b.is_error === true || /_error$/.test(b.content?.type || '') }, rec); continue; }
       else if (!['text', 'thinking', 'tool_use'].includes(b.type)) continue;
-      const key = b.type === 'tool_use' ? 'u:' + b.id : b.type === 'text' ? 't:' + mid + ':' + b.text.length + ':' + b.text.slice(0, 40) : 'h:' + mid + ':' + (b.thinking || '').length;
+      const key = PLogic.blockKey(b, mid);
       // Also for a call the transcript already showed (a chat opened while it runs): the status
       // line is about the run, not about what was drawn.
       if (b.type === 'tool_use' && S.runId) { setWork(workLabel(b)); noteSleep(b, rec); }
@@ -3678,21 +3678,55 @@ RENDER.folderMenu = () => {
       + '<div class="msep"></div>' + row('newhere', 'plus', 'New session in this folder')
       + '<div class="mrow note">A session stays in the folder it started in. Start a new session to use another folder.</div>';
   } else {
-    const known = [...new Set(S.sessions.map(s => s.cwd).filter(c => c && !isScratch(c)))];
-    const q = (m.querySelector('#folderIn')?.value || '').toLowerCase();
-    m.innerHTML = `<div class="mh">Folder for the new session</div><button class="mi ${CFG.newCwd === NOFOLDER ? 'cur' : ''}" data-cwd="${NOFOLDER}">${icon('check', 'i check')}<span class="mt"><b>No folder</b><small>A fresh scratch folder in ${esc(APP ? tilde(APP.paths.scratchRoot) : 'Prompter\'s data folder')}</small></span></button><div class="mrow folderrow"><input class="fi mono" id="folderIn" placeholder="/path/to/project ${GL.dot} Enter" value="${esc(q ? m.querySelector('#folderIn').value : '')}">${BRIDGE?.dialog?.openFolder ? `<button class="pill" data-act="browse" title="Pick the folder in your system's folder dialog">${icon('folder')}Browse...</button>` : ''}</div><div id="folderList"></div>`;
+    const known = S.sessions.map(s => s.cwd).filter(c => c && !isScratch(c));
+    m.innerHTML = `<div class="mh">Folder for the new session</div>
+      <button class="mi ${CFG.newCwd === NOFOLDER ? 'cur' : ''}" data-cwd="${NOFOLDER}">${icon('check', 'i check')}<span class="mt"><b>No folder</b><small>A fresh scratch folder in ${esc(APP ? tilde(APP.paths.scratchRoot) : 'Prompter\'s data folder')}</small></span></button>
+      <div class="mrow folderrow"><input class="fi" id="folderIn" aria-label="Search folders or enter a full path" placeholder="Search folders or enter a full path">${BRIDGE?.dialog?.openFolder ? `<button class="pill" data-act="browse" title="Pick the folder in your system's folder dialog">${icon('folder')}Browse...</button>` : ''}</div>
+      <div id="folderList"></div>`;
+    const input = $('#folderIn'), list = $('#folderList');
+    const fullPath = q => /^(?:[a-z]:)?[\\/]/i.test(q);
+    let matches, index;
     const draw = () => {
-      const qq = $('#folderIn').value.toLowerCase();
-      $('#folderList').innerHTML = known.filter(c => !qq || c.toLowerCase().includes(qq)).slice(0, 12).map(c =>
-        `<button class="mi ${c === CFG.newCwd ? 'cur' : ''}" data-cwd="${esc(c)}">${icon('folder')}<span class="mt"><b>${esc(base(c))}</b><small>${esc(tilde(c))}</small></span>${icon('check', 'i check')}</button>`).join('') || `<div class="mrow note">${BRIDGE?.dialog?.openFolder ? 'Browse for a folder, or type' : 'Type'} a full path and press Enter.</div>`;
+      const q = input.value.trim();
+      matches = PLogic.folderMatches(known, CFG.hiddenFolders, q);
+      // Enter still accepts an absolute path, even if it prefixes a known folder.
+      index = q && !fullPath(q) && matches.length ? 0 : -1;
+      list.innerHTML = matches.map((c, i) =>
+        `<div class="folderitem"><button class="mi${c === CFG.newCwd ? ' cur' : ''}${i === index ? ' sel' : ''}" data-cwd="${esc(c)}" title="${esc(c)}">${icon('folder')}<span class="mt"><b>${esc(base(c))}</b><small>${esc(tilde(c))}</small></span>${icon('check', 'i check')}</button>
+        <button class="eye" data-forget="${esc(c)}" aria-label="Remove ${esc(c)} from list" title="Remove from list">${icon('x')}</button></div>`).join('') ||
+        `<div class="mrow note">${q ? 'No matching folders. ' : ''}Enter a full path and press Enter.</div>`;
     };
     draw();
-    $('#folderIn').oninput = draw;
-    $('#folderIn').onkeydown = e => { if (e.key === 'Enter') pickFolder($('#folderIn').value); };
-    setTimeout(() => $('#folderIn').focus(), 0);
+    input.oninput = () => { draw(); list.scrollTop = 0; };
+    input.onkeydown = e => {
+      if (e.isComposing) return;
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const q = input.value.trim();
+        pickFolder(matches[index] || (fullPath(q) ? q : ''));
+      } else if (matches.length && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+        e.preventDefault();
+        index = e.key === 'ArrowDown' ? (index + 1) % matches.length : index <= 0 ? matches.length - 1 : index - 1;
+        list.querySelector('.sel')?.classList.remove('sel');
+        const row = list.children[index].querySelector('.mi');
+        row.classList.add('sel'); row.scrollIntoView({ block: 'nearest' });
+      }
+    };
+    list.onclick = e => {
+      const path = e.target.closest('[data-forget]')?.dataset.forget;
+      if (!path) return;
+      CFG.hiddenFolders.push(path);
+      if (CFG.newCwd === path) { CFG.newCwd = ''; syncFolder(); validateSend(); renderSetup(); }
+      saveCfg(); draw(); input.focus();
+    };
+    input.focus();
   }
 };
-function pickFolder(c) { c = String(c || '').trim(); if (!c) return; CFG.newCwd = c; saveCfg(); closeMenus(); syncFolder(); validateSend(); renderSetup(); $('#input').focus(); }
+function pickFolder(c) {
+  c = String(c || '').trim(); if (!c) return;
+  CFG.hiddenFolders = CFG.hiddenFolders.filter(path => path !== c);
+  CFG.newCwd = c; saveCfg(); closeMenus(); syncFolder(); validateSend(); renderSetup(); $('#input').focus();
+}
 $('#folderMenu').addEventListener('click', async e => {
   const c = e.target.closest('[data-cwd]'); if (c) { pickFolder(c.dataset.cwd); return; }
   const a = e.target.closest('[data-act]'); if (!a) return;
