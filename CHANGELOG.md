@@ -4,6 +4,10 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Added
+
+- **Other providers' agents can work without stopping to ask.** Settings, Give them full access when they edit: an agent a chat hands work to (like Codex) runs with no sandbox and no permission prompts, so it never waits on a prompt in a subchat nobody is watching. Off by default; read-only work stays read-only.
+
 ## [0.1.52]
 
 ### Changed

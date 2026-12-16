@@ -460,6 +460,31 @@ test('Claude turns name the approve tool only with the built-in server; delegate
   assert.deepStrictEqual(bound, ['run-1', 'run-1']);
 });
 
+test('agent_run delegates edit in their provider\'s edit mode, or with full access when Settings allows it', async () => {
+  const { createRouter } = require('../src/server/routes');
+  const modes = [];
+  const prefs = {};
+  const provider = {
+    id: 'p', displayName: 'P', capabilities: {}, isValidSessionId: () => true, findSession: () => null, defaultPermissionMode: 'acceptEdits',
+    permissionModes: [{ id: 'plan' }, { id: 'acceptEdits' }, { id: 'bypassPermissions' }],
+    buildTurn: async body => { modes.push(body.permissionMode); return { command: {}, displayArgs: [], cleanup: () => {} }; },
+  };
+  const route = createRouter({
+    providers: { default: () => provider, list: [provider], enabled: () => [provider] },
+    store: { state: { pins: [], archived: [], prefs }, save() {} },
+    runs: { start: () => 'run-1', wait: async () => ({ events: [], sessionId: null }) }, terms: {}, activeBySession: new Map(), dataDir: os.tmpdir(), platformHooks: {},
+    app: { name: 'Prompter', version: 'test' },
+  });
+  const run = readOnly => route.agents.run({ provider: 'p', prompt: 'x', cwd: os.tmpdir(), readOnly });
+  await run(false); await run(true);
+  prefs.agentFullAccess = true;
+  await run(false); await run(true);
+  // A provider without a full access mode keeps its edit mode.
+  provider.permissionModes = ['plan', 'acceptEdits'];
+  await run(false);
+  assert.deepStrictEqual(modes, ['acceptEdits', 'plan', 'bypassPermissions', 'plan', 'acceptEdits']);
+});
+
 test('a question from the agent is asked as a question, and the answers go back in its input', async () => {
   const { questionsOf, questionResult } = require('../src/server/mcp/permissionTools');
   const input = { questions: [

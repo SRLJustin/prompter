@@ -606,6 +606,14 @@ function createRouter(ctx) {
   });
   if (dataDir) { shellAgents.start(); setTimeout(() => { shellAgents.tick().catch(() => {}); }, 300).unref(); }
   if (dataDir) setTimeout(() => { try { repairSubchats(); } catch {} }, 1500).unref();
+  // The mode a delegate runs in: read-only for `read`; for `edit` its provider's edit mode, or Full access
+  // (no sandbox, never asks) when Settings allows it and the provider has that mode, so nobody has to answer
+  // prompts in a subchat they may never open.
+  const delegateMode = (p, readOnly) => {
+    if (readOnly) return 'plan';
+    const full = store.state.prefs.agentFullAccess === true && (p.permissionModes || []).some(m => (m && m.id || m) === 'bypassPermissions');
+    return full ? 'bypassPermissions' : (p.defaultPermissionMode || 'acceptEdits');
+  };
   const agents = {
     enabled: () => store.state.prefs.agentDelegation !== false,
     async list() {
@@ -628,7 +636,7 @@ function createRouter(ctx) {
       delegated++;
       let runId = null;
       try {
-        const body = { text: prompt, cwd, ...(sessionId ? { sessionId } : {}), ...(model ? { model } : {}), permissionMode: readOnly ? 'plan' : (p.defaultPermissionMode || 'acceptEdits') };
+        const body = { text: prompt, cwd, ...(sessionId ? { sessionId } : {}), ...(model ? { model } : {}), permissionMode: delegateMode(p, readOnly) };
         // Of the built-in tools the delegate gets only the permission prompt (it can ask the user,
         // in its own chat, for what its mode refuses), so it can't delegate further; and it doesn't pin itself.
         // No shell either (the built-in agent's edit mode has one): the caller may not have one itself.
@@ -1023,6 +1031,7 @@ function createRouter(ctx) {
       if (b.showDevItems != null) store.state.prefs.showDevItems = !!b.showDevItems;
       if (b.mcpServer != null) store.state.prefs.mcpServer = !!b.mcpServer;
       if (b.agentDelegation != null) store.state.prefs.agentDelegation = !!b.agentDelegation;
+      if (b.agentFullAccess != null) store.state.prefs.agentFullAccess = !!b.agentFullAccess;
       if (b.autoTitle != null) store.state.prefs.autoTitle = !!b.autoTitle;
       if (b.syncUpstream != null) store.state.prefs.syncUpstream = !!b.syncUpstream;
       if (b.autoCompact != null) store.state.prefs.autoCompact = !!b.autoCompact;
