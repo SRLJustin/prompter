@@ -4,6 +4,8 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.54]
+
 ### Changed
 
 - The new session folder picker shows all folders from the session list, beyond the first 12. Search by name or path, use the arrow keys and Enter to choose a match, or click the x to remove a folder from the picker.
@@ -11,6 +13,7 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 ### Fixed
 
 - Reopening a running Codex chat no longer repeats progress messages and reasoning that already appear in the saved conversation.
+- A Monitor event or a finished background task that starts a reply by itself now shows in the chat. Before, the chat kept showing an older one.
 
 ## [0.1.53]
 
@@ -879,7 +882,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.53...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.54...HEAD
+[0.1.54]: https://github.com/roe69/prompter/compare/v0.1.53...v0.1.54
 [0.1.53]: https://github.com/roe69/prompter/compare/v0.1.52...v0.1.53
 [0.1.52]: https://github.com/roe69/prompter/compare/v0.1.51...v0.1.52
 [0.1.51]: https://github.com/roe69/prompter/compare/v0.1.50...v0.1.51
