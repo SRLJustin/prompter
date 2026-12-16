@@ -4,6 +4,8 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.53]
+
 ### Added
 
 - **Other providers' agents can work without stopping to ask.** Settings, Give them full access when they edit: an agent a chat hands work to (like Codex) runs with no sandbox and no permission prompts, so it never waits on a prompt in a subchat nobody is watching. Off by default; read-only work stays read-only.
@@ -869,7 +871,8 @@ First release of Prompter, a desktop front end for coding-agent CLIs. It grew ou
 - Routes answer HTTP 501 when the active provider lacks an optional member; child processes don't inherit an AppImage's own `PATH` / `LD_LIBRARY_PATH` entries.
 - Docs: README, CONTRIBUTING (with a provider skeleton), architecture and provider references, issue and PR templates.
 
-[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.52...HEAD
+[Unreleased]: https://github.com/roe69/prompter/compare/v0.1.53...HEAD
+[0.1.53]: https://github.com/roe69/prompter/compare/v0.1.52...v0.1.53
 [0.1.52]: https://github.com/roe69/prompter/compare/v0.1.51...v0.1.52
 [0.1.51]: https://github.com/roe69/prompter/compare/v0.1.50...v0.1.51
 [0.1.50]: https://github.com/roe69/prompter/compare/v0.1.49...v0.1.50
