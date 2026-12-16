@@ -61,6 +61,7 @@ argument-hint: "[version, or which step]"
   `gh api repos/roe69/prompter/check-runs/<job id>/annotations` for why the runner ended it ("lost
   communication" = the self-hosted machine went away, not the code). Start the build again with step 7, not
   with a re-run of the failed job: `cleanup-artifacts` has already removed what the other jobs built.
+- "Install Linux packaging tools" exit 100 with "File has unexpected size ... Mirror sync in progress?": Ubuntu's mirror was mid-sync, not the code; start the build again (step 7).
 - Each self-hosted runner is switched on by a repository variable (`gh variable list -R roe69/prompter`,
   `docs/BUILDING.md`); another chat may be setting one up. Do not flip a variable to get a build through: ask.
 - `channel=none` builds without publishing; `channel=release` publishes as latest at once; a `v*` tag does the
