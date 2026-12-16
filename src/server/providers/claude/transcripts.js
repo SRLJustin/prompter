@@ -148,6 +148,22 @@ function listSessionFiles() {
   }
   return files;
 }
+/**
+ * The task notices (a background task ended, a Monitor's event) the CLI handed the main agent since
+ * `sinceMs`, read from the transcript's end: [{ uuid, ts, text }]. The CLI starts a reply to one
+ * without always repeating it in its stream (runs.js shows them from here then).
+ */
+function recentNotices(file, sinceMs, tailBytes = 512 * 1024) {
+  let size = 0; try { size = fs.statSync(file).size; } catch { return []; }
+  const start = Math.max(0, size - tailBytes), out = [];
+  for (const r of parseLines(readSlice(file, start, size - start), start > 0, false)) {
+    if (r.type !== 'user' || r.isSidechain || !r.uuid || !r.message) continue;
+    const c = r.message.content, text = typeof c === 'string' ? c : Array.isArray(c) ? c.map(b => (b && b.type === 'text' ? b.text : '')).join('') : '';
+    if (!/^\s*<task-notification>/.test(text) || !(Date.parse(r.timestamp || '') >= sinceMs)) continue;
+    out.push({ uuid: r.uuid, ts: r.timestamp, text });
+  }
+  return out;
+}
 function findSessionFile(id) {
   if (!ID_RE.test(id)) return null;
   for (const f of listSessionFiles()) if (path.basename(f, '.jsonl') === id) return f;
@@ -256,4 +272,4 @@ function restoreSession(id, from, to, trashRoot) {
   return to;
 }
 
-module.exports = { restoreSession, ID_RE, parseLines, readRecords, eachRecord, sessionMeta, forget, listSessionFiles, findSessionFile, listSessions, loadTranscript, renameSession, untitledPrompt, setAiTitle, trashSession };
+module.exports = { recentNotices, restoreSession, ID_RE, parseLines, readRecords, eachRecord, sessionMeta, forget, listSessionFiles, findSessionFile, listSessions, loadTranscript, renameSession, untitledPrompt, setAiTitle, trashSession };

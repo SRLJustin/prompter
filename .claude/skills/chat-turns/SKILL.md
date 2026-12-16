@@ -71,6 +71,10 @@ One CLI process per turn, detached, its output tailed from files; the window rep
   toolCalls, durationMs, lastToolSummary}) or `workflow_agent_tool_calls` ([{index, toolCalls}]); the ending
   `task_notification` has the final list. Its `tool_use` has no `run_in_background`, so it is never in `S.bg`.
   Window: `S.wf`, `noteWorkflow`, `wfDraw` (step in the reply and the open row), `wfMeta` (name, phases from the script).
+- A task notice (Monitor event, task ended) that starts a reply while the CLI idles often comes with NO replayed user
+  line: only the transcript has it (`origin.kind: task-notification`, written ~1-3 s before the `init`). `missedNotices`
+  (`runs.js`) reads it at each live `init` through the provider's `noticesSince` (`recentNotices` in `transcripts.js`)
+  and sends it as a pushed user event; `run.noticeIds` drops a later repeat by uuid.
 - `keep_alive` lines arrive while the CLI idles; `stream_event` lines are the token stream.
 - A message written to the input pipe (measured, CLI 2.1.335): with no priority it is taken up at the next
   step, inside the same reply; with `priority: 'now'` the reply is cut (an empty `result`) and a new one starts.

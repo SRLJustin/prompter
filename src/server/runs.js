@@ -171,6 +171,9 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
         if (info) broadcast(run, { type: 'ratelimit', provider: run.provider, info });
       }
       for (const ev of r.events) {
+        // A task notice shown already (from the transcript, or repeated before): once only.
+        if (ev.type === 'user' && ev.pushed && ev.uuid) { const seen = run.noticeIds || (run.noticeIds = new Set()); if (seen.has(ev.uuid)) continue; seen.add(ev.uuid); }
+        if (ev.type === 'init' && !run.replaying) for (const n of missedNotices(run)) broadcast(run, n);
         // A running command's output: to the windows, not kept with the run's events (./taskOutput.js).
         if (ev.type === 'tooloutput') { tails.onOutput(run, ev); continue; }
         // The turn's answer to taking a sent-in message back (retract).
@@ -192,6 +195,17 @@ function createRuns({ store, activeBySession, dataDir = null, providerFor = null
         }
       }
     }
+  }
+  // A reply the CLI starts by itself for a task notice (a Monitor's event, a task that ended)
+  // does not always repeat the notice in its stream, and the window then shows an old one. Those
+  // written to the transcript in the last two minutes and not seen yet are sent as if repeated.
+  function missedNotices(run) {
+    const p = run.sessionId && providerFor && providerFor(run.provider);
+    if (!p || !p.noticesSince) return [];
+    let list = []; try { list = p.noticesSince(run.sessionId, Math.max(run.startedAt, Date.now() - 120000)) || []; } catch {}
+    const seen = run.noticeIds || (run.noticeIds = new Set()), out = [];
+    for (const n of list) if (!seen.has(n.uuid)) { seen.add(n.uuid); out.push({ type: 'user', message: { role: 'user', content: n.text }, uuid: n.uuid, ts: n.ts, pushed: true }); }
+    return out;
   }
   // ---- live input: messages sent into a running turn
   // A turn whose provider can take them (spec.liveInput) gets its input over a pipe that stays

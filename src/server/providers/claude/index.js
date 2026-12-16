@@ -53,6 +53,7 @@ module.exports = {
     const models = createModels(ctx.store, ctx.dataDir);
     const plan = createPlan(ctx.store);
     const usageCache = new Map(); // sessionId -> { mtimeMs, data }
+    const noticeFiles = new Map(); // sessionId -> transcript path (noticesSince)
     const titleTries = new Map(); // sessionId -> generated-name attempts by this Prompter
 
     return {
@@ -186,6 +187,12 @@ module.exports = {
       createTurnParser,
       // A running shell command's output so far (runs.js shows it in its step while it runs).
       taskOutputFile: (sessionId, taskId) => claudeTaskFile(sessionId, taskId),
+      // Task notices the CLI took up without repeating them in its stream (runs.js missedNotices).
+      noticesSince(sessionId, sinceMs) {
+        let f = noticeFiles.get(sessionId);
+        if (!f || !fs.existsSync(f)) { f = transcripts.findSessionFile(sessionId); if (f) noticeFiles.set(sessionId, f); }
+        return f ? transcripts.recentNotices(f, sinceMs) : [];
+      },
       liveInputLine,
       liveModeLine,
       liveRetractLine,

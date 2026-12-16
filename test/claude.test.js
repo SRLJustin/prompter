@@ -5,6 +5,9 @@ const { createTurnParser, toolDetail } = require('../src/server/providers/claude
 const { parseHelp } = require('../src/server/providers/claude/flags');
 const { escapeCmdArg } = require('../src/server/providers/claude/bin');
 const { createProviders } = require('../src/server/providers');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 
 test('stream parser maps CLI events to UI events', () => {
   const parse = createTurnParser();
@@ -248,4 +251,41 @@ test('a generated name is used for a session until the user renames it', () => {
   assert.strictEqual(cleanTitle('  \n '), null);
   assert.strictEqual(cleanTitle(null), null);
   assert.strictEqual(cleanTitle('word '.repeat(40)), 'word word word word word word word word'); // cut at a word, 40 characters at most
+});
+
+test('a task notice the CLI took up without repeating it shows once, before the reply it starts', async () => {
+  const { createRuns } = require('../src/server/runs');
+  const { createTurnParser } = require('../src/server/providers/claude/stream');
+  const { recentNotices } = require('../src/server/providers/claude/transcripts');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-notice-'));
+  const now = new Date(Date.now() + 5000).toISOString(), note = ev => `<task-notification>\n<task-id>m1</task-id>\n<summary>Monitor event: "counts"</summary>\n<event>${ev}</event>\n</task-notification>`;
+  const file = path.join(dir, 's.jsonl');
+  fs.writeFileSync(file, [
+    { type: 'user', uuid: 'old', timestamp: '2020-01-01T00:00:00Z', message: { role: 'user', content: note('old') } },
+    { type: 'user', uuid: 'n1', timestamp: now, message: { role: 'user', content: note('06:37') } },
+    { type: 'user', uuid: 'side', isSidechain: true, timestamp: now, message: { role: 'user', content: note('sub') } },
+    { type: 'user', uuid: 'n2', timestamp: now, message: { role: 'user', content: note('06:42') } },
+    { type: 'user', uuid: 'u', timestamp: now, message: { role: 'user', content: 'hello' } },
+  ].map(r => JSON.stringify(r)).join('\n') + '\n');
+  assert.deepStrictEqual(recentNotices(file, Date.now() - 60000).map(n => n.uuid), ['n1', 'n2']);
+
+  // n1 was repeated in the stream (and must not show twice); n2 was not, and shows at the next init.
+  const lines = [
+    { type: 'system', subtype: 'init', session_id: 's' },
+    { type: 'user', isReplay: true, uuid: 'p0', message: { role: 'user', content: 'go' } },
+    { type: 'result', subtype: 'success' },
+    { type: 'user', isReplay: true, uuid: 'n1', message: { role: 'user', content: note('06:37') } },
+    { type: 'system', subtype: 'init', session_id: 's' },
+    { type: 'result', subtype: 'success' },
+  ];
+  const provider = { id: 'claude', createTurnParser, noticesSince: (sid, since) => recentNotices(file, since) };
+  const runs = createRuns({ store: { state: { prefs: {} }, save() {} }, activeBySession: new Map(), providerFor: () => provider });
+  const runId = runs.start(provider, { cwd: dir }, { command: { file: process.execPath, args: ['-e', `for (const l of ${JSON.stringify(lines)}) console.log(JSON.stringify(l))`] }, env: process.env, cwd: dir, input: '' });
+  const events = [];
+  await new Promise(resolve => runs.attach(runId, { on() {} }, { writeHead() {}, write(d) { for (const part of String(d).split('\n\n').filter(Boolean)) { const ev = JSON.parse(part.slice(6)); events.push(ev); if (ev.type === 'end') resolve(); } }, end() { resolve(); } }));
+  const shown = events.filter(e => e.type === 'user').map(e => e.uuid);
+  assert.deepStrictEqual(shown, ['n1', 'n2']);
+  const kinds = events.map(e => (e.type === 'user' ? e.uuid : e.type)).filter(t => t !== 'end' && t !== 'bgtasks');
+  assert.ok(kinds.lastIndexOf('n2') < kinds.lastIndexOf('init'), String(kinds));
+  fs.rmSync(dir, { recursive: true, force: true });
 });
