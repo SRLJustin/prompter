@@ -61,6 +61,9 @@ test('codex bridge: a turn over the app-server, with live command output, diffs,
   assert.ok(ev.some(e => e.type === 'delta' && e.kind === 'thinking' && e.text === 'Looking '));
   assert.ok(ev.some(e => e.type === 'delta' && e.kind === 'text' && e.text === 'Done: '));
   assert.ok(ev.some(e => e.type === 'assistant' && e.message.content[0].type === 'thinking' && e.message.content[0].thinking === 'Looking around.'));
+  const blocks = ev.filter(e => e.type === 'assistant').flatMap(e => e.message.content);
+  assert.strictEqual(blocks.find(b => b.type === 'thinking').itemId, 'r1');
+  assert.strictEqual(blocks.find(b => b.type === 'text').itemId, 'm1');
   // The command, its output while it ran, its result.
   const u = uses(ev);
   assert.deepStrictEqual(u[0], { type: 'tool_use', id: 'c1', name: 'Bash', input: { command: 'ls -la' } });

@@ -207,3 +207,21 @@ test('the sync line names what was not updated and counts the rest', () => {
   assert.strictEqual(summary(['a (main): pulled 2 new commit(s) from upstream.', 'b: merged 1 upstream commit(s) into 3 local one(s); the merge goes out with the next push.']).text, '2 repositories updated');
   assert.strictEqual(summary(['a (x): diverged from upstream with CONFLICTS (1 local, 2 upstream). In /x/a.', 'b: could not be synced with upstream (timeout).']).text, 'a: conflicts with upstream, b: sync failed');
 });
+
+test('Codex replay recognizes saved items even when the bridge omits the grouped message id', () => {
+  const first = { type: 'text', text: 'Checking.', itemId: 'msg1' };
+  const second = { type: 'text', text: 'Testing.', itemId: 'msg2' };
+  const thought = { type: 'thinking', thinking: 'Next', itemId: 'rs1' };
+  const seen = new Set([H.blockKey(first, 'r1'), H.blockKey(thought, 'r1'), H.blockKey(second, 'r2')]);
+  for (const b of [first, thought, second]) assert.ok(seen.has(H.blockKey(b, '')));
+  assert.ok(!seen.has(H.blockKey({ ...first, itemId: 'msg3' }, '')));
+  const plain = { type: 'text', text: 'Checking.' };
+  assert.notStrictEqual(H.blockKey(plain, 'a'), H.blockKey(plain, 'b'));
+});
+
+test('folder search includes older sessions, removes duplicates and respects hidden paths', () => {
+  const paths = Array.from({ length: 40 }, (_, i) => '/work/Folder' + i);
+  assert.deepStrictEqual(H.folderMatches([...paths, paths[0]], [], ''), paths);
+  assert.deepStrictEqual(H.folderMatches(paths, [paths[3]], ' WORK/folder3 '), paths.slice(30));
+  assert.deepStrictEqual(H.folderMatches(paths, [paths[39]], 'folder39'), []);
+});

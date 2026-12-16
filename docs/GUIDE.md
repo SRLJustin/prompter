@@ -192,6 +192,13 @@ an **Install** button there (see [Installing tools](#installing-tools)).
    per model, and how much of your plan limit it used.
 5. Need the full CLI? Press Ctrl+` for the terminal view of the same session.
 
+In **New Session**, the folder picker lists folders from recent chats. Type
+part of a name or path to search, then use the arrow keys and Enter to
+choose a match. You can also paste a full path and press Enter or click
+**Browse**. The **x** beside a folder removes it from this list only.
+Its files and chats stay in place. To bring it back, pick it again with
+**Browse** or enter its full path.
+
 Shortcuts: Ctrl+K new session, Ctrl+B sidebar, Ctrl+` chat or terminal view,
 Ctrl+J terminal pane, Ctrl+Shift+B browser pane, Ctrl+Shift+G Git view,
 Ctrl+Shift+E Code view, Alt+Up / Alt+Down jump to your previous / next message

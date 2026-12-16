@@ -484,12 +484,12 @@ function loadTranscript(file, recs, o = {}) {
             // A plan mode's plan is also written as a message, in <proposed_plan> tags: the item is what is shown.
             const pl = /^\s*<proposed_plan>\s*([\s\S]*?)\s*<\/proposed_plan>\s*$/.exec(t);
             if (pl) { if (pl[1] !== planText) proposed(`plan_${++n}`, pl[1], ts); }
-            else if (t) addAssistant({ type: 'text', text: t }, ts);
+            else if (t) addAssistant({ type: 'text', text: t, ...(p.id ? { itemId: p.id } : {}) }, ts);
           }
           break; // developer / system messages are instructions, not conversation
         case 'reasoning': {
           const t = textOf(p.summary, 'summary_text') || textOf(p.content, 'reasoning_text') || textOf(p.content, 'text');
-          if (t) addAssistant({ type: 'thinking', thinking: t }, ts);
+          if (t) addAssistant({ type: 'thinking', thinking: t, ...(p.id ? { itemId: p.id } : {}) }, ts);
           break;
         }
         case 'function_call': case 'custom_tool_call': case 'local_shell_call': {

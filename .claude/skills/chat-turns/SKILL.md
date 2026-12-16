@@ -109,7 +109,7 @@ One CLI process per turn, detached, its output tailed from files; the window rep
 - The window gets a run's events twice over its life: live, and replayed from the start when the chat is opened
   again (`S.replaying`). A handler must give the same state both ways and must not render during a replay.
 - A chat opened while its turn runs has the transcript drawn first, so the replay's tool calls are already
-  `seen`: whatever a tool call does to run state must happen before the `seen` check in `addMessage`.
+  `seen` (`PLogic.blockKey` in `src/web/helpers.js`): whatever a tool call does to run state must happen before the `seen` check in `addMessage`.
 - State kept per run in the window (`S.bg`, `S.sleeps`, `S.tasks`) is reset in `attachRun` and on `end`: add new state to both.
 - Never stop a run on a timer because a pushed message was not taken up, nor because a run cannot take a push
   (`canPush` false: no live pipe after a restart, another provider): stopping ends every background agent and

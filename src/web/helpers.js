@@ -16,6 +16,21 @@ var GL = (() => {
 })();
 
 var PLogic = (() => {
+  // A Codex rollout groups blocks under synthetic message ids, while the live bridge
+  // sends one block at a time. The item id survives both representations.
+  function blockKey(b, mid) {
+    if (b.type === 'tool_use') return 'u:' + b.id;
+    if (b.itemId) return 'item:' + b.type + ':' + b.itemId;
+    if (b.type === 'text') return 't:' + mid + ':' + b.text.length + ':' + b.text.slice(0, 40);
+    return 'h:' + mid + ':' + (b.thinking || '').length;
+  }
+
+  // Search every session folder, keeping the most recent occurrence of each path.
+  function folderMatches(paths, hidden, query) {
+    const skip = new Set(hidden), q = query.trim().toLowerCase();
+    return [...new Set(paths)].filter(c => !skip.has(c) && c.toLowerCase().includes(q));
+  }
+
   // ---------------------------------------------------------------- sidebar order
   /**
    * Order `natural` (ids/keys in their default order) by a saved order. Items the saved order
@@ -91,7 +106,7 @@ var PLogic = (() => {
     return { text: mode === 'pct' ? pct : `${pct} (${usd2(usd)})`, title };
   }
 
-  return { mergeOrder, moveTo, nextSaved, countsAgainst, planShare, fmtPct3, usd2, costChip };
+  return { blockKey, folderMatches, mergeOrder, moveTo, nextSaved, countsAgainst, planShare, fmtPct3, usd2, costChip };
 })();
 
 // ---------------------------------------------------------------- diffs

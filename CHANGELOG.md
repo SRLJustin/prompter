@@ -4,6 +4,14 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Changed
+
+- The new session folder picker shows all folders from the session list, beyond the first 12. Search by name or path, use the arrow keys and Enter to choose a match, or click the x to remove a folder from the picker.
+
+### Fixed
+
+- Reopening a running Codex chat no longer repeats progress messages and reasoning that already appear in the saved conversation.
+
 ## [0.1.53]
 
 ### Added

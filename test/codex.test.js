@@ -135,7 +135,7 @@ function writeRollout() {
     { timestamp: '2026-12-01T10:00:01.000Z', type: 'turn_context', payload: { cwd: '/work/proj', approval_policy: 'never', model: 'gpt-6.2-sol', effort: 'high' } },
     ri({ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Fix the   failing test\nin utils and tell me what was wrong, in as much detail as you can manage please' }] }),
     { timestamp: '2026-12-01T10:00:01.000Z', type: 'event_msg', payload: { type: 'user_message', message: 'Fix the failing test' } },
-    ri({ type: 'reasoning', summary: [{ type: 'summary_text', text: '**Inspecting tests**' }], encrypted_content: 'gAAAA' }),
+    ri({ type: 'reasoning', id: 'r1', summary: [{ type: 'summary_text', text: '**Inspecting tests**' }], encrypted_content: 'gAAAA' }),
     ri({ type: 'function_call', name: 'shell', arguments: JSON.stringify({ command: ['bash', '-lc', 'npm test'], workdir: '/work/proj' }), call_id: 'call_1' }),
     ri({ type: 'function_call', name: 'exec_command', arguments: JSON.stringify({ cmd: 'git status' }), call_id: 'call_2' }),
     ri({ type: 'function_call_output', call_id: 'call_1', output: JSON.stringify({ output: '1 failing\n', metadata: { exit_code: 1, duration_seconds: 2 } }) }),
@@ -151,7 +151,7 @@ function writeRollout() {
     ri({ type: 'function_call', name: 'mystery_tool', arguments: 'not json', call_id: 'call_7' }),
     ri({ type: 'some_future_item', data: 1 }),
     { timestamp: '2026-12-01T10:00:09.000Z', type: 'event_msg', payload: { type: 'token_count', info: null } },
-    ri({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Fixed: the comparison was inverted.' }] }),
+    ri({ type: 'message', id: 'm1', role: 'assistant', content: [{ type: 'output_text', text: 'Fixed: the comparison was inverted.' }] }),
     { timestamp: '2026-12-01T10:00:10.000Z', type: 'compacted', payload: { message: 'summary' } },
   ];
   fs.writeFileSync(file, recs.map(r => JSON.stringify(r)).join('\n') + '\n{"truncated":\n');
@@ -195,7 +195,7 @@ test('rollout files are listed, found and mapped to a transcript', () => {
   const a1 = messages[1].message;
   assert.strictEqual(a1.model, 'gpt-6.2-sol');
   assert.deepStrictEqual(a1.content, [
-    { type: 'thinking', thinking: '**Inspecting tests**' },
+    { type: 'thinking', thinking: '**Inspecting tests**', itemId: 'r1' },
     { type: 'tool_use', id: 'call_1', name: 'Bash', input: { command: 'npm test' } },
     { type: 'tool_use', id: 'call_2', name: 'Bash', input: { command: 'git status' } },
   ]);
@@ -212,7 +212,7 @@ test('rollout files are listed, found and mapped to a transcript', () => {
     { type: 'tool_use', id: 'ws_1', name: 'WebSearch', input: { query: 'node assert' } },
     { type: 'tool_use', id: 'call_6', name: 'Bash', input: { command: "echo 'hello world'" } },
     { type: 'tool_use', id: 'call_7', name: 'mystery_tool', input: { arguments: 'not json' } },
-    { type: 'text', text: 'Fixed: the comparison was inverted.' },
+    { type: 'text', text: 'Fixed: the comparison was inverted.', itemId: 'm1' },
   ]);
   assert.deepStrictEqual(messages[10], { type: 'divider', text: 'Conversation compacted' });
 
@@ -478,7 +478,7 @@ test('sub-agents, live: a spawned thread\'s steps show inside its Agent step, wi
   assert.ok(subs.length === 3 && subs.every(s => s.parent === 'col1'), JSON.stringify(subs));
   assert.deepStrictEqual(subs[0].message.content, [{ type: 'tool_use', id: 'k-c1', name: 'Bash', input: { command: 'npm test' } }]);
   assert.deepStrictEqual(subs[1].message.content, [{ type: 'tool_result', tool_use_id: 'k-c1', content: 'ok\n', is_error: false }]);
-  assert.deepStrictEqual(subs[2].message.content, [{ type: 'text', text: 'All tests pass.' }]);
+  assert.deepStrictEqual(subs[2].message.content, [{ type: 'text', text: 'All tests pass.', itemId: 'k-m1' }]);
   assert.strictEqual(subs[0].message.model, 'gpt-6-luna');
   assert.notStrictEqual(subs[0].message.id, subs[2].message.id); // the window tells a sub-agent's messages apart by id
   assert.ok(ev.some(e => e.type === 'tooloutput' && e.tool === 'k-c1' && e.append === 'ok\n'));
