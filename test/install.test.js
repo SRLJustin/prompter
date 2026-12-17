@@ -57,7 +57,23 @@ test('npm installs go to ~/.local when npm\'s own folder needs root', async () =
   const m = (await i.state('gemini')).methods[0];
   assert.strictEqual(m.command, 'npm install -g --prefix "$HOME/.local" @google/gemini-cli');
   assert.ok(m.note);
-  assert.strictEqual((await fake('win32', ['npm']).state('gemini')).methods[0].command, 'npm install -g @google/gemini-cli');
+});
+
+test('Windows npm installs name the launcher so PowerShell cannot select npm.ps1', async () => {
+  const win = createInstaller({
+    platform: 'win32',
+    which: name => name === 'npm' ? 'C:\\Program Files\\nodejs\\npm.cmd' : null,
+  });
+  for (const [id, pkg] of Object.entries({ codex: '@openai/codex', gemini: '@google/gemini-cli', claude: '@anthropic-ai/claude-code' })) {
+    const expected = `npm.cmd install -g ${pkg}`;
+    const method = (await win.state(id)).methods.find(m => m.id === 'npm');
+    assert.strictEqual(method.command, expected);
+    const term = await win.terminal(id, 'npm');
+    assert.strictEqual(term.display, expected);
+    assert.ok(term.command.args.at(-1).startsWith(expected + '; '));
+  }
+  const exe = await fake('win32', ['npm']).terminal('codex');
+  assert.strictEqual(exe.display, 'npm.exe install -g @openai/codex');
 });
 
 test('without npm the answer is Node.js first, or a link when nothing can install it', async () => {

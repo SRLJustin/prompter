@@ -324,7 +324,12 @@ GitHub CLI and Node.js the same way.
   says `sudo` and asks for your password there.
 - When an agent CLI is installed, Prompter offers to sign in next.
 - Codex CLI and Gemini CLI are npm packages. Without npm the card offers
-  Node.js first. On Linux, when npm's own folder belongs to root, the install
+  Node.js first. On Windows, Prompter calls the npm launcher directly (usually
+  `npm.cmd`), so you can leave PowerShell's script policy unchanged. If an
+  older version reports that `npm.ps1` cannot be loaded, run
+  `npm.cmd install -g @openai/codex` in PowerShell for Codex, then check
+  again in **Settings, Providers**.
+  On Linux, when npm's own folder belongs to root, the install
   goes to `~/.local` instead of failing.
 - If your computer has none of these, the card links to the tool's download
   page instead.

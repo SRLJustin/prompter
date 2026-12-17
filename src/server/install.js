@@ -193,8 +193,12 @@ function createInstaller(o = {}) {
       if (needs.some(p => !p)) continue;
       let command = m.line, note = null;
       if (m.npm) {
-        const userPrefix = await npmNeedsUserPrefix(find('npm'));
-        command = `npm install -g ${userPrefix ? `--prefix ${UNIX_HOME_PREFIX} ` : ''}${m.npm}`;
+        const [npmPath] = needs;
+        // Bare npm can select npm.ps1 in PowerShell even when scripts are disabled.
+        const ext = path.win32.extname(npmPath).toLowerCase();
+        const launcher = IS_WIN ? 'npm' + (['.exe', '.bat', '.com'].includes(ext) ? ext : '.cmd') : 'npm';
+        const userPrefix = await npmNeedsUserPrefix(npmPath);
+        command = `${launcher} install -g ${userPrefix ? `--prefix ${UNIX_HOME_PREFIX} ` : ''}${m.npm}`;
         if (userPrefix) note = "npm's own folder needs administrator rights on this computer, so this installs into ~/.local instead.";
       }
       out.push({ id: m.id, label: m.label, command, sudo: !!m.sudo, note, done: m.done || null, dirs: [...new Set(needs.map(p => (IS_WIN ? path.win32 : path.posix).dirname(p)))] });

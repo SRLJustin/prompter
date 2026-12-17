@@ -4,6 +4,10 @@ All notable changes to Prompter are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed
+
+- On Windows, installing Codex CLI, Gemini CLI or Claude Code with npm now works when PowerShell blocks `npm.ps1`.
+
 ## [0.1.54]
 
 ### Changed

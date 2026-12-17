@@ -29,8 +29,9 @@ Website: [roe69.github.io/prompter](https://roe69.github.io/prompter/)
 | Linux (ARM) | [AppImage](https://github.com/roe69/prompter/releases/latest/download/PrompterInstaller-arm64.AppImage), [.deb](https://github.com/roe69/prompter/releases/latest/download/PrompterInstaller-arm64.deb), [.rpm](https://github.com/roe69/prompter/releases/latest/download/PrompterInstaller-arm64.rpm), [.tar.gz](https://github.com/roe69/prompter/releases/latest/download/PrompterInstaller-arm64.tar.gz) |
 
 The agent CLIs found on your computer are on from the first start. Turn on the
-others in **Settings, Providers**: Prompter can install a missing CLI for you,
-then you sign in once with the CLI's own login. On a Mac, the first time,
+others in **Settings, Providers**: Prompter can [install a missing CLI](docs/GUIDE.md#installing-tools)
+for you, even when PowerShell blocks `npm.ps1` on Windows. Then you sign in
+once with the CLI's own login. On a Mac, the first time,
 right-click Prompter and choose **Open** (the app is not notarized). More
 install help is in the [guide](docs/GUIDE.md#installing).
 

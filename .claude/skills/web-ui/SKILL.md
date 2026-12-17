@@ -17,6 +17,7 @@ Plain JS and CSS, no build step, served to the window from `src/web/`.
 - `src/web/panes.js` (terminal and browser panes; the browser's main-process side is `electron/browserPane.js`), `src/web/git.js` and `src/web/git.css`, `src/web/split.js`,
   `src/web/providers.js` (provider settings), `src/web/resize.js`, `src/web/updates.js`,
   `src/web/contextmenu/` (`docs/CONTEXT-MENUS.md`).
+- Provider install buttons: `installHtml` in `providers.js` shows the command from `src/server/install.js`, and `installTool` in `app.js` opens the terminal.
 - Terminal copy/paste keys (all xterms): `window.CMTermKey` in `src/web/contextmenu/panes.js`; plain Ctrl+V stays off in agent and shell terminals (the CLI reads it for image paste).
 - Tab strips (`#browserTabs`, `#dockTabs`) are redrawn on every state push, so they take clicks through `tabClicks` in `panes.js` (press and release matched by tab id), never a `click` listener. Test with `Input.dispatchMouseEvent` press, wait, release on a page that changes its title on a timer.
 - Both panes' top bar is `.panebar` (`index.html`): tabs are `.ptab` with a close button `.px` (drawn in `panes.js`), its buttons `.iconbtn.sm`; sizes in `app.css` ("side panes"), shared by the terminal and browser strips. Trap: in a headless test copy the right sidebar is hidden (rects are 0): read `getComputedStyle` or enlarge the window.
